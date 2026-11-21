@@ -133,7 +133,8 @@ describe('function tools', () => {
     expect(seen.every((s) => s.valid)).toBe(true);
     expect(seen.filter((s) => s.path === '/flaky')).toHaveLength(2);
     expect(seen.filter((s) => s.path === '/bad')).toHaveLength(1);
-    expect(seen[0].body).toMatchObject({ tool: 'http_ok', args: { email: 'a@x.com' } });
+    // the three calls run concurrently, so requests can arrive in any order
+    expect(seen.find((s) => s.path === '/ok')?.body).toMatchObject({ tool: 'http_ok', args: { email: 'a@x.com' } });
   });
 
   it('runs a local command only when allowed (development)', async () => {
