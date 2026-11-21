@@ -116,3 +116,12 @@ CLI: `agentsql skill import <dir>`, `agentsql skill export <name> <dir>`, `agent
 | Eval gate on skill versions | Planned |
 | Executing bundled scripts | Planned (Phase 4, sandboxed code tools) |
 | Model-written learned skills | Planned (Phase 3) |
+
+## Addendum (0.2.4): skill scripts (planned)
+
+Skills can bundle `scripts/`, which AgentSQL stores but doesn't run yet. The plan reuses tool folders:
+- `agentsql skill deploy <dir>` turns each script into a tool the skill unlocks (`allowed-tools`);
+- scripts with no dependencies become sandbox `code` tools (JavaScript or Python);
+- the rest become `function` tools, deployed like `agentsql tool deploy`.
+
+Draft skill versions, publish approval when a skill unlocks write tools or includes scripts, `TEST SKILL` against the agent's eval dataset, S3-backed reference files, and `IMPORT SKILL FROM S3/GIT` are planned with the tool registry work.

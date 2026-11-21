@@ -187,3 +187,15 @@ Run finishes → outcome recorded → memory worker extracts plan → indexes/me
 | DB failover | Executors reconnect; uncommitted transitions retried; leases re-established |
 | Policy evaluation error | Fail closed: step `blocked` with `policy_error` |
 | Budget exhaustion | Run `budget_exceeded`; subtree cancelled |
+
+## Addendum (0.2.4): where tool code runs
+
+| Kind | Runs in |
+|---|---|
+| `sql` | Postgres (read-only transaction when declared `read`) |
+| `code` | WebAssembly sandbox: JavaScript in QuickJS inside the executor; Python in Pyodide in a locked-down child process |
+| `function` | The author's AWS Lambda function, HTTP endpoint, or (development) a local process |
+| `http`, `mcp` | The remote service |
+| `agent` | A child run, claimed by any executor |
+
+Uploaded code never runs natively inside the executor.

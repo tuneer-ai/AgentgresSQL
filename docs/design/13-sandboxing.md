@@ -104,7 +104,7 @@ ALTER TABLE agentsql.runs ADD COLUMN sandbox_id uuid;
 ALTER TABLE agentsql.runs ADD COLUMN environment text NOT NULL DEFAULT 'prod';
 
 ALTER TABLE agentsql.tools DROP CONSTRAINT tools_kind_check,
-  ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code'));
+  ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code','function'));
 ALTER TABLE agentsql.tools ADD COLUMN sandbox jsonb NOT NULL DEFAULT '{}';
   -- {"behavior":"redirect","target":{...},"shadow_result":{...},"dry_run":{...},
   --  "runtime":"microvm","egress":"none","cpu":1,"memory_mb":1024,"timeout":"120s","workspace":"run"}
@@ -207,3 +207,41 @@ export interface CodeSandboxProvider {      // Firecracker, gVisor, E2B-like ser
 ## Addendum (0.2.1): code tools implemented
 
 `code` tools now run in QuickJS compiled to WebAssembly (`quickjs-emscripten`), one fresh runtime per call: no fs, network, process or module loader; memory limit (`sandbox.memory_mb`, default 32), stack limit, and an interrupt deadline (`sandbox.timeout_ms`, default 2000) that fails the step with class `timeout`. Model-written code is supported by declaring a `code` parameter and no body. Other languages plug in through `CodeSandboxProvider`.
+
+## Addendum (0.2.4): Python code tools and function tools
+
+**Python sandbox.** `code` tools with `sandbox.language = 'python'` run in Pyodide (CPython compiled to WebAssembly). Pyodide runs in a separate Node process, which is reused across calls and isolated in layers:
+
+1. **Node's permission model** (`--permission`): the process may read only the Pyodide package and its runner script. It can't write files, start child processes or worker threads, load native addons, use WASI or open the inspector.
+2. **No network:** before Python loads, the runner disables `fetch`, `WebSocket`, `net`/`tls`/`dgram` connections, DNS and `http`/`https` requests. Node 22's permission model doesn't cover the network. `process.binding` is replaced by a stub that returns only the file-flag constants Pyodide needs.
+3. **No signals:** `process.kill` and `process._kill` are disabled, so the sandbox can't signal the executor.
+4. **No JavaScript bridge:** Pyodide is loaded with an empty `jsglobals`. The `js`, `pyodide`, `_pyodide`, `pyodide_js` and `micropip` modules are removed from `sys.modules`, and a meta-path finder refuses to import them again.
+5. **Per call:** fresh globals; `input` and `args` hold the arguments; the last expression's value is returned as JSON (non-JSON values as strings); printed output is returned as `logs`. A call past `timeout_ms` kills the process (`SIGKILL`), and the next call starts a new one.
+6. **Environment:** the process gets only the Pyodide paths, so it holds no secrets.
+
+Tests (`test/functions.test.ts`, plus manual probes recorded in the PR) cover:
+- socket, HTTP, file and `js` access from Python;
+- Python reaching Pyodide internals through the garbage collector;
+- arbitrary JavaScript inside the sandbox process: child processes, file reads and writes, workers, `net`/`tls`/`http`/`http2`/`dgram`/DNS, `fetch`, `process.binding`, the inspector, native addons, WASI and signals were all denied.
+
+**Known gap:** there is no memory limit for the Python process; the time limit applies.
+
+**Function tools** (`kind = 'function'`) run the author's code outside the executor. The target is exactly one of:
+- `{"lambda": "<name or ARN>"}`: a synchronous Lambda invoke;
+- `{"http": {"url", "method", "signing_secret", "headers"}}`: HMAC-SHA256 over `"<t>.<body>"` in `x-agentsql-signature`;
+- `{"command": "…", "cwd": "…"}`: a local process, development only, opt-in with `allowLocalCommands` / `AGENTSQL_ALLOW_LOCAL_FUNCTIONS=1`.
+
+`create_tool` raises `AS104` otherwise.
+
+All targets use one protocol:
+- **Request:** `{tool, version, args, run_id, step_id, idempotency_key, sandbox}`.
+- **Response:** `{result}` or `{error: {message, retryable}}`; any other JSON value is the result.
+- **Error classes:**
+  - `tool_error`: reported by the function, or an HTTP 4xx. Visible to the model; retried only if `retryable`.
+  - `function_error`: an unhandled crash. Not retried.
+  - `network`: throttling, 429, 5xx or a connection error. Retried with backoff.
+  - `config`: not found, access denied, a missing secret, or local commands disabled. Not retried.
+
+Function tools follow the same sandbox-mode rules as other external tools: shadow writes are simulated, stub runs need recordings, and a non-idempotent write that may have run before a crash fails with `AS501`.
+
+**Where code runs.** The rule is that uploaded code never runs natively inside the executor. It runs in a WebAssembly sandbox (QuickJS in-process, Pyodide in a locked-down child process) or in its own function (Lambda, an HTTP service, a local process during development). In AgentSQL-managed, the executor role may invoke only Lambda functions tagged `agentsql:tool=true`.

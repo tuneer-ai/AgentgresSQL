@@ -409,3 +409,17 @@ MATCH PLAN FOR 'refund for damaged item, gold tier'
 2. Cedar import (`CREATE POLICY … USING CEDAR $$…$$`) for AWS interoperability?
 3. A `PLAN` hint to force a specific stored plan (`RUN a(x) WITH (PLAN = '<plan_id>')`)?
 4. Should `RUN` inside a transaction block be allowed with `WAIT = TRUE` (risk of long-held locks)? Proposed: error unless `WAIT = FALSE`.
+
+## Addendum (0.2.4): function tools and Python code tools
+
+```sql
+CREATE TOOL name KIND function [PARAMS (…)] [DESCRIPTION '…']
+  TARGET LAMBDA 'function name or ARN'
+       | TARGET HTTP [method] 'url'          -- with WITH (signing_secret = 'env:VAR', headers = JSON '{…}')
+       | TARGET COMMAND 'shell command'      -- development; WITH (cwd = '/path')
+  [WITH (side_effect = read|write, idempotency = none|key|natural, timeout_ms = n, retry = JSON '{…}')];
+
+CREATE TOOL name KIND code [PARAMS (…)] [AS $$python or javascript$$] WITH (language = python|javascript, timeout_ms = n);
+```
+
+For `KIND function`, `TARGET HTTP` produces `{"http": {"method", "url", …}}`, and `signing_secret` and `headers` move into it. For `KIND http` it keeps its existing meaning: a URL template called directly. The full reference is in [docs/tools.md](../tools.md) and [docs/native-sql.md](../native-sql.md).

@@ -379,3 +379,38 @@ HTTP mapping: AS1xx → 400/404/409, AS2xx → 403, AS3xx → 422/402 (budget), 
 - SQL: Postgres login role → `agentsql.principals.db_role`; session sets `agentsql.tenant_id`/`agentsql.principal` via `agentsql.set_session(tenant, principal)` (validated against role membership).
 - HTTP/MCP: JWT `sub` → principal; `tenant` claim → tenant; scopes map to privileges (`agentsql:run`, `agentsql:approve`, `agentsql:define`, `agentsql:audit`, `agentsql:memory.read`).
 - On-behalf-of: runs created through HTTP/MCP carry the caller as `invoker`; SQL tools execute as the mapped `invoker_role`.
+
+## Addendum (0.2.4): writing tools
+
+**SQL.** `agentsql.create_tool(name, 'function', params, description, NULL, target, options)`, where `target` is `{"lambda": …}`, `{"http": {…}}` or `{"command": …}` (`AS104` if not exactly one). Python code tools: `options.sandbox.language = 'python'`.
+
+**Function protocol.**
+- Request (JSON): `{tool, version, args, run_id, step_id, idempotency_key, sandbox}`.
+- Response: `{"result": …}` or `{"error": {"message", "retryable"}}`; any other JSON value is the result.
+- HTTP headers: `x-agentsql-tool`, `x-agentsql-run-id`, `idempotency-key`, and, with a signing secret, `x-agentsql-signature: t=<unix>,v1=<hex HMAC-SHA256("<t>.<body>")>`.
+
+**TypeScript.**
+- `new Executor({ …, functions: { lambda?, region?, allowLocalCommands?, fetchImpl? } })`.
+- Exports:
+  - functions: `FunctionToolAdapter`, `sign`, `verifySignature`, `interpret`;
+  - the Python sandbox: `PythonSandbox`, `PyodideSandbox`;
+  - tool folders: `loadTool`, `placement`, `runToolTests`, `packageLambda`, `deployLambda`, `registration`, `scaffold`.
+
+**CLI.**
+
+| Command | Effect |
+|---|---|
+| `agentsql tool init <dir> [--runtime python\|javascript]` | Scaffold `tool.yaml`, a handler and tests |
+| `agentsql tool test <dir> [--target …]` | Run `tool.yaml` tests where the tool would run (sandbox or local process); exit 1 on failure |
+| `agentsql tool dev <dir> --db <spec>` | Register as a `function` tool with a local `command` target (run the executor with `--allow-local-functions`) |
+| `agentsql tool deploy <dir> --db <spec> [--target auto\|sandbox\|lambda\|http] [--role] [--region] [--http-url] [--skip-tests]` | Test, then register: a sandbox `code` tool, or a `function` tool after creating/updating the Lambda function `agentsql-tool-<name>` (ARM64, tagged `agentsql:tool=true`) or pointing at an HTTP endpoint |
+| `agentsql executor … --allow-local-functions` | Let the executor run `command` targets |
+
+**`tool.yaml` fields.**
+- `name`, `description`, `runtime`, `entry`;
+- `params` (name → `{type, description, required, enum}`);
+- `side_effect`, `idempotency`, `timeout_ms`;
+- `network`, `target`;
+- `lambda: {function_name, role_arn, memory_mb, region, environment}`;
+- `http: {url, method, signing_secret}`;
+- `tests: [{name, args, expect | expect_error}]`.

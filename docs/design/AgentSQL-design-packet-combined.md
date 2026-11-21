@@ -59,7 +59,6 @@ Documents 13 and 14 extend the grammar (03), data model (04) and API (08) with t
 - Times are `timestamptz`; money is `numeric(12,6)` USD; IDs are UUIDv7 (time-ordered) unless stated.
 - "Executor" = runtime worker. "Invoker" = principal who started a run. "Principal" = user, service or agent identity.
 
-
 ---
 
 # 01 — Product Requirements
@@ -216,7 +215,6 @@ Enterprises want agents to take real actions (refunds, provisioning, ticket tria
 3. **Log-mining agent:** reads system logs, mines recurring flows into memory, reuses them next time a similar question is asked (from the memory DB design).
 4. **Data quality fixer:** detects anomalies, proposes fixes as steps, requires approval for writes, records outcomes.
 5. **Batch enrichment:** run an agent over every open ticket/row with `LATERAL`, with budgets and rate limits.
-
 
 ---
 
@@ -410,6 +408,17 @@ Run finishes → outcome recorded → memory worker extracts plan → indexes/me
 | Policy evaluation error | Fail closed: step `blocked` with `policy_error` |
 | Budget exhaustion | Run `budget_exceeded`; subtree cancelled |
 
+## Addendum (0.2.4): where tool code runs
+
+| Kind | Runs in |
+|---|---|
+| `sql` | Postgres (read-only transaction when declared `read`) |
+| `code` | WebAssembly sandbox: JavaScript in QuickJS inside the executor; Python in Pyodide in a locked-down child process |
+| `function` | The author's AWS Lambda function, HTTP endpoint, or (development) a local process |
+| `http`, `mcp` | The remote service |
+| `agent` | A child run, claimed by any executor |
+
+Uploaded code never runs natively inside the executor.
 
 ---
 
@@ -825,6 +834,19 @@ MATCH PLAN FOR 'refund for damaged item, gold tier'
 3. A `PLAN` hint to force a specific stored plan (`RUN a(x) WITH (PLAN = '<plan_id>')`)?
 4. Should `RUN` inside a transaction block be allowed with `WAIT = TRUE` (risk of long-held locks)? Proposed: error unless `WAIT = FALSE`.
 
+## Addendum (0.2.4): function tools and Python code tools
+
+```sql
+CREATE TOOL name KIND function [PARAMS (…)] [DESCRIPTION '…']
+  TARGET LAMBDA 'function name or ARN'
+       | TARGET HTTP [method] 'url'          -- with WITH (signing_secret = 'env:VAR', headers = JSON '{…}')
+       | TARGET COMMAND 'shell command'      -- development; WITH (cwd = '/path')
+  [WITH (side_effect = read|write, idempotency = none|key|natural, timeout_ms = n, retry = JSON '{…}')];
+
+CREATE TOOL name KIND code [PARAMS (…)] [AS $$python or javascript$$] WITH (language = python|javascript, timeout_ms = n);
+```
+
+For `KIND function`, `TARGET HTTP` produces `{"http": {"method", "url", …}}`, and `signing_secret` and `headers` move into it. For `KIND http` it keeps its existing meaning: a URL template called directly. The full reference is in [docs/tools.md](../tools.md) and [docs/native-sql.md](../native-sql.md).
 
 ---
 
@@ -1362,6 +1384,12 @@ The executor sets `agentsql.tenant_id` (and, for SQL tools, the invoker's role a
 | `agentsql.v_budget_usage` | Current usage vs limits |
 | `memory.v_plan_stats` | Plan reuse, success, cost (via API role only) |
 
+## Addendum (0.2.4): tool kinds
+
+`agentsql.tools.kind` is one of `sql`, `mcp`, `http`, `agent`, `code` or `function`.
+
+- **`function` targets:** `{"lambda": …}`, `{"http": {"url", "method", "signing_secret", "headers"}}` or `{"command", "cwd"}`. Exactly one is allowed (`AS104`).
+- **`code` tools:** `sandbox.language` is `javascript` (default) or `python`; `sandbox.timeout_ms` defaults to 2000 for JavaScript and 5000 for Python; `sandbox.memory_mb` applies to JavaScript.
 
 ---
 
@@ -1572,6 +1600,26 @@ While waiting, the run holds **no lease and no compute**. A run may wait for day
 - Model outputs are not deterministic; replay determinism comes from recorded results (stub mode), not from re-running models.
 - Policy decisions are deterministic given the recorded context and pinned policy versions, so audit can recompute any decision.
 
+## Addendum (0.2.1): planning, self-check, compaction and parallel execution
+
+The loop per claim is now: optional plan → for each turn { compact if the estimated prompt exceeds `compact_at_tokens` → model turn → propose steps → execute all allowed steps concurrently } → optional self-check → propose output.
+
+- **Plan** (`plan_first`). One tool-less request produces a numbered plan, stored as a `plan` step and pinned in later prompts. An identical memory match supplies the plan with no model call.
+- **Self-check** (`self_check`, `max_checks`). A tool-less review request returns `{verdict, reason}`, stored as a `check` step. `revise` continues the loop with the reason shown to the model; after `max_checks` reviews the answer goes straight to the output gate.
+- **Compaction** (`compact_at_tokens`, `history_window`). Turns older than the window are summarized into `runs.summary`; `runs.summary_upto_seq` marks the last summarized seq. Prompts carry the summary instead of those turns. A `compaction` step records each summary. Steps are never deleted.
+- `plan`, `check` and `compaction` steps are reasoning records: the gate commits them without policy evaluation, and they count toward `max_steps` (each is one step).
+- **Parallel tools.** Allowed steps from one turn execute with `Promise.all`. Idempotency keys and leases are per step, so crash recovery is unchanged.
+- **Parallel subagents.** Each subagent step spawns its child with `exec_spawn_children(..., yield => false)`; after all steps of the turn are started, `exec_yield_children` parks the parent. `resolve_child_wait` makes the parent runnable only when no unresolved child wait remains.
+- **Code tools** (`kind = 'code'`) execute in QuickJS/WASM in the executor; they are side-effect free and run in every sandbox mode.
+
+## Addendum (0.2.2): to-do lists, plan sign-off and continuous checking
+
+- **To-do list.** Plans are stored as items (`args.items: [{task, status}]`, statuses pending / in_progress / done / dropped). The built-in `update_plan` tool, available to agents with `plan_first`, `todo` or `plan_approval`, writes a new `plan` step; the latest *committed* plan step is the plan in force. The gate rejects `update_plan` for agents that don't keep a plan.
+- **Plan sign-off.** A plan step with `args.approval = 'required'` is gated like a tool needing approval: the trigger inserts an approval (policy `plan_approval`, version 0) and sets `awaiting_approval`. On decision, `regate_step` re-runs the trigger: approved → `committed`; denied or expired → `blocked` with the reason. The executor writes a new plan from the reason; after `max_plan_revisions` rejections the run fails. No action step can be proposed while no plan is committed.
+- **Progress review.** Before a model turn, if a tool or subagent step since the last review failed or was blocked (`review_on_error`) or `review_every` turns have passed, a tool-less `progress` request returns `{verdict: continue|adjust, reason, plan?}`, recorded as a `check` step with `phase = 'progress'`. A revised plan becomes a new plan step with `source = 'review'`.
+- **Output checks.** Before the final self-check, each `checks[]` entry is evaluated: SQL via `exec_output_check` in a read-only subtransaction, code in the QuickJS sandbox. One `check` step (`phase = 'checks'`) records all results. Failure → revise (the model sees the messages); after `max_revisions` failures → run `failed`.
+- **Reviewer model.** `progress` and `review` requests use `reviewer_model` when set; usage is charged to the run.
+- Order on a final answer: output checks → model self-check → output gate (schema and `before_output` policies).
 
 ---
 
@@ -1760,7 +1808,6 @@ WHERE a.policy_name = 'refund_cap' AND a.status = 'approved'
 - Model outputs inside `thought` are recorded but not policy-gated (they cause no side effects).
 - Compromised executor hosts can call external APIs directly with any credentials they hold. Mitigation: executors fetch scoped credentials per step from a broker that checks the step is `allowed` (optional hardened mode).
 
-
 ---
 
 # 07 — Learning Memory (Plan/Trace Memory DB)
@@ -1944,7 +1991,6 @@ Because the executor only depends on the `memory.*` contract (and the `MemoryPro
 2. Graph matching beyond structure signatures (graph-edit distance, GNN embeddings): worth it for v1?
 3. Controlled vocabulary for intents: learned automatically, curated, or both?
 4. Should promoted plans be compilable into deterministic workflows (no model) for maximum cost reduction?
-
 
 ---
 
@@ -2330,6 +2376,40 @@ HTTP mapping: AS1xx → 400/404/409, AS2xx → 403, AS3xx → 422/402 (budget), 
 - HTTP/MCP: JWT `sub` → principal; `tenant` claim → tenant; scopes map to privileges (`agentsql:run`, `agentsql:approve`, `agentsql:define`, `agentsql:audit`, `agentsql:memory.read`).
 - On-behalf-of: runs created through HTTP/MCP carry the caller as `invoker`; SQL tools execute as the mapped `invoker_role`.
 
+## Addendum (0.2.4): writing tools
+
+**SQL.** `agentsql.create_tool(name, 'function', params, description, NULL, target, options)`, where `target` is `{"lambda": …}`, `{"http": {…}}` or `{"command": …}` (`AS104` if not exactly one). Python code tools: `options.sandbox.language = 'python'`.
+
+**Function protocol.**
+- Request (JSON): `{tool, version, args, run_id, step_id, idempotency_key, sandbox}`.
+- Response: `{"result": …}` or `{"error": {"message", "retryable"}}`; any other JSON value is the result.
+- HTTP headers: `x-agentsql-tool`, `x-agentsql-run-id`, `idempotency-key`, and, with a signing secret, `x-agentsql-signature: t=<unix>,v1=<hex HMAC-SHA256("<t>.<body>")>`.
+
+**TypeScript.**
+- `new Executor({ …, functions: { lambda?, region?, allowLocalCommands?, fetchImpl? } })`.
+- Exports:
+  - functions: `FunctionToolAdapter`, `sign`, `verifySignature`, `interpret`;
+  - the Python sandbox: `PythonSandbox`, `PyodideSandbox`;
+  - tool folders: `loadTool`, `placement`, `runToolTests`, `packageLambda`, `deployLambda`, `registration`, `scaffold`.
+
+**CLI.**
+
+| Command | Effect |
+|---|---|
+| `agentsql tool init <dir> [--runtime python\|javascript]` | Scaffold `tool.yaml`, a handler and tests |
+| `agentsql tool test <dir> [--target …]` | Run `tool.yaml` tests where the tool would run (sandbox or local process); exit 1 on failure |
+| `agentsql tool dev <dir> --db <spec>` | Register as a `function` tool with a local `command` target (run the executor with `--allow-local-functions`) |
+| `agentsql tool deploy <dir> --db <spec> [--target auto\|sandbox\|lambda\|http] [--role] [--region] [--http-url] [--skip-tests]` | Test, then register: a sandbox `code` tool, or a `function` tool after creating/updating the Lambda function `agentsql-tool-<name>` (ARM64, tagged `agentsql:tool=true`) or pointing at an HTTP endpoint |
+| `agentsql executor … --allow-local-functions` | Let the executor run `command` targets |
+
+**`tool.yaml` fields.**
+- `name`, `description`, `runtime`, `entry`;
+- `params` (name → `{type, description, required, enum}`);
+- `side_effect`, `idempotency`, `timeout_ms`;
+- `network`, `target`;
+- `lambda: {function_name, role_arn, memory_mb, region, environment}`;
+- `http: {url, method, signing_secret}`;
+- `tests: [{name, args, expect | expect_error}]`.
 
 ---
 
@@ -2493,7 +2573,6 @@ FROM agentsql.runs WHERE ended_at > now() - INTERVAL '30 days' GROUP BY 1,2 ORDE
 4. Crash test: kill 30% of executors every 60 s; verify no lost/duplicated write steps (idempotency counters at the stub tool).
 5. Approval storm: 10K simultaneous approvals; verify notification and resume throughput.
 
-
 ---
 
 # 10 — Market and Competition
@@ -2624,7 +2703,6 @@ Tuneer.AI's knowledge engineering platform supplies structured enterprise knowle
 - SQLPage — https://postgresql.org/about/news/announcing-sqlpage-build-dynamic-web-applications-in-sql-2672
 - PGlite v0.4 — https://electric-sql.com/blog/2026/03/25/announcing-pglite-v04
 
-
 ---
 
 # 11 — Roadmap, Plan, Risks and Decisions
@@ -2717,6 +2795,17 @@ Tuneer.AI's knowledge engineering platform supplies structured enterprise knowle
 | D17 | Evals run with memory off or frozen | Live memory | Avoids leakage and non-reproducible results |
 | D18 | Skills in the open Agent Skills format, loaded on demand as governed steps; learned plans can be drafted into skills | Instructions only; proprietary format | Standard adopted across 70+ agent platforms; connects memory (learned) with skills (codified) |
 
+## Addendum (Nov 21, 2026): progress since the plan
+
+| Item | Status |
+|---|---|
+| Agent loop: planning, self-check, compaction, parallel tools and subagents | ✅ 0.2.1 |
+| Living to-do lists, plan sign-off, progress reviews, output checks, reviewer model | ✅ 0.2.2 |
+| Native SQL via agentsql-proxy (DataFusion parser, Postgres wire protocol, TLS) | ✅ 0.2.3 |
+| Amazon Bedrock provider (Converse API) | ✅ |
+| Managed AWS deployment (AgentSQL-managed: RDS starts Lambda executors, proxy on ECS, CDK) | ✅ built and tested locally; not yet deployed to a real account |
+| Writing tools: Python sandbox, function tools, tool folders and CLI | ✅ 0.2.4 |
+| **Next:** MCP server registry and secret references; skill scripts as tools; draft versions with publish approval and database roles; container-job tools | Planned |
 
 ---
 
@@ -2828,7 +2917,6 @@ The runtime is a stateless executor next to the database. The database holds def
 | **Policy test** | Stored context + expected policy outcome, checked before a policy version activates |
 | **Monitor** | Online sampler that scores live runs and triggers alerts/actions |
 
-
 ---
 
 # 13 — Sandboxing
@@ -2937,7 +3025,7 @@ ALTER TABLE agentsql.runs ADD COLUMN sandbox_id uuid;
 ALTER TABLE agentsql.runs ADD COLUMN environment text NOT NULL DEFAULT 'prod';
 
 ALTER TABLE agentsql.tools DROP CONSTRAINT tools_kind_check,
-  ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code'));
+  ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code','function'));
 ALTER TABLE agentsql.tools ADD COLUMN sandbox jsonb NOT NULL DEFAULT '{}';
   -- {"behavior":"redirect","target":{...},"shadow_result":{...},"dry_run":{...},
   --  "runtime":"microvm","egress":"none","cpu":1,"memory_mb":1024,"timeout":"120s","workspace":"run"}
@@ -3037,6 +3125,47 @@ export interface CodeSandboxProvider {      // Firecracker, gVisor, E2B-like ser
 - Fork cost/latency on large datasets → copy-on-write providers; scope forks to needed tables; reuse an eval fork across cases (reset between cases).
 - Sandbox escape in code runtimes → microVM isolation, no egress, no secrets, patched images, per-tenant pools.
 
+## Addendum (0.2.1): code tools implemented
+
+`code` tools now run in QuickJS compiled to WebAssembly (`quickjs-emscripten`), one fresh runtime per call: no fs, network, process or module loader; memory limit (`sandbox.memory_mb`, default 32), stack limit, and an interrupt deadline (`sandbox.timeout_ms`, default 2000) that fails the step with class `timeout`. Model-written code is supported by declaring a `code` parameter and no body. Other languages plug in through `CodeSandboxProvider`.
+
+## Addendum (0.2.4): Python code tools and function tools
+
+**Python sandbox.** `code` tools with `sandbox.language = 'python'` run in Pyodide (CPython compiled to WebAssembly). Pyodide runs in a separate Node process, which is reused across calls and isolated in layers:
+
+1. **Node's permission model** (`--permission`): the process may read only the Pyodide package and its runner script. It can't write files, start child processes or worker threads, load native addons, use WASI or open the inspector.
+2. **No network:** before Python loads, the runner disables `fetch`, `WebSocket`, `net`/`tls`/`dgram` connections, DNS and `http`/`https` requests. Node 22's permission model doesn't cover the network. `process.binding` is replaced by a stub that returns only the file-flag constants Pyodide needs.
+3. **No signals:** `process.kill` and `process._kill` are disabled, so the sandbox can't signal the executor.
+4. **No JavaScript bridge:** Pyodide is loaded with an empty `jsglobals`. The `js`, `pyodide`, `_pyodide`, `pyodide_js` and `micropip` modules are removed from `sys.modules`, and a meta-path finder refuses to import them again.
+5. **Per call:** fresh globals; `input` and `args` hold the arguments; the last expression's value is returned as JSON (non-JSON values as strings); printed output is returned as `logs`. A call past `timeout_ms` kills the process (`SIGKILL`), and the next call starts a new one.
+6. **Environment:** the process gets only the Pyodide paths, so it holds no secrets.
+
+Tests (`test/functions.test.ts`, plus manual probes recorded in the PR) cover:
+- socket, HTTP, file and `js` access from Python;
+- Python reaching Pyodide internals through the garbage collector;
+- arbitrary JavaScript inside the sandbox process: child processes, file reads and writes, workers, `net`/`tls`/`http`/`http2`/`dgram`/DNS, `fetch`, `process.binding`, the inspector, native addons, WASI and signals were all denied.
+
+**Known gap:** there is no memory limit for the Python process; the time limit applies.
+
+**Function tools** (`kind = 'function'`) run the author's code outside the executor. The target is exactly one of:
+- `{"lambda": "<name or ARN>"}`: a synchronous Lambda invoke;
+- `{"http": {"url", "method", "signing_secret", "headers"}}`: HMAC-SHA256 over `"<t>.<body>"` in `x-agentsql-signature`;
+- `{"command": "…", "cwd": "…"}`: a local process, development only, opt-in with `allowLocalCommands` / `AGENTSQL_ALLOW_LOCAL_FUNCTIONS=1`.
+
+`create_tool` raises `AS104` otherwise.
+
+All targets use one protocol:
+- **Request:** `{tool, version, args, run_id, step_id, idempotency_key, sandbox}`.
+- **Response:** `{result}` or `{error: {message, retryable}}`; any other JSON value is the result.
+- **Error classes:**
+  - `tool_error`: reported by the function, or an HTTP 4xx. Visible to the model; retried only if `retryable`.
+  - `function_error`: an unhandled crash. Not retried.
+  - `network`: throttling, 429, 5xx or a connection error. Retried with backoff.
+  - `config`: not found, access denied, a missing secret, or local commands disabled. Not retried.
+
+Function tools follow the same sandbox-mode rules as other external tools: shadow writes are simulated, stub runs need recordings, and a non-idempotent write that may have run before a crash fails with `AS501`.
+
+**Where code runs.** The rule is that uploaded code never runs natively inside the executor. It runs in a WebAssembly sandbox (QuickJS in-process, Pyodide in a locked-down child process) or in its own function (Lambda, an HTTP service, a local process during development). In AgentSQL-managed, the executor role may invoke only Lambda functions tagged `agentsql:tool=true`.
 
 ---
 
@@ -3355,7 +3484,6 @@ export interface Scorer { name: string; kind: string; score(c: { input: unknown;
 - Phase 4 (beta): judge scorers with calibration, `fork` sandboxes, red-team suites, online monitors with actions, shadow traffic.
 - Phase 5: human-labelling UI, suite dashboards, CI integration (GitHub Actions running `RUN EVAL SUITE`).
 
-
 ---
 
 # 15 — Skills
@@ -3477,6 +3605,11 @@ CLI: `agentsql skill import <dir>`, `agentsql skill export <name> <dir>`, `agent
 | Executing bundled scripts | Planned (Phase 4, sandboxed code tools) |
 | Model-written learned skills | Planned (Phase 3) |
 
+## Addendum (0.2.4): skill scripts (planned)
 
----
+Skills can bundle `scripts/`, which AgentSQL stores but doesn't run yet. The plan reuses tool folders:
+- `agentsql skill deploy <dir>` turns each script into a tool the skill unlocks (`allowed-tools`);
+- scripts with no dependencies become sandbox `code` tools (JavaScript or Python);
+- the rest become `function` tools, deployed like `agentsql tool deploy`.
 
+Draft skill versions, publish approval when a skill unlocks write tools or includes scripts, `TEST SKILL` against the agent's eval dataset, S3-backed reference files, and `IMPORT SKILL FROM S3/GIT` are planned with the tool registry work.

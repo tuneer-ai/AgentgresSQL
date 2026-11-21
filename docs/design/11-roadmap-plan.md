@@ -87,3 +87,15 @@
 | D16 | Evals and policy tests are activation gates | Reports only | Prevents regressions from prompt, model and policy changes |
 | D17 | Evals run with memory off or frozen | Live memory | Avoids leakage and non-reproducible results |
 | D18 | Skills in the open Agent Skills format, loaded on demand as governed steps; learned plans can be drafted into skills | Instructions only; proprietary format | Standard adopted across 70+ agent platforms; connects memory (learned) with skills (codified) |
+
+## Addendum (Nov 21, 2026): progress since the plan
+
+| Item | Status |
+|---|---|
+| Agent loop: planning, self-check, compaction, parallel tools and subagents | ✅ 0.2.1 |
+| Living to-do lists, plan sign-off, progress reviews, output checks, reviewer model | ✅ 0.2.2 |
+| Native SQL via agentsql-proxy (DataFusion parser, Postgres wire protocol, TLS) | ✅ 0.2.3 |
+| Amazon Bedrock provider (Converse API) | ✅ |
+| Managed AWS deployment (AgentSQL-managed: RDS starts Lambda executors, proxy on ECS, CDK) | ✅ built and tested locally; not yet deployed to a real account |
+| Writing tools: Python sandbox, function tools, tool folders and CLI | ✅ 0.2.4 |
+| **Next:** MCP server registry and secret references; skill scripts as tools; draft versions with publish approval and database roles; container-job tools | Planned |

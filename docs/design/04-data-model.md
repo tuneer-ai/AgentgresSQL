@@ -531,3 +531,10 @@ The executor sets `agentsql.tenant_id` (and, for SQL tools, the invoker's role a
 | `agentsql.v_failures` | Failed/blocked steps with policy and error reasons |
 | `agentsql.v_budget_usage` | Current usage vs limits |
 | `memory.v_plan_stats` | Plan reuse, success, cost (via API role only) |
+
+## Addendum (0.2.4): tool kinds
+
+`agentsql.tools.kind` is one of `sql`, `mcp`, `http`, `agent`, `code` or `function`.
+
+- **`function` targets:** `{"lambda": …}`, `{"http": {"url", "method", "signing_secret", "headers"}}` or `{"command", "cwd"}`. Exactly one is allowed (`AS104`).
+- **`code` tools:** `sandbox.language` is `javascript` (default) or `python`; `sandbox.timeout_ms` defaults to 2000 for JavaScript and 5000 for Python; `sandbox.memory_mb` applies to JavaScript.

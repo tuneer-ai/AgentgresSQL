@@ -371,6 +371,23 @@ cargo run --release -- translate "RUN AGENT refund_agent WITH INPUT 'hi'"
 
 ---
 
+## 10b. Write your own tool (optional)
+
+```bash
+cd ~/AgentSQL
+node dist/src/cli.js tool init ./my_tool --runtime python
+node dist/src/cli.js tool test ./my_tool
+node dist/src/cli.js tool deploy ./my_tool --db postgres://postgres:postgres@127.0.0.1:5432/postgres
+```
+
+`init` creates `tool.yaml`, a handler and two tests. `test` runs them in the sandbox, and `deploy` registers the tool (`my_tool`, in the Python sandbox). Attach it to an agent and call it:
+```sql
+CREATE AGENT word_agent MODEL claude TOOLS (my_tool) INSTRUCTIONS 'Count words with my_tool.';
+RUN AGENT word_agent WITH INPUT 'How many words are in "the quick brown fox"?';
+```
+
+If a handler needs packages or the network, it becomes a function tool. `node dist/src/cli.js tool dev ./my_tool --db …` runs it from your folder; start the executor with `--allow-local-functions`. The full guide is in [tools.md](tools.md).
+
 ## 11. Run the automated tests (optional)
 
 ```bash

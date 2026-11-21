@@ -81,5 +81,5 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 - **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
 - **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.
 - **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
-- **Code tools:** JavaScript only, in-process. **Not yet:** `fork` sandboxes, Python/container code tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
+- **Code tools:** JavaScript (QuickJS, in-process) and Python (Pyodide, separate locked-down process); no packages beyond Python's standard library; Python has no memory limit yet. **Not yet:** `fork` sandboxes, container-job tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
 - **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

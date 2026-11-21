@@ -411,7 +411,10 @@ FROM agentsql.steps WHERE run_id = $1 AND kind = 'check' ORDER BY seq;
 
 ### Code tools
 
-A tool of kind `code` runs JavaScript in a **QuickJS** interpreter compiled to WebAssembly, inside the executor process. The sandbox has no file system, network, process or module access, a memory cap and an interrupt deadline. The tool's arguments are available as `input`; the value of the last expression is the result, and `console.log` output is returned as `logs`.
+A tool of kind `code` runs **JavaScript** in a QuickJS interpreter compiled to WebAssembly, inside the executor process, or **Python** in Pyodide (CPython compiled to WebAssembly) in a separate, locked-down process (`"language": "python"`).
+- **JavaScript (QuickJS):** no file system, network, process or module access, with a memory cap and an interrupt deadline.
+- **Python (Pyodide):** runs under Node's permission model. It can read only Pyodide's files; the network, signals and the JavaScript bridge are disabled; and a call past its time limit kills the process. The standard library is available, other packages aren't.
+- **Inputs and results:** the tool's arguments are in `input` (Python also has `args`). The value of the last expression is the result, and printed output is returned as `logs`.
 
 ```sql
 -- fixed code
@@ -427,7 +430,7 @@ SELECT agentsql.create_tool('run_js', 'code',
   '{"sandbox":{"timeout_ms":2000,"memory_mb":32}}');
 ```
 
-Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Only JavaScript is supported; Python (Pyodide) and container sandboxes are possible later through the `CodeSandboxProvider` interface.
+Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages, the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
 
 ### Durability, leases and idempotency
 
@@ -880,7 +883,8 @@ This is an alpha. The important gaps:
 - **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
 - **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
 - **Checks are only as good as you write them.** Output checks and reviews catch what they're told to look for; the model reviewer can still miss errors. Progress reviews run on failures or at intervals, not after every step.
-- **Code tools are JavaScript only** and run in the executor process (QuickJS/WASM). No Python, no packages, no container isolation yet.
+- **The sandboxes don't install packages.** JavaScript (QuickJS) and Python (Pyodide) code tools have no packages beyond Python's standard library; use `function` tools for those. The Python sandbox has a time limit but no memory limit yet.
+- **Function tools deploy to Lambda or HTTP endpoints.** Container jobs for long or heavy work aren't built yet. Lambda deployment is tested against a fake Lambda API, not a real account.
 - **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups.
 - **Not yet:** `fork` sandboxes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
 - **Live model coverage is thin.** A live Claude test suite exists (`npm run test:live`) and runs in CI when a key is configured; the main suite uses the scripted model and a mocked Anthropic API.
@@ -893,12 +897,14 @@ This is an alpha. The important gaps:
 |---|---|---|
 | 1. Demo | SQL definitions, gate, approvals, subagents, basic plan reuse | ✅ |
 | 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, skills, CLI, CI | ✅ |
-| 2.3 Native SQL | `CREATE AGENT`, `RUN AGENT`, `CREATE POLICY` and more via agentsql-proxy (DataFusion parser, Postgres wire protocol) | ✅ |
-| Next | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite | Planned |
-| 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
 | 2.1 Agent loop | Planning, self-check, context compaction, QuickJS code tools, parallel tool calls and subagents, live Claude test path | ✅ |
 | 2.2 Plans and checking | Living to-do lists (`update_plan`), plan sign-off, progress reviews, test-like output checks, separate reviewer model | ✅ |
-| 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, Python/container code tools, monitors, judge scorers | Planned |
+| 2.3 Native SQL | `CREATE AGENT`, `RUN AGENT`, `CREATE POLICY` and more via agentsql-proxy (DataFusion parser, Postgres wire protocol), TLS on both sides | ✅ |
+| 2.4 Writing tools | Python code tools (Pyodide), `function` tools (Lambda, HTTP, local), tool folders and `agentsql tool init/test/dev/deploy` | ✅ |
+| Next | MCP server registry and secret references; skill scripts as tools (`agentsql skill deploy`); draft tool/skill versions with publish approval and database roles; container-job tools | Planned |
+| Later | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite | Planned |
+| 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
+| 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, monitors, judge scorers | Planned |
 | 5. Enterprise | SSO, audit exports, hybrid packaging | Planned |
 
 Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
