@@ -23,7 +23,7 @@ export class AgentSQL {
   createModel(name: string, provider: string, options: Record<string, unknown> = {}, secretRef?: string) {
     return this.sql('SELECT agentsql.create_model($1, $2, $3, $4)', [name, provider, j(options), secretRef ?? null]);
   }
-  async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
+  async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
                           side_effect?: 'read' | 'write'; idempotency?: 'none' | 'key' | 'natural'; timeout_ms?: number; retry?: unknown; sandbox?: unknown }) {
     const { name, kind, description, params, body, target, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_tool($1, $2, $3, $4, $5, $6, $7) AS v',
@@ -33,6 +33,7 @@ export class AgentSQL {
   async createAgent(def: { name: string; model: string; instructions: string; tools: string[]; output_schema?: unknown; skills?: string[];
                            memory_scope?: string; memory_mode?: 'off' | 'read' | 'read_write'; max_steps?: number; max_depth?: number;
                            max_fanout?: number; budget_usd?: number; timeout?: string;
+                           plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
     const { name, model, instructions, tools, output_schema, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_agent($1, $2, $3, $4::text[], $5, $6) AS v',

@@ -203,3 +203,7 @@ export interface CodeSandboxProvider {      // Firecracker, gVisor, E2B-like ser
 - Shadow predictions can diverge from real tool behaviour → prefer tool `dry_run` endpoints; measure shadow-vs-live agreement during canary.
 - Fork cost/latency on large datasets → copy-on-write providers; scope forks to needed tables; reuse an eval fork across cases (reset between cases).
 - Sandbox escape in code runtimes → microVM isolation, no egress, no secrets, patched images, per-tenant pools.
+
+## Addendum (0.2.1): code tools implemented
+
+`code` tools now run in QuickJS compiled to WebAssembly (`quickjs-emscripten`), one fresh runtime per call: no fs, network, process or module loader; memory limit (`sandbox.memory_mb`, default 32), stack limit, and an interrupt deadline (`sandbox.timeout_ms`, default 2000) that fails the step with class `timeout`. Model-written code is supported by declaring a `code` parameter and no body. Other languages plug in through `CodeSandboxProvider`.

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS agentsql.tools (
   tenant_id     text NOT NULL DEFAULT agentsql.tenant(),
   name          text NOT NULL,
   version       int  NOT NULL DEFAULT 1,
-  kind          text NOT NULL CHECK (kind IN ('sql','mcp','http','agent')),
+  kind          text NOT NULL CHECK (kind IN ('sql','mcp','http','agent','code')),
   description   text NOT NULL,
   params        jsonb NOT NULL DEFAULT '[]',
   params_schema jsonb NOT NULL,
@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS agentsql.tools (
   CHECK (kind <> 'sql' OR body IS NOT NULL)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tools_one_current ON agentsql.tools (tenant_id, name) WHERE is_current;
+ALTER TABLE agentsql.tools DROP CONSTRAINT IF EXISTS tools_kind_check;
+ALTER TABLE agentsql.tools ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code'));
 
 CREATE TABLE IF NOT EXISTS agentsql.agents (
   tenant_id     text NOT NULL DEFAULT agentsql.tenant(),
@@ -165,12 +167,14 @@ CREATE TABLE IF NOT EXISTS agentsql.runs (
   lease_expires_at timestamptz,
   attempt          int NOT NULL DEFAULT 0,
   summary          text,
+  summary_upto_seq int NOT NULL DEFAULT 0,
   created_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
   started_at       timestamptz,
   ended_at         timestamptz,
   UNIQUE (tenant_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS runs_claim  ON agentsql.runs (priority, created_at) WHERE status = 'runnable';
+ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS summary_upto_seq int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS runs_lease  ON agentsql.runs (lease_expires_at) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS runs_tree   ON agentsql.runs (root_run_id);
 CREATE INDEX IF NOT EXISTS runs_parent ON agentsql.runs (parent_run_id);
@@ -182,7 +186,7 @@ CREATE TABLE IF NOT EXISTS agentsql.steps (
   run_id          uuid NOT NULL REFERENCES agentsql.runs,
   seq             int  NOT NULL,
   group_seq       int  NOT NULL DEFAULT 0,
-  kind            text NOT NULL CHECK (kind IN ('tool','subagent','output','note')),
+  kind            text NOT NULL CHECK (kind IN ('tool','subagent','output','note','plan','check','compaction')),
   thought         text,
   tool_name       text,
   tool_version    int,
@@ -202,6 +206,8 @@ CREATE TABLE IF NOT EXISTS agentsql.steps (
   UNIQUE (run_id, seq, group_seq)
 );
 CREATE INDEX IF NOT EXISTS steps_run  ON agentsql.steps (run_id, seq);
+ALTER TABLE agentsql.steps DROP CONSTRAINT IF EXISTS steps_kind_check;
+ALTER TABLE agentsql.steps ADD CONSTRAINT steps_kind_check CHECK (kind IN ('tool','subagent','output','note','plan','check','compaction'));
 CREATE INDEX IF NOT EXISTS steps_tool ON agentsql.steps (run_id, tool_name);
 
 CREATE TABLE IF NOT EXISTS agentsql.waits (

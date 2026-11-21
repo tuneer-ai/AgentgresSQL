@@ -24,7 +24,8 @@ describe('Phase 1: governed refund agent', () => {
     firstRun = run;
     expect(run.status).toBe('succeeded');
     expect(run.output).toMatchObject({ decision: 'approve', amount: 42 });
-    expect(steps(run).filter((s) => s.kind !== 'note').map((s) => s.tool_name)).toEqual(['get_order', 'fraud_check', 'issue_refund', 'final_answer']);
+    expect(steps(run).filter((s) => ['tool', 'subagent', 'output'].includes(s.kind)).map((s) => s.tool_name)).toEqual(['get_order', 'fraud_check', 'issue_refund', 'final_answer']);
+    expect(steps(run)[0].kind).toBe('plan');
     expect(run.children).toHaveLength(1);
     const child = await env.client.getRun(run.children[0]);
     expect(child.status).toBe('succeeded');

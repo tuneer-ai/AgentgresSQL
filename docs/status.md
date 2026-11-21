@@ -11,7 +11,7 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Policy gate trigger (allowed / blocked / awaiting_approval), fail closed | ✅ |
 | Approval pause (no lease held) and resume; deny; expiry via reaper | ✅ |
 | Basic plan reuse: identical (normalized-goal hash) and closest (embedding cosine) | ✅ hashing-trick embeddings |
-| Stub model swappable for Claude | ✅ `AnthropicModel` (request format tested with a mocked API; not tested against the live API from this environment) |
+| Stub model swappable for Claude | ✅ `AnthropicModel` with retries on 429/529/5xx; mocked-API tests in the main suite, live tests in `test/live.test.ts` (run with a key) |
 
 ## Phase 2 — open-source alpha
 | Item | Status |
@@ -31,6 +31,17 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Skills (Agent Skills format): import/export, attach, on-demand loading, skill-unlocked tools, skill-scoped policies, drafting skills from learned plans | ✅ (doc 15) |
 | Examples: 3 agents | ✅ refund_agent, fraud_agent, triage_agent (+ hasty_refund_agent for policy demos) |
 
+## 2.1 — agent loop
+| Item | Status |
+|---|---|
+| Planning before acting (`plan_first`), skipped when memory holds an identical plan | ✅ `plan` steps |
+| Self-check before answering (`self_check`, `max_checks`) with approve/revise | ✅ `check` steps |
+| Context compaction (`compact_at_tokens`, `history_window`); summary pinned in later prompts, full history kept | ✅ `compaction` steps, `runs.summary_upto_seq` |
+| Code tools in an isolated runtime | ✅ QuickJS (WASM): no fs/network/process, memory cap, timeout |
+| Parallel tool calls within a turn | ✅ executed concurrently |
+| Parallel subagents within a turn | ✅ all children start, parent resumes when all finish (`exec_yield_children`) |
+| Live Claude path | ✅ written: `npm run test:live` and a CI `live` job gated on the `ANTHROPIC_API_KEY` secret. Not yet run from this environment (no key) |
+
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
@@ -38,8 +49,8 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 - **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
 - **Functions only.** Native `CREATE AGENT` syntax (L2) is not implemented.
 - **Memory extraction is template-based.** Gherkin is generated from step templates and embeddings are hashing-trick vectors. Model-based extraction, pgvector and structural matching are Phase 3.
-- **No context compaction.** Long runs send the full step history to the model.
+- **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. **Self-check** uses the agent's own model.
 - **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.
 - **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
-- **Not yet:** `fork` sandboxes, `code` tools in isolated runtimes, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
+- **Code tools:** JavaScript only, in-process. **Not yet:** `fork` sandboxes, Python/container code tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
 - **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

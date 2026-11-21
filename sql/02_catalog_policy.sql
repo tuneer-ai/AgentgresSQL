@@ -403,7 +403,8 @@ BEGIN
   PERFORM 1 FROM agentsql.runs WHERE run_id = r.root_run_id FOR UPDATE;
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
 
-  IF NEW.kind = 'note' THEN NEW.status := 'committed'; RETURN NEW; END IF;
+  -- reasoning-only steps (notes, plans, self-checks, compaction summaries) take no action
+  IF NEW.kind IN ('note','plan','check','compaction') THEN NEW.status := 'committed'; RETURN NEW; END IF;
 
   -- structural limits
   IF NEW.kind IN ('tool','subagent') THEN

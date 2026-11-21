@@ -38,7 +38,17 @@ Gate order: structural limits (tool allowed, depth) → run budget → output sc
 Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 
 ## Executor functions (used by the runtime)
-`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
+`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
+
+### Agent loop options (`create_agent` options jsonb)
+| Key | Default | Effect |
+|---|---|---|
+| `plan_first` | false | Plan before the first action; reuse an identical memory plan instead of calling the model |
+| `self_check`, `max_checks` | false, 1 | Review the final answer before proposing it; `revise` sends the model back to work |
+| `compact_at_tokens` | 60% of model `context_window`, else 60000 | Summarize older turns when the estimated prompt passes this size |
+| `history_window` | 4 | Recent turns kept verbatim when compacting |
+
+Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`. Tool kinds: `sql`, `http`, `mcp`, `agent`, `code` (QuickJS; `sandbox: {language, timeout_ms, memory_mb}`). Runs carry `summary` and `summary_upto_seq`.
 
 ## Memory
 | Function | Notes |

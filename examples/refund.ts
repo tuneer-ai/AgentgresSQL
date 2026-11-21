@@ -6,10 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentSQL } from '../src/client.js';
-import type { Script } from '../src/models.js';
+import type { Script, ScriptSet } from '../src/models.js';
 import { importSkill } from '../src/skills.js';
 
-export async function setupRefund(client: AgentSQL) {
+/** Set up the refund example. Pass a provider to run the agents on a real model instead of the scripted one. */
+export async function setupRefund(client: AgentSQL, opts: { model?: string; provider?: string; modelName?: string } = {}) {
+  const model = opts.model ?? 'scripted';
   await client.db.exec(`
     CREATE TABLE IF NOT EXISTS customers (id text PRIMARY KEY, name text, tier text, chargebacks int, account_age_days int);
     CREATE TABLE IF NOT EXISTS orders (id text PRIMARY KEY, customer_id text REFERENCES customers, amount numeric, status text);
@@ -28,6 +30,7 @@ export async function setupRefund(client: AgentSQL) {
   `);
 
   await client.createModel('scripted', 'scripted', { name: 'scripted-demo' });
+  if (model !== 'scripted') await client.createModel(model, opts.provider ?? 'anthropic', { name: opts.modelName ?? 'claude-haiku-5-5' });
 
   await client.createTool({
     name: 'get_order', kind: 'sql', description: 'Fetch an order with its customer tier',
@@ -51,7 +54,7 @@ export async function setupRefund(client: AgentSQL) {
   });
 
   await client.createAgent({
-    name: 'fraud_agent', model: 'scripted', tools: ['fraud_signals'],
+    name: 'fraud_agent', model, tools: ['fraud_signals'],
     instructions: 'Score the fraud risk of an order between 0 and 1 and give a one-line reason.',
     output_schema: { type: 'object', properties: { risk: { type: 'number' }, reason: { type: 'string' } }, required: ['risk', 'reason'] },
   });
@@ -62,9 +65,10 @@ export async function setupRefund(client: AgentSQL) {
   };
   for (const name of ['refund_agent', 'hasty_refund_agent']) {
     await client.createAgent({
-      name, model: 'scripted', tools: ['get_order', 'fraud_check', 'issue_refund'], output_schema: refundOutput,
+      name, model, tools: ['get_order', 'fraud_check', 'issue_refund'], output_schema: refundOutput,
       instructions: 'You handle refund requests. Verify the order, check fraud risk, then approve, deny or escalate. Explain your decision in one sentence.',
       memory_scope: 'refund_memory', max_steps: 10, budget_usd: 0.5,
+      plan_first: true,   // plan before acting; an identical remembered plan replaces the planning call
     });
   }
 
@@ -92,11 +96,9 @@ export async function setupRefund(client: AgentSQL) {
 const orderId = (input: unknown) => String(input).match(/[A-Z]-\d+/)?.[0] ?? '';
 
 /** Scripted behaviour standing in for a real model. Swap ScriptedModel for AnthropicModel to use Claude. */
-export function refundScripts(): Record<string, Script> {
+export function refundScripts(): Record<string, Script | ScriptSet> {
   const refund = (hasty: boolean): Script => (c) => {
     const id = orderId(c.input);
-    // Without a remembered plan, the agent spends one model call planning first.
-    if (!c.plan && c.steps.length === 0) return { thought: 'Plan: look up the order, check fraud risk, then decide.' };
     if (hasty && !c.last('issue_refund')) return { thought: 'Refund right away.', toolCalls: [{ name: 'issue_refund', args: { order_id: id, amount: 42 } }] };
     const order = c.done('get_order');
     if (!order) return { toolCalls: [{ name: 'get_order', args: { order_id: id } }] };
@@ -112,9 +114,10 @@ export function refundScripts(): Record<string, Script> {
     if (!c.done('issue_refund')) return { toolCalls: [{ name: 'issue_refund', args: { order_id: id, amount: Number(row.amount) } }] };
     return { final: { decision: 'approve', reason: `Refunded $${row.amount} for verified order ${id}.`, amount: Number(row.amount) } };
   };
+  const plan = () => 'Plan: 1. look up the order 2. check fraud risk 3. refund if allowed 4. answer.';
   return {
-    refund_agent: refund(false),
-    hasty_refund_agent: refund(true),
+    refund_agent: { act: refund(false), plan },
+    hasty_refund_agent: { act: refund(true), plan },
     fraud_agent: (c) => {
       const id = typeof c.input === 'object' ? c.input.order_id : orderId(c.input);
       const sig = c.done('fraud_signals');

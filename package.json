@@ -7,7 +7,8 @@
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
     "demo": "tsx demo/demo.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:live": "vitest run test/live.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -16,6 +17,7 @@
     "@electric-sql/pglite": "^0.5.17",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "pg": "^8.23.1",
+    "quickjs-emscripten": "^0.32.0",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },

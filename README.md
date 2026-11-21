@@ -25,6 +25,8 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Approvals](#approvals)
   - [Budgets](#budgets)
   - [Subagents](#subagents)
+  - [Planning, self-check and compaction](#planning-self-check-and-compaction)
+  - [Code tools](#code-tools)
   - [Durability, leases and idempotency](#durability-leases-and-idempotency)
   - [Sandboxes and replay](#sandboxes-and-replay)
   - [Learning memory](#learning-memory)
@@ -183,7 +185,7 @@ SELECT agentsql.create_agent('refund_agent', 'claude',
     "properties":{"decision":{"type":"string","enum":["approve","deny","escalate"]},
                   "reason":{"type":"string"}, "amount":{"type":"number"}},
     "required":["decision","reason"]}',
-  '{"memory_scope":"refund_memory","max_steps":10,"budget_usd":0.5}');
+  '{"memory_scope":"refund_memory","max_steps":10,"budget_usd":0.5,"plan_first":true,"self_check":true}');
 ```
 
 (Define `fraud_agent` the same way, with a `fraud_signals` SQL tool and an output of `{risk, reason}`.)
@@ -339,6 +341,48 @@ Each step records the policies that decided it, with versions and messages, in `
 ### Subagents
 
 A tool of kind `agent` starts a **child run** with its own steps, linked by `parent_run_id` and `parent_step_id`. The parent waits, holding no lease, until the child finishes. The child's output becomes the parent step's result. Children inherit the sandbox mode, mocks, invoker and inherited policies, and their spend counts toward the root's budget. `agentsql.cancel_run(id)` cancels the whole tree.
+
+**Parallelism.** All tool calls from one model turn run concurrently. If a turn calls several subagent tools, all child runs start together and the parent resumes once every child has finished.
+
+### Planning, self-check and compaction
+
+Three agent options change the loop. Each is stored in the agent's `options` and recorded as its own step kind, so it shows up in the run history and in replays.
+
+| Option | What happens | Step kind |
+|---|---|---|
+| `plan_first: true` | Before the first action the model writes a short numbered plan (a separate request with no tools). The plan is pinned at the top of every later turn. If memory holds an **identical** plan for this goal, that plan is used and the planning call is skipped. | `plan` |
+| `self_check: true` (`max_checks`, default 1) | When the model proposes a final answer, a separate review request compares it with the task, the plan and the tool results and returns `{"verdict":"approve"\|"revise","reason":...}`. On `revise` the reason goes back to the model and the loop continues; on `approve` the answer goes to the output gate. Policies still decide whether it is accepted. | `check` |
+| `compact_at_tokens` (default 60% of the model's `context_window`, else 60,000), `history_window` (default 4 turns) | Before each model turn the executor estimates the prompt size. Above the budget, every turn older than the last `history_window` is summarized by the model, and the summary replaces those turns in later prompts. The full history stays in `agentsql.steps`. | `compaction` |
+
+```sql
+SELECT agentsql.create_agent('researcher', 'claude', 'Investigate thoroughly.', ARRAY['search','fetch_page'], NULL,
+  '{"plan_first":true,"self_check":true,"max_checks":2,"compact_at_tokens":40000,"history_window":6}');
+
+-- the summary currently standing in for older turns
+SELECT summary, summary_upto_seq FROM agentsql.runs WHERE run_id = $1;
+```
+
+Planning, review and summary requests are counted as model calls and charged to the run's budget. Gate-wise, `plan`, `check` and `compaction` steps are notes: they don't act on anything, so they are committed without policy evaluation.
+
+### Code tools
+
+A tool of kind `code` runs JavaScript in a **QuickJS** interpreter compiled to WebAssembly, inside the executor process. The sandbox has no file system, network, process or module access, a memory cap and an interrupt deadline. The tool's arguments are available as `input`; the value of the last expression is the result, and `console.log` output is returned as `logs`.
+
+```sql
+-- fixed code
+SELECT agentsql.create_tool('sum_lines', 'code',
+  '[{"name":"items","type":"array"}]', 'Total the line items exactly',
+  'input.items.reduce((t, i) => t + i.qty * i.price, 0)', NULL,
+  '{"sandbox":{"language":"javascript","timeout_ms":500,"memory_mb":16}}');
+
+-- model-written code: no body; the model passes `code` (and optional `input`)
+SELECT agentsql.create_tool('run_js', 'code',
+  '[{"name":"code","type":"string"},{"name":"input","type":"object","required":false}]',
+  'Run JavaScript. `input` holds the input; the last expression is the result', NULL, NULL,
+  '{"sandbox":{"timeout_ms":2000,"memory_mb":32}}');
+```
+
+Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Only JavaScript is supported; Python (Pyodide) and container sandboxes are possible later through the `CodeSandboxProvider` interface.
 
 ### Durability, leases and idempotency
 
@@ -593,7 +637,7 @@ During development use `npx tsx src/cli.ts ...`; after `npm run build` use `node
 **Scaling out:**
 
 - **Executors scale horizontally.** Run as many as you like against one database. Claiming is lock-free between executors, leases make takeover automatic, and executors hold no state. Autoscale on `SELECT count(*) FROM agentsql.runs WHERE status = 'runnable'`.
-- **Within a run, parallelism comes from subagents** — each child run can be worked by a different executor.
+- **Within a run,** tool calls from one model turn run concurrently in the executor, and subagents started in the same turn run in parallel, each claimable by a different executor.
 - **The database scales up first.** As a rough, untested estimate, one well-tuned Postgres handles on the order of 10,000 active runs at a step every ~10 seconds. Beyond that the plan (design doc 09) is payload offload, monthly partitions, exporting finished runs to Iceberg, read replicas for audit, then sharding by root run.
 - **Model rate limits** are usually the first real bottleneck; a model gateway is planned.
 
@@ -682,13 +726,14 @@ npm install
 npm run typecheck        # tsc --noEmit
 npm test                 # vitest on PGlite
 AGENTSQL_TEST_PG=postgres://postgres:postgres@localhost:5432/postgres npm test
+ANTHROPIC_API_KEY=... npm run test:live   # live Claude tests (skipped without a key; a few cents per run)
 npm run build            # compile to dist/
 npm run demo
 ```
 
 - **Changing SQL:** files in `sql/` are applied in order and are safe to re-run (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`). When you change a function's signature, drop the old signature in the same file so upgraded databases don't keep an overload.
 - **Tests** create a fresh database per file. On Postgres they create a new database from `AGENTSQL_TEST_PG`.
-- **CI** (`.github/workflows/ci.yml`) runs typecheck and tests on PGlite and on a Postgres 16 service, then builds and runs the demo.
+- **CI** (`.github/workflows/ci.yml`) runs typecheck and tests on PGlite and on a Postgres 16 service, then builds and runs the demo. A separate `live` job runs `test/live.test.ts` against the real Anthropic API on `main` and on manual runs, if the repository has an `ANTHROPIC_API_KEY` secret. `AGENTSQL_LIVE_MODEL` picks the model (default `claude-haiku-5-5`).
 
 ---
 
@@ -702,10 +747,12 @@ This is an alpha. The important gaps:
 - **Functions only.** The native `CREATE AGENT ...` syntax from the design (via a wire-protocol proxy) is not built yet.
 - **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
 - **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
-- **No context compaction.** Long runs send their full step history to the model.
-- **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups. Parallel tool calls within one model turn are executed sequentially.
-- **Not yet:** `fork` sandboxes, `code` tools in isolated runtimes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
-- **The Anthropic provider** has been tested against a mocked API, not the live one.
+- **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
+- **Self-check uses the same model** as the agent. A separate reviewer model, and review against policies rather than only the task, are not built yet.
+- **Code tools are JavaScript only** and run in the executor process (QuickJS/WASM). No Python, no packages, no container isolation yet.
+- **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups.
+- **Not yet:** `fork` sandboxes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
+- **Live model coverage is thin.** A live Claude test suite exists (`npm run test:live`) and runs in CI when a key is configured; the main suite uses the scripted model and a mocked Anthropic API.
 
 ---
 
@@ -717,7 +764,8 @@ This is an alpha. The important gaps:
 | 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, skills, CLI, CI | ✅ |
 | Next | Native SQL syntax via a wire-protocol proxy; SQL extension packaging | Planned |
 | 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
-| 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, code tools, monitors, judge scorers | Planned |
+| 2.1 Agent loop | Planning, self-check, context compaction, QuickJS code tools, parallel tool calls and subagents, live Claude test path | ✅ |
+| 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, Python/container code tools, monitors, judge scorers | Planned |
 | 5. Enterprise | SSO, audit exports, hybrid packaging | Planned |
 
 Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).

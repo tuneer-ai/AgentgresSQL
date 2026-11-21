@@ -204,3 +204,15 @@ While waiting, the run holds **no lease and no compute**. A run may wait for day
 ## 13. Determinism notes
 - Model outputs are not deterministic; replay determinism comes from recorded results (stub mode), not from re-running models.
 - Policy decisions are deterministic given the recorded context and pinned policy versions, so audit can recompute any decision.
+
+## Addendum (0.2.1): planning, self-check, compaction and parallel execution
+
+The loop per claim is now: optional plan → for each turn { compact if the estimated prompt exceeds `compact_at_tokens` → model turn → propose steps → execute all allowed steps concurrently } → optional self-check → propose output.
+
+- **Plan** (`plan_first`). One tool-less request produces a numbered plan, stored as a `plan` step and pinned in later prompts. An identical memory match supplies the plan with no model call.
+- **Self-check** (`self_check`, `max_checks`). A tool-less review request returns `{verdict, reason}`, stored as a `check` step. `revise` continues the loop with the reason shown to the model; after `max_checks` reviews the answer goes straight to the output gate.
+- **Compaction** (`compact_at_tokens`, `history_window`). Turns older than the window are summarized into `runs.summary`; `runs.summary_upto_seq` marks the last summarized seq. Prompts carry the summary instead of those turns. A `compaction` step records each summary. Steps are never deleted.
+- `plan`, `check` and `compaction` steps are reasoning records: the gate commits them without policy evaluation, and they count toward `max_steps` (each is one step).
+- **Parallel tools.** Allowed steps from one turn execute with `Promise.all`. Idempotency keys and leases are per step, so crash recovery is unchanged.
+- **Parallel subagents.** Each subagent step spawns its child with `exec_spawn_children(..., yield => false)`; after all steps of the turn are started, `exec_yield_children` parks the parent. `resolve_child_wait` makes the parent runnable only when no unresolved child wait remains.
+- **Code tools** (`kind = 'code'`) execute in QuickJS/WASM in the executor; they are side-effect free and run in every sandbox mode.

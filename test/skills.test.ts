@@ -11,7 +11,7 @@ let env: Env;
 beforeAll(async () => { env = await makeEnv(); }, 60000);
 afterAll(async () => { await env?.close(); });
 
-const tools = (run: any) => run.steps.filter((s: any) => s.kind !== 'note').map((s: any) => `${s.tool_name}:${s.status}`);
+const tools = (run: any) => run.steps.filter((s: any) => ['tool', 'subagent', 'output'].includes(s.kind)).map((s: any) => `${s.tool_name}:${s.status}`);
 
 describe('Skills', () => {
   it('imports an Agent Skills folder with its frontmatter, files and unlocked tools', async () => {

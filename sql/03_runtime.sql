@@ -213,7 +213,30 @@ BEGIN
   WHERE run_id = p_run;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.exec_spawn_children(p_step uuid, executor text, children jsonb, join_mode text DEFAULT 'all')
+-- Record a reasoning-only step: 'note', 'plan', 'check' (self-review) or 'compaction'.
+CREATE OR REPLACE FUNCTION agentsql.exec_note(p_run uuid, executor text, p_kind text, p_text text, p_meta jsonb DEFAULT NULL)
+RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; sid uuid;
+BEGIN
+  r := agentsql.fence(p_run, executor);
+  UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run;
+  INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, args)
+  VALUES (r.tenant_id, p_run, r.step_count + 1, 0, p_kind, p_text, p_meta) RETURNING step_id INTO sid;
+  RETURN sid;
+END $$;
+
+-- Replace steps up to p_upto_seq with a summary in the model's view. The full history stays in steps.
+CREATE OR REPLACE FUNCTION agentsql.exec_compact(p_run uuid, executor text, p_summary text, p_upto_seq int)
+RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE sid uuid;
+BEGIN
+  sid := agentsql.exec_note(p_run, executor, 'compaction', p_summary, jsonb_build_object('upto_seq', p_upto_seq));
+  UPDATE agentsql.runs SET summary = p_summary, summary_upto_seq = p_upto_seq WHERE run_id = p_run;
+  RETURN sid;
+END $$;
+
+DROP FUNCTION IF EXISTS agentsql.exec_spawn_children(uuid, text, jsonb, text);
+CREATE OR REPLACE FUNCTION agentsql.exec_spawn_children(p_step uuid, executor text, children jsonb, join_mode text DEFAULT 'all', p_yield boolean DEFAULT true)
 RETURNS uuid[] LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps; r agentsql.runs; a agentsql.agents; c jsonb; ids uuid[] := '{}'; cid uuid;
 BEGIN
@@ -230,10 +253,21 @@ BEGIN
   END LOOP;
   INSERT INTO agentsql.waits (tenant_id, run_id, step_id, kind, spec)
   VALUES (r.tenant_id, r.run_id, p_step, 'child_runs', jsonb_build_object('mode', join_mode, 'run_ids', to_jsonb(ids)));
-  UPDATE agentsql.runs SET status = 'waiting', lease_owner = NULL, lease_expires_at = NULL WHERE run_id = r.run_id;
-  -- children may already be terminal (e.g. blocked at run start)
-  PERFORM agentsql.resolve_child_wait(p_step);
+  IF p_yield THEN PERFORM agentsql.exec_yield_children(r.run_id, executor); END IF;
   RETURN ids;
+END $$;
+
+-- After spawning one or more subagent steps in a turn: park the run until they finish.
+CREATE OR REPLACE FUNCTION agentsql.exec_yield_children(p_run uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE w record;
+BEGIN
+  PERFORM agentsql.fence(p_run, executor);
+  UPDATE agentsql.runs SET status = 'waiting', lease_owner = NULL, lease_expires_at = NULL WHERE run_id = p_run;
+  -- children may already be terminal (e.g. blocked at run start)
+  FOR w IN SELECT step_id FROM agentsql.waits WHERE run_id = p_run AND kind = 'child_runs' AND NOT resolved LOOP
+    PERFORM agentsql.resolve_child_wait(w.step_id);
+  END LOOP;
+  RETURN (SELECT status FROM agentsql.runs WHERE run_id = p_run);
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.resolve_child_wait(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
@@ -258,7 +292,8 @@ BEGIN
            error = jsonb_build_object('class', 'subagent_failed', 'children', errs) WHERE step_id = p_step;
   END IF;
   SELECT * INTO pr FROM agentsql.runs WHERE run_id = w.run_id;
-  IF pr.status = 'waiting' THEN
+  -- with parallel subagents, resume only when every child wait of this run is resolved
+  IF pr.status = 'waiting' AND NOT EXISTS (SELECT 1 FROM agentsql.waits WHERE run_id = w.run_id AND kind = 'child_runs' AND NOT resolved) THEN
     UPDATE agentsql.runs SET status = 'runnable' WHERE run_id = w.run_id;
     PERFORM pg_notify('agentsql_runnable', w.run_id::text);
   END IF;

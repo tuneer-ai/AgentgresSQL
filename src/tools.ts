@@ -174,3 +174,70 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
   }
   return undefined;
 }
+
+// ---------------------------------------------------------------- code tools (sandboxed)
+export interface CodeSandboxProvider {
+  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number }): Promise<ToolResult>;
+}
+
+/**
+ * JavaScript in QuickJS compiled to WebAssembly: no file system, network, process or module access,
+ * with memory and time limits. The last expression is the result; `input` holds the input value and
+ * console.log output is returned in `logs`.
+ */
+export class QuickJsSandbox implements CodeSandboxProvider {
+  private qjs?: Promise<any>;
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number }): Promise<ToolResult> {
+    if (!['javascript', 'js'].includes(req.language)) {
+      return { ok: false, error: { class: 'config', message: `language "${req.language}" is not supported by the QuickJS sandbox (javascript only)` } };
+    }
+    const mod = await import('quickjs-emscripten');
+    this.qjs ??= mod.getQuickJS();
+    const QuickJS = await this.qjs;
+    const rt = QuickJS.newRuntime();
+    rt.setMemoryLimit(req.memoryMb * 1024 * 1024);
+    rt.setMaxStackSize(1024 * 1024);
+    rt.setInterruptHandler(mod.shouldInterruptAfterDeadline(Date.now() + req.timeoutMs));
+    const vm = rt.newContext();
+    const logs: string[] = [];
+    try {
+      const log = vm.newFunction('log', (...a: any[]) => { if (logs.length < 200) logs.push(a.map((x) => JSON.stringify(vm.dump(x))).join(' ').slice(0, 2000)); });
+      const con = vm.newObject();
+      vm.setProp(con, 'log', log);
+      vm.setProp(vm.global, 'console', con);
+      log.dispose(); con.dispose();
+      const inp = vm.evalCode(`globalThis.input = ${JSON.stringify(req.input ?? null)};`);
+      (inp.error ?? inp.value).dispose();
+      const r = vm.evalCode(req.code);
+      if (r.error) {
+        const e = vm.dump(r.error); r.error.dispose();
+        const msg = typeof e === 'object' && e ? `${e.name ?? 'Error'}: ${e.message ?? JSON.stringify(e)}` : String(e);
+        return { ok: false, error: { class: /interrupted/.test(msg) ? 'timeout' : 'code_error', message: msg, retryable: false }, result: { logs } };
+      }
+      const value = vm.dump(r.value); r.value.dispose();
+      return { ok: true, result: { value: value === undefined ? null : value, logs } };
+    } catch (e) {
+      return { ok: false, error: { class: 'sandbox', message: e instanceof Error ? e.message : String(e), retryable: false } };
+    } finally {
+      vm.dispose(); rt.dispose();
+    }
+  }
+}
+
+/**
+ * Tool kind 'code'. With a body, the body runs with the tool's arguments as `input`.
+ * Without a body, the model supplies the program: arguments {code, input}.
+ * Limits come from tool.sandbox: {language, timeout_ms, memory_mb}.
+ */
+export class CodeToolAdapter implements ToolAdapter {
+  constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox()) {}
+  async execute(tool: ToolDef, args: Record<string, any>): Promise<ToolResult> {
+    const sb = tool.sandbox ?? {};
+    const code = tool.body ?? args.code;
+    if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: 'no code to run' } };
+    return this.sandbox.run({
+      language: sb.language ?? 'javascript', code, input: tool.body ? args : (args.input ?? null),
+      timeoutMs: Number(sb.timeout_ms ?? 2000), memoryMb: Number(sb.memory_mb ?? 32),
+    });
+  }
+}

@@ -1,5 +1,5 @@
 name: ci
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -33,3 +33,21 @@ jobs:
       - name: Build and run the demo
         if: matrix.db == 'pglite'
         run: npm run build && node dist/src/cli.js demo
+
+  # Runs against the real Anthropic API. Needs the ANTHROPIC_API_KEY repository secret;
+  # skipped on forks and when the secret is missing. Trigger manually or on pushes to main.
+  live:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Live Claude tests
+        if: env.ANTHROPIC_API_KEY != ''
+        run: npm run test:live

@@ -3,7 +3,7 @@ export type Json = null | boolean | number | string | Json[] | { [k: string]: Js
 export interface ToolDef {
   name: string;
   version: number;
-  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'builtin';
+  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'builtin';
   description: string;
   params_schema: any;
   body?: string | null;
@@ -20,7 +20,7 @@ export interface StepRow {
   run_id: string;
   seq: number;
   group_seq: number;
-  kind: 'tool' | 'subagent' | 'output' | 'note';
+  kind: 'tool' | 'subagent' | 'output' | 'note' | 'plan' | 'check' | 'compaction';
   thought: string | null;
   tool_name: string | null;
   args: any;
@@ -55,6 +55,8 @@ export interface RunRow {
   model_calls: number;
   cost_usd: number | string;
   budget_usd: number | string | null;
+  summary: string | null;
+  summary_upto_seq: number;
   invoker: string;
   tags: any;
 }
@@ -104,6 +106,11 @@ export interface ModelTurn {
   usage: { tokens_in: number; tokens_out: number; usd: number };
 }
 
+/** Side calls the executor makes besides acting: planning, self-review and summarizing history. */
+export type CompletionPurpose = 'plan' | 'review' | 'summarize';
+export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
+
 export interface ModelProvider {
   call(ctx: RunContext): Promise<ModelTurn>;
+  complete?(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion>;
 }
