@@ -12,6 +12,7 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Approval pause (no lease held) and resume; deny; expiry via reaper | ✅ |
 | Basic plan reuse: identical (normalized-goal hash) and closest (embedding cosine) | ✅ hashing-trick embeddings |
 | Stub model swappable for Claude | ✅ `AnthropicModel` with retries on 429/529/5xx; mocked-API tests in the main suite, live tests in `test/live.test.ts` (run with a key) |
+| Amazon Bedrock | ✅ `BedrockModel` (Converse API: Claude, Nova, Llama, Mistral and other tool-use models), AWS credential chain, `tool_choice` any/auto; tested with a fake client and the real AWS SDK over a stubbed HTTP handler; live tests in `test/live-bedrock.test.ts` (run with AWS credentials) |
 
 ## Phase 2 — open-source alpha
 | Item | Status |
