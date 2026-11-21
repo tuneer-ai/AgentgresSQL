@@ -251,7 +251,7 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 
 | Object | Created with | Notes |
 |---|---|---|
-| **Model** | `agentsql.create_model(name, provider, options, secret_ref)` | Providers in the alpha: `anthropic` and `scripted` (deterministic, for tests and demos) |
+| **Model** | `agentsql.create_model(name, provider, options, secret_ref)` | Providers: `anthropic` (Claude API), `bedrock` (Amazon Bedrock, any tool-use model) and `scripted` (deterministic, for tests and demos). See [Model providers](#model-providers) |
 | **Tool** | `agentsql.create_tool(name, kind, params, description, body, target, options)` | Kinds: `sql`, `mcp`, `http`, `agent`. Each new definition is a new version |
 | **Agent** | `agentsql.create_agent(name, model, instructions, tools, output_schema, options)` | Versioned; each run pins the version it started with |
 
@@ -559,7 +559,7 @@ Other functions: `agentsql.attach_skill`, `detach_skill`, `retire_skill`, `get_s
 ## TypeScript SDK
 
 ```ts
-import { AgentSQL, Executor, AnthropicModel, ScriptedModel, providerRegistry, runEval, deployAgentVersion } from 'agentsql';
+import { AgentSQL, Executor, AnthropicModel, BedrockModel, ScriptedModel, providerRegistry, runEval, deployAgentVersion } from 'agentsql';
 
 // Open a database and apply the schema
 const client = await AgentSQL.open('pglite:./data', { tenant: 'acme', principal: 'mahesh' });   // or a postgres:// URL
@@ -576,7 +576,7 @@ await client.createPolicy({ name: 'refund_cap', target: { kind: 'tool', name: 'i
 // Run an executor in the same process (or as a separate service)
 const executor = new Executor({
   db: client.db,
-  model: providerRegistry({ anthropic: new AnthropicModel() }),
+  model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel() }),
   mcpServers: { payments: { command: 'node', args: ['payments-server.js'] } },
   concurrency: 10,
   onEvent: (e) => console.log(e.type, e.run_id),
@@ -664,7 +664,31 @@ During development use `npx tsx src/cli.ts ...`; after `npm run build` use `node
 }
 ```
 
-**Secrets:** models reference keys as `env:VAR`; the Anthropic provider also falls back to `ANTHROPIC_API_KEY`. No secret is written to the database.
+**Secrets:** models reference keys as `env:VAR`; the Anthropic provider also falls back to `ANTHROPIC_API_KEY`. Bedrock uses the standard AWS credential chain. No secret is written to the database.
+
+### Model providers
+
+| Provider | Model options | Credentials |
+|---|---|---|
+| `anthropic` | `name` (model ID, default `claude-sonnet-5-5`), `max_tokens`, `temperature`, `summary_model`, `context_window`, `price_in_per_mtok`, `price_out_per_mtok` | `secret_ref` `env:VAR`, else `ANTHROPIC_API_KEY` |
+| `bedrock` | `model_id` (model ID, inference profile ID or ARN), `region` (else `AWS_REGION`), `max_tokens`, `temperature`, `tool_choice` (`any` default, or `auto`), `summary_model`, `context_window`, `price_in_per_mtok`, `price_out_per_mtok` | Default AWS chain: environment, profile, SSO or IAM role |
+| `scripted` | — | — |
+
+**Amazon Bedrock** goes through the Converse API, so one provider covers every Bedrock model that supports tool use: Anthropic Claude, Amazon Nova, Meta Llama, Mistral and others. The model must be enabled for your account in the region you use.
+
+```sql
+SELECT agentsql.create_model('claude_bedrock', 'bedrock',
+  '{"model_id": "<Claude inference profile ID>", "region": "us-east-1", "price_in_per_mtok": 3, "price_out_per_mtok": 15}');
+SELECT agentsql.create_model('nova', 'bedrock', '{"model_id": "<Nova model ID>", "region": "us-east-1"}');
+
+-- one agent on Claude via Bedrock, reviewed by a cheaper Bedrock model
+SELECT agentsql.create_agent('refund_agent', 'claude_bedrock', '…', ARRAY['get_order','issue_refund'], NULL,
+  '{"self_check": true, "reviewer_model": "nova"}');
+```
+
+The executor needs IAM permission for `bedrock:InvokeModel` on those models; Converse is authorized through it. Some models can't be forced to call a tool; for those, set `"tool_choice": "auto"`. With `auto`, a plain-text reply is accepted as `{"answer": …}` when the agent has no output schema. Set `price_in_per_mtok` and `price_out_per_mtok` from your Bedrock pricing so budgets are accurate. The defaults are placeholders.
+
+Providers can be mixed. The executor picks one per run from the model row (`providerRegistry`), so agents, subagents and reviewers can each use a different provider.
 
 ---
 
@@ -737,7 +761,7 @@ sql/
 src/
   client.ts                AgentSQL client (thin wrapper over the SQL functions)
   executor.ts              the agent loop: claim, model call, propose, execute, recover
-  models.ts                ScriptedModel, AnthropicModel, message building
+  models.ts                ScriptedModel, AnthropicModel, BedrockModel (Converse API), message building
   tools.ts                 SQL, HTTP and MCP adapters; stub resolution
   evals.ts                 eval runner, deployAgentVersion
   skills.ts                SKILL.md parsing, import and export
@@ -768,6 +792,7 @@ npm run typecheck        # tsc --noEmit
 npm test                 # vitest on PGlite
 AGENTSQL_TEST_PG=postgres://postgres:postgres@localhost:5432/postgres npm test
 ANTHROPIC_API_KEY=... npm run test:live   # live Claude tests (skipped without a key; a few cents per run)
+AWS_REGION=us-east-1 AGENTSQL_LIVE_BEDROCK_MODEL=<model id> npm run test:live   # live Bedrock tests (AWS credential chain)
 npm run build            # compile to dist/
 npm run demo
 ```

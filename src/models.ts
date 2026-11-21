@@ -241,6 +241,31 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
 };
 
+/** The single-turn, tool-less request used for planning, reviews and summaries (shared by providers). */
+export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, input: string) {
+  const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
+  const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
+  const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
+  const content = purpose === 'plan'
+    ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
+    : purpose === 'review'
+      ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
+      : purpose === 'progress'
+        ? `Task:\n${task}\n\nPlan:\n${plan}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Recent steps:\n${input}`
+        : `Task:\n${task}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Steps to summarize:\n${input}`;
+  return {
+    system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
+    content,
+    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : 1200,
+  };
+}
+
+/** Token prices from the model row's options (per million tokens); defaults are placeholders, set real prices for budgets. */
+function priced(ctx: RunContext, tokens_in: number, tokens_out: number) {
+  const o = ctx.model?.options ?? {};
+  return { tokens_in, tokens_out, usd: (tokens_in * (o.price_in_per_mtok ?? 3) + tokens_out * (o.price_out_per_mtok ?? 15)) / 1e6 };
+}
+
 // ---------------------------------------------------------------- Anthropic
 
 /** Anthropic Messages API provider. Reads the API key from the model's secret_ref (`env:VAR`) or ANTHROPIC_API_KEY. */
@@ -273,10 +298,7 @@ export class AnthropicModel implements ModelProvider {
   }
 
   private usage(ctx: RunContext, data: any) {
-    const o = ctx.model?.options ?? {};
-    const tokens_in = data.usage?.input_tokens ?? 0;
-    const tokens_out = data.usage?.output_tokens ?? 0;
-    return { tokens_in, tokens_out, usd: (tokens_in * (o.price_in_per_mtok ?? 3) + tokens_out * (o.price_out_per_mtok ?? 15)) / 1e6 };
+    return priced(ctx, data.usage?.input_tokens ?? 0, data.usage?.output_tokens ?? 0);
   }
 
   async call(ctx: RunContext): Promise<ModelTurn> {
@@ -303,24 +325,128 @@ export class AnthropicModel implements ModelProvider {
 
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     const o = ctx.model?.options ?? {};
-    const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
-    const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
-    const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
-    const content = purpose === 'plan'
-      ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
-      : purpose === 'review'
-        ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
-        : purpose === 'progress'
-          ? `Task:\n${task}\n\nPlan:\n${plan}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Recent steps:\n${input}`
-          : `Task:\n${task}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Steps to summarize:\n${input}`;
+    const { system, content, maxTokens } = completionPrompt(ctx, purpose, input);
     const data = await this.post(ctx, {
       model: o.summary_model && purpose === 'summarize' ? o.summary_model : (o.name ?? 'claude-sonnet-5-5'),
-      max_tokens: purpose === 'review' || purpose === 'progress' ? 400 : 1200,
-      system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
+      max_tokens: maxTokens,
+      system,
       messages: [{ role: 'user', content }],
     });
     const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
     return { text, usage: this.usage(ctx, data) };
+  }
+}
+
+// ---------------------------------------------------------------- Amazon Bedrock
+
+/** Minimal client interface: a BedrockRuntimeClient, or a fake in tests. */
+export interface BedrockClientLike { send(command: any): Promise<any> }
+
+/** Anthropic-style message content (from buildMessages) → Bedrock Converse content blocks. */
+export function toConverseMessages(msgs: any[]): any[] {
+  return msgs
+    .map((m) => ({
+      role: m.role,
+      content: (m.content as any[]).flatMap((c): any[] => {
+        if (c.type === 'text') return c.text ? [{ text: c.text }] : [];
+        if (c.type === 'tool_use') return [{ toolUse: { toolUseId: c.id, name: c.name, input: c.input ?? {} } }];
+        if (c.type === 'tool_result') {
+          return [{ toolResult: { toolUseId: c.tool_use_id, content: [{ text: String(c.content ?? '') || '(empty)' }], status: c.is_error ? 'error' : 'success' } }];
+        }
+        return [];
+      }),
+    }))
+    .filter((m) => m.content.length > 0);
+}
+
+/**
+ * Amazon Bedrock through the Converse API, so one provider covers every Bedrock model that supports
+ * tool use (Anthropic Claude, Amazon Nova, Meta Llama, Mistral, …).
+ *
+ * Model row options: model_id (a model ID, inference profile ID or ARN; `name` is used if absent),
+ * region (else AWS_REGION), max_tokens, temperature, tool_choice ('any' default, or 'auto' for models
+ * that don't support forcing a tool), summary_model, price_in_per_mtok / price_out_per_mtok.
+ * AWS credentials come from the default chain (environment, profile, IAM role); none are stored.
+ */
+export class BedrockModel implements ModelProvider {
+  private clients = new Map<string, Promise<BedrockClientLike>>();
+  constructor(private opts: { client?: BedrockClientLike; region?: string; maxAttempts?: number } = {}) {}
+
+  private client(ctx: RunContext): Promise<BedrockClientLike> {
+    if (this.opts.client) return Promise.resolve(this.opts.client);
+    const region = ctx.model?.options?.region ?? this.opts.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+    if (!region) throw new Error('Bedrock region not set (model option region, or AWS_REGION)');
+    if (!this.clients.has(region)) {
+      this.clients.set(region, import('@aws-sdk/client-bedrock-runtime').then(
+        (m) => new m.BedrockRuntimeClient({ region, maxAttempts: this.opts.maxAttempts ?? 5 }) as BedrockClientLike));
+    }
+    return this.clients.get(region)!;
+  }
+
+  private async converse(ctx: RunContext, input: any): Promise<any> {
+    const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
+    const client = await this.client(ctx);
+    try {
+      return await client.send(new ConverseCommand(input));
+    } catch (e: any) {
+      throw new Error(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`);
+    }
+  }
+
+  private modelId(ctx: RunContext, purpose?: CompletionPurpose) {
+    const o = ctx.model?.options ?? {};
+    if (purpose === 'summarize' && o.summary_model) return o.summary_model;
+    const id = o.model_id ?? o.name;
+    if (!id) throw new Error(`Bedrock model "${ctx.model?.name}" needs a model_id option`);
+    return id;
+  }
+
+  private inference(ctx: RunContext, maxTokens?: number) {
+    const o = ctx.model?.options ?? {};
+    return { maxTokens: maxTokens ?? o.max_tokens ?? 4096, ...(o.temperature !== undefined ? { temperature: o.temperature } : {}) };
+  }
+
+  async call(ctx: RunContext): Promise<ModelTurn> {
+    const o = ctx.model?.options ?? {};
+    const choice = o.tool_choice === 'auto' ? { auto: {} } : { any: {} };
+    const data = await this.converse(ctx, {
+      modelId: this.modelId(ctx),
+      system: [{ text: systemPrompt(ctx) }],
+      messages: toConverseMessages(buildMessages(ctx)),
+      toolConfig: {
+        tools: toolSchemas(ctx).map((t) => ({ toolSpec: { name: t.name, description: t.description || t.name, inputSchema: { json: t.input_schema } } })),
+        toolChoice: choice,
+      },
+      inferenceConfig: this.inference(ctx),
+    });
+    const content: any[] = data.output?.message?.content ?? [];
+    const text = content.filter((c) => typeof c.text === 'string').map((c) => c.text).join('\n') || undefined;
+    const uses = content.filter((c) => c.toolUse).map((c) => c.toolUse);
+    const final = uses.find((u) => u.name === FINAL_TOOL);
+    const usage = priced(ctx, data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0);
+    // With tool_choice 'auto' a model may answer in plain text; accept that as the answer when the
+    // agent has no output schema (otherwise the text is kept as a thought and the loop continues).
+    if (!final && !uses.length && text && !ctx.agent.output_schema && data.stopReason === 'end_turn') {
+      return { final: { answer: text }, toolCalls: [], usage };
+    }
+    return {
+      thought: text,
+      final: final ? (final.input ?? {}) : undefined,
+      toolCalls: final ? [] : uses.map((u) => ({ name: u.name, args: u.input ?? {} })),
+      usage,
+    };
+  }
+
+  async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
+    const { system, content, maxTokens } = completionPrompt(ctx, purpose, input);
+    const data = await this.converse(ctx, {
+      modelId: this.modelId(ctx, purpose),
+      system: [{ text: system }],
+      messages: [{ role: 'user', content: [{ text: content }] }],
+      inferenceConfig: this.inference(ctx, maxTokens),
+    });
+    const text = (data.output?.message?.content ?? []).filter((c: any) => typeof c.text === 'string').map((c: any) => c.text).join('\n').trim();
+    return { text, usage: priced(ctx, data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0) };
   }
 }
 

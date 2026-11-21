@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentSQL } from './client.js';
 import { Executor } from './executor.js';
-import { AnthropicModel, ScriptedModel, providerRegistry } from './models.js';
+import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from './models.js';
 import { runEval } from './evals.js';
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
@@ -14,7 +14,7 @@ const HELP = `agentsql — build, run, govern and improve agents with SQL
 Usage:
   agentsql demo                                  Run the end-to-end demo (embedded PGlite, scripted model)
   agentsql migrate  --db <spec>                  Apply the AgentSQL schema
-  agentsql executor --db <spec> [--mcp f.json]   Run an executor (Anthropic models; ANTHROPIC_API_KEY)
+  agentsql executor --db <spec> [--mcp f.json]   Run an executor (providers: anthropic, bedrock)
   agentsql eval <name> --db <spec> [--mcp f.json] Run an eval and print the result
   agentsql test-policies --db <spec>             Run policy tests
   agentsql runs --db <spec> [--limit n]          List recent runs
@@ -44,7 +44,7 @@ function mcpConfig(flags: Record<string, string>): Record<string, McpServerConfi
 function executor(client: AgentSQL, flags: Record<string, string>) {
   return new Executor({
     db: client.db,
-    model: providerRegistry({ anthropic: new AnthropicModel(), scripted: new ScriptedModel({}) }),
+    model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) }),
     mcpServers: mcpConfig(flags),
     concurrency: flags.concurrency ? Number(flags.concurrency) : 10,
     onEvent: flags.quiet ? undefined : (e) => console.log(JSON.stringify({ t: new Date().toISOString(), ...e })),
