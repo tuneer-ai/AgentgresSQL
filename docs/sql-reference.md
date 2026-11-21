@@ -22,7 +22,7 @@ Bind variables: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:ste
 
 Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count(tool)`, `spent_usd('run'|'root'|'agent_day')`, `contains_pii(text)`, `contains_secret(text)`, `run_depth()`, `tool_idempotent(tool)`.
 
-Gate order: structural limits (tool allowed, depth) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
+Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
 
 ## Running
 | Function | Notes |

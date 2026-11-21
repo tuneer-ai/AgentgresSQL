@@ -35,7 +35,11 @@ function errMessage(e: unknown) {
 }
 
 // ---------------------------------------------------------------- SQL tools
-/** Runs the tool body with :name parameters bound from the arguments. Returns the rows. */
+/**
+ * Runs the tool body with :name parameters bound from the arguments. Returns the rows.
+ * Tools declared side_effect 'read' run in a READ ONLY transaction, so the declaration is enforced
+ * (this matters most in stub and replay runs, where read-only SQL tools still run for real).
+ */
 export class SqlToolAdapter implements ToolAdapter {
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const names: string[] = [];
@@ -49,7 +53,7 @@ export class SqlToolAdapter implements ToolAdapter {
         const v = args[n];
         return v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null;
       });
-      const r = await ctx.db.query(sql, params);
+      const r = tool.side_effect === 'write' ? await ctx.db.query(sql, params) : await ctx.db.queryReadOnly(sql, params);
       return { ok: true, result: r.rows };
     } catch (e) {
       return { ok: false, error: { class: 'sql', message: errMessage(e), retryable: false } };
@@ -121,6 +125,8 @@ export class McpToolAdapter implements ToolAdapter {
         }
         return client;
       })());
+      // don't cache a failed connection: the next call should try again
+      this.clients.get(name)!.catch(() => this.clients.delete(name));
     }
     return this.clients.get(name)!;
   }

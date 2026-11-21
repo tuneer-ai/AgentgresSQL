@@ -155,8 +155,7 @@ RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; el jsonb; i int := 0; k text; t agentsql.tools; ids uuid[] := '{}'; sid uuid; nseq int;
 BEGIN
   r := agentsql.fence(p_run, executor);
-  nseq := r.step_count + 1;
-  UPDATE agentsql.runs SET step_count = nseq WHERE run_id = p_run;
+  UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;   -- atomic: steps may be noted concurrently
   IF jsonb_array_length(coalesce(p_steps, '[]')) = 0 THEN
     INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought) VALUES (r.tenant_id, p_run, nseq, 0, 'note', p_thought)
     RETURNING step_id INTO sid;
@@ -216,12 +215,12 @@ END $$;
 -- Record a reasoning-only step: 'note', 'plan', 'check' (self-review) or 'compaction'.
 CREATE OR REPLACE FUNCTION agentsql.exec_note(p_run uuid, executor text, p_kind text, p_text text, p_meta jsonb DEFAULT NULL)
 RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; sid uuid;
+DECLARE r agentsql.runs; sid uuid; nseq int;
 BEGIN
   r := agentsql.fence(p_run, executor);
-  UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run;
+  UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;   -- atomic: notes can be written in parallel
   INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, args)
-  VALUES (r.tenant_id, p_run, r.step_count + 1, 0, p_kind, p_text, p_meta) RETURNING step_id INTO sid;
+  VALUES (r.tenant_id, p_run, nseq, 0, p_kind, p_text, p_meta) RETURNING step_id INTO sid;
   RETURN sid;
 END $$;
 
@@ -291,6 +290,8 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.resolve_child_wait(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE w agentsql.waits; ids uuid[]; open_n int; ok_n int; outs jsonb; errs jsonb; pr agentsql.runs;
 BEGIN
+  -- lock the parent run before its wait row, the same order the parent's executor uses (avoids deadlocks)
+  PERFORM 1 FROM agentsql.runs WHERE run_id = (SELECT x.run_id FROM agentsql.waits x WHERE x.step_id = p_step AND x.kind = 'child_runs' LIMIT 1) FOR UPDATE;
   SELECT * INTO w FROM agentsql.waits WHERE step_id = p_step AND kind = 'child_runs' AND NOT resolved FOR UPDATE;
   IF w.wait_id IS NULL THEN RETURN; END IF;
   ids := ARRAY(SELECT (jsonb_array_elements_text(w.spec->'run_ids'))::uuid);
@@ -304,10 +305,10 @@ BEGIN
   UPDATE agentsql.waits SET resolved = true, resolved_at = clock_timestamp(), resolution = jsonb_build_object('children', errs) WHERE wait_id = w.wait_id;
   IF ok_n = array_length(ids, 1) OR (w.spec->>'mode' = 'any' AND ok_n > 0) THEN
     UPDATE agentsql.steps SET status = 'committed', ended_at = clock_timestamp(),
-           result = CASE WHEN array_length(ids, 1) = 1 THEN outs->0 ELSE outs END WHERE step_id = p_step;
+           result = CASE WHEN array_length(ids, 1) = 1 THEN outs->0 ELSE outs END WHERE step_id = p_step AND status = 'running';
   ELSE
     UPDATE agentsql.steps SET status = 'failed', ended_at = clock_timestamp(),
-           error = jsonb_build_object('class', 'subagent_failed', 'children', errs) WHERE step_id = p_step;
+           error = jsonb_build_object('class', 'subagent_failed', 'children', errs) WHERE step_id = p_step AND status = 'running';   -- not if the parent was cancelled
   END IF;
   SELECT * INTO pr FROM agentsql.runs WHERE run_id = w.run_id;
   -- with parallel subagents, resume only when every child wait of this run is resolved
@@ -366,8 +367,7 @@ RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; s agentsql.steps; nseq int;
 BEGIN
   r := agentsql.fence(p_run, executor);
-  nseq := r.step_count + 1;
-  UPDATE agentsql.runs SET step_count = nseq WHERE run_id = p_run;
+  UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;
   INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, tool_name, args)
   VALUES (r.tenant_id, p_run, nseq, 0, 'output', p_thought, 'final_answer', p_output) RETURNING * INTO s;
   IF s.status = 'allowed' THEN
@@ -453,7 +453,7 @@ END $$;
 
 -- ---------------------------------------------------------------- reaper
 CREATE OR REPLACE FUNCTION agentsql.exec_reap() RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE leases int; timers int; expired int := 0; deadlines int; ap record; w record;
+DECLARE leases int; timers int; expired int := 0; deadlines int := 0; ap record; w record; t record;
 BEGIN
   UPDATE agentsql.runs SET status = 'runnable', lease_owner = NULL, lease_expires_at = NULL
   WHERE status = 'running' AND lease_expires_at < now();
@@ -472,9 +472,16 @@ BEGIN
     expired := expired + 1;
   END LOOP;
 
-  UPDATE agentsql.runs SET status = 'timed_out', status_reason = 'deadline passed'
-  WHERE NOT agentsql.is_terminal(status) AND deadline_at < now();
-  GET DIAGNOSTICS deadlines = ROW_COUNT;
+  FOR t IN UPDATE agentsql.runs SET status = 'timed_out', status_reason = 'deadline passed'
+           WHERE NOT agentsql.is_terminal(status) AND deadline_at < now() RETURNING run_id LOOP
+    deadlines := deadlines + 1;
+    -- nothing should keep working, or wait for a decision, on behalf of a run that has ended
+    UPDATE agentsql.steps SET status = 'cancelled' WHERE run_id = t.run_id AND status IN ('proposed','allowed','running','awaiting_approval');
+    UPDATE agentsql.approvals SET status = 'expired', decision_reason = 'run timed out', decided_at = clock_timestamp()
+    WHERE run_id = t.run_id AND status = 'pending';
+    PERFORM agentsql.cancel_run(c.run_id, true, 'parent run timed out') FROM agentsql.runs c
+    WHERE c.parent_run_id = t.run_id AND NOT agentsql.is_terminal(c.status);
+  END LOOP;
   RETURN jsonb_build_object('leases', leases, 'timers', timers, 'approvals_expired', expired, 'deadlines', deadlines);
 END $$;
 

@@ -264,7 +264,7 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 | `http` | Executor → HTTP API | `target: {"method", "url", "headers", "body"}` with `{{param}}` templating; sends `Idempotency-Key` |
 | `agent` | A child run | `target: {"agent": "fraud_agent"}` |
 
-**Tool options:** `side_effect` (`read` / `write`), `idempotency` (`none` / `key` / `natural`), `timeout_ms`, `retry {max_attempts, base_ms}` (5xx, 429 and network errors; never retries a non-idempotent write), `sandbox {shadow_result}`.
+**Tool options:** `side_effect` (`read` / `write`; SQL tools declared `read` run in a read-only transaction, so a write fails), `idempotency` (`none` / `key` / `natural`), `timeout_ms`, `retry {max_attempts, base_ms}` (5xx, 429 and network errors; never retries a non-idempotent write), `sandbox {shadow_result}`.
 
 **Agent options:** `memory_scope`, `memory_mode` (`off` / `read` / `read_write`), `max_steps` (20), `max_depth` (3), `max_fanout` (10), `budget_usd`, `timeout` (`1 hour`), `require_eval`.
 
@@ -291,6 +291,8 @@ proposed ─(gate)─► allowed ─► running ─► committed
 - Illegal transitions are rejected by a trigger (`AS002`), including any attempt to mark a step `allowed` directly.
 
 ### Policies and the gate
+
+Before any policy runs, the gate applies **built-in checks** to every proposed tool call: the tool must be available to the agent (or unlocked by a loaded skill), its arguments must match the tool's parameters (required fields present, types right; blocked as `tool_args` otherwise), subagent depth must be within `max_depth`, at most `max_fanout` subagents may be started in one turn, and the run's budget must not be spent.
 
 A policy is a boolean SQL expression checked at a **phase**:
 

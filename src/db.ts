@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 export interface Db {
   kind: 'pglite' | 'postgres';
   query<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  /** Run one statement in a READ ONLY transaction: any write fails. */
+  queryReadOnly<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   exec(sql: string): Promise<void>;
   close(): Promise<void>;
 }
@@ -37,6 +39,11 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
       const r = await pg.query(sql, params as any[]);
       return { rows: r.rows as any[] };
     },
+    queryReadOnly: async (sql, params) => pg.transaction(async (tx) => {
+      await tx.exec('SET TRANSACTION READ ONLY');
+      const r = await tx.query(sql, params as any[]);
+      return { rows: r.rows as any[] };
+    }),
     exec: async (sql) => {
       await pg.exec(sql);
     },
@@ -58,6 +65,20 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
     query: async (sql, params) => {
       const r = await pool.query(sql, params as any[]);
       return { rows: r.rows };
+    },
+    queryReadOnly: async (sql, params) => {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN READ ONLY');
+        const r = await c.query(sql, params as any[]);
+        await c.query('COMMIT');
+        return { rows: r.rows };
+      } catch (e) {
+        await c.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        c.release();
+      }
     },
     exec: async (sql) => {
       await pool.query(sql);

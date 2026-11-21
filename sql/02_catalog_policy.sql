@@ -30,6 +30,9 @@ BEGIN
     IF t IN ('number','integer') AND jsonb_typeof(v) <> 'number' THEN RETURN format('field "%s" must be a number', k); END IF;
     IF t = 'string' AND jsonb_typeof(v) <> 'string' THEN RETURN format('field "%s" must be a string', k); END IF;
     IF t = 'boolean' AND jsonb_typeof(v) <> 'boolean' THEN RETURN format('field "%s" must be a boolean', k); END IF;
+    IF t = 'integer' AND v::text ~ '[.eE]' AND (v::text)::numeric <> trunc((v::text)::numeric) THEN RETURN format('field "%s" must be an integer', k); END IF;
+    IF t = 'array' AND jsonb_typeof(v) <> 'array' THEN RETURN format('field "%s" must be an array', k); END IF;
+    IF t = 'object' AND jsonb_typeof(v) <> 'object' THEN RETURN format('field "%s" must be an object', k); END IF;
     IF prop ? 'enum' AND NOT (prop->'enum') @> jsonb_build_array(v) THEN
       RETURN format('field "%s" must be one of %s', k, prop->'enum');
     END IF;
@@ -460,6 +463,24 @@ BEGIN
       NEW.status := 'blocked';
       NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message', 'max subagent depth reached'));
       RETURN NEW;
+    END IF;
+    -- subagents started in one turn run in parallel, so fan-out is counted per turn
+    IF NEW.kind = 'subagent' AND (SELECT count(*) FROM agentsql.steps x WHERE x.run_id = NEW.run_id AND x.seq = NEW.seq
+                                    AND x.kind = 'subagent' AND x.status <> 'blocked' AND x.step_id <> NEW.step_id) >= a.max_fanout THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny',
+                             'message', format('max_fanout (%s) subagents per turn reached', a.max_fanout)));
+      RETURN NEW;
+    END IF;
+    -- arguments must match the tool's declared parameters (built-ins validate their own)
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file') THEN
+      err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
+                                      coalesce(NEW.args, '{}'));
+      IF err IS NOT NULL THEN
+        NEW.status := 'blocked';
+        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'tool_args', 'outcome', 'deny', 'message', 'invalid arguments: ' || err));
+        RETURN NEW;
+      END IF;
     END IF;
   END IF;
 

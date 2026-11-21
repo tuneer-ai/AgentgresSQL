@@ -393,7 +393,7 @@ export class Executor {
     this.emit('checks', ctx.run.run_id, { passed: results.length - failed.length, failed: failed.length });
     if (!failed.length) return 'pass';
     if (prior + 1 > Number(o.max_revisions ?? 2)) {
-      await this.finish(ctx.run.run_id, 'failed', `output checks still failing after ${prior} revisions: ${reason}`);
+      await this.finish(ctx.run.run_id, 'failed', `output checks still failing after ${prior} revision${prior === 1 ? '' : 's'}: ${reason}`);
       return 'stop';
     }
     return 'revise';
@@ -449,7 +449,11 @@ export class Executor {
    * parking the parent; once everything is started the parent waits for all children at once.
    */
   private async executeSteps(ctx: RunContext, steps: StepRow[]): Promise<'done' | 'yield'> {
-    const results = await Promise.all(steps.map((s) => this.executeStep(ctx, s, s.status === 'running')));
+    // wait for every step to settle before acting on a failure, so no step is still writing when the run ends
+    const settled = await Promise.allSettled(steps.map((s) => this.executeStep(ctx, s, s.status === 'running')));
+    const failed = settled.find((x): x is PromiseRejectedResult => x.status === 'rejected');
+    if (failed) throw failed.reason;
+    const results = settled.map((x) => (x as PromiseFulfilledResult<'done' | 'yield'>).value);
     if (results.includes('yield')) {
       await this.db.query('SELECT agentsql.exec_yield_children($1, $2)', [ctx.run.run_id, this.id]);
       return 'yield';

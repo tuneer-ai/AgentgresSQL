@@ -69,7 +69,9 @@ async function main() {
       const ex = executor(c, flags);
       ex.start();
       console.log(`executor ${ex.id} running; Ctrl-C to stop`);
-      process.on('SIGINT', async () => { await ex.stop(); await c.close(); process.exit(0); });
+      const shutdown = async () => { await ex.stop(); await c.close(); process.exit(0); };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);   // containers stop with SIGTERM
       return;
     }
     case 'eval': {

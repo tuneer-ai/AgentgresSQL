@@ -198,7 +198,7 @@ describe('checking throughout the run', () => {
     await ex.runUntilIdle();
     const run = await client.getRun(id);
     expect(run.status).toBe('failed');
-    expect(run.status_reason).toMatch(/output checks still failing after 1 revisions: writes: error: .*read-only/);
+    expect(run.status_reason).toMatch(/output checks still failing after 1 revision: writes: error: .*read-only/);
   });
 
   it('uses a separate reviewer model for the final self-check', async () => {
