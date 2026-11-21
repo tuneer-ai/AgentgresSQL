@@ -109,6 +109,8 @@ npm run demo          # end-to-end demo in one process: PGlite + scripted model 
 npm test              # tests on PGlite
 ```
 
+**Step-by-step setup on a Mac** (Postgres, the native SQL proxy, the executor with Claude or Bedrock, test scenarios and troubleshooting): [docs/testing-on-mac.md](docs/testing-on-mac.md).
+
 Run the same tests against a real Postgres:
 
 ```bash
@@ -819,6 +821,7 @@ test/                      TypeScript tests, run on PGlite and Postgres (proxy e
 docs/
   sql-reference.md         every SQL function, view and error code
   native-sql.md            native statement grammar (CREATE AGENT, RUN AGENT, …) and the proxy
+  testing-on-mac.md        step-by-step setup and test walkthrough on macOS, with troubleshooting
   status.md                what's built and known limitations
   design/                  design packet (16 documents + combined file)
   positioning/             positioning deck (Markdown + slide sources)

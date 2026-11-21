@@ -30,6 +30,8 @@ agentsql-proxy
 
 ## Running it
 
+For a full walkthrough with Postgres, the executor and test scenarios, see [testing-on-mac.md](testing-on-mac.md).
+
 ```bash
 cd proxy && cargo build --release
 ./target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432 [--verbose]
