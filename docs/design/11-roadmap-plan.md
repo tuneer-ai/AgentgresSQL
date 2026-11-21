@@ -86,3 +86,4 @@
 | D15 | Isolated runtime (microVM/gVisor/WASM, no egress) for `code` and risky tools | In-process execution | Generated code is untrusted |
 | D16 | Evals and policy tests are activation gates | Reports only | Prevents regressions from prompt, model and policy changes |
 | D17 | Evals run with memory off or frozen | Live memory | Avoids leakage and non-reproducible results |
+| D18 | Skills in the open Agent Skills format, loaded on demand as governed steps; learned plans can be drafted into skills | Instructions only; proprietary format | Standard adopted across 70+ agent platforms; connects memory (learned) with skills (codified) |

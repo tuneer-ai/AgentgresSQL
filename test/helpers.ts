@@ -6,7 +6,7 @@ import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel } from '../src/models.js';
 import type { ToolAdapter } from '../src/tools.js';
-import { refundScripts, setupRefund, setupRefundEval } from '../examples/refund.js';
+import { refundScripts, setupRefund, setupRefundEval, setupSkills, skillScripts } from '../examples/refund.js';
 import { setupTriage, triageScripts } from '../examples/triage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,10 +30,11 @@ export async function makeEnv(opts: { mcpAdapter?: ToolAdapter } = {}) {
   await setupRefund(client);
   await setupTriage(client);
   await setupRefundEval(client);
+  await setupSkills(client);
   const ledger = path.join(os.tmpdir(), `agentsql-ledger-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
   const mk = (id: string, adapter?: ToolAdapter) => new Executor({
     db: client.db, id,
-    model: new ScriptedModel({ ...refundScripts(), ...triageScripts() }),
+    model: new ScriptedModel({ ...refundScripts(), ...triageScripts(), ...skillScripts() }),
     mcpServers: { payments: { command: process.execPath, args: ['--import', 'tsx', paymentsServer], env: { PAYMENTS_LEDGER: ledger } } },
     adapters: adapter ? { mcp: adapter } : undefined,
     leaseSeconds: 30,

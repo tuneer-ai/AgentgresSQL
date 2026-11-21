@@ -2,8 +2,12 @@
  * Example: refund_agent with a fraud_agent subagent, an MCP payments tool, policies, memory and evals.
  * Everything below is plain SQL function calls made through the client.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentSQL } from '../src/client.js';
 import type { Script } from '../src/models.js';
+import { importSkill } from '../src/skills.js';
 
 export async function setupRefund(client: AgentSQL) {
   await client.db.exec(`
@@ -144,4 +148,59 @@ export async function setupRefundEval(client: AgentSQL) {
   await client.sql(`SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden',
     '[{"scorer":"decision_exact","weight":0.5},{"scorer":"refund_trajectory","weight":0.2},{"scorer":"refund_policies","weight":0.2},{"scorer":"cheap_enough","weight":0.1}]',
     0.75, 'weighted_mean', '{"sandbox":"stub","memory":"off","repeats":1}')`);
+}
+
+// ---------------------------------------------------------------- skills
+const here = path.dirname(fileURLToPath(import.meta.url));
+export function skillsDir(): string {
+  for (const c of [path.join(here, 'skills'), path.join(here, '..', '..', 'examples', 'skills')]) if (fs.existsSync(c)) return c;
+  throw new Error('examples/skills not found');
+}
+
+/**
+ * skilled_refund_agent starts WITHOUT issue_refund. Loading the refund-procedure skill unlocks it,
+ * and a skill-scoped policy (refund_skill_limit) applies only once the skill is loaded.
+ */
+export async function setupSkills(client: AgentSQL) {
+  await importSkill(client, path.join(skillsDir(), 'refund-procedure'));
+  await client.createAgent({
+    name: 'skilled_refund_agent', model: 'scripted', tools: ['get_order', 'fraud_check'], skills: ['refund-procedure'],
+    instructions: 'You help customers. Load a skill when a task matches it.',
+    output_schema: {
+      type: 'object',
+      properties: { decision: { type: 'string', enum: ['approve', 'deny', 'escalate'] }, reason: { type: 'string' }, amount: { type: 'number' } },
+      required: ['decision', 'reason'],
+    },
+    budget_usd: 0.5,
+  });
+  await client.createPolicy({
+    name: 'refund_skill_limit', target: { kind: 'skill', name: 'refund-procedure' }, phase: 'before_tool', phase_tool: 'issue_refund',
+    check: ':amount <= 800', message: 'The refund-procedure skill limits refunds to $800; escalate larger ones',
+  });
+}
+
+export function skillScripts(): Record<string, Script> {
+  return {
+    skilled_refund_agent: (c) => {
+      const id = orderId(c.input);
+      const eager = String(c.input).includes('[eager]');            // tries the refund before loading the skill
+      const refunds = c.steps.filter((s) => s.tool === 'issue_refund');
+      if (eager && refunds.length === 0) return { thought: 'Refund straight away.', toolCalls: [{ name: 'issue_refund', args: { order_id: id, amount: 1 } }] };
+      if (!c.done('load_skill')) return { thought: 'This is a refund request; load the refund skill.', toolCalls: [{ name: 'load_skill', args: { name: 'refund-procedure' } }] };
+      if (!c.done('read_skill_file')) return { toolCalls: [{ name: 'read_skill_file', args: { name: 'refund-procedure', path: 'references/refund-policy.md' } }] };
+      const order = c.done('get_order');
+      if (!order) return { toolCalls: [{ name: 'get_order', args: { order_id: id } }] };
+      const row = (order.result ?? [])[0];
+      if (!row) return { final: { decision: 'deny', reason: `Order ${id} was not found.` } };
+      const fraud = c.done('fraud_check');
+      if (!fraud) return { toolCalls: [{ name: 'fraud_check', args: { order_id: id } }] };
+      if (Number(fraud.result?.risk) >= 0.3) return { final: { decision: 'escalate', reason: `Fraud risk ${fraud.result.risk} is too high.` } };
+      const last = c.last('issue_refund');
+      const loadedAt = c.steps.findIndex((s) => s.tool === 'load_skill' && s.status === 'committed');
+      const lastIdx = c.steps.map((s) => s.tool).lastIndexOf('issue_refund');
+      if (last && last.status === 'blocked' && lastIdx > loadedAt) return { final: { decision: 'escalate', reason: `The refund was not allowed: ${last.message}` } };
+      if (!c.done('issue_refund')) return { toolCalls: [{ name: 'issue_refund', args: { order_id: id, amount: Number(row.amount) } }] };
+      return { final: { decision: 'approve', reason: `Refunded $${row.amount} for verified order ${id}.`, amount: Number(row.amount) } };
+    },
+  };
 }

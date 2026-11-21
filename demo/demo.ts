@@ -11,7 +11,7 @@ import { Executor } from '../src/executor.js';
 import { ScriptedModel } from '../src/models.js';
 import { ExecutorCrash, McpToolAdapter, type McpServerConfig } from '../src/tools.js';
 import { runEval, deployAgentVersion } from '../src/evals.js';
-import { refundScripts, setupRefund, setupRefundEval } from '../examples/refund.js';
+import { refundScripts, setupRefund, setupRefundEval, setupSkills, skillScripts } from '../examples/refund.js';
 import { setupTriage, triageScripts } from '../examples/triage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,13 +40,14 @@ export async function main() {
     payments: { command: process.execPath, args: ts ? ['--import', 'tsx', serverFile] : [serverFile], env: { PAYMENTS_LEDGER: ledger } },
   };
   const refunds = () => (fs.existsSync(ledger) ? JSON.parse(fs.readFileSync(ledger, 'utf8')) : []);
-  const model = new ScriptedModel({ ...refundScripts(), ...triageScripts() });
+  const model = new ScriptedModel({ ...refundScripts(), ...triageScripts(), ...skillScripts() });
 
   console.log(c.b('AgentSQL demo') + c.d('  — embedded PGlite, scripted model (costs are estimates from a stub model)'));
   const client = await AgentSQL.open('pglite');
   await setupRefund(client);
   await setupTriage(client);
   await setupRefundEval(client);
+  await setupSkills(client);
   const ex = new Executor({ db: client.db, id: 'executor-1', model, mcpServers: mcp });
 
   h(1, 'A refund agent defined in SQL runs end to end');
@@ -131,7 +132,19 @@ export async function main() {
     await deployAgentVersion(client, ex, { ...base, tools: ['get_order', 'fraud_check'] });
   } catch (e: any) { console.log(`   deploying a version without issue_refund: ${c.r('blocked by the eval gate')} (AS210); current version unchanged`); }
 
-  h(9, 'Everything is queryable');
+  h(9, 'Skills: know-how loaded on demand, unlocking tools and policies');
+  await client.sql(`INSERT INTO orders VALUES ('A-4000', 'c1', 58.00, 'delivered')`);
+  const r9 = await client.run('skilled_refund_agent', 'Order A-4000 arrived broken [eager]');
+  await ex.runUntilIdle();
+  const run9 = await client.getRun(r9);
+  printSteps(run9);
+  console.log('   ' + summary(run9));
+  const planId = (await client.sql(`SELECT plan_id FROM memory.plans WHERE scope = 'refund_memory' ORDER BY uses DESC LIMIT 1`)).rows[0].plan_id;
+  const dv = await client.draftSkillFromPlan(planId, 'learned-refund');
+  const draft = await client.getSkill('learned-refund', dv);
+  console.log(`   learned skill drafted from memory plan: ${c.b('learned-refund')} (${draft.status}) — "${draft.description.slice(0, 90)}…"`);
+
+  h(10, 'Everything is queryable');
   const audit = await client.sql(`
     SELECT a.policy_name, a.status, a.decided_by, a.decision_reason, s.args
     FROM agentsql.approvals a JOIN agentsql.steps s USING (step_id) ORDER BY a.created_at`);

@@ -49,6 +49,21 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 | `memory.promote_plan(plan_id)` / `memory.retire_plan(plan_id)` | Lifecycle overrides |
 | `memory.stats(scope)` | Plans, active plans, runs and cost per success by plan source |
 
+## Skills
+| Function | Notes |
+|---|---|
+| `agentsql.create_skill(name, description, body, options jsonb)` → version | options: `files {path: text}`, `tools` (allowed-tools: unlocked once loaded), `frontmatter`, `status` (`active`/`draft`), `source`. Name: 1–64 lowercase letters, digits, hyphens (AS103) |
+| `agentsql.publish_skill(name, version)` | Makes a version (e.g. a draft) current and active |
+| `agentsql.retire_skill(name)` | Current version stops being loadable |
+| `agentsql.attach_skill(agent, skill)` / `detach_skill` | Updates the agent's current version. Or pass `"skills": [...]` to `create_agent` |
+| `agentsql.get_skill(name, version)` → jsonb | Current active version by default; any version (including drafts) when given |
+| `agentsql.skill_file(name, path)` → text | A bundled file of the current version |
+| `agentsql.export_skill(name, version)` → jsonb | Everything needed to write a SKILL.md folder |
+| `agentsql.loaded_skills(run_id)` → text[] | Skills loaded in a run |
+| `memory.draft_skill_from_plan(plan_id, skill_name)` → version | Draft skill from a learned plan (status `draft`) |
+
+Built-in tools offered to agents with skills: `load_skill(name)`, `read_skill_file(name, path)`. Policies may target `{"kind":"skill","name":...}`; they apply once the skill is loaded in the run.
+
 ## Evals
 `agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)`, `agentsql.eval_report(eval_run_id)`.
 

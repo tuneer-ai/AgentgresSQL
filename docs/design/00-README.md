@@ -26,6 +26,7 @@
 | 12 | `12-appendix-ideas-explored.md` | Ideas considered on the way (CSQL, SQL apps, agent-as-SQL meanings, DuckDB vs PGlite), glossary |
 | 13 | `13-sandboxing.md` | Sandbox modes (live/shadow/stub/fork), data forks, isolated code execution, environments and promotion |
 | 14 | `14-evaluation.md` | Datasets, scorers, eval gates and suites, policy tests, red-team suites, memory evals, online monitors |
+| 15 | `15-skills.md` | Skills in the Agent Skills format: on-demand loading, skill-unlocked tools, skill-scoped policies, learned skills from memory |
 
 `AgentSQL-design-packet-combined.md` contains all documents in one file.
 
@@ -48,6 +49,7 @@ Documents 13 and 14 extend the grammar (03), data model (04) and API (08) with t
 9. **Cloud-neutral, hybrid-ready, open-source core.** This is the wedge against platform-locked stacks (AWS, Databricks, Snowflake).
 10. **Sandboxed by default outside production.** Runs can be `live`, `shadow`, `stub` or `fork`; sandboxed runs can never reach real write endpoints by default; generated code runs in isolated runtimes with no egress.
 11. **Evals are gates, not reports.** New agent versions, models and policies activate only after passing eval suites and policy tests; live runs are continuously sampled and scored.
+12. **Skills use the open Agent Skills format** and are governed objects: loading one is a recorded step, it unlocks tools only once loaded, and learned plans can be drafted into skills for review.
 
 ## Conventions
 - SQL keywords are UPPERCASE in examples; identifiers are `snake_case`.

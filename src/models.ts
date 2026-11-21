@@ -8,6 +8,7 @@ export interface ScriptContext {
   input: any;
   steps: { tool: string | null; kind: string; args: any; status: string; result: any; error: any; message: string | null }[];
   plan: RunContext['plan'];
+  skills: RunContext['skills'];
   done(tool: string): { args: any; result: any } | undefined;
   last(tool: string): { status: string; message: string | null; result: any } | undefined;
 }
@@ -30,6 +31,7 @@ export function scriptContext(ctx: RunContext): ScriptContext {
     input: ctx.run.input,
     steps,
     plan: ctx.plan,
+    skills: ctx.skills ?? [],
     done: (tool) => steps.filter((s) => s.tool === tool && s.status === 'committed').at(-1),
     last: (tool) => steps.filter((s) => s.tool === tool).at(-1),
   };
@@ -97,6 +99,14 @@ export function buildMessages(ctx: RunContext): any[] {
   return msgs;
 }
 
+/** Agent instructions plus the names and descriptions of attached skills (the first level of progressive disclosure). */
+export function systemPrompt(ctx: RunContext): string {
+  const skills = ctx.skills ?? [];
+  if (!skills.length) return ctx.agent.instructions;
+  const list = skills.map((k) => `- ${k.name}${k.loaded ? ' (loaded)' : ''}: ${k.description}`).join('\n');
+  return `${ctx.agent.instructions}\n\nSkills you can load with load_skill when a task matches:\n${list}`;
+}
+
 export function toolSchemas(ctx: RunContext) {
   const tools = ctx.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.params_schema }));
   tools.push({
@@ -121,7 +131,7 @@ export class AnthropicModel implements ModelProvider {
       model: o.name ?? 'claude-sonnet-5-5',
       max_tokens: o.max_tokens ?? 2048,
       temperature: o.temperature ?? 0.2,
-      system: ctx.agent.instructions,
+      system: systemPrompt(ctx),
       tools: toolSchemas(ctx),
       tool_choice: { type: 'any' },
       messages: buildMessages(ctx),

@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS agentsql.agents (
   model         text NOT NULL,
   instructions  text NOT NULL,
   tools         text[] NOT NULL DEFAULT '{}',
+  skills        text[] NOT NULL DEFAULT '{}',
   output_schema jsonb,
   memory_scope  text,
   memory_mode   text NOT NULL DEFAULT 'read_write' CHECK (memory_mode IN ('off','read','read_write')),
@@ -70,12 +71,32 @@ CREATE TABLE IF NOT EXISTS agentsql.agents (
   PRIMARY KEY (tenant_id, name, version)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agents_one_current ON agentsql.agents (tenant_id, name) WHERE is_current;
+ALTER TABLE agentsql.agents ADD COLUMN IF NOT EXISTS skills text[] NOT NULL DEFAULT '{}';
+
+-- Skills: Agent Skills (SKILL.md) packages stored as governed, versioned objects. See docs/design/15-skills.md
+CREATE TABLE IF NOT EXISTS agentsql.skills (
+  tenant_id   text NOT NULL DEFAULT agentsql.tenant(),
+  name        text NOT NULL CHECK (name ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND length(name) <= 64),
+  version     int  NOT NULL DEFAULT 1,
+  description text NOT NULL CHECK (length(description) BETWEEN 1 AND 1024),
+  body        text NOT NULL,
+  frontmatter jsonb NOT NULL DEFAULT '{}',
+  files       jsonb NOT NULL DEFAULT '{}',
+  tools       text[] NOT NULL DEFAULT '{}',
+  status      text NOT NULL DEFAULT 'active' CHECK (status IN ('draft','active','retired')),
+  source      text NOT NULL DEFAULT 'authored' CHECK (source IN ('authored','imported','learned')),
+  source_plan uuid,
+  is_current  boolean NOT NULL DEFAULT true,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, name, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS skills_one_current ON agentsql.skills (tenant_id, name) WHERE is_current;
 
 CREATE TABLE IF NOT EXISTS agentsql.policies (
   tenant_id     text NOT NULL DEFAULT agentsql.tenant(),
   name          text NOT NULL,
   version       int  NOT NULL DEFAULT 1,
-  target_kind   text NOT NULL CHECK (target_kind IN ('agent','tool','all_agents')),
+  target_kind   text NOT NULL CHECK (target_kind IN ('agent','tool','all_agents','skill')),
   target_name   text,
   phase         text NOT NULL CHECK (phase IN ('on_run_start','before_tool','before_output')),
   phase_tool    text,
@@ -93,6 +114,8 @@ CREATE TABLE IF NOT EXISTS agentsql.policies (
   PRIMARY KEY (tenant_id, name, version)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS policies_one_current ON agentsql.policies (tenant_id, name) WHERE is_current;
+ALTER TABLE agentsql.policies DROP CONSTRAINT IF EXISTS policies_target_kind_check;
+ALTER TABLE agentsql.policies ADD CONSTRAINT policies_target_kind_check CHECK (target_kind IN ('agent','tool','all_agents','skill'));
 
 CREATE TABLE IF NOT EXISTS agentsql.budgets (
   tenant_id   text NOT NULL DEFAULT agentsql.tenant(),

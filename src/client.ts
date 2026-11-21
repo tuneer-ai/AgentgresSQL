@@ -30,7 +30,7 @@ export class AgentSQL {
       [name, kind, j(params ?? []), description, body ?? null, target === undefined ? null : j(target), j(options)]);
     return r.rows[0].v as number;
   }
-  async createAgent(def: { name: string; model: string; instructions: string; tools: string[]; output_schema?: unknown;
+  async createAgent(def: { name: string; model: string; instructions: string; tools: string[]; output_schema?: unknown; skills?: string[];
                            memory_scope?: string; memory_mode?: 'off' | 'read' | 'read_write'; max_steps?: number; max_depth?: number;
                            max_fanout?: number; budget_usd?: number; timeout?: string;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
@@ -42,7 +42,7 @@ export class AgentSQL {
   activateAgentVersion(name: string, version: number) {
     return this.sql('SELECT agentsql.activate_agent_version($1, $2)', [name, version]);
   }
-  async createPolicy(def: { name: string; target: { kind: 'agent' | 'tool' | 'all_agents'; name?: string }; phase: 'on_run_start' | 'before_tool' | 'before_output';
+  async createPolicy(def: { name: string; target: { kind: 'agent' | 'tool' | 'all_agents' | 'skill'; name?: string }; phase: 'on_run_start' | 'before_tool' | 'before_output';
                             check: string; on_fail?: 'deny' | 'require_approval' | 'warn'; phase_tool?: string; message?: string;
                             approver_role?: string; approval_ttl?: string; priority?: number; inherit?: boolean }) {
     const { name, target, phase, check, on_fail, ...options } = def;
@@ -61,6 +61,24 @@ export class AgentSQL {
   createMock(tool: string, argsMatch: unknown, result: unknown, error?: unknown) {
     return this.sql('SELECT agentsql.create_mock($1, $2, $3, $4)', [tool, j(argsMatch), j(result), error === undefined ? null : j(error)]);
   }
+  // ---------------------------------------------------------------- skills
+  async createSkill(def: { name: string; description: string; body: string; files?: Record<string, string>; tools?: string[];
+                           frontmatter?: Record<string, unknown>; status?: 'active' | 'draft'; source?: 'authored' | 'imported' | 'learned' }) {
+    const { name, description, body, ...options } = def;
+    const r = await this.sql('SELECT agentsql.create_skill($1, $2, $3, $4) AS v', [name, description, body, j(options)]);
+    return r.rows[0].v as number;
+  }
+  attachSkill(agent: string, skill: string) { return this.sql('SELECT agentsql.attach_skill($1, $2)', [agent, skill]); }
+  detachSkill(agent: string, skill: string) { return this.sql('SELECT agentsql.detach_skill($1, $2)', [agent, skill]); }
+  publishSkill(name: string, version: number) { return this.sql('SELECT agentsql.publish_skill($1, $2)', [name, version]); }
+  retireSkill(name: string) { return this.sql('SELECT agentsql.retire_skill($1)', [name]); }
+  async getSkill(name: string, version?: number) {
+    return (await this.sql('SELECT agentsql.get_skill($1, $2) AS s', [name, version ?? null])).rows[0]?.s ?? null;
+  }
+  async draftSkillFromPlan(planId: string, skillName: string) {
+    return (await this.sql('SELECT memory.draft_skill_from_plan($1, $2) AS v', [planId, skillName])).rows[0].v as number;
+  }
+
   createMemoryScope(name: string, options: Record<string, unknown> = {}) {
     return this.sql('SELECT memory.create_scope($1, $2)', [name, j(options)]);
   }

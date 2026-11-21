@@ -127,13 +127,17 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object('name', t.name, 'version', t.version, 'kind', t.kind, 'description', t.description,
            'params_schema', t.params_schema, 'body', t.body, 'target', t.target, 'side_effect', t.side_effect,
            'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox)), '[]')
-    INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current AND t.name = ANY (a.tools);
+    INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
+      AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))));
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
   IF r.plan_id IS NOT NULL THEN
     SELECT jsonb_build_object('plan_id', p.plan_id, 'plan', p.plan, 'gherkin', p.gherkin, 'score', p.score, 'source', r.plan_source)
       INTO plan FROM memory.plans p WHERE p.plan_id = r.plan_id;
   END IF;
   RETURN jsonb_build_object('run', to_jsonb(r), 'agent', to_jsonb(a), 'tools', tools, 'steps', steps, 'plan', plan,
+                            'skills', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description,
+                                         'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id))) ORDER BY k.name), '[]')
+                                       FROM agentsql.skills k WHERE k.tenant_id = r.tenant_id AND k.is_current AND k.status = 'active' AND k.name = ANY (a.skills)),
                             'model', (SELECT to_jsonb(m) FROM agentsql.models m WHERE m.tenant_id = r.tenant_id AND m.name = r.model_name));
 END $$;
 

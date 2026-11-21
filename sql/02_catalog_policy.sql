@@ -75,9 +75,10 @@ BEGIN
   IF NOT gated THEN
     UPDATE agentsql.agents a SET is_current = false WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name;
   END IF;
-  INSERT INTO agentsql.agents (name, version, model, instructions, tools, output_schema, memory_scope, memory_mode,
+  INSERT INTO agentsql.agents (name, version, model, instructions, tools, skills, output_schema, memory_scope, memory_mode,
                                max_steps, max_depth, max_fanout, budget_usd, timeout, options, required_eval, status, is_current)
-  VALUES (name, v, model, instructions, coalesce(tools, '{}'), output_schema,
+  VALUES (name, v, model, instructions, coalesce(tools, '{}'),
+          coalesce(ARRAY(SELECT jsonb_array_elements_text(options->'skills')), '{}'), output_schema,
           options->>'memory_scope', coalesce(options->>'memory_mode', CASE WHEN options ? 'memory_scope' THEN 'read_write' ELSE 'off' END),
           coalesce((options->>'max_steps')::int, 20), coalesce((options->>'max_depth')::int, 3),
           coalesce((options->>'max_fanout')::int, 10), (options->>'budget_usd')::numeric,
@@ -126,6 +127,16 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.create_mock(tool text, args_match jsonb, result jsonb DEFAULT NULL, error jsonb DEFAULT NULL, priority int DEFAULT 100)
 RETURNS uuid LANGUAGE sql AS $$
   INSERT INTO agentsql.tool_mocks (tool_name, args_match, result, error, priority) VALUES (tool, args_match, result, error, priority) RETURNING mock_id
+$$;
+
+-- ---------------------------------------------------------------- skills helpers
+CREATE OR REPLACE FUNCTION agentsql.loaded_skills(p_run uuid) RETURNS text[] LANGUAGE sql STABLE AS $$
+  SELECT coalesce(array_agg(DISTINCT args->>'name'), '{}') FROM agentsql.steps
+  WHERE run_id = p_run AND tool_name = 'load_skill' AND status = 'committed'
+$$;
+CREATE OR REPLACE FUNCTION agentsql.skill_tools(p_tenant text, p_skills text[]) RETURNS text[] LANGUAGE sql STABLE AS $$
+  SELECT coalesce(array_agg(DISTINCT t), '{}') FROM agentsql.skills s, unnest(s.tools) t
+  WHERE s.tenant_id = p_tenant AND s.is_current AND s.status = 'active' AND s.name = ANY (p_skills)
 $$;
 
 -- ---------------------------------------------------------------- policy built-ins
@@ -307,14 +318,16 @@ BEGIN
       UNION ALL
       SELECT r.run_id, r.parent_run_id, r.agent_name, c.lvl + 1 FROM agentsql.runs r JOIN chain c ON r.run_id = c.parent_run_id
     )
-    SELECT DISTINCT ON (pol.name) pol.* FROM agentsql.policies pol
+    SELECT * FROM (SELECT DISTINCT ON (pol.name) pol.* FROM agentsql.policies pol
     WHERE pol.tenant_id = p_run.tenant_id AND pol.is_current AND pol.enabled AND pol.phase = p_phase
       AND (p_phase <> 'before_tool' OR pol.phase_tool IN ('*', p_tool))
       AND ( pol.target_kind = 'all_agents'
          OR (pol.target_kind = 'tool' AND pol.target_name = p_tool)
          OR (pol.target_kind = 'agent' AND pol.target_name = p_run.agent_name)
-         OR (pol.target_kind = 'agent' AND pol.inherit AND pol.target_name IN (SELECT agent_name FROM chain WHERE lvl > 0)) )
-    ORDER BY pol.name, pol.priority
+         OR (pol.target_kind = 'agent' AND pol.inherit AND pol.target_name IN (SELECT agent_name FROM chain WHERE lvl > 0))
+         OR (pol.target_kind = 'skill' AND pol.target_name = ANY (agentsql.loaded_skills(p_run.run_id))) )
+    ORDER BY pol.name, pol.priority) x
+    ORDER BY x.priority, x.name
   LOOP
     PERFORM set_config('agentsql.cur_policy', p.name, true);
     msg := p.message;
@@ -394,10 +407,24 @@ BEGIN
 
   -- structural limits
   IF NEW.kind IN ('tool','subagent') THEN
-    IF NOT (NEW.tool_name = ANY (a.tools)) THEN
+    IF NEW.tool_name IN ('load_skill', 'read_skill_file') THEN
+      err := CASE
+        WHEN cardinality(a.skills) = 0 THEN format('agent %s has no skills', a.name)
+        WHEN NEW.tool_name = 'load_skill' AND NOT (NEW.args->>'name' = ANY (a.skills))
+          THEN format('skill "%s" is not attached to agent %s (attached: %s)', NEW.args->>'name', a.name, array_to_string(a.skills, ', '))
+        WHEN NEW.tool_name = 'read_skill_file' AND NOT (NEW.args->>'name' = ANY (agentsql.loaded_skills(r.run_id)))
+          THEN format('load skill "%s" before reading its files', NEW.args->>'name')
+        END;
+    ELSIF NOT (NEW.tool_name = ANY (a.tools))
+          AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))) THEN
+      SELECT format('tool "%s" is unlocked by skill %s; load it first with load_skill', NEW.tool_name, string_agg(s.name, ' or '))
+        INTO err FROM agentsql.skills s
+        WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools);
+      err := coalesce(err, format('tool "%s" is not available to agent %s', NEW.tool_name, a.name));
+    END IF;
+    IF err IS NOT NULL THEN
       NEW.status := 'blocked';
-      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny',
-                             'message', format('tool "%s" is not available to agent %s', NEW.tool_name, a.name)));
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message', err));
       RETURN NEW;
     END IF;
     IF NEW.kind = 'subagent' AND r.depth + 1 > a.max_depth THEN

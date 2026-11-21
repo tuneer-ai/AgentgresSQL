@@ -3,7 +3,7 @@ export type Json = null | boolean | number | string | Json[] | { [k: string]: Js
 export interface ToolDef {
   name: string;
   version: number;
-  kind: 'sql' | 'mcp' | 'http' | 'agent';
+  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'builtin';
   description: string;
   params_schema: any;
   body?: string | null;
@@ -65,6 +65,7 @@ export interface AgentRow {
   model: string;
   instructions: string;
   tools: string[];
+  skills: string[];
   output_schema: any;
   memory_scope: string | null;
   memory_mode: string;
@@ -87,6 +88,7 @@ export interface RunContext {
   tools: ToolDef[];
   steps: StepRow[];
   plan: (PlanHint & { source: string }) | null;
+  skills: { name: string; description: string; loaded: boolean }[];
   model: { name: string; provider: string; options: any; secret_ref: string | null } | null;
 }
 

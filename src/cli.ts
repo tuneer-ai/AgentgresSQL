@@ -6,6 +6,7 @@ import { AgentSQL } from './client.js';
 import { Executor } from './executor.js';
 import { AnthropicModel, ScriptedModel, providerRegistry } from './models.js';
 import { runEval } from './evals.js';
+import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
 
 const HELP = `agentsql — build, run, govern and improve agents with SQL
@@ -18,6 +19,9 @@ Usage:
   agentsql test-policies --db <spec>             Run policy tests
   agentsql runs --db <spec> [--limit n]          List recent runs
   agentsql sql --db <spec> "<query>"             Run a query and print rows as JSON
+  agentsql skill import <dir> --db <spec> [--draft]     Import an Agent Skills folder (SKILL.md)
+  agentsql skill export <name> <dir> --db <spec>        Write a skill as an Agent Skills folder
+  agentsql skill list --db <spec>                       List skills
 
 <spec> is "pglite" (in memory), "pglite:./dir" (persisted) or a postgres:// URL.
 Options: --tenant <id>  --principal <name>  --concurrency <n>`;
@@ -93,6 +97,16 @@ async function main() {
       const c = await open(flags);
       const r = await c.sql(pos[1]);
       console.log(JSON.stringify(r.rows, null, 2));
+      await c.close(); return;
+    }
+    case 'skill': {
+      const c = await open(flags);
+      if (pos[1] === 'import') console.log(JSON.stringify(await importSkill(c, pos[2], { status: flags.draft ? 'draft' : 'active' })));
+      else if (pos[1] === 'export') console.log(await exportSkill(c, pos[2], pos[3] ?? '.'));
+      else {
+        const r = await c.sql(`SELECT name, version, status, source, is_current, tools, left(description, 80) AS description FROM agentsql.skills WHERE tenant_id = agentsql.tenant() ORDER BY name, version`);
+        console.table(r.rows);
+      }
       await c.close(); return;
     }
     default:

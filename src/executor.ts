@@ -19,6 +19,18 @@ export interface ExecutorOptions {
   maxTurnsPerClaim?: number;
 }
 
+/** Built-in tools offered to agents that have skills attached. */
+export function skillBuiltins(skills: { name: string }[]): ToolDef[] {
+  const names = skills.map((k) => k.name);
+  const base = { version: 0, kind: 'builtin' as const, side_effect: 'read' as const, idempotency: 'natural' as const, timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null };
+  return [
+    { ...base, name: 'load_skill', description: 'Load the full instructions of one of your skills. Do this before doing a task the skill covers; it may also unlock tools.',
+      params_schema: { type: 'object', properties: { name: { type: 'string', enum: names } }, required: ['name'] } },
+    { ...base, name: 'read_skill_file', description: 'Read a file bundled with a skill you have loaded (for example references/...).',
+      params_schema: { type: 'object', properties: { name: { type: 'string', enum: names }, path: { type: 'string' } }, required: ['name', 'path'] } },
+  ];
+}
+
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -97,7 +109,10 @@ export class Executor {
 
   private async context(runId: string): Promise<RunContext> {
     const r = await this.db.query('SELECT agentsql.exec_context($1, $2) AS c', [runId, this.id]);
-    return r.rows[0].c as RunContext;
+    const ctx = r.rows[0].c as RunContext;
+    ctx.skills = ctx.skills ?? [];
+    if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
+    return ctx;
   }
 
   private model(ctx: RunContext): ModelProvider {
@@ -229,6 +244,15 @@ export class Executor {
     const key: string = started.idempotency_key;
     const t0 = Date.now();
 
+    // built-in skill tools read from the database and are safe in every sandbox mode
+    if (tool.kind === 'builtin') {
+      const res = await this.builtin(tool.name, s.args ?? {});
+      if (res.ok) await this.db.query('SELECT agentsql.exec_complete_step($1, $2, $3, 0, $4)', [s.step_id, this.id, JSON.stringify(res.result), Date.now() - t0]);
+      else await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify(res.error)]);
+      this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });
+      return 'done';
+    }
+
     // sandbox handling
     let res: ToolResult | undefined;
     if (run.sandbox_mode === 'stub') {
@@ -259,6 +283,22 @@ export class Executor {
       this.emit('tool', run.run_id, { tool: tool.name, ok: false, error: res.error });
     }
     return 'done';
+  }
+
+  private async builtin(name: string, args: Record<string, any>): Promise<ToolResult> {
+    if (name === 'load_skill') {
+      const r = await this.db.query('SELECT agentsql.get_skill($1) AS s', [args.name]);
+      const sk = r.rows[0]?.s;
+      if (!sk) return { ok: false, error: { class: 'not_found', message: `skill ${args.name} not found or not active` } };
+      return { ok: true, result: { name: sk.name, version: sk.version, instructions: sk.instructions, files: sk.files, unlocks_tools: sk.unlocks_tools } };
+    }
+    if (name === 'read_skill_file') {
+      const r = await this.db.query('SELECT agentsql.skill_file($1, $2) AS f', [args.name, args.path]);
+      const f = r.rows[0]?.f;
+      if (f === null || f === undefined) return { ok: false, error: { class: 'not_found', message: `file ${args.path} not found in skill ${args.name}` } };
+      return { ok: true, result: { name: args.name, path: args.path, content: f } };
+    }
+    return { ok: false, error: { class: 'config', message: `unknown built-in ${name}` } };
   }
 
   private async callWithRetry(tool: ToolDef, s: StepRow, run: RunRow, key: string): Promise<ToolResult> {

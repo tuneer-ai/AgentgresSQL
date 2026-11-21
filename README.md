@@ -29,6 +29,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Sandboxes and replay](#sandboxes-and-replay)
   - [Learning memory](#learning-memory)
   - [Evals and policy tests](#evals-and-policy-tests)
+  - [Skills](#skills)
 - [TypeScript SDK](#typescript-sdk)
 - [CLI](#cli)
 - [Configuration](#configuration)
@@ -53,6 +54,7 @@ Agents are moving from answering questions to taking actions: issuing refunds, c
 | Agent state is scattered across memory, logs, vector stores and tracing tools | Runs, steps, tool calls, reasoning, costs and approvals are tables you can join with business data |
 | Long-running agents lose their place or repeat side effects after a crash | A stateless executor holds a lease; another resumes from the last committed step with the same idempotency key |
 | Agents re-plan from scratch every time | Finished runs become plans; similar requests reuse them |
+| Know-how is copied into every agent's prompt, and learned behaviour stays locked inside one framework | Skills in the open Agent Skills format load on demand, unlock tools, bring their own policies, and can be drafted from learned plans |
 | Governed agent stacks are tied to one cloud | Plain SQL and PL/pgSQL on any Postgres 15+, or embedded PGlite |
 
 ---
@@ -100,7 +102,7 @@ cd AgentSQL
 npm install
 
 npm run demo          # end-to-end demo in one process: PGlite + scripted model + MCP payments server
-npm test              # 21 tests on PGlite
+npm test              # 29 tests on PGlite
 ```
 
 Run the same tests against a real Postgres:
@@ -121,7 +123,8 @@ AGENTSQL_TEST_PG=postgres://postgres:postgres@localhost:5432/postgres npm test
 | 6 | Replay in stub mode | Same trajectory, no new side effects |
 | 7 | Shadow mode | The agent decides, but its write is only recorded |
 | 8 | Loosening a policy / deploying a bad version | Refused by policy tests (AS212) and the eval gate (AS210) |
-| 9 | Audit queries | Who approved what; cost per successful run by plan source |
+| 9 | Skills | A skill-unlocked tool is blocked until the skill is loaded; a learned skill is drafted from a plan |
+| 10 | Audit queries | Who approved what; cost per successful run by plan source |
 
 Demo costs come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.
 
@@ -426,6 +429,46 @@ SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden',
 
 **Eval gates:** an agent created with `"require_eval": {"eval": "refund_accuracy", "threshold": 0.9}` gets new versions as **candidates**. `agentsql.activate_agent_version(name, version)` refuses (`AS210`) until a passing eval run exists for that version. Run evals with the SDK (`runEval`, `deployAgentVersion`) or the CLI (`agentsql eval refund_accuracy`, exit code 1 on failure, for CI).
 
+### Skills
+
+Skills package reusable know-how in the open **Agent Skills** format: a folder with a `SKILL.md` (YAML frontmatter plus Markdown instructions) and optional bundled files. AgentSQL stores them as governed, versioned objects. Design: [docs/design/15-skills.md](docs/design/15-skills.md).
+
+```
+refund-procedure/
+├── SKILL.md                    name, description, allowed-tools, instructions
+└── references/refund-policy.md read on demand
+```
+
+**How agents use them**
+
+1. An agent lists the skills it may use (`"skills": ["refund-procedure"]`). The model sees only each skill's **name and description**.
+2. When a task matches, the model calls the built-in `load_skill(name)`. That's a step like any other: it goes through the gate and is recorded, including the version loaded.
+3. Loading returns the instructions and a list of bundled files; `read_skill_file(name, path)` reads one.
+4. Tools in the skill's `allowed-tools` **become available only after the skill is loaded** in that run. Calling one earlier is blocked with "load skill X first".
+5. Policies targeted at a skill (`{"kind":"skill","name":"refund-procedure"}`) apply only to runs that loaded it.
+
+```sql
+-- Import a folder (SDK: importSkill(client, dir); CLI: agentsql skill import ./refund-procedure)
+SELECT agentsql.create_skill('refund-procedure', 'How to handle a refund request end to end',
+  '# Refund procedure ...', '{"tools":["issue_refund"],"files":{"references/refund-policy.md":"..."}}');
+
+SELECT agentsql.create_agent('skilled_refund_agent', 'claude', 'Load a skill when a task matches it.',
+  ARRAY['get_order','fraud_check'], NULL, '{"skills":["refund-procedure"]}');   -- no issue_refund until the skill is loaded
+
+SELECT agentsql.create_policy('refund_skill_limit', '{"kind":"skill","name":"refund-procedure"}', 'before_tool',
+  ':amount <= 800', 'deny', '{"phase_tool":"issue_refund"}');
+```
+
+**Learned skills.** A plan that memory has learned can be turned into a draft skill for a person to review, then published and shared — including outside AgentSQL, since export writes a standard `SKILL.md` folder:
+
+```sql
+SELECT memory.draft_skill_from_plan('<plan_id>', 'learned-refund');   -- status 'draft', invisible to agents
+SELECT agentsql.get_skill('learned-refund', 1);                        -- review the generated instructions
+SELECT agentsql.publish_skill('learned-refund', 1);                    -- now active and attachable
+```
+
+Other functions: `agentsql.attach_skill`, `detach_skill`, `retire_skill`, `get_skill`, `skill_file`, `export_skill`. Bundled scripts are stored but not executed in this release (that will go through sandboxed code tools).
+
 ---
 
 ## TypeScript SDK
@@ -499,6 +542,9 @@ agentsql eval <name> --db <spec> [--mcp mcp.json] Run an eval; exit code 1 if it
 agentsql test-policies --db <spec>                Run policy tests; exit code 1 if any fail
 agentsql runs --db <spec> [--limit n]             List recent runs
 agentsql sql --db <spec> "<query>"                Run a query, print rows as JSON
+agentsql skill import <dir> --db <spec> [--draft] Import an Agent Skills folder
+agentsql skill export <name> <dir> --db <spec>    Write a skill as an Agent Skills folder
+agentsql skill list --db <spec>                   List skills
 
 Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
 ```
@@ -602,24 +648,27 @@ sql/
   03_runtime.sql           run_agent, executor (exec_*) functions, subagents, approvals, reaper, replay, views
   04_memory.sql            plan extraction, matching, scoring
   05_evals.sql             datasets, scorers, eval runs, gates
+  06_skills.sql            skills: create, publish, attach, load; drafting skills from plans
 src/
   client.ts                AgentSQL client (thin wrapper over the SQL functions)
   executor.ts              the agent loop: claim, model call, propose, execute, recover
   models.ts                ScriptedModel, AnthropicModel, message building
   tools.ts                 SQL, HTTP and MCP adapters; stub resolution
   evals.ts                 eval runner, deployAgentVersion
+  skills.ts                SKILL.md parsing, import and export
   db.ts                    PGlite / Postgres connections, migrations
   cli.ts                   command-line interface
 examples/
   refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset
   triage.ts                triage_agent with an approval policy
   payments-mcp-server.ts   mock payments MCP server with an idempotent refund ledger
+  skills/refund-procedure/ example Agent Skills folder (SKILL.md + references)
 demo/demo.ts               the end-to-end demo
-test/                      21 tests, run on PGlite and Postgres
+test/                      29 tests, run on PGlite and Postgres
 docs/
   sql-reference.md         every SQL function, view and error code
   status.md                what's built and known limitations
-  design/                  design packet (15 documents + combined file)
+  design/                  design packet (16 documents + combined file)
   positioning/             positioning deck (Markdown + slide sources)
   research/                market survey, spec v0, CSQL brief
 ```
@@ -651,6 +700,7 @@ This is an alpha. The important gaps:
 - **Single tenant by default.** `tenant_id` is on every table and taken from the session, but row-level security is not yet enforced.
 - **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
 - **Functions only.** The native `CREATE AGENT ...` syntax from the design (via a wire-protocol proxy) is not built yet.
+- **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
 - **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
 - **No context compaction.** Long runs send their full step history to the model.
 - **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups. Parallel tool calls within one model turn are executed sequentially.
@@ -664,7 +714,7 @@ This is an alpha. The important gaps:
 | Phase | Scope | Status |
 |---|---|---|
 | 1. Demo | SQL definitions, gate, approvals, subagents, basic plan reuse | ✅ |
-| 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, CLI, CI | ✅ |
+| 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, skills, CLI, CI | ✅ |
 | Next | Native SQL syntax via a wire-protocol proxy; SQL extension packaging | Planned |
 | 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
 | 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, code tools, monitors, judge scorers | Planned |
@@ -680,7 +730,7 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 |---|---|
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
-| [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation |
+| [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation, skills |
 | [docs/positioning/](docs/positioning/AgentSQL-positioning-deck.md) | Positioning deck |
 | [docs/research/](docs/research/agentsql-market-survey.md) | Market survey and earlier drafts |
 

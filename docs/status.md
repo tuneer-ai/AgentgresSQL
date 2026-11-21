@@ -28,9 +28,11 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | CLI (`demo`, `migrate`, `executor`, `eval`, `test-policies`, `runs`, `sql`) | ✅ |
 | npm package build | ✅ `npm run build` (not published) |
 | CI workflow on PGlite + Postgres | ✅ written (`.github/workflows/ci.yml`); runs locally, not yet run on GitHub |
+| Skills (Agent Skills format): import/export, attach, on-demand loading, skill-unlocked tools, skill-scoped policies, drafting skills from learned plans | ✅ (doc 15) |
 | Examples: 3 agents | ✅ refund_agent, fraud_agent, triage_agent (+ hasty_refund_agent for policy demos) |
 
 ## Known limitations (alpha)
+- **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
 - **Single tenant by default.** `tenant_id` is on every table and set from the session, but there are no RLS policies yet.
 - **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
