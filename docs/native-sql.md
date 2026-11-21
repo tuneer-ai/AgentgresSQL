@@ -1,0 +1,231 @@
+# Native SQL: `CREATE AGENT`, `RUN AGENT` and friends
+
+`agentsql-proxy` lets any Postgres client (psql, DBeaver, JDBC, node-postgres, BI tools) use AgentSQL statements directly:
+
+```sql
+CREATE AGENT refund_agent MODEL claude TOOLS (get_order, fraud_check, issue_refund)
+  INSTRUCTIONS 'You handle refund requests.'
+  OUTPUT (decision text CHECK IN ('approve', 'deny', 'escalate'), reason text, amount numeric OPTIONAL)
+  WITH (memory_scope = 'refund_memory', max_steps = 10, budget_usd = 0.5, plan_first, self_check);
+
+RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
+```
+
+## How it works
+
+```
+psql / any Postgres client
+   │  Postgres wire protocol
+agentsql-proxy
+   ├─ AgentSQL statement  → parsed with DataFusion's SQL parser → SELECT agentsql.create_agent(…) → Postgres
+   └─ anything else       → forwarded byte for byte → Postgres
+```
+
+- The proxy rewrites the SQL text of simple queries and of `Parse` messages (extended protocol). Every other message, including authentication, results, errors, `COPY` and notifications, is forwarded unchanged.
+- Each client gets its own Postgres connection, so sessions and transactions behave as usual. `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is one transaction.
+- Agent statements become calls to the `agentsql.*` functions. They run in Postgres, so the policy gate, versioning and validation are exactly the same as when you call the functions yourself. The proxy never executes anything on its own.
+- Ordinary SQL is never reinterpreted. A statement is only translated when it starts with AgentSQL syntax. Postgres statements that share a keyword stay with Postgres: `CREATE POLICY p ON accounts …` (row-level security) and `SHOW search_path` are passed through.
+- A malformed AgentSQL statement produces a normal Postgres syntax error (SQLSTATE `42601`) with the position, and the session carries on.
+- Parsing uses DataFusion's `DFParser` (Apache DataFusion's SQL front end, built on sqlparser-rs) with the PostgreSQL dialect.
+
+## Running it
+
+```bash
+cd proxy && cargo build --release
+./target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432 [--verbose]
+psql "postgres://user:pass@127.0.0.1:6432/mydb"
+```
+
+| Option | Environment | Default |
+|---|---|---|
+| `--listen` | `AGENTSQL_PROXY_LISTEN` | `127.0.0.1:6432` |
+| `--upstream` | `AGENTSQL_PROXY_UPSTREAM` | `127.0.0.1:5432` |
+| `--verbose` | | off (logs every rewrite to stderr) |
+
+Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the AgentSQL schema (`agentsql migrate`, or run the files in `sql/`). Migrations can go through the proxy too.
+
+To see what a statement becomes, without a database:
+
+```bash
+agentsql-proxy translate "RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken'"
+# SELECT agentsql.run_agent('refund_agent', agentsql.to_input('Order A-1042 arrived broken'), '{}'::jsonb) AS run_id
+```
+
+**Limits in this version:**
+- TLS isn't supported between the client and the proxy, or between the proxy and Postgres. Run the proxy next to your application or database, or put a TLS terminator in front.
+- `PGlite` (embedded mode) can't use the proxy. In Node, call the SQL functions or use the TypeScript client.
+
+## Grammar
+
+Keywords are case-insensitive. Unquoted names are folded to lower case, as in Postgres. Clauses after the name may come in any order. Strings are `'…'`, `E'…'` or `$$…$$`. Anywhere a string value is expected, a bind parameter (`$1`) also works, except inside `WITH (…)`, `PARAMS` and `OUTPUT`.
+
+### Options: `WITH (…)`
+
+```
+WITH ( key [= value] [, …] )
+value := number | 'string' | identifier | true | false | null | JSON '…' | ( value, … )
+```
+
+A bare key means `true`: `WITH (plan_first, self_check)`. Identifiers are strings: `side_effect = write`. Use `JSON '…'` for nested values: `checks = JSON '[{"name": "positive", "sql": "(:output->>''amount'')::numeric >= 0"}]'`.
+
+### Types in `PARAMS` and `OUTPUT`
+
+| SQL type | JSON-schema type |
+|---|---|
+| `text`, `varchar(n)`, `uuid`, `date`, `timestamp`, `timestamptz` | string |
+| `int`, `integer`, `bigint`, `smallint` | integer |
+| `numeric`, `decimal`, `float`, `real`, `double precision` | number |
+| `boolean` | boolean |
+| `jsonb`, `json`, `object` | object |
+| any type with `[]`, or `array` | array |
+
+A field is `name type [OPTIONAL | REQUIRED | NOT NULL] [DESCRIPTION 'text'] [CHECK IN ('a', 'b')]`. Fields are required unless marked `OPTIONAL`.
+
+### Models
+
+```sql
+CREATE [OR REPLACE] MODEL name PROVIDER provider [WITH (…)] [SECRET 'env:VAR']
+```
+
+```sql
+CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5', max_tokens = 4096) SECRET 'env:ANTHROPIC_API_KEY';
+```
+
+→ `agentsql.create_model(name, provider, options, secret_ref)`
+
+### Tools
+
+```sql
+CREATE [OR REPLACE] TOOL name KIND sql | http | mcp | agent | code
+  [PARAMS (field, …)]
+  [DESCRIPTION 'text']
+  [AS 'body' | AS $$body$$]
+  [TARGET AGENT agent | TARGET MCP server.tool | TARGET HTTP method 'url' | TARGET [JSON] '{…}']
+  [WITH (side_effect = read|write, idempotency = none|key|natural, timeout_ms = n, retry = JSON '{…}', …)]
+```
+
+```sql
+CREATE TOOL get_order KIND sql PARAMS (order_id text DESCRIPTION 'Order ID like A-1042')
+  DESCRIPTION 'Fetch an order with its customer tier'
+  AS $$SELECT o.id, o.amount, c.tier FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id$$;
+
+CREATE TOOL issue_refund KIND mcp PARAMS (order_id text, amount numeric)
+  DESCRIPTION 'Issue a refund through the payments API'
+  TARGET MCP payments.refund
+  WITH (side_effect = write, idempotency = key, idempotency_arg = idempotency_key);
+
+CREATE TOOL fraud_check KIND agent PARAMS (order_id text) TARGET AGENT fraud_agent;
+
+CREATE TOOL run_js KIND code PARAMS (code text, input jsonb OPTIONAL)
+  DESCRIPTION 'Run JavaScript; the last expression is the result' WITH (timeout_ms = 2000, memory_mb = 32);
+
+CREATE TOOL weather KIND http PARAMS (city text) TARGET HTTP GET 'https://api.example.com/weather/{{city}}';
+```
+
+`idempotency_arg`, `headers` and `body` given in `WITH` go into the target. `language` and `memory_mb` (and `timeout_ms` for code tools) go into the sandbox settings. If `DESCRIPTION` is left out, the tool's name is used.
+
+→ `agentsql.create_tool(name, kind, params, description, body, target, options)`
+
+### Agents
+
+```sql
+CREATE [OR REPLACE] AGENT name
+  MODEL model
+  INSTRUCTIONS 'text'
+  [TOOLS (tool, …)]
+  [SKILLS (skill, …)]
+  [OUTPUT (field, …)]
+  [WITH (…)]
+```
+
+`MODEL` and `INSTRUCTIONS` are required. Options are the agent options in the [SQL reference](sql-reference.md), for example: `memory_scope`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `plan_first`, `todo`, `plan_approval`, `self_check`, `review_on_error`, `review_every`, `reviewer_model`, `checks`, `compact_at_tokens`, `require_eval`.
+
+Every `CREATE` makes a new version, so `OR REPLACE` is accepted but changes nothing. If the agent has an eval gate, the new version is a candidate until it passes.
+
+→ `agentsql.create_agent(name, model, instructions, tools, output_schema, options)`
+
+### Policies
+
+```sql
+CREATE [OR REPLACE] POLICY name
+  ON TOOL tool | ON AGENT agent | ON SKILL skill | ON ALL AGENTS
+  [BEFORE CALL [OF tool] | BEFORE OUTPUT | ON RUN START]
+  CHECK (condition)
+  [ELSE DENY | ELSE WARN | ELSE REQUIRE APPROVAL [FROM role] [WITHIN 'interval']]
+  [MESSAGE 'text'] [PRIORITY n] [WITH (inherit = false, …)]
+```
+
+```sql
+CREATE POLICY refund_cap ON TOOL issue_refund BEFORE CALL
+  CHECK (:amount <= 500 OR approval_granted())
+  ELSE REQUIRE APPROVAL FROM finance WITHIN '4 hours'
+  MESSAGE 'Refunds over $500 need finance approval';
+
+CREATE POLICY fraud_first ON TOOL issue_refund
+  CHECK (step_exists('fraud_check', $$ (result->>'risk')::numeric < 0.3 $$))
+  MESSAGE 'Run fraud_check first; risk must be below 0.3';
+
+CREATE POLICY no_pii_out ON ALL AGENTS BEFORE OUTPUT CHECK (NOT contains_pii(:output::text));
+```
+
+The condition is the same SQL as in `agentsql.create_policy`, with the same bind variables and built-in functions. On a tool, the phase defaults to `BEFORE CALL` and binds such as `:amount` are typed from that tool's parameters. The default outcome is `ELSE DENY`. A new policy version must pass its policy tests before it takes effect.
+
+→ `agentsql.create_policy(name, target, phase, check, on_fail, options)`
+
+### Policy tests
+
+```sql
+ADD TEST TO POLICY refund_cap CONTEXT '{"args": {"amount": 900}}' EXPECT FAIL;
+TEST POLICY refund_cap;
+TEST POLICIES;
+```
+
+### Runs
+
+```sql
+RUN AGENT name [WITH] [INPUT] expression [WITH (sandbox = live|shadow|stub, budget_usd = n, memory = off, priority = batch, idempotency_key = '…', tags = JSON '{…}')]
+CANCEL RUN 'run-id' [BECAUSE 'reason']
+REPLAY RUN 'run-id' [WITH (agent_version = n, model = name, sandbox = stub)]
+```
+
+The input is any SQL expression. Text becomes a JSON string, and `jsonb` is used as it is:
+
+```sql
+RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
+RUN AGENT triage INPUT '{"ticket": 7, "text": "App crashes on login"}'::jsonb WITH (sandbox = stub);
+RUN AGENT triage INPUT (SELECT to_jsonb(t) FROM tickets t WHERE id = 7);
+RUN AGENT refund_agent INPUT $1;   -- prepared statement
+```
+
+Each returns one row: `run_id`. Runs are executed by AgentSQL executors (`agentsql executor --db …`) as usual.
+
+### Approvals
+
+```sql
+APPROVE APPROVAL 'approval-id' [BECAUSE 'reason'] [BY 'who'];
+DENY APPROVAL 'approval-id' [BECAUSE 'reason'] [BY 'who'];
+APPROVE PLAN [FOR] [RUN] 'run-id' [BECAUSE 'reason'] [BY 'who'];
+DENY PLAN FOR RUN 'run-id' BECAUSE 'use the staging database';
+```
+
+`… PLAN FOR RUN` decides the run's pending plan sign-off. `BY` defaults to the session's principal.
+
+### Skills
+
+```sql
+ATTACH SKILL refund_procedure TO AGENT refund_agent;
+DETACH SKILL refund_procedure FROM AGENT refund_agent;
+```
+
+Importing a skill folder stays a CLI step: `agentsql skill import <dir>`.
+
+### Looking around
+
+```sql
+SHOW RUNS [LIMIT n];        -- agentsql.v_runs, newest first
+SHOW RUN 'run-id';          -- its steps: plan, tools, checks, output, policy results
+SHOW APPROVALS;             -- pending approvals
+SHOW AGENTS; SHOW TOOLS; SHOW POLICIES; SHOW MODELS; SHOW SKILLS;
+```
+
+Everything else is ordinary SQL over the `agentsql` and `memory` schemas. See the [SQL reference](sql-reference.md).

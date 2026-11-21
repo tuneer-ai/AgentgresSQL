@@ -51,3 +51,46 @@ jobs:
       - name: Live Claude tests
         if: env.ANTHROPIC_API_KEY != ''
         run: npm run test:live
+
+  # Native SQL proxy (Rust): translator unit tests, proxy tests against Postgres, and the
+  # TypeScript end-to-end test with the executor connected through the proxy.
+  proxy:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: proxy
+      - name: Lint
+        working-directory: proxy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Rust tests
+        working-directory: proxy
+        run: cargo test
+        env:
+          AGENTSQL_TEST_PG_ADDR: localhost:5432
+          AGENTSQL_TEST_PG_PASSWORD: postgres
+      - name: Build proxy
+        working-directory: proxy
+        run: cargo build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: End-to-end through the proxy
+        run: npx vitest run test/native-sql.test.ts
+        env:
+          AGENTSQL_TEST_PG: postgres://postgres:postgres@localhost:5432/postgres
+          AGENTSQL_PROXY_BIN: ${{ github.workspace }}/proxy/target/debug/agentsql-proxy

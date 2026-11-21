@@ -51,12 +51,20 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Test-like output checks: SQL (read-only) and JavaScript (sandboxed), `max_revisions` | ✅ |
 | Separate reviewer model for progress and final reviews (`reviewer_model`) | ✅ |
 
+## 2.3 — native SQL
+| Item | Status |
+|---|---|
+| Grammar: CREATE MODEL / TOOL / AGENT / POLICY, RUN AGENT, APPROVE / DENY (approval or plan), CANCEL, REPLAY, SHOW, ATTACH / DETACH SKILL, policy tests | ✅ parsed with DataFusion's DFParser (sqlparser-rs, PostgreSQL dialect) |
+| Postgres wire-protocol proxy: rewrites simple and extended-protocol queries, passes everything else through, one upstream connection per client | ✅ tested with psql-style simple queries, prepared statements, transactions and errors |
+| TLS (client↔proxy, proxy↔Postgres) | ❌ not yet |
+| DataFusion queries over archived runs; WebAssembly parser for PGlite | ❌ next |
+
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
 - **Single tenant by default.** `tenant_id` is on every table and set from the session, but there are no RLS policies yet.
 - **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
-- **Functions only.** Native `CREATE AGENT` syntax (L2) is not implemented.
+- **Native SQL needs agentsql-proxy** (no TLS yet); PGlite uses the functions.
 - **Memory extraction is template-based.** Gherkin is generated from step templates and embeddings are hashing-trick vectors. Model-based extraction, pgvector and structural matching are Phase 3.
 - **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
 - **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.

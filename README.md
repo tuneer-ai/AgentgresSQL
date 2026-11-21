@@ -33,6 +33,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Learning memory](#learning-memory)
   - [Evals and policy tests](#evals-and-policy-tests)
   - [Skills](#skills)
+- [Native SQL (agentsql-proxy)](#native-sql-agentsql-proxy)
 - [TypeScript SDK](#typescript-sdk)
 - [CLI](#cli)
 - [Configuration](#configuration)
@@ -105,7 +106,7 @@ cd AgentSQL
 npm install
 
 npm run demo          # end-to-end demo in one process: PGlite + scripted model + MCP payments server
-npm test              # 29 tests on PGlite
+npm test              # tests on PGlite
 ```
 
 Run the same tests against a real Postgres:
@@ -556,6 +557,45 @@ Other functions: `agentsql.attach_skill`, `detach_skill`, `retire_skill`, `get_s
 
 ---
 
+## Native SQL (agentsql-proxy)
+
+Everything above uses SQL functions, which work on PGlite and any Postgres. With **agentsql-proxy** (Rust, in `proxy/`) you can also write AgentSQL as statements, from psql or any Postgres client or driver:
+
+```sql
+CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5') SECRET 'env:ANTHROPIC_API_KEY';
+
+CREATE TOOL get_order KIND sql PARAMS (order_id text DESCRIPTION 'Order ID like A-1042')
+  DESCRIPTION 'Fetch an order'
+  AS $$SELECT id, amount FROM orders WHERE id = :order_id$$;
+
+CREATE TOOL issue_refund KIND mcp PARAMS (order_id text, amount numeric)
+  TARGET MCP payments.refund WITH (side_effect = write, idempotency = key, idempotency_arg = idempotency_key);
+
+CREATE AGENT refund_agent MODEL claude TOOLS (get_order, fraud_check, issue_refund)
+  INSTRUCTIONS 'You handle refund requests. Verify the order, check fraud risk, then decide.'
+  OUTPUT (decision text CHECK IN ('approve', 'deny', 'escalate'), reason text, amount numeric OPTIONAL)
+  WITH (memory_scope = 'refund_memory', max_steps = 10, budget_usd = 0.5, plan_approval, self_check);
+
+CREATE POLICY refund_cap ON TOOL issue_refund BEFORE CALL
+  CHECK (:amount <= 500 OR approval_granted())
+  ELSE REQUIRE APPROVAL FROM finance MESSAGE 'Refunds over $500 need finance approval';
+
+RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
+SHOW APPROVALS;
+APPROVE PLAN FOR RUN '…' BECAUSE 'looks right';
+SHOW RUN '…';
+```
+
+```bash
+cd proxy && cargo build --release
+./target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432
+psql "postgres://user:pass@127.0.0.1:6432/mydb"
+```
+
+The proxy speaks the Postgres wire protocol. It parses AgentSQL statements with **Apache DataFusion's SQL parser** and rewrites each into a call to the matching `agentsql.*` function. Everything else, including ordinary queries, transactions, prepared statements, `COPY`, authentication and errors, goes to Postgres untouched. Agent statements still run inside Postgres, so the policy gate applies exactly as before. Each client keeps its own Postgres connection, so `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is atomic. A malformed statement returns a normal syntax error (`42601`) with its position. `agentsql-proxy translate "<sql>"` prints a translation without a database.
+
+The full grammar is in [docs/native-sql.md](docs/native-sql.md). This version doesn't support TLS, and the embedded PGlite mode can't use the proxy.
+
 ## TypeScript SDK
 
 ```ts
@@ -734,6 +774,8 @@ sql/
   04_memory.sql            plan extraction, matching, scoring
   05_evals.sql             datasets, scorers, eval runs, gates
   06_skills.sql            skills: create, publish, attach, load; drafting skills from plans
+  07_native_sql.sql        helpers used by the native SQL proxy (to_input, native_sql_error)
+proxy/                     agentsql-proxy (Rust): native SQL translator (DataFusion parser) + Postgres wire proxy
 src/
   client.ts                AgentSQL client (thin wrapper over the SQL functions)
   executor.ts              the agent loop: claim, model call, propose, execute, recover
@@ -749,9 +791,10 @@ examples/
   payments-mcp-server.ts   mock payments MCP server with an idempotent refund ledger
   skills/refund-procedure/ example Agent Skills folder (SKILL.md + references)
 demo/demo.ts               the end-to-end demo
-test/                      29 tests, run on PGlite and Postgres
+test/                      TypeScript tests, run on PGlite and Postgres (proxy end-to-end test on Postgres)
 docs/
   sql-reference.md         every SQL function, view and error code
+  native-sql.md            native statement grammar (CREATE AGENT, RUN AGENT, …) and the proxy
   status.md                what's built and known limitations
   design/                  design packet (16 documents + combined file)
   positioning/             positioning deck (Markdown + slide sources)
@@ -785,7 +828,7 @@ This is an alpha. The important gaps:
 - **No role separation yet.** Executors cannot get around the gate through the executor functions, but a database user with table privileges could change policies or disable triggers. Least-privilege roles and row-level security are planned.
 - **Single tenant by default.** `tenant_id` is on every table and taken from the session, but row-level security is not yet enforced.
 - **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
-- **Functions only.** The native `CREATE AGENT ...` syntax from the design (via a wire-protocol proxy) is not built yet.
+- **Native SQL needs the proxy.** `CREATE AGENT …` statements work through agentsql-proxy (no TLS yet). PGlite and direct Postgres connections use the SQL functions.
 - **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
 - **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
 - **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
@@ -803,7 +846,8 @@ This is an alpha. The important gaps:
 |---|---|---|
 | 1. Demo | SQL definitions, gate, approvals, subagents, basic plan reuse | ✅ |
 | 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, skills, CLI, CI | ✅ |
-| Next | Native SQL syntax via a wire-protocol proxy; SQL extension packaging | Planned |
+| 2.3 Native SQL | `CREATE AGENT`, `RUN AGENT`, `CREATE POLICY` and more via agentsql-proxy (DataFusion parser, Postgres wire protocol) | ✅ |
+| Next | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite; TLS in the proxy | Planned |
 | 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
 | 2.1 Agent loop | Planning, self-check, context compaction, QuickJS code tools, parallel tool calls and subagents, live Claude test path | ✅ |
 | 2.2 Plans and checking | Living to-do lists (`update_plan`), plan sign-off, progress reviews, test-like output checks, separate reviewer model | ✅ |

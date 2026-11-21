@@ -1,0 +1,126 @@
+/**
+ * Native SQL end to end: schema migration, the executor and the client all connect through
+ * agentsql-proxy, and the agent is defined, run and approved with native statements.
+ * Needs AGENTSQL_TEST_PG (a postgres:// URL) and AGENTSQL_PROXY_BIN (the built proxy binary).
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import net from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AgentSQL } from '../src/client.js';
+import { Executor } from '../src/executor.js';
+import { ScriptedModel } from '../src/models.js';
+
+const pgUrl = process.env.AGENTSQL_TEST_PG;
+const bin = process.env.AGENTSQL_PROXY_BIN;
+
+async function freePort(): Promise<number> {
+  return new Promise((res) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const p = (s.address() as net.AddressInfo).port;
+      s.close(() => res(p));
+    });
+  });
+}
+async function waitForPort(port: number, ms = 10000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const ok = await new Promise<boolean>((res) => {
+      const c = net.connect(port, '127.0.0.1', () => { c.end(); res(true); }).on('error', () => res(false));
+    });
+    if (ok) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('proxy did not start');
+}
+
+describe.skipIf(!pgUrl || !bin)('native SQL through agentsql-proxy', () => {
+  let proxy: ChildProcess;
+  let client: AgentSQL;
+  let dbUrl: string;
+
+  beforeAll(async () => {
+    const name = `agentsql_native_${Date.now()}`;
+    const admin = await AgentSQL.open(pgUrl!, {}, { migrate: false });
+    await admin.sql(`CREATE DATABASE ${name}`);
+    await admin.close();
+    const up = new URL(pgUrl!);
+    const port = await freePort();
+    proxy = spawn(bin!, ['--listen', `127.0.0.1:${port}`, '--upstream', `${up.hostname}:${up.port || 5432}`], { stdio: 'ignore' });
+    await waitForPort(port);
+    const via = new URL(pgUrl!);
+    via.hostname = '127.0.0.1';
+    via.port = String(port);
+    via.pathname = `/${name}`;
+    dbUrl = via.toString();
+    client = await AgentSQL.open(dbUrl);   // the schema migration itself goes through the proxy
+  }, 60000);
+  afterAll(async () => { await client?.close(); proxy?.kill(); });
+
+  it('defines, runs, signs off and governs an agent in native SQL', async () => {
+    await client.db.exec(`
+      CREATE TABLE orders (id text PRIMARY KEY, amount numeric);
+      INSERT INTO orders VALUES ('A-1042', 42), ('A-2001', 900);
+
+      CREATE MODEL scripted PROVIDER scripted;
+
+      CREATE TOOL get_order KIND sql PARAMS (order_id text DESCRIPTION 'Order ID like A-1042')
+        DESCRIPTION 'Fetch an order'
+        AS $$SELECT id, amount::float8 AS amount FROM orders WHERE id = :order_id$$;
+
+      CREATE TOOL refund_calc KIND code PARAMS (amount numeric) DESCRIPTION 'Refund after the 10% restocking fee'
+        AS 'Math.round(input.amount * 0.9 * 100) / 100';
+
+      CREATE AGENT refund_agent MODEL scripted TOOLS (get_order, refund_calc)
+        INSTRUCTIONS 'Look up the order and work out the refund.'
+        OUTPUT (decision text CHECK IN ('approve', 'deny'), amount numeric)
+        WITH (plan_approval, max_steps = 10);
+
+      CREATE POLICY refund_limit ON TOOL refund_calc BEFORE CALL
+        CHECK (:amount <= 500) ELSE DENY MESSAGE 'Refunds over $500 are not automatic';
+    `);
+
+    const ex = new Executor({ db: client.db, model: new ScriptedModel({
+      refund_agent: {
+        plan: () => '1. get_order\n2. refund_calc\n3. answer',
+        act: (c) => {
+          const id = String(c.input).match(/[A-Z]-\d+/)![0];
+          const order = c.done('get_order')?.result[0];
+          if (!order) return { toolCalls: [{ name: 'get_order', args: { order_id: id } }] };
+          const calc = c.last('refund_calc');
+          if (!calc) return { toolCalls: [{ name: 'refund_calc', args: { amount: order.amount } }] };
+          return calc.status === 'committed'
+            ? { final: { decision: 'approve', amount: calc.result.value } }
+            : { final: { decision: 'deny', amount: 0 } };
+        },
+      },
+    }) });
+
+    // run with a bind parameter: node-postgres uses the extended protocol
+    const runA = (await client.sql('RUN AGENT refund_agent WITH INPUT $1', ['Order A-1042 arrived broken'])).rows[0].run_id;
+    await ex.runUntilIdle();
+    expect(await client.status(runA)).toBe('waiting');   // plan needs sign-off
+    const pending = (await client.sql('SHOW APPROVALS')).rows;
+    expect(pending.map((p: any) => p.policy_name)).toEqual(['plan_approval']);
+
+    await client.sql('APPROVE PLAN FOR RUN $1 BECAUSE $2 BY $3', [runA, 'fine', 'lead@acme']);
+    await ex.runUntilIdle();
+    const a = await client.getRun(runA);
+    expect(a.status).toBe('succeeded');
+    expect(a.output).toEqual({ decision: 'approve', amount: 37.8 });
+
+    // the policy written in native SQL blocks the large refund
+    const runB = (await client.sql(`RUN AGENT refund_agent INPUT 'Order A-2001 arrived broken'`)).rows[0].run_id;
+    await ex.runUntilIdle();
+    await client.sql(`APPROVE PLAN FOR RUN '${runB}'`);
+    await ex.runUntilIdle();
+    const b = await client.getRun(runB);
+    expect(b.output).toEqual({ decision: 'deny', amount: 0 });
+    const calc = b.steps.find((s: any) => s.tool_name === 'refund_calc');
+    expect(calc.status).toBe('blocked');
+    expect(calc.policy_result.at(-1).message).toBe('Refunds over $500 are not automatic');
+
+    const steps = (await client.sql('SHOW RUN $1', [runA])).rows;
+    expect(steps.map((s: any) => s.kind)).toEqual(['plan', 'tool', 'tool', 'output']);
+    await ex.stop();
+  });
+});
