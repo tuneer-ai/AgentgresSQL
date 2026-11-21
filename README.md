@@ -1,131 +1,694 @@
 # AgentSQL
 
-Build, run, govern and improve AI agents with SQL, on embedded PGlite or any PostgreSQL.
+**Build, run, govern and improve AI agents with SQL — on embedded PGlite or any PostgreSQL.**
 
-- **Agents are data.** Models, tools, agents and policies are rows created by SQL functions.
-- **Running an agent is a query.** `SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"')`.
-- **Policies are enforced in the database before every action.** Steps are inserted as `proposed`; only the gate trigger can mark them `allowed`, `blocked` or `awaiting_approval`.
-- **Every run is queryable.** Runs, steps, tool calls, reasoning, costs and approvals are tables.
-- **Agents learn.** Successful runs become plans; similar requests reuse them, with fewer model calls.
-- **Durable.** A stateless executor runs the loop; kill it at any point and another resumes from the last committed step, retrying writes with the same idempotency key.
-
-Status: **0.2.0-alpha** (Phase 1 demo + Phase 2 alpha of the design packet). See [docs/status.md](docs/status.md) for what's in and out.
-
-## Quick start
-
-```bash
-npm install
-npm run demo          # end-to-end demo: embedded PGlite, scripted model, MCP payments server
-npm test              # test suite on PGlite
-AGENTSQL_TEST_PG=postgres://postgres@localhost:5432/postgres npm test   # same suite on Postgres
-```
-
-The demo walks through: an agent defined in SQL, plan reuse, an approval pause and resume, a policy block, an executor crash with exactly-once refund, a stub-mode replay, shadow mode, policy tests, and an eval gate.
-
-## Defining an agent (plain SQL)
+AgentSQL treats an agent as *data plus a loop*. Models, tools, agents and policies are rows you create with SQL. Running an agent is a function call. Every step the agent takes is a row that a database trigger checks against your policies *before* anything happens. Runs are durable, queryable and replayable, and successful runs become plans that make the next similar request cheaper.
 
 ```sql
-SELECT agentsql.create_model('claude', 'anthropic', '{"name":"claude-sonnet-5-5"}', 'env:ANTHROPIC_API_KEY');
-
-SELECT agentsql.create_tool('get_order', 'sql',
-  '[{"name":"order_id","type":"string"}]', 'Fetch an order with its customer tier',
-  $$ SELECT o.id, o.amount, c.tier FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id $$);
-
-SELECT agentsql.create_tool('issue_refund', 'mcp',
-  '[{"name":"order_id","type":"string"},{"name":"amount","type":"number"}]', 'Issue a refund',
-  NULL, '{"server":"payments","tool":"refund","idempotency_arg":"idempotency_key"}',
-  '{"side_effect":"write","idempotency":"key"}');
-
-SELECT agentsql.create_tool('fraud_check', 'agent', '[{"name":"order_id","type":"string"}]',
-  'Ask the fraud agent for a risk score', NULL, '{"agent":"fraud_agent"}');
-
-SELECT agentsql.create_agent('refund_agent', 'claude',
-  'Verify the order, check fraud risk, then approve, deny or escalate.',
-  ARRAY['get_order','fraud_check','issue_refund'],
-  '{"type":"object","properties":{"decision":{"type":"string","enum":["approve","deny","escalate"]},"reason":{"type":"string"}},"required":["decision","reason"]}',
-  '{"memory_scope":"refund_memory","max_steps":10,"budget_usd":0.5}');
-
--- Policies: SQL boolean checks with :bind variables typed from the tool's parameters
-SELECT agentsql.create_policy('refund_cap', '{"kind":"tool","name":"issue_refund"}', 'before_tool',
-  ':amount <= 500 OR approval_granted()', 'require_approval',
-  '{"phase_tool":"issue_refund","message":"Refunds over $500 need finance approval"}');
-
-SELECT agentsql.create_policy('fraud_first', '{"kind":"tool","name":"issue_refund"}', 'before_tool',
-  $$ step_exists('fraud_check', $p$ (result->>'risk')::numeric < 0.3 $p$) $$, 'deny',
-  '{"phase_tool":"issue_refund"}');
-
--- Run it
 SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 ```
 
-Then run an executor next to the database:
+> **Status: 0.2.0-alpha.** Phase 1 (demo) and Phase 2 (open-source alpha) of the [design packet](docs/design/00-README.md). Tested on PGlite 0.5 (Postgres 18 in WebAssembly) and PostgreSQL 16. See [docs/status.md](docs/status.md) for exactly what is and isn't built.
+
+---
+
+## Contents
+
+- [Why AgentSQL](#why-agentsql)
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Tutorial: a governed refund agent](#tutorial-a-governed-refund-agent)
+- [Concepts](#concepts)
+  - [Models, tools and agents](#models-tools-and-agents)
+  - [Runs and steps](#runs-and-steps)
+  - [Policies and the gate](#policies-and-the-gate)
+  - [Approvals](#approvals)
+  - [Budgets](#budgets)
+  - [Subagents](#subagents)
+  - [Durability, leases and idempotency](#durability-leases-and-idempotency)
+  - [Sandboxes and replay](#sandboxes-and-replay)
+  - [Learning memory](#learning-memory)
+  - [Evals and policy tests](#evals-and-policy-tests)
+- [TypeScript SDK](#typescript-sdk)
+- [CLI](#cli)
+- [Configuration](#configuration)
+- [Deployment and scaling](#deployment-and-scaling)
+- [Querying runs](#querying-runs)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [Limitations](#limitations)
+- [Roadmap](#roadmap)
+- [Documentation](#documentation)
+- [License](#license)
+
+---
+
+## Why AgentSQL
+
+Agents are moving from answering questions to taking actions: issuing refunds, changing records, routing tickets, touching infrastructure. That changes what the infrastructure underneath has to guarantee.
+
+| Problem today | AgentSQL's answer |
+|---|---|
+| Tool calls go straight to APIs; guardrails live in framework code | Every action is a `proposed` row; a database trigger allows, blocks or pauses it before it runs |
+| Agent state is scattered across memory, logs, vector stores and tracing tools | Runs, steps, tool calls, reasoning, costs and approvals are tables you can join with business data |
+| Long-running agents lose their place or repeat side effects after a crash | A stateless executor holds a lease; another resumes from the last committed step with the same idempotency key |
+| Agents re-plan from scratch every time | Finished runs become plans; similar requests reuse them |
+| Governed agent stacks are tied to one cloud | Plain SQL and PL/pgSQL on any Postgres 15+, or embedded PGlite |
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph DB[PostgreSQL or PGlite]
+    CAT[Catalog<br/>models · tools · agents · policies]
+    RUN[Run state<br/>runs · steps · waits · approvals]
+    GATE{{Policy gate<br/>trigger}}
+    MEM[Memory<br/>plans · scores]
+  end
+  U[SQL client / SDK] -->|run_agent| RUN
+  EX[Executor<br/>stateless] -->|claim · propose · complete| RUN
+  RUN --> GATE --> RUN
+  EX -->|model call| M[Model API]
+  EX -->|tool call| T[MCP / HTTP]
+  RUN -->|finished runs| MEM -->|plan hints| EX
+```
+
+**The split:** everything fast and rule-based runs *inside* Postgres, where it is enforced and recorded. Everything slow or external — model calls, HTTP and MCP calls — runs in the **executor**, a stateless worker next to the database.
+
+**One loop of the executor:**
+
+1. Claim a runnable run with a lease (`FOR UPDATE SKIP LOCKED`).
+2. Load context: agent, tools, steps so far, and a remembered plan if one matches.
+3. Call the model.
+4. Insert the proposed actions as `proposed` steps. **The gate trigger decides each one**: `allowed`, `blocked` (with a reason the model sees) or `awaiting_approval`.
+5. Execute allowed steps: SQL tools run as queries; MCP and HTTP tools are called with an idempotency key; agent tools spawn child runs.
+6. Write results back, then repeat until the agent produces an output that passes its schema and output policies.
+
+If the executor dies at any point, the lease expires and any other executor continues from the last committed step.
+
+---
+
+## Quick start
+
+**Requirements:** Node.js 20+. Postgres is optional — the default is embedded PGlite.
 
 ```bash
-agentsql executor --db postgres://... --mcp mcp.json      # mcp.json: {"payments": {"command": "node", "args": ["server.js"]}}
+git clone https://github.com/mrmaheshdattamishra-crypto/AgentSQL.git
+cd AgentSQL
+npm install
+
+npm run demo          # end-to-end demo in one process: PGlite + scripted model + MCP payments server
+npm test              # 21 tests on PGlite
 ```
 
-or in code:
+Run the same tests against a real Postgres:
 
-```ts
-import { AgentSQL, Executor, AnthropicModel, providerRegistry } from 'agentsql';
-const client = await AgentSQL.open('pglite:./data');           // or a postgres:// URL
-const ex = new Executor({ db: client.db, model: providerRegistry({ anthropic: new AnthropicModel() }),
-                          mcpServers: { payments: { command: 'node', args: ['payments.js'] } } });
-ex.start();
-const id = await client.run('refund_agent', 'Order A-1042 arrived broken');
-const run = await client.waitFor(id, { stopOnWaiting: true });
+```bash
+AGENTSQL_TEST_PG=postgres://postgres:postgres@localhost:5432/postgres npm test
 ```
 
-## Approvals, replay, sandboxes, evals
+**What the demo shows**
+
+| # | Scenario | What to look for |
+|---|---|---|
+| 1 | A refund agent defined in SQL runs end to end | SQL tool → fraud subagent → MCP refund → validated output |
+| 2 | A similar request | Plan reused: fewer model calls, lower cost |
+| 3 | A $900 refund | Pauses for approval with no executor holding it; resumes when approved |
+| 4 | An agent that skips the fraud check | Blocked by policy, sees why, recovers |
+| 5 | An executor crashes mid-refund | Another executor finishes it; the payments ledger shows exactly one refund |
+| 6 | Replay in stub mode | Same trajectory, no new side effects |
+| 7 | Shadow mode | The agent decides, but its write is only recorded |
+| 8 | Loosening a policy / deploying a bad version | Refused by policy tests (AS212) and the eval gate (AS210) |
+| 9 | Audit queries | Who approved what; cost per successful run by plan source |
+
+Demo costs come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.
+
+---
+
+## Tutorial: a governed refund agent
+
+Everything here is plain SQL. You can run it in `psql` against any Postgres where the schema is installed (`agentsql migrate --db <url>`).
+
+### 1. Data the agent will use
 
 ```sql
-SELECT * FROM agentsql.v_approvals_pending;
-SELECT agentsql.decide_approval('<approval_id>', 'approve', 'photos verified', 'finance-lead');
+CREATE TABLE customers (id text PRIMARY KEY, tier text, chargebacks int);
+CREATE TABLE orders (id text PRIMARY KEY, customer_id text REFERENCES customers, amount numeric);
+INSERT INTO customers VALUES ('c1', 'gold', 0);
+INSERT INTO orders VALUES ('A-1042', 'c1', 42), ('A-2001', 'c1', 900);
+```
 
-SELECT agentsql.replay_run('<run_id>');              -- stub mode: recorded tool results, no side effects
-SELECT agentsql.replay_diff('<replay_run_id>');
+### 2. A model
 
-SELECT agentsql.run_agent('triage_agent', '"Ticket 42"', '{"sandbox":"shadow"}');   -- writes recorded, not performed
-SELECT agentsql.create_mock('issue_refund', '{}', '{"refund_id":"rf_mock"}');      -- used in stub mode
+```sql
+SELECT agentsql.create_model('claude', 'anthropic',
+  '{"name":"claude-sonnet-5-5","temperature":0.2,"price_in_per_mtok":3,"price_out_per_mtok":15}',
+  'env:ANTHROPIC_API_KEY');            -- a reference; secrets are never stored
+```
 
+### 3. Tools
+
+```sql
+-- A SQL tool: the body is a query; :order_id is bound from the arguments
+SELECT agentsql.create_tool('get_order', 'sql',
+  '[{"name":"order_id","type":"string","description":"Order ID like A-1042"}]',
+  'Fetch an order with its customer tier',
+  $$ SELECT o.id, o.amount, c.tier FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id $$);
+
+-- An MCP tool that changes something: declared as a write with idempotency keys
+SELECT agentsql.create_tool('issue_refund', 'mcp',
+  '[{"name":"order_id","type":"string"},{"name":"amount","type":"number"}]',
+  'Issue a refund through the payments API',
+  NULL, '{"server":"payments","tool":"refund","idempotency_arg":"idempotency_key"}',
+  '{"side_effect":"write","idempotency":"key"}');
+
+-- An agent tool: calling it starts a subagent run
+SELECT agentsql.create_tool('fraud_check', 'agent',
+  '[{"name":"order_id","type":"string"}]', 'Ask the fraud agent for a risk score between 0 and 1',
+  NULL, '{"agent":"fraud_agent"}');
+```
+
+### 4. The agent
+
+```sql
+SELECT agentsql.create_agent('refund_agent', 'claude',
+  'You handle refund requests. Verify the order, check fraud risk, then approve, deny or escalate. Explain your decision in one sentence.',
+  ARRAY['get_order', 'fraud_check', 'issue_refund'],
+  '{"type":"object",
+    "properties":{"decision":{"type":"string","enum":["approve","deny","escalate"]},
+                  "reason":{"type":"string"}, "amount":{"type":"number"}},
+    "required":["decision","reason"]}',
+  '{"memory_scope":"refund_memory","max_steps":10,"budget_usd":0.5}');
+```
+
+(Define `fraud_agent` the same way, with a `fraud_signals` SQL tool and an output of `{risk, reason}`.)
+
+### 5. Policies
+
+```sql
+-- Refunds over $500 need a person to approve. :amount is typed from the tool's parameters.
+SELECT agentsql.create_policy('refund_cap', '{"kind":"tool","name":"issue_refund"}', 'before_tool',
+  ':amount <= 500 OR approval_granted()', 'require_approval',
+  '{"phase_tool":"issue_refund","approver_role":"finance","message":"Refunds over $500 need finance approval"}');
+
+-- The fraud check must have run, and passed, before any refund.
+SELECT agentsql.create_policy('fraud_first', '{"kind":"tool","name":"issue_refund"}', 'before_tool',
+  $$ step_exists('fraud_check', $p$ (result->>'risk')::numeric < 0.3 $p$) $$, 'deny',
+  '{"phase_tool":"issue_refund","message":"Run fraud_check first; risk must be below 0.3"}');
+
+-- No personal data in any agent's final output.
+SELECT agentsql.create_policy('no_pii_out', '{"kind":"all_agents"}', 'before_output',
+  'NOT contains_pii(:output::text)', 'deny');
+
+-- Lock in the intended behaviour; future edits to refund_cap must keep passing these.
 SELECT agentsql.create_policy_test('refund_cap', '{"args":{"amount":900}}', 'fail');
-SELECT agentsql.test_policies();                     -- new policy versions must pass these to activate
+SELECT agentsql.create_policy_test('refund_cap', '{"args":{"amount":900},"approval_granted":true}', 'pass');
+```
 
+### 6. Run it
+
+Start an executor (it needs your MCP server config and an API key):
+
+```bash
+echo '{"payments": {"command": "node", "args": ["payments-server.js"]}}' > mcp.json
+ANTHROPIC_API_KEY=... npx agentsql executor --db postgres://... --mcp mcp.json
+```
+
+Then, from any SQL client:
+
+```sql
+SELECT agentsql.run_agent('refund_agent', '"Order A-2001 is damaged, please refund"');
+
+SELECT status FROM agentsql.runs ORDER BY created_at DESC LIMIT 1;          -- waiting
+SELECT approval_id, policy_name, request FROM agentsql.v_approvals_pending;  -- refund_cap, $900
+
+SELECT agentsql.decide_approval('<approval_id>', 'approve', 'Photos verified', 'finance-lead');
+-- the gate re-runs, the step becomes allowed, any executor resumes the run
+```
+
+### 7. Look at what happened
+
+```sql
+SELECT agentsql.get_run('<run_id>');     -- run, every step, approvals, child runs
+
+SELECT seq, kind, tool_name, status, args, policy_result
+FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
+```
+
+---
+
+## Concepts
+
+### Models, tools and agents
+
+| Object | Created with | Notes |
+|---|---|---|
+| **Model** | `agentsql.create_model(name, provider, options, secret_ref)` | Providers in the alpha: `anthropic` and `scripted` (deterministic, for tests and demos) |
+| **Tool** | `agentsql.create_tool(name, kind, params, description, body, target, options)` | Kinds: `sql`, `mcp`, `http`, `agent`. Each new definition is a new version |
+| **Agent** | `agentsql.create_agent(name, model, instructions, tools, output_schema, options)` | Versioned; each run pins the version it started with |
+
+**Tool kinds**
+
+| Kind | Runs where | Definition |
+|---|---|---|
+| `sql` | Inside Postgres | `body` is a query with `:param` placeholders |
+| `mcp` | Executor → MCP server | `target: {"server", "tool", "idempotency_arg"}`; stdio or streamable HTTP |
+| `http` | Executor → HTTP API | `target: {"method", "url", "headers", "body"}` with `{{param}}` templating; sends `Idempotency-Key` |
+| `agent` | A child run | `target: {"agent": "fraud_agent"}` |
+
+**Tool options:** `side_effect` (`read` / `write`), `idempotency` (`none` / `key` / `natural`), `timeout_ms`, `retry {max_attempts, base_ms}` (5xx, 429 and network errors; never retries a non-idempotent write), `sandbox {shadow_result}`.
+
+**Agent options:** `memory_scope`, `memory_mode` (`off` / `read` / `read_write`), `max_steps` (20), `max_depth` (3), `max_fanout` (10), `budget_usd`, `timeout` (`1 hour`), `require_eval`.
+
+The model always gets one extra tool, `final_answer`, whose input schema is the agent's output schema. Calling it proposes the final output.
+
+### Runs and steps
+
+```
+pending ─► runnable ─► running ─► succeeded
+                ▲         │  ├──► waiting (approval · subagents · timer) ─► runnable
+                └─ lease  │  ├──► failed · budget_exceeded · timed_out
+                  expired │  └──► cancelled
+```
+
+```
+proposed ─(gate)─► allowed ─► running ─► committed
+              ├──► blocked                 └─► failed ─► running (retry, same key)
+              └──► awaiting_approval ─(decided)─► re-gated
+```
+
+- A **step** is one proposed action: `tool`, `subagent`, `output` or `note` (reasoning with no action).
+- Steps from one model turn share a `seq` and differ by `group_seq`.
+- The model's reasoning for a turn is stored in `steps.thought`.
+- Illegal transitions are rejected by a trigger (`AS002`), including any attempt to mark a step `allowed` directly.
+
+### Policies and the gate
+
+A policy is a boolean SQL expression checked at a **phase**:
+
+| Phase | Checked when | Typical use |
+|---|---|---|
+| `on_run_start` | `run_agent()` is called | Who may run what, input rules |
+| `before_tool` | A tool call is proposed | Limits, prerequisites, approvals |
+| `before_output` | The final output is proposed | PII, format, business rules |
+
+**Targets:** one agent, one tool (applies to every agent that can call it), or all agents. Policies of ancestor agents are inherited by subagent runs (`inherit`, default true).
+
+**Outcomes** when the check is false: `deny` (step blocked, the model sees the message), `require_approval` (step paused, approval requested), `warn` (allowed, recorded).
+
+**Bind variables** in checks: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:input`, `:output`, and any tool parameter or output field by name — typed from its schema, so `:amount <= 500` compares numbers.
+
+**Built-in functions**
+
+| Function | Meaning |
+|---|---|
+| `approval_granted()` | An approval for this step and this policy was granted |
+| `step_exists(tool, predicate)` | A committed step for `tool` in this run satisfies `predicate` (SQL over the `steps` row, e.g. `result`) |
+| `step_count(tool)` | Committed calls of `tool` in this run |
+| `spent_usd('run' \| 'root' \| 'agent_day')` | Spend so far |
+| `contains_pii(text)`, `contains_secret(text)` | Pattern-based detectors |
+| `run_depth()`, `tool_idempotent(tool)` | Run tree depth; tool metadata |
+
+**How policies run:** `create_policy` compiles the check into a real Postgres function (`agentsql_pol.<tenant>__<name>_v<n>`). Syntax errors fail at creation (`AS300`). For each proposed step, the gate trigger evaluates, in order:
+
+1. Structural limits — the tool belongs to the agent; subagent depth.
+2. The run's budget, across the whole run tree.
+3. The output schema (for outputs): required fields, types, enums.
+4. Applicable policies by priority. The first `deny` blocks; failing `require_approval` policies request approvals. **Errors fail closed.**
+
+Each step records the policies that decided it, with versions and messages, in `steps.policy_result`.
+
+### Approvals
+
+- A failing `require_approval` policy creates a row in `agentsql.approvals` with the tool, arguments, message and input.
+- The executor parks the run as `waiting` and releases its lease, so a run can wait for days at no cost.
+- `agentsql.decide_approval(id, 'approve' | 'deny', reason, decided_by)` re-runs the gate for that step. Approved → `allowed`; denied → `blocked`, and the agent sees why.
+- Unanswered approvals expire after `approval_ttl` (default 24 hours) through the reaper, and are treated as denied.
+- Cancelling a run expires its pending approvals.
+
+### Budgets
+
+- **Per run:** `budget_usd` on the agent or in `run_agent` options. Spend is summed across the run and its subagents; when reached, further steps are blocked and the run ends `budget_exceeded`.
+- **Per period:** `agentsql.create_budget(name, 'agent' | 'tenant', scope, limit_usd, 'day' | 'week' | 'month', 'deny' | 'warn')`, checked when a run starts.
+
+### Subagents
+
+A tool of kind `agent` starts a **child run** with its own steps, linked by `parent_run_id` and `parent_step_id`. The parent waits, holding no lease, until the child finishes. The child's output becomes the parent step's result. Children inherit the sandbox mode, mocks, invoker and inherited policies, and their spend counts toward the root's budget. `agentsql.cancel_run(id)` cancels the whole tree.
+
+### Durability, leases and idempotency
+
+- Executors claim runs with `exec_claim_runs` using `FOR UPDATE SKIP LOCKED`, so two executors never take the same run.
+- A claim is a lease (default 60 seconds) renewed by heartbeats. Every executor write is fenced on the lease (`AS500` if lost).
+- The **reaper** (`agentsql.exec_reap()`, run by executors) returns expired leases to `runnable`, fires timers, expires approvals and times out runs past their deadline.
+- Every write step gets an idempotency key derived from the run, step and arguments. After a crash, the retry uses the **same key**, so a tool that honours keys performs the action once.
+- If a write tool does **not** support idempotency and a crash left its outcome unknown, it is not retried: the step fails with `uncertain_outcome` (`AS501`) and the agent is told.
+
+### Sandboxes and replay
+
+| Mode | Read tools | Write tools | Memory |
+|---|---|---|---|
+| `live` | Real | Real | Learns |
+| `shadow` | Real | **Recorded, not performed** (`{"shadow": true, "intended": ...}`) | Not written |
+| `stub` | Mocks or recordings; read-only SQL tools run locally | Mocks or recordings only — never real | Not written |
+
+```sql
+SELECT agentsql.run_agent('triage_agent', '"Ticket 42"', '{"sandbox":"shadow"}');
+SELECT agentsql.create_mock('issue_refund', '{}', '{"refund_id":"rf_mock"}');   -- JSON-containment match
+SELECT agentsql.run_agent('refund_agent', '"Order A-1042"', '{"sandbox":"stub","mocks":[{"tool":"issue_refund","args_match":{},"result":{"ok":true}}]}');
+```
+
+**Replay** re-runs a recorded run in stub mode. Tool results come from the original recording, so there are no side effects; you can swap the model or agent version and compare:
+
+```sql
+SELECT agentsql.replay_run('<run_id>', '{"model":"cheaper_model"}');
+SELECT agentsql.replay_diff('<replay_run_id>');   -- {same_trajectory, original_cost, replay_cost, steps[]}
+```
+
+A stub-mode call with no matching mock or recording fails with `AS700`.
+
+### Learning memory
+
+When a **live** run of an agent with a `memory_scope` finishes, `memory.extract_run` turns its committed tool steps into a **plan** (the tool sequence plus template Gherkin scenarios), keyed by the normalized goal. IDs, amounts and emails in the input become placeholders, so "Order A-1042 arrived broken" and "Order A-1043 arrived broken" share a goal.
+
+At the start of the next run, the executor calls `memory.match_plan(...)`:
+
+| Match | Meaning | What the model gets |
+|---|---|---|
+| `identical` | Same normalized goal, plan active with enough successes | The plan as a checklist |
+| `closest` | Similar goal by embedding cosine | The plan as an example |
+| `generated` | Nothing suitable | Nothing — plans from scratch |
+
+Plans are scored from outcomes: score = (successes + 1) / (uses + 2). They become `active` after `promote_after` uses with score ≥ `min_success`, and `retired` below `retire_below` after 10 uses. `agentsql.record_outcome(run_id, success, ...)` feeds human or automated feedback back into scores. `memory.promote_plan` and `memory.retire_plan` override manually.
+
+```sql
+SELECT memory.create_scope('refund_memory', '{"promote_after":1,"min_success":0.6,"retire_below":0.4}');
+SELECT * FROM memory.match_plan('Order B-9 arrived broken', 'refund_memory');
+SELECT memory.stats('refund_memory');     -- plans, runs and cost per success by plan source
+```
+
+In the alpha, extraction is template-based and embeddings are hashing-trick vectors. Model-based extraction and real plan graphs are Phase 3.
+
+### Evals and policy tests
+
+**Policy tests** pin a policy's intended behaviour. A new version of a policy is refused (`AS212`) if any of its tests fail.
+
+```sql
+SELECT agentsql.create_policy_test('refund_cap', '{"args":{"amount":900}}', 'fail');
+SELECT agentsql.test_policies();     -- {tests, failed, passed, failures}
+```
+
+**Evals** run a dataset of cases through an agent in a sandbox and score them:
+
+```sql
 SELECT agentsql.create_dataset('refund_golden');
 SELECT agentsql.add_case('refund_golden', '"Order A-1042 arrived broken"', '{"decision":"approve"}',
-  '{"expected_trajectory":{"order":["get_order","fraud_check","issue_refund"]}}');
+  '{"mocks":[{"tool":"issue_refund","args_match":{},"result":{"ok":true}}],
+    "expected_trajectory":{"order":["get_order","fraud_check","issue_refund"]},
+    "expected_policy":{"fraud_first":"pass"}}');
+
 SELECT agentsql.create_scorer('decision_exact', 'exact', '{"field":"decision"}');
-SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden', '[{"scorer":"decision_exact"}]', 0.9);
+SELECT agentsql.create_scorer('path', 'trajectory', '{}');
+SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden',
+  '[{"scorer":"decision_exact","weight":0.7},{"scorer":"path","weight":0.3}]', 0.9);
 ```
 
-Agents created with `"require_eval": {"eval": "refund_accuracy", "threshold": 0.9}` get new versions as candidates; `agentsql.activate_agent_version()` refuses (AS210) until a passing eval run exists for that version. `deployAgentVersion()` in the SDK runs the eval and activates in one call; `agentsql eval <name>` runs one from the CLI (exit code 1 on failure, for CI).
+| Scorer kind | Scores |
+|---|---|
+| `exact` | Output field equals the expected value |
+| `numeric` | Within a tolerance |
+| `schema` | The run succeeded with a valid output |
+| `sql` | Any SQL expression over `output`, `expected`, `run_id` returning 0–1 |
+| `trajectory` | `must_call`, `must_not_call`, `order` of tool calls |
+| `policy` | Expected policy outcomes occurred |
+| `cost` | Run tree cost ≤ `max_usd` |
 
-## Asking questions
+**Eval gates:** an agent created with `"require_eval": {"eval": "refund_accuracy", "threshold": 0.9}` gets new versions as **candidates**. `agentsql.activate_agent_version(name, version)` refuses (`AS210`) until a passing eval run exists for that version. Run evals with the SDK (`runEval`, `deployAgentVersion`) or the CLI (`agentsql eval refund_accuracy`, exit code 1 on failure, for CI).
+
+---
+
+## TypeScript SDK
+
+```ts
+import { AgentSQL, Executor, AnthropicModel, ScriptedModel, providerRegistry, runEval, deployAgentVersion } from 'agentsql';
+
+// Open a database and apply the schema
+const client = await AgentSQL.open('pglite:./data', { tenant: 'acme', principal: 'mahesh' });   // or a postgres:// URL
+
+// Define things (same as the SQL functions)
+await client.createModel('claude', 'anthropic', { name: 'claude-sonnet-5-5' }, 'env:ANTHROPIC_API_KEY');
+await client.createTool({ name: 'get_order', kind: 'sql', description: 'Fetch an order',
+  params: [{ name: 'order_id', type: 'string' }], body: 'SELECT * FROM orders WHERE id = :order_id' });
+await client.createAgent({ name: 'refund_agent', model: 'claude', tools: ['get_order'], instructions: '...',
+  output_schema: { type: 'object', properties: { decision: { type: 'string' } }, required: ['decision'] } });
+await client.createPolicy({ name: 'refund_cap', target: { kind: 'tool', name: 'issue_refund' }, phase: 'before_tool',
+  phase_tool: 'issue_refund', check: ':amount <= 500 OR approval_granted()', on_fail: 'require_approval' });
+
+// Run an executor in the same process (or as a separate service)
+const executor = new Executor({
+  db: client.db,
+  model: providerRegistry({ anthropic: new AnthropicModel() }),
+  mcpServers: { payments: { command: 'node', args: ['payments-server.js'] } },
+  concurrency: 10,
+  onEvent: (e) => console.log(e.type, e.run_id),
+});
+executor.start();                  // background polling; or executor.runUntilIdle() in scripts and tests
+
+// Run agents
+const runId = await client.run('refund_agent', 'Order A-1042 arrived broken', { sandbox: 'live' });
+const run = await client.waitFor(runId, { stopOnWaiting: true });
+
+// Approvals, replay, outcomes, memory
+for (const a of await client.pendingApprovals()) await client.decideApproval(a.approval_id, 'approve', 'ok', 'lead');
+const replayId = await client.replay(runId);
+await client.recordOutcome(runId, true, 1.0, 'customer confirmed');
+console.log(await client.memoryStats('refund_memory'));
+
+// Evals and gated deploys
+const result = await runEval(client, executor, 'refund_accuracy');
+await deployAgentVersion(client, executor, { ...agentDefinition, require_eval: { eval: 'refund_accuracy', threshold: 0.9 } });
+
+await executor.stop();
+await client.close();
+```
+
+**Writing your own scripted model** (deterministic tests without an API key):
+
+```ts
+const model = new ScriptedModel({
+  my_agent: (c) => c.done('get_order')
+    ? { final: { decision: 'approve', reason: 'ok' } }
+    : { toolCalls: [{ name: 'get_order', args: { order_id: 'A-1042' } }] },
+});
+```
+
+A script receives the input, every step so far (`c.steps`, `c.done(tool)`, `c.last(tool)` with policy messages) and any remembered plan (`c.plan`).
+
+**Custom tool adapters** implement `ToolAdapter.execute(tool, args, ctx)` and can be passed as `adapters: { http, mcp, sql }`.
+
+---
+
+## CLI
+
+```
+agentsql demo                                     Run the end-to-end demo
+agentsql migrate  --db <spec>                     Apply the AgentSQL schema
+agentsql executor --db <spec> [--mcp mcp.json]    Run an executor (Anthropic models)
+agentsql eval <name> --db <spec> [--mcp mcp.json] Run an eval; exit code 1 if it fails
+agentsql test-policies --db <spec>                Run policy tests; exit code 1 if any fail
+agentsql runs --db <spec> [--limit n]             List recent runs
+agentsql sql --db <spec> "<query>"                Run a query, print rows as JSON
+
+Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
+```
+
+During development use `npx tsx src/cli.ts ...`; after `npm run build` use `node dist/src/cli.js ...`.
+
+---
+
+## Configuration
+
+**Database spec** (`--db`, or `AGENTSQL_DB`):
+
+| Spec | Meaning |
+|---|---|
+| `pglite` | Embedded, in memory |
+| `pglite:./data` | Embedded, persisted to a directory |
+| `postgres://user:pass@host:5432/db` | PostgreSQL 15+ |
+
+**Session settings**, set per connection:
+
+| Setting | Default | Used for |
+|---|---|---|
+| `agentsql.tenant_id` | `default` | Tenant of everything created and run |
+| `agentsql.principal` | `current_user` | Invoker of runs; approver when `decided_by` is omitted |
+
+**MCP servers** (`--mcp mcp.json`, or `mcpServers` in code):
+
+```json
+{
+  "payments": { "command": "node", "args": ["payments-server.js"], "env": { "API_KEY": "..." } },
+  "crm":      { "url": "https://crm.internal/mcp" }
+}
+```
+
+**Secrets:** models reference keys as `env:VAR`; the Anthropic provider also falls back to `ANTHROPIC_API_KEY`. No secret is written to the database.
+
+---
+
+## Deployment and scaling
+
+| Mode | Database | Executor | Use |
+|---|---|---|---|
+| Embedded | PGlite in the Node process | Same process | Development, tests, demos, single-process apps |
+| Server | PostgreSQL (self-hosted or managed) | One or more separate executor processes or containers | Production |
+
+**Scaling out:**
+
+- **Executors scale horizontally.** Run as many as you like against one database. Claiming is lock-free between executors, leases make takeover automatic, and executors hold no state. Autoscale on `SELECT count(*) FROM agentsql.runs WHERE status = 'runnable'`.
+- **Within a run, parallelism comes from subagents** — each child run can be worked by a different executor.
+- **The database scales up first.** As a rough, untested estimate, one well-tuned Postgres handles on the order of 10,000 active runs at a step every ~10 seconds. Beyond that the plan (design doc 09) is payload offload, monthly partitions, exporting finished runs to Iceberg, read replicas for audit, then sharding by root run.
+- **Model rate limits** are usually the first real bottleneck; a model gateway is planned.
+
+**Portability:** the core is plain SQL and PL/pgSQL with no C extension and no superuser requirement, so it should install on managed Postgres services that allow creating schemas and functions. Only PGlite and PostgreSQL 16 have been tested so far.
+
+---
+
+## Querying runs
+
+Everything an agent does is data, so operational and audit questions are SQL.
 
 ```sql
--- Why did runs fail or get blocked this week?
-SELECT tool_name, policy_result->-1->>'policy' AS policy, count(*) FROM agentsql.v_failures
-WHERE created_at > now() - interval '7 days' GROUP BY 1, 2 ORDER BY 3 DESC;
+-- Recent runs
+SELECT * FROM agentsql.v_runs ORDER BY created_at DESC LIMIT 20;
 
--- Cost per successful run by plan source (the learning curve)
-SELECT coalesce(plan_source, 'memory off'), count(*), avg(cost_usd) FILTER (WHERE status = 'succeeded')
-FROM agentsql.runs WHERE parent_run_id IS NULL GROUP BY 1;
+-- Pending approvals
+SELECT * FROM agentsql.v_approvals_pending;
 
-SELECT memory.stats('refund_memory');
+-- Why were steps blocked or failed this week?
+SELECT tool_name, policy_result->-1->>'policy' AS policy, error->>'class' AS error, count(*)
+FROM agentsql.v_failures WHERE created_at > now() - interval '7 days'
+GROUP BY 1, 2, 3 ORDER BY 4 DESC;
+
+-- Who approved refunds over $500, and what did the agent propose?
+SELECT a.decided_by, a.decision_reason, a.decided_at, s.args
+FROM agentsql.approvals a JOIN agentsql.steps s USING (step_id)
+WHERE a.policy_name = 'refund_cap' AND a.status = 'approved';
+
+-- The whole tree of a run, including subagents
+WITH RECURSIVE tree AS (
+  SELECT run_id, agent_name, 0 AS depth FROM agentsql.runs WHERE run_id = '<run_id>'
+  UNION ALL
+  SELECT r.run_id, r.agent_name, t.depth + 1 FROM agentsql.runs r JOIN tree t ON r.parent_run_id = t.run_id)
+SELECT t.depth, t.agent_name, s.seq, s.tool_name, s.status, s.thought
+FROM tree t JOIN agentsql.steps s USING (run_id) ORDER BY t.depth, s.seq;
+
+-- Learning curve: cost per successful run by plan source
+SELECT coalesce(plan_source, 'memory off') AS plan_source, count(*) AS runs,
+       avg(cost_usd) FILTER (WHERE status = 'succeeded') AS cost_per_success
+FROM agentsql.runs WHERE parent_run_id IS NULL AND sandbox_mode = 'live'
+GROUP BY 1;
 ```
 
-## Layout
+---
 
-| Path | What |
+## Project layout
+
+```
+sql/
+  01_schema.sql            tables: catalog, runtime, memory, evals
+  02_catalog_policy.sql    catalog API, policy compiler, built-ins, the step gate trigger
+  03_runtime.sql           run_agent, executor (exec_*) functions, subagents, approvals, reaper, replay, views
+  04_memory.sql            plan extraction, matching, scoring
+  05_evals.sql             datasets, scorers, eval runs, gates
+src/
+  client.ts                AgentSQL client (thin wrapper over the SQL functions)
+  executor.ts              the agent loop: claim, model call, propose, execute, recover
+  models.ts                ScriptedModel, AnthropicModel, message building
+  tools.ts                 SQL, HTTP and MCP adapters; stub resolution
+  evals.ts                 eval runner, deployAgentVersion
+  db.ts                    PGlite / Postgres connections, migrations
+  cli.ts                   command-line interface
+examples/
+  refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset
+  triage.ts                triage_agent with an approval policy
+  payments-mcp-server.ts   mock payments MCP server with an idempotent refund ledger
+demo/demo.ts               the end-to-end demo
+test/                      21 tests, run on PGlite and Postgres
+docs/
+  sql-reference.md         every SQL function, view and error code
+  status.md                what's built and known limitations
+  design/                  design packet (15 documents + combined file)
+  positioning/             positioning deck (Markdown + slide sources)
+  research/                market survey, spec v0, CSQL brief
+```
+
+---
+
+## Development
+
+```bash
+npm install
+npm run typecheck        # tsc --noEmit
+npm test                 # vitest on PGlite
+AGENTSQL_TEST_PG=postgres://postgres:postgres@localhost:5432/postgres npm test
+npm run build            # compile to dist/
+npm run demo
+```
+
+- **Changing SQL:** files in `sql/` are applied in order and are safe to re-run (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`). When you change a function's signature, drop the old signature in the same file so upgraded databases don't keep an overload.
+- **Tests** create a fresh database per file. On Postgres they create a new database from `AGENTSQL_TEST_PG`.
+- **CI** (`.github/workflows/ci.yml`) runs typecheck and tests on PGlite and on a Postgres 16 service, then builds and runs the demo.
+
+---
+
+## Limitations
+
+This is an alpha. The important gaps:
+
+- **No role separation yet.** Executors cannot get around the gate through the executor functions, but a database user with table privileges could change policies or disable triggers. Least-privilege roles and row-level security are planned.
+- **Single tenant by default.** `tenant_id` is on every table and taken from the session, but row-level security is not yet enforced.
+- **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
+- **Functions only.** The native `CREATE AGENT ...` syntax from the design (via a wire-protocol proxy) is not built yet.
+- **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
+- **No context compaction.** Long runs send their full step history to the model.
+- **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups. Parallel tool calls within one model turn are executed sequentially.
+- **Not yet:** `fork` sandboxes, `code` tools in isolated runtimes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
+- **The Anthropic provider** has been tested against a mocked API, not the live one.
+
+---
+
+## Roadmap
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1. Demo | SQL definitions, gate, approvals, subagents, basic plan reuse | ✅ |
+| 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, CLI, CI | ✅ |
+| Next | Native SQL syntax via a wire-protocol proxy; SQL extension packaging | Planned |
+| 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
+| 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, code tools, monitors, judge scorers | Planned |
+| 5. Enterprise | SSO, audit exports, hybrid packaging | Planned |
+
+Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
+
+---
+
+## Documentation
+
+| Document | What's in it |
 |---|---|
-| `sql/` | The product core: schema, catalog API, policy compiler and gate, runtime and executor functions, memory, evals |
-| `src/` | TypeScript client, executor, model providers (scripted, Anthropic), tool adapters (SQL, HTTP, MCP), eval runner, CLI |
-| `examples/` | Refund agent + fraud subagent + MCP payments server; ticket triage agent |
-| `demo/` | End-to-end demo |
-| `test/` | Test suite (runs on PGlite and Postgres) |
-| `docs/sql-reference.md`, `docs/status.md` | SQL reference; what's built and known limitations |
-| `docs/design/` | Design packet (15 docs): requirements, architecture, grammar, data model, execution, policy, memory, API, scaling, market, roadmap, sandboxing, evaluation. Also as one combined file |
-| `docs/positioning/` | Positioning deck as Markdown, plus the slide source files |
-| `docs/research/` | Market survey, the original AgentSQL spec draft, and the CSQL (infrastructure-as-SQL) brief |
+| [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
+| [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
+| [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation |
+| [docs/positioning/](docs/positioning/AgentSQL-positioning-deck.md) | Positioning deck |
+| [docs/research/](docs/research/agentsql-market-survey.md) | Market survey and earlier drafts |
 
-License: Apache-2.0 (proposed).
+**Error codes** (raised as `AS###: message`):
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found or decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome · AS700 stub miss
+
+---
+
+## License
+
+Apache-2.0 (proposed; a LICENSE file has not been added yet).
