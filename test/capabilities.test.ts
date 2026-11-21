@@ -87,7 +87,7 @@ describe('planning and self-check', () => {
     expect(rb.plan_source).toBe('identical');
     expect(rb.steps[0].kind).toBe('plan');
     expect(rb.steps[0].args.source).toBe('memory');
-    expect(rb.steps[0].thought).toBe('1. get_order(order_id)\n2. fraud_check(order_id)\n3. issue_refund(amount, order_id)');
+    expect(rb.steps[0].thought).toBe('[ ] get_order(order_id)\n[ ] fraud_check(order_id)\n[ ] issue_refund(amount, order_id)');
     expect(rb.model_calls).toBe(ra.model_calls - 1);
   });
 });
@@ -197,7 +197,7 @@ describe('Anthropic provider: planning, self-check and compaction requests', () 
     const acts = reqs.filter((r) => r.tools);
     const lastAct = acts.at(-1);
     expect(JSON.stringify(lastAct.messages[0])).toContain('Summary of earlier work');
-    expect(JSON.stringify(lastAct.messages[0])).toContain('Your plan for this task');
+    expect(JSON.stringify(lastAct.messages[0])).toContain('Your to-do list');
     expect(lastAct.messages.length).toBeLessThan(1 + 2 * 5);   // older turns were compacted away
     expect(kinds(run)).toContain('compaction');
     expect(run.steps.find((s: any) => s.kind === 'check').args.verdict).toBe('approve');

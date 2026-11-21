@@ -1,7 +1,7 @@
 import os from 'node:os';
 import type { Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, RunContext, RunRow, StepRow, ToolDef } from './types.js';
-import { estimateContextTokens, parseReview, planChecklist, renderSteps } from './models.js';
+import { currentPlan, estimateContextTokens, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, resolveStub, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 
 export interface ExecutorOptions {
@@ -35,6 +35,18 @@ export function skillBuiltins(skills: { name: string }[]): ToolDef[] {
       params_schema: { type: 'object', properties: { name: { type: 'string', enum: names }, path: { type: 'string' } }, required: ['name', 'path'] } },
   ];
 }
+
+/** Built-in to-do tool, offered to agents that keep a plan (plan_first, todo or plan_approval). */
+export const UPDATE_PLAN_TOOL: ToolDef = {
+  name: 'update_plan', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Replace your to-do list. Mark items in_progress when you start them and done when finished; add, reorder or drop items when the plan changes. Send the whole list.',
+  params_schema: { type: 'object', properties: {
+    items: { type: 'array', items: { type: 'object', properties: {
+      task: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] } }, required: ['task', 'status'] } },
+    note: { type: 'string', description: 'Why the plan changed, if it did' } }, required: ['items'] },
+};
+export const keepsPlan = (o: Record<string, any> = {}) => !!(o.plan_first || o.todo || o.plan_approval);
+const ACTION_KINDS = ['tool', 'subagent', 'output'];
 
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -122,6 +134,7 @@ export class Executor {
     const ctx = r.rows[0].c as RunContext;
     ctx.skills = ctx.skills ?? [];
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
+    if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     return ctx;
   }
 
@@ -151,10 +164,10 @@ export class Executor {
   private async loopRun(runId: string): Promise<void> {
     let ctx = await this.context(runId);
     await this.lookupPlan(ctx);
-    ctx = await this.context(runId);
-    await this.planFirst(ctx);
     const maxTurns = this.opts.maxTurnsPerClaim ?? 50;
     for (let turn = 0; turn < maxTurns; turn++) {
+      ctx = await this.context(runId);
+      if ((await this.planFirst(ctx)) === 'stop') return;
       ctx = await this.context(runId);
       const steps = ctx.steps;
 
@@ -185,12 +198,16 @@ export class Executor {
         return;
       }
       if (await this.compactIfNeeded(ctx)) ctx = await this.context(runId);
+      if (await this.progressReview(ctx)) ctx = await this.context(runId);
 
       const t = await this.model(ctx).call(ctx);
       await this.recordUsage(runId, t.usage);
       this.emit('model_call', runId, { usage: t.usage, tools: (t.toolCalls ?? []).map((c) => c.name), final: !!t.final });
 
       if (t.final) {
+        const checks = await this.runChecks(ctx, t.final);
+        if (checks === 'stop') return;
+        if (checks === 'revise') continue;
         if (await this.selfCheckRejects(ctx, t.final)) continue;
         const res = await this.db.query('SELECT agentsql.exec_propose_output($1, $2, $3, $4) AS r', [runId, this.id, JSON.stringify(t.final), t.thought ?? null]);
         const r = res.rows[0].r;
@@ -233,13 +250,28 @@ export class Executor {
     return num(spent.rows[0].s) >= num(ctx.run.budget_usd);
   }
 
+  /**
+   * A tool-less request for planning, reviewing or summarizing. Reviews (final and progress) go to
+   * the agent's reviewer_model when one is set, so the work is checked by a different model.
+   */
   private async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<string | null> {
-    const m = this.model(ctx);
+    let c2 = ctx;
+    const reviewer = ctx.agent.options?.reviewer_model;
+    if (reviewer && (purpose === 'review' || purpose === 'progress')) {
+      const r = await this.db.query('SELECT to_jsonb(m) AS m FROM agentsql.models m WHERE m.tenant_id = $1 AND m.name = $2', [ctx.run.tenant_id, reviewer]);
+      if (!r.rows[0]) throw new Error(`reviewer_model ${reviewer} not found`);
+      c2 = { ...ctx, model: r.rows[0].m };
+    }
+    const m = this.model(c2);
     if (!m.complete) return null;
-    const c = await m.complete(ctx, purpose, input);
+    const c = await m.complete(c2, purpose, input);
     await this.recordUsage(ctx.run.run_id, c.usage);
-    this.emit(purpose, ctx.run.run_id, { usage: c.usage });
+    this.emit(purpose, ctx.run.run_id, { usage: c.usage, model: c2.model?.name });
     return c.text;
+  }
+
+  private note(ctx: RunContext, kind: string, text: string, meta: Record<string, unknown>) {
+    return this.db.query('SELECT agentsql.exec_note($1, $2, $3, $4, $5)', [ctx.run.run_id, this.id, kind, text, JSON.stringify(meta)]);
   }
 
   private async lookupPlan(ctx: RunContext) {
@@ -254,18 +286,117 @@ export class Executor {
   }
 
   /**
-   * Agent option plan_first: write a plan before acting. A remembered plan that is an identical
-   * match replaces the planning call entirely; that is where plan reuse saves a model call.
+   * Planning before acting (agent options plan_first / todo / plan_approval). The plan becomes the
+   * agent's to-do list, which it keeps current with update_plan. With plan_approval the plan waits
+   * for sign-off (an approval row) before any action; a rejected plan is rewritten using the
+   * reviewer's reason, up to max_plan_revisions. An identical remembered plan replaces the planning
+   * call; with plan_approval: 'new_only' it also needs no sign-off.
    */
-  private async planFirst(ctx: RunContext) {
-    if (!ctx.agent.options?.plan_first || ctx.steps.some((s) => s.kind === 'plan') || ctx.run.step_count > 0) return;
-    if (ctx.plan?.source === 'identical') {
-      await this.db.query('SELECT agentsql.exec_note($1, $2, $3, $4, $5)',
-        [ctx.run.run_id, this.id, 'plan', planChecklist(ctx.plan.plan) || ctx.plan.gherkin, JSON.stringify({ source: 'memory', plan_id: ctx.plan.plan_id })]);
-      return;
+  private async planFirst(ctx: RunContext): Promise<'ok' | 'stop'> {
+    const o = ctx.agent.options ?? {};
+    if (!(o.plan_first || o.plan_approval)) return 'ok';
+    const plans = ctx.steps.filter((s) => s.kind === 'plan');
+    if (plans.some((s) => s.status === 'committed' || s.status === 'awaiting_approval')) return 'ok';
+    if (ctx.steps.some((s) => ACTION_KINDS.includes(s.kind))) return 'ok';
+    const rejected = plans.filter((s) => s.status === 'blocked');
+    const maxRev = Number(o.max_plan_revisions ?? 3);
+    if (rejected.length >= maxRev) {
+      await this.finish(ctx.run.run_id, 'failed', `plan rejected ${rejected.length} times`);
+      return 'stop';
     }
-    const text = await this.complete(ctx, 'plan', '');
-    if (text) await this.db.query('SELECT agentsql.exec_note($1, $2, $3, $4, $5)', [ctx.run.run_id, this.id, 'plan', text, JSON.stringify({ source: 'model' })]);
+    const feedback = rejected.length ? (rejected.at(-1)!.policy_result ?? []).map((p: any) => p.message).join('; ') : '';
+    const fromMemory = ctx.plan?.source === 'identical' && !feedback;
+    const needsSignoff = o.plan_approval === true || (o.plan_approval === 'new_only' && !fromMemory);
+    let text: string | null;
+    let source: string;
+    if (fromMemory) {
+      text = planChecklist(ctx.plan!.plan) || ctx.plan!.gherkin;
+      source = 'memory';
+    } else {
+      text = await this.complete(ctx, 'plan', feedback
+        ? `Your previous plan was rejected at sign-off. Reviewer feedback: ${feedback}\nWrite a new plan that addresses it.` : '');
+      source = 'model';
+    }
+    if (!text) return 'ok';
+    const items = parsePlanItems(text);
+    await this.note(ctx, 'plan', items.length ? renderTodo(items) : text, {
+      source, items, revision: rejected.length,
+      ...(fromMemory ? { plan_id: ctx.plan!.plan_id } : {}),
+      ...(needsSignoff ? { approval: 'required' } : {}),
+    });
+    if (needsSignoff) this.emit('plan_approval_requested', ctx.run.run_id, { items });
+    return 'ok';
+  }
+
+  /**
+   * Continuous checking (agent options review_every, review_on_error): partway through the run a
+   * reviewer looks at the plan and recent steps and either lets the agent continue or tells it what
+   * to change. The verdict is a 'check' step the model sees; a revised plan becomes the new to-do list.
+   */
+  private async progressReview(ctx: RunContext): Promise<boolean> {
+    const o = ctx.agent.options ?? {};
+    const every = Number(o.review_every ?? 0);
+    const onError = !!o.review_on_error;
+    if (!every && !onError) return false;
+    const reviews = ctx.steps.filter((s) => s.kind === 'check' && s.args?.phase === 'progress');
+    if (reviews.length >= Number(o.max_progress_reviews ?? 5)) return false;
+    const since = reviews.at(-1)?.seq ?? 0;
+    const recent = ctx.steps.filter((s) => s.seq > since && (s.kind === 'tool' || s.kind === 'subagent'));
+    if (!recent.length) return false;
+    const failed = recent.some((s) => s.status === 'failed' || s.status === 'blocked');
+    const turns = new Set(recent.map((s) => s.seq)).size;
+    if (!((onError && failed) || (every && turns >= every))) return false;
+    const text = await this.complete(ctx, 'progress', renderSteps(ctx.steps.filter((s) => s.seq > since && s.kind !== 'check')));
+    if (text === null) return false;
+    const v = parseReview(text, 'progress');
+    await this.note(ctx, 'check', v.reason, { phase: 'progress', trigger: failed && onError ? 'error' : 'interval', ...v });
+    if (v.verdict === 'adjust' && v.plan?.length) {
+      const items: TodoItem[] = v.plan.map((task) => ({ task, status: 'pending' }));
+      await this.note(ctx, 'plan', renderTodo(items), { source: 'review', items });
+    }
+    this.emit('progress_review', ctx.run.run_id, { verdict: v.verdict, reason: v.reason });
+    return true;
+  }
+
+  /**
+   * Agent option checks: test-like checks on a proposed final answer, run before any model review.
+   * Each check is SQL (a boolean expression over :output and :input, run read-only) or JavaScript in
+   * the code sandbox (given {output, input, results}; return true to pass, or false or a message to
+   * fail). Failures go back to the agent as a 'check' step; after max_revisions failures the run fails.
+   */
+  private async runChecks(ctx: RunContext, output: unknown): Promise<'pass' | 'revise' | 'stop'> {
+    const o = ctx.agent.options ?? {};
+    const checks: any[] = Array.isArray(o.checks) ? o.checks : [];
+    if (!checks.length) return 'pass';
+    const results: { name: string; ok: boolean; message?: string }[] = [];
+    for (const c of checks) {
+      const name = String(c.name ?? (c.sql ? 'sql_check' : 'code_check'));
+      if (c.sql) {
+        const r = (await this.db.query('SELECT agentsql.exec_output_check($1, $2, $3, $4) AS r', [ctx.run.run_id, this.id, c.sql, JSON.stringify(output)])).rows[0].r;
+        results.push({ name, ok: !!r.ok, message: r.ok ? undefined : (r.error ? `error: ${r.error}` : c.message ?? `check ${name} failed`) });
+      } else if (c.code) {
+        const toolResults = ctx.steps.filter((s) => s.kind === 'tool' || s.kind === 'subagent')
+          .map((s) => ({ tool: s.tool_name, args: s.args, status: s.status, result: s.result }));
+        const tool = { ...UPDATE_PLAN_TOOL, name: `check:${name}`, kind: 'code' as const, body: `var output = input.output, results = input.results; input = input.input;\n${c.code}`, sandbox: { timeout_ms: Number(c.timeout_ms ?? 1000) } };
+        const r = await this.adapters.code.execute(tool, { output, input: ctx.run.input, results: toolResults },
+          { db: this.db, run: ctx.run, step: undefined as any, idempotencyKey: '' });
+        const value = r.ok ? (r.result as any)?.value : undefined;
+        const ok = r.ok && value === true;
+        results.push({ name, ok, message: ok ? undefined
+          : !r.ok ? `error: ${r.error?.message}` : typeof value === 'string' ? value : c.message ?? `check ${name} failed` });
+      }
+    }
+    const failed = results.filter((r) => !r.ok);
+    const prior = ctx.steps.filter((s) => s.kind === 'check' && s.args?.phase === 'checks' && s.args?.verdict === 'revise').length;
+    const reason = failed.length ? failed.map((f) => `${f.name}: ${f.message}`).join('; ') : `all ${results.length} checks passed`;
+    await this.note(ctx, 'check', reason, { phase: 'checks', verdict: failed.length ? 'revise' : 'approve', reason, results, output });
+    this.emit('checks', ctx.run.run_id, { passed: results.length - failed.length, failed: failed.length });
+    if (!failed.length) return 'pass';
+    if (prior + 1 > Number(o.max_revisions ?? 2)) {
+      await this.finish(ctx.run.run_id, 'failed', `output checks still failing after ${prior} revisions: ${reason}`);
+      return 'stop';
+    }
+    return 'revise';
   }
 
   /**
@@ -275,13 +406,13 @@ export class Executor {
   private async selfCheckRejects(ctx: RunContext, output: unknown): Promise<boolean> {
     const o = ctx.agent.options ?? {};
     if (!o.self_check) return false;
-    const done = ctx.steps.filter((s) => s.kind === 'check').length;
+    const done = ctx.steps.filter((s) => s.kind === 'check' && (s.args?.phase ?? 'final') === 'final').length;
     if (done >= Number(o.max_checks ?? 1)) return false;
     const text = await this.complete(ctx, 'review', JSON.stringify(output));
     if (text === null) return false;
     const v = parseReview(text);
     await this.db.query('SELECT agentsql.exec_note($1, $2, $3, $4, $5)',
-      [ctx.run.run_id, this.id, 'check', v.reason, JSON.stringify({ verdict: v.verdict, reason: v.reason, output })]);
+      [ctx.run.run_id, this.id, 'check', v.reason, JSON.stringify({ phase: 'final', verdict: v.verdict, reason: v.reason, output, reviewer: ctx.agent.options?.reviewer_model ?? null })]);
     this.emit('self_check', ctx.run.run_id, { verdict: v.verdict, reason: v.reason });
     return v.verdict === 'revise';
   }
@@ -352,7 +483,7 @@ export class Executor {
 
     // built-in skill tools read from the database and are safe in every sandbox mode
     if (tool.kind === 'builtin') {
-      const res = await this.builtin(tool.name, s.args ?? {});
+      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {}) : await this.builtin(tool.name, s.args ?? {});
       await this.record(s, res, Date.now() - t0);
       this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });
       return 'done';
@@ -387,6 +518,18 @@ export class Executor {
   private async record(s: StepRow, res: ToolResult, latency: number) {
     if (res.ok) await this.db.query('SELECT agentsql.exec_complete_step($1, $2, $3, 0, $4)', [s.step_id, this.id, JSON.stringify(res.result ?? null), latency]);
     else await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify({ ...res.error, ...(res.result ? { result: res.result } : {}) })]);
+  }
+
+  /** update_plan: record the new to-do list as a plan step; it replaces the pinned list from the next turn. */
+  private async updatePlan(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    const items: TodoItem[] = (Array.isArray(args.items) ? args.items : [])
+      .filter((i: any) => i && typeof i.task === 'string')
+      .map((i: any) => ({ task: i.task, status: ['pending', 'in_progress', 'done', 'dropped'].includes(i.status) ? i.status : 'pending' }));
+    if (!items.length) return { ok: false, error: { class: 'invalid_args', message: 'items must be a non-empty list of {task, status}' } };
+    const prev = currentPlan(ctx.steps)?.args?.items ?? [];
+    await this.note(ctx, 'plan', renderTodo(items), { source: 'agent', items, note: args.note ?? null });
+    const open = items.filter((i) => i.status === 'pending' || i.status === 'in_progress').length;
+    return { ok: true, result: { updated: true, open, done: items.filter((i) => i.status === 'done').length, changed_items: items.length !== prev.length || items.some((i, k) => i.task !== prev[k]?.task) } };
   }
 
   private async builtin(name: string, args: Record<string, any>): Promise<ToolResult> {

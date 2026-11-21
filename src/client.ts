@@ -34,6 +34,9 @@ export class AgentSQL {
                            memory_scope?: string; memory_mode?: 'off' | 'read' | 'read_write'; max_steps?: number; max_depth?: number;
                            max_fanout?: number; budget_usd?: number; timeout?: string;
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
+                           todo?: boolean; plan_approval?: boolean | 'new_only'; plan_approver_role?: string; plan_approval_ttl?: string; max_plan_revisions?: number;
+                           review_every?: number; review_on_error?: boolean; max_progress_reviews?: number; reviewer_model?: string;
+                           checks?: ({ name: string; message?: string } & ({ sql: string } | { code: string; timeout_ms?: number }))[]; max_revisions?: number;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
     const { name, model, instructions, tools, output_schema, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_agent($1, $2, $3, $4::text[], $5, $6) AS v',

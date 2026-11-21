@@ -225,6 +225,24 @@ BEGIN
   RETURN sid;
 END $$;
 
+-- Agent-defined output check (agent option checks[].kind = 'sql'): a boolean SQL expression over
+-- :output and :input (both jsonb). Runs read-only in a subtransaction; errors count as failures.
+CREATE OR REPLACE FUNCTION agentsql.exec_output_check(p_run uuid, executor text, p_check text, p_output jsonb)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; ok boolean; q text;
+BEGIN
+  r := agentsql.fence(p_run, executor);
+  q := regexp_replace(regexp_replace(p_check, '(?<!:):output\M', '$1', 'g'), '(?<!:):input\M', '$2', 'g');
+  BEGIN
+    SET LOCAL transaction_read_only = on;
+    EXECUTE format('SELECT (%s)::boolean', q) INTO ok USING p_output, r.input;
+    RAISE SQLSTATE 'AS999' USING MESSAGE = coalesce(ok::text, 'null');   -- roll back the read-only setting
+  EXCEPTION
+    WHEN SQLSTATE 'AS999' THEN RETURN jsonb_build_object('ok', SQLERRM = 'true');
+    WHEN OTHERS THEN RETURN jsonb_build_object('ok', false, 'error', SQLERRM);
+  END;
+END $$;
+
 -- Replace steps up to p_upto_seq with a summary in the model's view. The full history stays in steps.
 CREATE OR REPLACE FUNCTION agentsql.exec_compact(p_run uuid, executor text, p_summary text, p_upto_seq int)
 RETURNS uuid LANGUAGE plpgsql AS $$

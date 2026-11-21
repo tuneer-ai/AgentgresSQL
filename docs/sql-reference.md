@@ -38,7 +38,7 @@ Gate order: structural limits (tool allowed, depth) → run budget → output sc
 Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 
 ## Executor functions (used by the runtime)
-`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
+`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
 
 ### Agent loop options (`create_agent` options jsonb)
 | Key | Default | Effect |
@@ -47,6 +47,11 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 | `self_check`, `max_checks` | false, 1 | Review the final answer before proposing it; `revise` sends the model back to work |
 | `compact_at_tokens` | 60% of model `context_window`, else 60000 | Summarize older turns when the estimated prompt passes this size |
 | `history_window` | 4 | Recent turns kept verbatim when compacting |
+| `todo` | false | Keep a to-do list with the `update_plan` built-in (implied by `plan_first` and `plan_approval`) |
+| `plan_approval`, `plan_approver_role`, `plan_approval_ttl`, `max_plan_revisions` | false, null, 7 days, 3 | Plan waits for sign-off before any action; `'new_only'` skips sign-off for remembered plans |
+| `review_on_error`, `review_every`, `max_progress_reviews` | false, 0, 5 | Mid-run progress reviews (`continue`/`adjust`) |
+| `checks`, `max_revisions` | [], 2 | Output checks: `{name, sql}` (boolean over `:output`, `:input`, read-only) or `{name, code}` (JS with `output`, `input`, `results`) |
+| `reviewer_model` | null | Model row used for progress and final reviews |
 
 Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`. Tool kinds: `sql`, `http`, `mcp`, `agent`, `code` (QuickJS; `sandbox: {language, timeout_ms, memory_mb}`). Runs carry `summary` and `summary_upto_seq`.
 

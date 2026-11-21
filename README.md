@@ -26,6 +26,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Budgets](#budgets)
   - [Subagents](#subagents)
   - [Planning, self-check and compaction](#planning-self-check-and-compaction)
+  - [To-do lists, plan sign-off and checking as it works](#to-do-lists-plan-sign-off-and-checking-as-it-works)
   - [Code tools](#code-tools)
   - [Durability, leases and idempotency](#durability-leases-and-idempotency)
   - [Sandboxes and replay](#sandboxes-and-replay)
@@ -363,6 +364,44 @@ SELECT summary, summary_upto_seq FROM agentsql.runs WHERE run_id = $1;
 ```
 
 Planning, review and summary requests are counted as model calls and charged to the run's budget. Gate-wise, `plan`, `check` and `compaction` steps are notes: they don't act on anything, so they are committed without policy evaluation.
+
+### To-do lists, plan sign-off and checking as it works
+
+An agent that plans keeps its plan as a **to-do list**, and checking happens throughout the run, not only at the end.
+
+**To-do list** (`plan_first` or `todo`). The first plan is parsed into items. The agent gets a built-in `update_plan` tool and is told to keep the list current: mark items `in_progress` and `done`, drop ones that turned out unnecessary, add new ones when results change the plan. Each update is a new `plan` step, so the history of how the plan changed is kept; the latest list is pinned at the top of every prompt. `update_plan` passes through the gate like any tool, so policies can govern plan changes. It is left out of learned memory plans.
+
+**Plan sign-off** (`plan_approval`). The plan becomes an approval request (policy name `plan_approval`, optional `plan_approver_role`, `plan_approval_ttl`) and the run waits, holding no lease, before taking any action. Approve it and the run proceeds; deny it with a reason and the agent writes a new plan using that reason, which goes back for sign-off. After `max_plan_revisions` (default 3) rejections the run fails. With `plan_approval: 'new_only'`, a plan reused from memory needs no sign-off.
+
+```sql
+SELECT approval_id, request->>'plan' FROM agentsql.approvals WHERE policy_name = 'plan_approval' AND status = 'pending';
+SELECT agentsql.decide_approval('<approval_id>', 'deny', 'Use the staging database, not production', 'lead@acme');
+```
+
+**Progress reviews** (`review_on_error`, `review_every`, `max_progress_reviews` default 5). After a tool fails or is blocked, or every N turns, a reviewer looks at the plan and the recent steps and answers `continue` or `adjust` with a reason and optionally a revised to-do list. `adjust` is shown to the agent on its next turn and the revised list replaces the old one. This catches an agent retrying a broken tool, drifting from the task, or following a plan its results have contradicted.
+
+**Output checks** (`checks`, `max_revisions` default 2). Test-like checks run on every proposed final answer before any model review:
+
+```sql
+SELECT agentsql.create_agent('report_agent', 'claude', 'Report the quarter total.', ARRAY['sales_total'], NULL, '{
+  "checks": [
+    {"name": "matches_ledger", "sql": "(:output->>''total'')::numeric = (SELECT sum(amount) FROM ledger WHERE quarter = :input->>''quarter'')",
+     "message": "total must equal the ledger sum"},
+    {"name": "cites_source", "code": "output.answer.includes(''ledger'') || ''say where the number came from''"}
+  ],
+  "max_revisions": 2 }');
+```
+
+SQL checks are boolean expressions over `:output` and `:input`, run **read-only** (an attempt to write fails the check). Code checks run in the QuickJS sandbox with `output`, `input` and `results` (the run's tool results); return `true` to pass, or `false` or a message to fail. Failures go back to the agent as a `check` step listing each failed check; if they still fail after `max_revisions` the run fails rather than returning a wrong answer.
+
+**Separate reviewer** (`reviewer_model`). Progress reviews and the final self-check go to a different model row (another Claude model, or another provider), so the work isn't graded only by the model that did it. Its cost is charged to the run.
+
+Every check is a `check` step with `args.phase` = `progress`, `checks` or `final`:
+
+```sql
+SELECT seq, args->>'phase' AS phase, args->>'verdict' AS verdict, thought AS reason
+FROM agentsql.steps WHERE run_id = $1 AND kind = 'check' ORDER BY seq;
+```
 
 ### Code tools
 
@@ -748,7 +787,7 @@ This is an alpha. The important gaps:
 - **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
 - **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
 - **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
-- **Self-check uses the same model** as the agent. A separate reviewer model, and review against policies rather than only the task, are not built yet.
+- **Checks are only as good as you write them.** Output checks and reviews catch what they're told to look for; the model reviewer can still miss errors. Progress reviews run on failures or at intervals, not after every step.
 - **Code tools are JavaScript only** and run in the executor process (QuickJS/WASM). No Python, no packages, no container isolation yet.
 - **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups.
 - **Not yet:** `fork` sandboxes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
@@ -765,6 +804,7 @@ This is an alpha. The important gaps:
 | Next | Native SQL syntax via a wire-protocol proxy; SQL extension packaging | Planned |
 | 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
 | 2.1 Agent loop | Planning, self-check, context compaction, QuickJS code tools, parallel tool calls and subagents, live Claude test path | ✅ |
+| 2.2 Plans and checking | Living to-do lists (`update_plan`), plan sign-off, progress reviews, test-like output checks, separate reviewer model | ✅ |
 | 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, Python/container code tools, monitors, judge scorers | Planned |
 | 5. Enterprise | SSO, audit exports, hybrid packaging | Planned |
 

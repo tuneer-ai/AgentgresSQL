@@ -216,3 +216,12 @@ The loop per claim is now: optional plan → for each turn { compact if the esti
 - **Parallel tools.** Allowed steps from one turn execute with `Promise.all`. Idempotency keys and leases are per step, so crash recovery is unchanged.
 - **Parallel subagents.** Each subagent step spawns its child with `exec_spawn_children(..., yield => false)`; after all steps of the turn are started, `exec_yield_children` parks the parent. `resolve_child_wait` makes the parent runnable only when no unresolved child wait remains.
 - **Code tools** (`kind = 'code'`) execute in QuickJS/WASM in the executor; they are side-effect free and run in every sandbox mode.
+
+## Addendum (0.2.2): to-do lists, plan sign-off and continuous checking
+
+- **To-do list.** Plans are stored as items (`args.items: [{task, status}]`, statuses pending / in_progress / done / dropped). The built-in `update_plan` tool, available to agents with `plan_first`, `todo` or `plan_approval`, writes a new `plan` step; the latest *committed* plan step is the plan in force. The gate rejects `update_plan` for agents that don't keep a plan.
+- **Plan sign-off.** A plan step with `args.approval = 'required'` is gated like a tool needing approval: the trigger inserts an approval (policy `plan_approval`, version 0) and sets `awaiting_approval`. On decision, `regate_step` re-runs the trigger: approved → `committed`; denied or expired → `blocked` with the reason. The executor writes a new plan from the reason; after `max_plan_revisions` rejections the run fails. No action step can be proposed while no plan is committed.
+- **Progress review.** Before a model turn, if a tool or subagent step since the last review failed or was blocked (`review_on_error`) or `review_every` turns have passed, a tool-less `progress` request returns `{verdict: continue|adjust, reason, plan?}`, recorded as a `check` step with `phase = 'progress'`. A revised plan becomes a new plan step with `source = 'review'`.
+- **Output checks.** Before the final self-check, each `checks[]` entry is evaluated: SQL via `exec_output_check` in a read-only subtransaction, code in the QuickJS sandbox. One `check` step (`phase = 'checks'`) records all results. Failure → revise (the model sees the messages); after `max_revisions` failures → run `failed`.
+- **Reviewer model.** `progress` and `review` requests use `reviewer_model` when set; usage is charged to the run.
+- Order on a final answer: output checks → model self-check → output gate (schema and `before_output` policies).

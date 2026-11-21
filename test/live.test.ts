@@ -24,7 +24,8 @@ describe.skipIf(!live)('live Claude', () => {
     await client.createTool({ name: 'add_numbers', kind: 'code', description: 'Add a list of numbers exactly',
       params: [{ name: 'xs', type: 'array', description: 'numbers to add' }], body: 'input.xs.reduce((a, b) => a + b, 0)' });
     await client.createAgent({ name: 'live_math', model: 'claude', tools: ['add_numbers'],
-      instructions: 'You add numbers. Always use add_numbers; never add in your head.', plan_first: true, self_check: true,
+      instructions: 'You add numbers. Always use add_numbers; never add in your head.', plan_first: true, self_check: true, todo: true,
+      review_on_error: true, checks: [{ name: 'exact', code: `Math.abs(output.total - 1350) < 1e-9 || 'total does not match add_numbers'` }],
       output_schema: { type: 'object', properties: { total: { type: 'number' } }, required: ['total'] } });
     ex = new Executor({ db: client.db, model: new AnthropicModel(),
       adapters: { mcp: { execute: async (_t, args) => { refunds.push(args); return { ok: true, result: { refund_id: `rf_live_${refunds.length}` } }; } } } });
@@ -39,9 +40,25 @@ describe.skipIf(!live)('live Claude', () => {
     expect(run.output.total).toBeCloseTo(1350, 6);
     expect(run.steps.some((s: any) => s.kind === 'plan')).toBe(true);
     expect(run.steps.some((s: any) => s.tool_name === 'add_numbers' && s.status === 'committed')).toBe(true);
-    expect(run.steps.some((s: any) => s.kind === 'check')).toBe(true);
+    expect(run.steps.some((s: any) => s.kind === 'check' && s.args.phase === 'checks')).toBe(true);
+    expect(run.steps.some((s: any) => s.kind === 'check' && s.args.phase === 'final')).toBe(true);
     expect(Number(run.cost_usd)).toBeGreaterThan(0);
   }, 180000);
+
+  it('waits for plan sign-off, then follows the approved plan', async () => {
+    await client.createAgent({ name: 'live_signoff', model: 'claude', tools: ['add_numbers'], instructions: 'You add numbers using add_numbers.',
+      plan_approval: true, output_schema: { type: 'object', properties: { total: { type: 'number' } }, required: ['total'] } });
+    const id = await client.run('live_signoff', 'Add 2, 3 and 5.');
+    await ex.runUntilIdle(120000);
+    expect((await client.getRun(id)).status).toBe('waiting');
+    const ap = (await client.sql(`SELECT approval_id, request FROM agentsql.approvals WHERE run_id = $1 AND status = 'pending'`, [id])).rows[0];
+    expect(ap.request.plan.length).toBeGreaterThan(0);
+    await client.sql('SELECT agentsql.decide_approval($1, $2, $3, $4)', [ap.approval_id, 'approve', 'ok', 'live-test']);
+    await ex.runUntilIdle(120000);
+    const run = await client.getRun(id);
+    expect(run.status).toBe('succeeded');
+    expect(run.output.total).toBe(10);
+  }, 240000);
 
   it('runs the governed refund agent: policy allows a small refund via the fraud subagent', async () => {
     const id = await client.run('refund_agent', 'Order A-1042 arrived broken. Please refund it.');

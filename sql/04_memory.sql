@@ -82,7 +82,8 @@ BEGIN
                            (SELECT coalesce(string_agg('<' || upper(k) || '>', ', ' ORDER BY k), 'no arguments') FROM jsonb_object_keys(coalesce(s.args, '{}')) k),
                            s.tool_name), E'\n\n' ORDER BY s.seq, s.group_seq)
     INTO v_plan, v_gherkin
-  FROM agentsql.steps s WHERE s.run_id = p_run AND s.kind IN ('tool','subagent') AND s.status = 'committed';
+  FROM agentsql.steps s WHERE s.run_id = p_run AND s.kind IN ('tool','subagent') AND s.status = 'committed'
+    AND s.tool_name IS DISTINCT FROM 'update_plan';   -- to-do bookkeeping is not part of the procedure
   IF jsonb_array_length(v_plan->'steps') = 0 THEN RETURN NULL; END IF;
   v_goal := memory.normalize_goal(memory.goal_text(r.input));
   INSERT INTO memory.plans (tenant_id, scope, goal_text, goal_hash, goal_embedding, plan, plan_hash, gherkin)

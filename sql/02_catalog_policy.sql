@@ -403,12 +403,40 @@ BEGIN
   PERFORM 1 FROM agentsql.runs WHERE run_id = r.root_run_id FOR UPDATE;
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
 
+  -- A plan that needs sign-off waits for a human before the agent acts (agent option plan_approval).
+  IF NEW.kind = 'plan' AND NEW.args->>'approval' = 'required' THEN
+    SELECT * INTO b FROM agentsql.approvals ap WHERE ap.step_id = NEW.step_id ORDER BY ap.created_at DESC LIMIT 1;
+    IF b.approval_id IS NULL THEN
+      INSERT INTO agentsql.approvals (tenant_id, run_id, step_id, policy_name, policy_version, approver_role, request, expires_at)
+      VALUES (r.tenant_id, r.run_id, NEW.step_id, 'plan_approval', 0, a.options->>'plan_approver_role',
+              jsonb_build_object('agent', r.agent_name, 'kind', 'plan', 'plan', NEW.thought, 'items', NEW.args->'items', 'input', r.input),
+              now() + coalesce((a.options->>'plan_approval_ttl')::interval, interval '7 days'));
+      NEW.status := 'awaiting_approval';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'plan_approval', 'outcome', 'require_approval', 'message', 'Plan needs sign-off before the agent acts'));
+    ELSIF b.status = 'approved' THEN
+      NEW.status := 'committed';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'plan_approval', 'outcome', 'pass',
+                             'message', coalesce('Approved by ' || b.decided_by, 'Approved') || coalesce(': ' || b.decision_reason, '')));
+    ELSIF b.status IN ('denied', 'expired') THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'plan_approval', 'outcome', 'deny',
+                             'message', 'Plan ' || CASE b.status WHEN 'denied' THEN 'rejected' ELSE 'approval expired' END || coalesce(': ' || b.decision_reason, '')));
+    ELSE
+      NEW.status := 'awaiting_approval';
+    END IF;
+    RETURN NEW;
+  END IF;
+
   -- reasoning-only steps (notes, plans, self-checks, compaction summaries) take no action
   IF NEW.kind IN ('note','plan','check','compaction') THEN NEW.status := 'committed'; RETURN NEW; END IF;
 
   -- structural limits
   IF NEW.kind IN ('tool','subagent') THEN
-    IF NEW.tool_name IN ('load_skill', 'read_skill_file') THEN
+    IF NEW.tool_name = 'update_plan' THEN
+      IF NOT coalesce((a.options->>'plan_first')::boolean OR (a.options->>'todo')::boolean OR a.options ? 'plan_approval', false) THEN
+        err := format('agent %s does not keep a plan (set plan_first or todo)', a.name);
+      END IF;
+    ELSIF NEW.tool_name IN ('load_skill', 'read_skill_file') THEN
       err := CASE
         WHEN cardinality(a.skills) = 0 THEN format('agent %s has no skills', a.name)
         WHEN NEW.tool_name = 'load_skill' AND NOT (NEW.args->>'name' = ANY (a.skills))

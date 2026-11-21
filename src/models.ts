@@ -10,20 +10,29 @@ export interface ScriptContext {
   steps: { tool: string | null; kind: string; args: any; status: string; result: any; error: any; message: string | null; thought: string | null }[];
   plan: RunContext['plan'];
   skills: RunContext['skills'];
-  /** The agent's own plan for this run (a 'plan' step), if planning ran. */
+  /** Name of the model this request is for (the reviewer model on review requests). */
+  model: string | null;
+  /** The agent's current plan (latest committed 'plan' step), if it keeps one. */
   ownPlan: string | null;
-  /** Feedback from the latest self-check that asked for a revision. */
+  /** The current to-do items, if the agent keeps a to-do list. */
+  todo: TodoItem[];
+  /** Feedback from the latest check (self-check, output checks or progress review) asking for a change. */
   revision: string | null;
   done(tool: string): { args: any; result: any } | undefined;
   last(tool: string): { status: string; message: string | null; result: any } | undefined;
 }
+export interface TodoItem { task: string; status: 'pending' | 'in_progress' | 'done' | 'dropped' }
+export interface Review { verdict: 'approve' | 'revise' | 'continue' | 'adjust'; reason: string; plan?: string[] }
 export type ScriptTurn = { thought?: string; toolCalls?: ToolCall[]; final?: Record<string, unknown> };
 export type Script = (c: ScriptContext) => ScriptTurn;
 /** A script can also answer planning, review and summarizing requests. */
 export interface ScriptSet {
   act: Script;
-  plan?: (c: ScriptContext) => string;
+  /** `feedback` is set when a previous plan was rejected at sign-off. */
+  plan?: (c: ScriptContext, feedback?: string) => string;
   review?: (c: ScriptContext, output: any) => { verdict: 'approve' | 'revise'; reason: string };
+  /** Mid-run progress review. */
+  progress?: (c: ScriptContext, recent: string) => Review;
   summarize?: (c: ScriptContext, text: string) => string;
 }
 
@@ -38,21 +47,41 @@ export function scriptContext(ctx: RunContext): ScriptContext {
   const steps = ctx.steps.map((s) => ({
     tool: s.tool_name, kind: s.kind, args: s.args, status: s.status, result: s.result, error: s.error, message: policyMessage(s), thought: s.thought,
   }));
-  const planStep = ctx.steps.filter((s) => s.kind === 'plan').at(-1);
+  const planStep = currentPlan(ctx.steps);
   const lastCheck = ctx.steps.filter((s) => s.kind === 'check').at(-1);
-  const lastOutput = ctx.steps.filter((s) => s.kind === 'output').at(-1);
-  const revision = lastCheck && lastCheck.args?.verdict === 'revise' && (!lastOutput || lastOutput.seq < lastCheck.seq) ? lastCheck.args.reason : null;
+  const acted = ctx.steps.filter((s) => ['tool', 'subagent', 'output'].includes(s.kind)).at(-1);
+  const revision = lastCheck && ['revise', 'adjust'].includes(lastCheck.args?.verdict) && (!acted || acted.seq < lastCheck.seq) ? lastCheck.args.reason : null;
   return {
     agent: ctx.agent.name,
     input: ctx.run.input,
     steps,
     plan: ctx.plan,
     skills: ctx.skills ?? [],
+    model: ctx.model?.name ?? null,
     ownPlan: planStep?.thought ?? null,
+    todo: planStep?.args?.items ?? [],
     revision,
     done: (tool) => steps.filter((s) => s.tool === tool && s.status === 'committed').at(-1),
     last: (tool) => steps.filter((s) => s.tool === tool).at(-1),
   };
+}
+
+/** The plan in force: the latest plan step that was committed (not rejected or awaiting sign-off). */
+export function currentPlan(steps: StepRow[]): StepRow | undefined {
+  return steps.filter((s) => s.kind === 'plan' && s.status === 'committed').at(-1);
+}
+
+const MARK: Record<string, string> = { pending: '[ ]', in_progress: '[~]', done: '[x]', dropped: '[-]' };
+/** Render to-do items as a checklist. */
+export function renderTodo(items: TodoItem[]): string {
+  return items.map((i) => `${MARK[i.status] ?? '[ ]'} ${i.task}`).join('\n');
+}
+/** Turn a plan written as a numbered or bulleted list into to-do items. */
+export function parsePlanItems(text: string): TodoItem[] {
+  return text.split('\n')
+    .map((l) => l.match(/^\s*(?:\d+[.)]|[-*•]|\[[ x~-]\])\s+(.*\S)/i)?.[1])
+    .filter((t): t is string => !!t)
+    .map((task) => ({ task: task.replace(/^\[[ x~-]\]\s*/i, ''), status: 'pending' as const }));
 }
 
 const estTokens = (v: unknown) => Math.ceil(JSON.stringify(v ?? '').length / 4);
@@ -91,7 +120,9 @@ export class ScriptedModel implements ModelProvider {
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
-      text = set.plan?.(c) ?? `Plan: use ${ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => t.name).join(', ')} as needed, then answer.`;
+      text = set.plan?.(c, input || undefined) ?? `1. Use ${ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => t.name).join(', ')} as needed\n2. Answer`;
+    } else if (purpose === 'progress') {
+      text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
     } else {
@@ -134,13 +165,16 @@ export function buildMessages(ctx: RunContext): any[] {
   const input = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const upto = ctx.run.summary_upto_seq ?? 0;
   let first = `Task input:\n${input}`;
-  if (ctx.plan) {
+  const ownPlan = currentPlan(ctx.steps);
+  if (ctx.plan && ownPlan?.args?.source !== 'memory') {   // a remembered plan already in use is the to-do list
     first += ctx.plan.source === 'identical'
       ? `\n\nA plan that worked for this kind of request before (follow it unless a condition fails):\n${planChecklist(ctx.plan.plan) || ctx.plan.gherkin}`
       : `\n\nA similar plan that worked before (use as an example):\n${ctx.plan.gherkin}`;
   }
-  const ownPlan = ctx.steps.filter((s) => s.kind === 'plan').at(-1);
-  if (ownPlan?.thought && ownPlan.args?.source !== 'memory') first += `\n\nYour plan for this task:\n${ownPlan.thought}`;
+  if (ownPlan?.args?.items?.length) {
+    first += `\n\nYour to-do list ([ ] pending, [~] in progress, [x] done, [-] dropped).`
+      + `${ctx.tools.some((t) => t.name === 'update_plan') ? ' Keep it current with update_plan as you work or when the plan changes.' : ''}\n${renderTodo(ownPlan.args.items)}`;
+  } else if (ownPlan?.thought && ownPlan.args?.source !== 'memory') first += `\n\nYour plan for this task:\n${ownPlan.thought}`;
   if (ctx.run.summary && upto > 0) first += `\n\nSummary of earlier work (older steps were compacted):\n${ctx.run.summary}`;
   const msgs: any[] = [{ role: 'user', content: [{ type: 'text', text: first }] }];
 
@@ -159,7 +193,8 @@ export function buildMessages(ctx: RunContext): any[] {
   for (const [, group] of [...bySeq.entries()].sort((a, b) => a[0] - b[0])) {
     if (group[0].kind === 'check') {
       const v = group[0].args ?? {};
-      if (v.verdict === 'revise') addUserText(`Self-check before answering: revise. ${v.reason ?? ''}`.trim());
+      const label = v.phase === 'progress' ? 'Progress review' : v.phase === 'checks' ? 'Automatic checks on your answer' : 'Self-check before answering';
+      if (v.verdict === 'revise' || v.verdict === 'adjust') addUserText(`${label}: ${v.verdict}. ${v.reason ?? ''}`.trim());
       continue;
     }
     const assistant: any[] = [];
@@ -192,15 +227,16 @@ export function toolSchemas(ctx: RunContext) {
 /** Plain-text rendering of steps, used when asking a model to summarize history. */
 export function renderSteps(steps: StepRow[]): string {
   return steps.filter((s) => s.kind !== 'compaction').map((s) => {
-    if (s.kind === 'plan') return `[plan] ${s.thought}`;
+    if (s.kind === 'plan') return `[plan${s.status === 'committed' ? '' : ` ${s.status}`}] ${s.thought}`;
     if (s.kind === 'note') return `[thought] ${s.thought}`;
-    if (s.kind === 'check') return `[self-check] ${JSON.stringify(s.args)}`;
+    if (s.kind === 'check') return `[${s.args?.phase ?? 'self'}-check] ${s.args?.verdict}: ${s.args?.reason ?? ''}`;
     return `[${s.seq}] ${s.kind === 'output' ? FINAL_TOOL : s.tool_name}(${JSON.stringify(s.args)}) -> ${stepText(s).slice(0, 800)}`;
   }).join('\n');
 }
 
 const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   plan: 'Before acting, write a short numbered plan (3-7 steps) for this task using the available tools. Do not call tools. Reply with the plan only.',
+  progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
 };
@@ -269,14 +305,17 @@ export class AnthropicModel implements ModelProvider {
     const o = ctx.model?.options ?? {};
     const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
     const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
+    const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
     const content = purpose === 'plan'
-      ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}`
+      ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
       : purpose === 'review'
-        ? `Task:\n${task}\n\nPlan:\n${ctx.steps.filter((s) => s.kind === 'plan').at(-1)?.thought ?? '(none)'}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
-        : `Task:\n${task}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Steps to summarize:\n${input}`;
+        ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
+        : purpose === 'progress'
+          ? `Task:\n${task}\n\nPlan:\n${plan}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Recent steps:\n${input}`
+          : `Task:\n${task}\n\n${ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : ''}Steps to summarize:\n${input}`;
     const data = await this.post(ctx, {
       model: o.summary_model && purpose === 'summarize' ? o.summary_model : (o.name ?? 'claude-sonnet-5-5'),
-      max_tokens: purpose === 'review' ? 300 : 1200,
+      max_tokens: purpose === 'review' || purpose === 'progress' ? 400 : 1200,
       system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
       messages: [{ role: 'user', content }],
     });
@@ -295,13 +334,18 @@ export function providerRegistry(map: Record<string, ModelProvider>): (ctx: RunC
   };
 }
 
-/** Parse a review completion: JSON {verdict, reason}, tolerating surrounding text. */
-export function parseReview(text: string): { verdict: 'approve' | 'revise'; reason: string } {
+/**
+ * Parse a review completion: JSON {verdict, reason, plan?}, tolerating surrounding text.
+ * Final reviews answer approve/revise; progress reviews answer continue/adjust.
+ */
+export function parseReview(text: string, kind: 'final' | 'progress' = 'final'): Review {
+  const [ok, change] = kind === 'final' ? ['approve', 'revise'] as const : ['continue', 'adjust'] as const;
   const m = text.match(/\{[\s\S]*\}/);
   try {
     const j = JSON.parse(m ? m[0] : text);
-    return { verdict: j.verdict === 'revise' ? 'revise' : 'approve', reason: String(j.reason ?? '') };
+    const plan = Array.isArray(j.plan) && j.plan.length ? j.plan.map(String) : undefined;
+    return { verdict: j.verdict === change ? change : ok, reason: String(j.reason ?? ''), ...(plan ? { plan } : {}) };
   } catch {
-    return { verdict: /revise/i.test(text) ? 'revise' : 'approve', reason: text.slice(0, 300) };
+    return { verdict: new RegExp(change, 'i').test(text) ? change : ok, reason: text.slice(0, 300) };
   }
 }
