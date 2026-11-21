@@ -1,4 +1,4 @@
-import { migrate, openDb, type Db, type SessionSettings } from './db.js';
+import { migrate, openDb, type Db, type PoolOptions, type SessionSettings } from './db.js';
 
 export interface ParamDef { name: string; type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'; required?: boolean; description?: string; enum?: unknown[] }
 
@@ -10,8 +10,8 @@ export class AgentSQL {
   constructor(readonly db: Db) {}
 
   /** `pglite` (in memory), `pglite:./dir`, or a postgres:// URL. Applies the schema unless migrate is false. */
-  static async open(spec?: string, settings: SessionSettings = {}, opts: { migrate?: boolean } = {}) {
-    const db = await openDb(spec, settings);
+  static async open(spec?: string, settings: SessionSettings = {}, opts: { migrate?: boolean; pool?: PoolOptions } = {}) {
+    const db = await openDb(spec, settings, opts.pool);
     if (opts.migrate !== false) await migrate(db);
     return new AgentSQL(db);
   }

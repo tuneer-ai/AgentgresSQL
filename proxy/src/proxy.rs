@@ -7,8 +7,9 @@
 use std::io;
 use std::sync::Arc;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::translate::{translate, Translation};
 
@@ -17,12 +18,29 @@ const GSSENC_REQUEST: i32 = 80877104;
 const CANCEL_REQUEST: i32 = 80877102;
 const MAX_MESSAGE: usize = 1 << 30; // Postgres' own limit
 
-#[derive(Clone, Debug)]
+/// Any byte stream the proxy relays: plain TCP or TLS.
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+type BoxStream = Box<dyn Stream>;
+
+#[derive(Clone)]
 pub struct ProxyConfig {
     /// host:port of the Postgres server
     pub upstream: String,
     /// log each rewritten statement to stderr
     pub verbose: bool,
+    /// accept TLS from clients (answer SSLRequest with 'S')
+    pub tls: Option<TlsAcceptor>,
+    /// refuse clients that don't use TLS
+    pub require_tls: bool,
+    /// connect to Postgres over TLS, verifying against this server name
+    pub upstream_tls: Option<(TlsConnector, rustls_pki_types::ServerName<'static>)>,
+}
+
+impl ProxyConfig {
+    pub fn plain(upstream: impl Into<String>) -> Self {
+        Self { upstream: upstream.into(), verbose: false, tls: None, require_tls: false, upstream_tls: None }
+    }
 }
 
 /// Accept clients forever.
@@ -41,43 +59,94 @@ pub async fn serve(listener: TcpListener, cfg: ProxyConfig) -> io::Result<()> {
     }
 }
 
-async fn handle(mut client: TcpStream, cfg: &ProxyConfig) -> io::Result<()> {
-    client.set_nodelay(true)?;
+/// Startup-phase message: Int32 length, Int32 code, body (no type byte).
+async fn read_startup<S: AsyncRead + Unpin + ?Sized>(s: &mut S) -> io::Result<(usize, Vec<u8>, i32)> {
+    let len = s.read_i32().await? as usize;
+    if !(8..=10_000).contains(&len) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad startup packet"));
+    }
+    let mut body = vec![0u8; len - 4];
+    s.read_exact(&mut body).await?;
+    let code = i32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+    Ok((len, body, code))
+}
+
+/// A FATAL ErrorResponse, as Postgres sends before closing a connection it refuses.
+async fn refuse<S: AsyncWrite + Unpin + ?Sized>(s: &mut S, code: &str, msg: &str) -> io::Result<()> {
+    let mut body = Vec::new();
+    for (k, v) in [(b'S', "FATAL"), (b'V', "FATAL"), (b'C', code), (b'M', msg)] {
+        body.push(k);
+        body.extend_from_slice(v.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let mut m = vec![b'E'];
+    m.extend_from_slice(&((body.len() + 4) as i32).to_be_bytes());
+    m.extend_from_slice(&body);
+    s.write_all(&m).await?;
+    s.flush().await
+}
+
+/// Connect to Postgres, upgrading to TLS first when configured.
+async fn connect_upstream(cfg: &ProxyConfig) -> io::Result<BoxStream> {
+    let mut tcp = TcpStream::connect(&cfg.upstream).await?;
+    tcp.set_nodelay(true)?;
+    let Some((connector, name)) = &cfg.upstream_tls else { return Ok(Box::new(tcp)) };
+    tcp.write_all(&[0, 0, 0, 8]).await?;
+    tcp.write_all(&SSL_REQUEST.to_be_bytes()).await?;
+    let mut answer = [0u8; 1];
+    tcp.read_exact(&mut answer).await?;
+    if answer[0] != b'S' {
+        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "the Postgres server does not accept TLS"));
+    }
+    Ok(Box::new(connector.connect(name.clone(), tcp).await?))
+}
+
+async fn handle(tcp: TcpStream, cfg: &ProxyConfig) -> io::Result<()> {
+    tcp.set_nodelay(true)?;
+    let mut client: BoxStream = Box::new(tcp);
+    let mut encrypted = false;
     loop {
-        // startup-phase messages have no type byte: Int32 length, Int32 code, body
-        let len = client.read_i32().await? as usize;
-        if !(8..=10_000).contains(&len) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad startup packet"));
-        }
-        let mut body = vec![0u8; len - 4];
-        client.read_exact(&mut body).await?;
-        let code = i32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+        let (len, body, code) = read_startup(&mut client).await?;
         match code {
-            // TLS and GSS encryption between client and proxy are not supported: say no, and the
-            // client continues in plain text (or gives up if it requires encryption)
-            SSL_REQUEST | GSSENC_REQUEST => {
-                client.write_all(b"N").await?;
-            }
+            SSL_REQUEST if !encrypted => match &cfg.tls {
+                Some(acceptor) => {
+                    client.write_all(b"S").await?;
+                    client.flush().await?;
+                    client = Box::new(acceptor.accept(client).await?);
+                    encrypted = true;
+                }
+                None => client.write_all(b"N").await?,
+            },
+            // GSSAPI encryption is not supported; the client falls back to TLS or plain text
+            GSSENC_REQUEST | SSL_REQUEST => client.write_all(b"N").await?,
             CANCEL_REQUEST => {
-                let mut up = TcpStream::connect(&cfg.upstream).await?;
-                up.write_i32(len as i32).await?;
+                let mut up = connect_upstream(cfg).await?;
+                up.write_all(&(len as i32).to_be_bytes()).await?;
                 up.write_all(&body).await?;
+                up.flush().await?;
                 return Ok(());
             }
             _ => {
-                let mut up = TcpStream::connect(&cfg.upstream).await?;
-                up.set_nodelay(true)?;
-                up.write_i32(len as i32).await?;
+                if cfg.require_tls && !encrypted {
+                    return refuse(&mut client, "28000", "agentsql-proxy requires TLS: connect with sslmode=require").await;
+                }
+                let mut up = match connect_upstream(cfg).await {
+                    Ok(u) => u,
+                    Err(e) => return refuse(&mut client, "08006", &format!("agentsql-proxy cannot reach Postgres: {e}")).await,
+                };
+                up.write_all(&(len as i32).to_be_bytes()).await?;
                 up.write_all(&body).await?;
+                up.flush().await?;
                 return relay(client, up, cfg).await;
             }
         }
     }
 }
 
-async fn relay(client: TcpStream, upstream: TcpStream, cfg: &ProxyConfig) -> io::Result<()> {
-    let (mut cr, mut cw) = client.into_split();
-    let (mut ur, mut uw) = upstream.into_split();
+async fn relay(client: BoxStream, upstream: BoxStream, cfg: &ProxyConfig) -> io::Result<()> {
+    let (mut cr, mut cw) = tokio::io::split(client);
+    let (mut ur, mut uw) = tokio::io::split(upstream);
     let to_client = tokio::spawn(async move {
         let r = tokio::io::copy(&mut ur, &mut cw).await;
         let _ = cw.shutdown().await;
@@ -107,6 +176,7 @@ async fn relay(client: TcpStream, upstream: TcpStream, cfg: &ProxyConfig) -> io:
             msg.extend_from_slice(&((body.len() + 4) as i32).to_be_bytes());
             msg.extend_from_slice(&body);
             uw.write_all(&msg).await?;
+            uw.flush().await?;
             if tag[0] == b'X' {
                 return Ok(());
             }

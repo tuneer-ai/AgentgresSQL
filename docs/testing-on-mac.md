@@ -156,7 +156,7 @@ It then prints one JSON line per event (`model_call`, `tool`, `blocked`, `succee
 ```bash
 psql "postgres://postgres:postgres@127.0.0.1:6432/postgres?sslmode=disable"
 ```
-Note the `@` before `127.0.0.1`, port **6432**, and `sslmode=disable`, since the proxy doesn't support TLS yet.
+Note the `@` before `127.0.0.1`, port **6432**, and `sslmode=disable`, because this local setup doesn't give the proxy a certificate. For TLS, see [native-sql.md](native-sql.md#tls).
 
 Check you're going through the proxy:
 ```sql

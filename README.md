@@ -596,7 +596,7 @@ psql "postgres://user:pass@127.0.0.1:6432/mydb"
 
 The proxy speaks the Postgres wire protocol. It parses AgentSQL statements with **Apache DataFusion's SQL parser** and rewrites each into a call to the matching `agentsql.*` function. Everything else, including ordinary queries, transactions, prepared statements, `COPY`, authentication and errors, goes to Postgres untouched. Agent statements still run inside Postgres, so the policy gate applies exactly as before. Each client keeps its own Postgres connection, so `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is atomic. A malformed statement returns a normal syntax error (`42601`) with its position. `agentsql-proxy translate "<sql>"` prints a translation without a database.
 
-The full grammar is in [docs/native-sql.md](docs/native-sql.md). This version doesn't support TLS, and the embedded PGlite mode can't use the proxy.
+The full grammar is in [docs/native-sql.md](docs/native-sql.md). The proxy supports TLS for clients and for its connection to Postgres (`--tls-cert`, `--require-tls`, `--upstream-tls verify-full`). The embedded PGlite mode can't use the proxy.
 
 ## TypeScript SDK
 
@@ -624,6 +624,11 @@ const executor = new Executor({
   onEvent: (e) => console.log(e.type, e.run_id),
 });
 executor.start();                  // background polling; or executor.runUntilIdle() in scripts and tests
+// Per-run executors (e.g. AWS Lambda started by the database):
+//   await executor.runOne(runId, { timeBudgetMs: 10 * 60_000 });  // claims that run; hands it back as runnable before the budget runs out
+//   await executor.drain({ timeBudgetMs: 60_000 });                // reap, then work through runnable runs
+// Executors take the tenant from each run, so their connections need no tenant setting (works with RDS Proxy).
+// TLS to Postgres: AgentSQL.open(url, {}, { pool: { ssl: { ca: rdsBundlePem } } }), or ?sslmode=verify-full&sslrootcert=… in the URL.
 
 // Run agents
 const runId = await client.run('refund_agent', 'Order A-1042 arrived broken', { sandbox: 'live' });
@@ -856,7 +861,7 @@ This is an alpha. The important gaps:
 - **No role separation yet.** Executors cannot get around the gate through the executor functions, but a database user with table privileges could change policies or disable triggers. Least-privilege roles and row-level security are planned.
 - **Single tenant by default.** `tenant_id` is on every table and taken from the session, but row-level security is not yet enforced.
 - **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
-- **Native SQL needs the proxy.** `CREATE AGENT …` statements work through agentsql-proxy (no TLS yet). PGlite and direct Postgres connections use the SQL functions.
+- **Native SQL needs the proxy.** `CREATE AGENT …` statements work through agentsql-proxy (TLS supported on both sides). PGlite and direct Postgres connections use the SQL functions.
 - **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
 - **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
 - **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
@@ -875,7 +880,7 @@ This is an alpha. The important gaps:
 | 1. Demo | SQL definitions, gate, approvals, subagents, basic plan reuse | ✅ |
 | 2. Open-source alpha | Postgres, MCP/HTTP tools, leases, idempotency, replay, shadow/stub sandboxes, budgets, evals, policy tests, skills, CLI, CI | ✅ |
 | 2.3 Native SQL | `CREATE AGENT`, `RUN AGENT`, `CREATE POLICY` and more via agentsql-proxy (DataFusion parser, Postgres wire protocol) | ✅ |
-| Next | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite; TLS in the proxy | Planned |
+| Next | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite | Planned |
 | 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
 | 2.1 Agent loop | Planning, self-check, context compaction, QuickJS code tools, parallel tool calls and subagents, live Claude test path | ✅ |
 | 2.2 Plans and checking | Living to-do lists (`update_plan`), plan sign-off, progress reviews, test-like output checks, separate reviewer model | ✅ |

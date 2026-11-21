@@ -7,8 +7,9 @@ CREATE OR REPLACE FUNCTION memory.create_scope(name text, options jsonb DEFAULT 
   ON CONFLICT (tenant_id, name) DO UPDATE SET options = EXCLUDED.options
 $$;
 
-CREATE OR REPLACE FUNCTION memory.scope_opt(p_scope text, key text, dflt numeric) RETURNS numeric LANGUAGE sql STABLE AS $$
-  SELECT coalesce((SELECT (options->>key)::numeric FROM memory.scopes WHERE tenant_id = agentsql.tenant() AND name = p_scope), dflt)
+DROP FUNCTION IF EXISTS memory.scope_opt(text, text, numeric);
+CREATE OR REPLACE FUNCTION memory.scope_opt(p_scope text, key text, dflt numeric, p_tenant text DEFAULT NULL) RETURNS numeric LANGUAGE sql STABLE AS $$
+  SELECT coalesce((SELECT (options->>key)::numeric FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope), dflt)
 $$;
 
 -- Entity values become typed placeholders so "order A-1042 for $42" and "order B-77 for $19" share a goal.
@@ -54,9 +55,9 @@ BEGIN
   SELECT * INTO p FROM memory.plans WHERE plan_id = p_plan;
   SELECT count(*), count(*) FILTER (WHERE success) INTO u, s FROM memory.plan_provenance WHERE plan_id = p_plan;
   sc := (s + 1)::numeric / (u + 2);
-  promote := memory.scope_opt(p.scope, 'promote_after', 1);
-  min_s   := memory.scope_opt(p.scope, 'min_success', 0.6);
-  retire  := memory.scope_opt(p.scope, 'retire_below', 0.4);
+  promote := memory.scope_opt(p.scope, 'promote_after', 1, p.tenant_id);
+  min_s   := memory.scope_opt(p.scope, 'min_success', 0.6, p.tenant_id);
+  retire  := memory.scope_opt(p.scope, 'retire_below', 0.4, p.tenant_id);
   st := CASE
           WHEN p.status = 'promoted' THEN 'promoted'
           WHEN u >= 10 AND sc < retire THEN 'retired'
@@ -126,17 +127,19 @@ CREATE OR REPLACE FUNCTION memory.match_plan(goal text, p_scope text, mode text 
 RETURNS TABLE (plan_id uuid, match_kind text, similarity float8, score numeric, uses int, plan jsonb, gherkin text)
 LANGUAGE plpgsql AS $$
 DECLARE g text := memory.normalize_goal(goal); e float8[] := memory.embed(goal); got int := 0; ret jsonb;
+  -- the run's tenant when matching for a run (executor connections carry no tenant setting)
+  tn text := coalesce((SELECT r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run), agentsql.tenant());
 BEGIN
   IF mode IN ('identical','identical_then_closest') THEN
     RETURN QUERY SELECT p.plan_id, 'identical'::text, 1.0::float8, p.score, p.uses, p.plan, p.gherkin
-      FROM memory.plans p WHERE p.tenant_id = agentsql.tenant() AND p.scope = p_scope AND p.goal_hash = md5(g)
+      FROM memory.plans p WHERE p.tenant_id = tn AND p.scope = p_scope AND p.goal_hash = md5(g)
         AND p.status IN ('active','promoted') AND p.score >= min_success
       ORDER BY (p.status = 'promoted') DESC, p.score DESC, p.uses DESC LIMIT k;
     GET DIAGNOSTICS got = ROW_COUNT;
   END IF;
   IF got = 0 AND mode IN ('closest','identical_then_closest') THEN
     RETURN QUERY SELECT p.plan_id, 'closest'::text, memory.cosine(p.goal_embedding, e), p.score, p.uses, p.plan, p.gherkin
-      FROM memory.plans p WHERE p.tenant_id = agentsql.tenant() AND p.scope = p_scope AND p.status <> 'retired'
+      FROM memory.plans p WHERE p.tenant_id = tn AND p.scope = p_scope AND p.status <> 'retired'
         AND memory.cosine(p.goal_embedding, e) >= min_similarity
       ORDER BY memory.cosine(p.goal_embedding, e) * p.score DESC LIMIT k;
   END IF;

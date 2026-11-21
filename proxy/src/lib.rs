@@ -9,4 +9,5 @@
 //! Postgres, where the policy gate and the rest of AgentSQL live.
 
 pub mod proxy;
+pub mod tls;
 pub mod translate;

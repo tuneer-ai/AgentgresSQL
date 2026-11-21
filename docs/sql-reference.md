@@ -38,6 +38,8 @@ Gate order: structural limits (tool allowed, arguments match the tool's paramete
 Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 
 ## Executor functions (used by the runtime)
+`exec_claim_run(executor, run_id, lease_seconds)` claims one specific runnable run; it's for executors started per run, such as AWS Lambda. It returns no row if the run isn't runnable or is already held.
+
 `exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
 
 ### Agent loop options (`create_agent` options jsonb)

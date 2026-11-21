@@ -66,6 +66,8 @@ export class Executor {
   private stopped = false;
   private loop?: Promise<void>;
   private mcp?: McpToolAdapter;
+  /** Per-run deadlines (epoch ms) set by runOne/drain: hand the run back before this time. */
+  private deadlines = new Map<string, number>();
 
   constructor(private opts: ExecutorOptions) {
     this.db = opts.db;
@@ -142,6 +144,55 @@ export class Executor {
     return typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
   }
 
+  /**
+   * Claim and process one specific run, for executors started per run (for example an AWS Lambda
+   * invoked by the database when a run becomes runnable). Retries the claim briefly, because the
+   * invocation can arrive just before the transaction that made the run runnable is visible.
+   * With timeBudgetMs, the run is handed back (status runnable) before the budget runs out, after at
+   * least one model turn, so a fresh invocation can resume it from the last committed step.
+   */
+  async runOne(runId: string, opts: { timeBudgetMs?: number; claimRetries?: number; retryDelayMs?: number } = {}): Promise<{ claimed: boolean; status?: string }> {
+    const retries = opts.claimRetries ?? 10;
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.db.query<RunRow>('SELECT * FROM agentsql.exec_claim_run($1, $2, $3)', [this.id, runId, this.opts.leaseSeconds ?? 60]);
+      if (r.rows[0]) {
+        if (opts.timeBudgetMs !== undefined) this.deadlines.set(runId, Date.now() + opts.timeBudgetMs);
+        try {
+          await this.processRun(r.rows[0]);
+        } finally {
+          this.deadlines.delete(runId);
+        }
+        const st = await this.db.query('SELECT status FROM agentsql.runs WHERE run_id = $1', [runId]);
+        return { claimed: true, status: st.rows[0]?.status };
+      }
+      if (attempt >= retries) return { claimed: false };
+      await sleep(opts.retryDelayMs ?? 200);
+    }
+  }
+
+  /**
+   * Reap, then claim and process runnable runs until none are left or the time budget is spent.
+   * Runs still in progress when the budget runs out are handed back. Returns the number of claims.
+   */
+  async drain(opts: { timeBudgetMs: number }): Promise<number> {
+    const end = Date.now() + opts.timeBudgetMs;
+    let n = 0;
+    await this.reap();
+    while (Date.now() < end) {
+      const claimed = await this.db.query<RunRow>('SELECT * FROM agentsql.exec_claim_runs($1, $2, $3)',
+        [this.id, this.opts.concurrency ?? 10, this.opts.leaseSeconds ?? 60]);
+      if (!claimed.rows.length) break;
+      for (const r of claimed.rows) this.deadlines.set(r.run_id, end);
+      try {
+        await Promise.all(claimed.rows.map((r) => this.processRun(r)));
+      } finally {
+        for (const r of claimed.rows) this.deadlines.delete(r.run_id);
+      }
+      n += claimed.rows.length;
+    }
+    return n;
+  }
+
   async processRun(run: RunRow): Promise<void> {
     const hb = setInterval(() => {
       this.db.query('SELECT agentsql.exec_heartbeat($1, $2::uuid[], $3)', [this.id, [run.run_id], this.opts.leaseSeconds ?? 60]).catch(() => {});
@@ -165,6 +216,7 @@ export class Executor {
     let ctx = await this.context(runId);
     await this.lookupPlan(ctx);
     const maxTurns = this.opts.maxTurnsPerClaim ?? 50;
+    let modelTurns = 0;   // in this claim
     for (let turn = 0; turn < maxTurns; turn++) {
       ctx = await this.context(runId);
       if ((await this.planFirst(ctx)) === 'stop') return;
@@ -197,6 +249,14 @@ export class Executor {
         await this.finish(runId, 'budget_exceeded', `run budget of $${ctx.run.budget_usd} reached`);
         return;
       }
+      // out of time: hand the run back before the next model call (steps already approved have run)
+      const deadline = this.deadlines.get(runId);
+      if (modelTurns > 0 && deadline !== undefined && Date.now() >= deadline) {
+        await this.db.query('SELECT agentsql.exec_yield($1, $2)', [runId, this.id]);
+        this.emit('yielded', runId, { reason: 'time budget' });
+        return;
+      }
+      modelTurns++;
       if (await this.compactIfNeeded(ctx)) ctx = await this.context(runId);
       if (await this.progressReview(ctx)) ctx = await this.context(runId);
 
@@ -487,7 +547,7 @@ export class Executor {
 
     // built-in skill tools read from the database and are safe in every sandbox mode
     if (tool.kind === 'builtin') {
-      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {}) : await this.builtin(tool.name, s.args ?? {});
+      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {}) : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       await this.record(s, res, Date.now() - t0);
       this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });
       return 'done';
@@ -536,15 +596,15 @@ export class Executor {
     return { ok: true, result: { updated: true, open, done: items.filter((i) => i.status === 'done').length, changed_items: items.length !== prev.length || items.some((i, k) => i.task !== prev[k]?.task) } };
   }
 
-  private async builtin(name: string, args: Record<string, any>): Promise<ToolResult> {
+  private async builtin(name: string, args: Record<string, any>, tenant: string): Promise<ToolResult> {
     if (name === 'load_skill') {
-      const r = await this.db.query('SELECT agentsql.get_skill($1) AS s', [args.name]);
+      const r = await this.db.query('SELECT agentsql.get_skill($1, NULL, $2) AS s', [args.name, tenant]);
       const sk = r.rows[0]?.s;
       if (!sk) return { ok: false, error: { class: 'not_found', message: `skill ${args.name} not found or not active` } };
       return { ok: true, result: { name: sk.name, version: sk.version, instructions: sk.instructions, files: sk.files, unlocks_tools: sk.unlocks_tools } };
     }
     if (name === 'read_skill_file') {
-      const r = await this.db.query('SELECT agentsql.skill_file($1, $2) AS f', [args.name, args.path]);
+      const r = await this.db.query('SELECT agentsql.skill_file($1, $2, $3) AS f', [args.name, args.path, tenant]);
       const f = r.rows[0]?.f;
       if (f === null || f === undefined) return { ok: false, error: { class: 'not_found', message: `file ${args.path} not found in skill ${args.name}` } };
       return { ok: true, result: { name: args.name, path: args.path, content: f } };

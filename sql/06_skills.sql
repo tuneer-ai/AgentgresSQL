@@ -55,19 +55,22 @@ CREATE OR REPLACE FUNCTION agentsql.detach_skill(agent text, skill text) RETURNS
 $$;
 
 -- Current active version by default; any version (including drafts) when given.
-CREATE OR REPLACE FUNCTION agentsql.get_skill(name text, version int DEFAULT NULL) RETURNS jsonb LANGUAGE sql STABLE AS $$
+-- p_tenant: executors pass the run's tenant (their pooled connections carry no tenant setting)
+DROP FUNCTION IF EXISTS agentsql.get_skill(text, int);
+CREATE OR REPLACE FUNCTION agentsql.get_skill(name text, version int DEFAULT NULL, p_tenant text DEFAULT NULL) RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object('name', k.name, 'version', k.version, 'description', k.description, 'instructions', k.body,
            'files', (SELECT coalesce(jsonb_agg(f ORDER BY f), '[]') FROM jsonb_object_keys(k.files) f),
            'unlocks_tools', to_jsonb(k.tools), 'frontmatter', k.frontmatter, 'status', k.status, 'source', k.source,
            'source_plan', k.source_plan)
   FROM agentsql.skills k
-  WHERE k.tenant_id = agentsql.tenant() AND k.name = get_skill.name
+  WHERE k.tenant_id = coalesce(p_tenant, agentsql.tenant()) AND k.name = get_skill.name
     AND CASE WHEN get_skill.version IS NULL THEN k.is_current AND k.status = 'active' ELSE k.version = get_skill.version END
 $$;
 
-CREATE OR REPLACE FUNCTION agentsql.skill_file(name text, path text) RETURNS text LANGUAGE sql STABLE AS $$
+DROP FUNCTION IF EXISTS agentsql.skill_file(text, text);
+CREATE OR REPLACE FUNCTION agentsql.skill_file(name text, path text, p_tenant text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
   SELECT k.files->>path FROM agentsql.skills k
-  WHERE k.tenant_id = agentsql.tenant() AND k.name = skill_file.name AND k.is_current AND k.status = 'active'
+  WHERE k.tenant_id = coalesce(p_tenant, agentsql.tenant()) AND k.name = skill_file.name AND k.is_current AND k.status = 'active'
 $$;
 
 -- Full export (all fields and file contents) for writing a SKILL.md folder.

@@ -35,7 +35,7 @@ async fn setup() -> Option<(Client, Client, String, String, u16)> {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_port = listener.local_addr().unwrap().port();
-    tokio::spawn(serve(listener, ProxyConfig { upstream: format!("{host}:{port}"), verbose: false }));
+    tokio::spawn(serve(listener, ProxyConfig::plain(format!("{host}:{port}"))));
     let via = connect("127.0.0.1", proxy_port, &db).await;
     Some((via, direct, db, host, port))
 }

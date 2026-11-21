@@ -198,7 +198,8 @@ CREATE OR REPLACE FUNCTION agentsql.run_depth() RETURNS int LANGUAGE sql STABLE 
   SELECT depth FROM agentsql.runs WHERE run_id = agentsql.cur_run()
 $$;
 CREATE OR REPLACE FUNCTION agentsql.tool_idempotent(tool text) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT idempotency <> 'none' FROM agentsql.tools WHERE tenant_id = agentsql.tenant() AND name = tool AND is_current
+  SELECT idempotency <> 'none' FROM agentsql.tools
+  WHERE tenant_id = coalesce((SELECT tenant_id FROM agentsql.runs WHERE run_id = agentsql.cur_run()), agentsql.tenant()) AND name = tool AND is_current
 $$;
 
 -- ---------------------------------------------------------------- policy compilation

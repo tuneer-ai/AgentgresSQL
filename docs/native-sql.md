@@ -42,7 +42,12 @@ psql "postgres://user:pass@127.0.0.1:6432/mydb"
 |---|---|---|
 | `--listen` | `AGENTSQL_PROXY_LISTEN` | `127.0.0.1:6432` |
 | `--upstream` | `AGENTSQL_PROXY_UPSTREAM` | `127.0.0.1:5432` |
-| `--verbose` | | off (logs every rewrite to stderr) |
+| `--verbose` | `AGENTSQL_PROXY_VERBOSE=1` | off (logs every rewrite to stderr) |
+| `--tls-cert`, `--tls-key` | `AGENTSQL_PROXY_TLS_CERT`, `AGENTSQL_PROXY_TLS_KEY` | off. With both set (PEM files), clients can connect over TLS |
+| `--require-tls` | `AGENTSQL_PROXY_REQUIRE_TLS=1` | off. Refuses clients that don't use TLS (error `28000`) |
+| `--upstream-tls` | `AGENTSQL_PROXY_UPSTREAM_TLS` | `disable`. Use `require` (encrypt) or `verify-full` (encrypt and verify certificate and host name) |
+| `--upstream-ca` | `AGENTSQL_PROXY_UPSTREAM_CA` | system CAs. A PEM bundle for `verify-full`, such as the Amazon RDS global bundle |
+| `--upstream-tls-name` | `AGENTSQL_PROXY_UPSTREAM_TLS_NAME` | the upstream host. The certificate name to verify |
 
 Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the AgentSQL schema (`agentsql migrate`, or run the files in `sql/`). Migrations can go through the proxy too.
 
@@ -53,8 +58,22 @@ agentsql-proxy translate "RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrive
 # SELECT agentsql.run_agent('refund_agent', agentsql.to_input('Order A-1042 arrived broken'), '{}'::jsonb) AS run_id
 ```
 
+### TLS
+
+Postgres clients start in plain text and switch to TLS after asking, so the proxy handles TLS itself. A load balancer in front can't terminate it.
+
+```bash
+agentsql-proxy --listen 0.0.0.0:6432 --upstream mydb.xxxx.us-east-1.rds.amazonaws.com:5432 \
+  --tls-cert server.crt --tls-key server.key --require-tls \
+  --upstream-tls verify-full --upstream-ca global-bundle.pem
+psql "postgres://user@proxy.example.com:6432/mydb?sslmode=verify-full&sslrootcert=ca.crt"
+```
+
+- **Clients:** with a certificate configured, clients that ask for TLS get it (`sslmode=require` or `verify-full`). With `--require-tls`, everyone must.
+- **Postgres:** `--upstream-tls` encrypts the connection to Postgres. Amazon RDS for PostgreSQL 15 and later requires it by default (`rds.force_ssl`). Use `verify-full` with the [RDS CA bundle](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem).
+- **GSSAPI encryption** isn't supported. Clients fall back to TLS or plain text.
+
 **Limits in this version:**
-- TLS isn't supported between the client and the proxy, or between the proxy and Postgres. Run the proxy next to your application or database, or put a TLS terminator in front.
 - `PGlite` (embedded mode) can't use the proxy. In Node, call the SQL functions or use the TypeScript client.
 
 ## Grammar

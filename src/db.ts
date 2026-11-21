@@ -53,11 +53,30 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
   };
 }
 
+/**
+ * TLS for Postgres connections. `true` encrypts and verifies against the system CAs; pass `ca` (PEM
+ * text, e.g. the Amazon RDS global bundle) to verify against your own. libpq-style URL parameters
+ * (`?sslmode=verify-full&sslrootcert=/path/bundle.pem`) work as well.
+ */
+export type PgSsl = boolean | { ca?: string; rejectUnauthorized?: boolean; servername?: string };
+
+export interface PoolOptions {
+  max?: number;
+  ssl?: PgSsl;
+  /** Idle connections are closed after this long (ms). Short values suit Lambda. */
+  idleTimeoutMs?: number;
+}
+
 /** Open a PostgreSQL connection pool. */
-export async function openPostgres(url: string, settings: SessionSettings = {}, poolSize = 10): Promise<Db> {
+export async function openPostgres(url: string, settings: SessionSettings = {}, pool_: number | PoolOptions = 10): Promise<Db> {
   const pgmod = await import('pg');
   const Pool = (pgmod as any).default?.Pool ?? (pgmod as any).Pool;
-  const pool = new Pool({ connectionString: url, max: poolSize });
+  const o: PoolOptions = typeof pool_ === 'number' ? { max: pool_ } : pool_;
+  const pool = new Pool({
+    connectionString: url, max: o.max ?? 10,
+    ...(o.ssl !== undefined ? { ssl: o.ssl } : {}),
+    ...(o.idleTimeoutMs !== undefined ? { idleTimeoutMillis: o.idleTimeoutMs } : {}),
+  });
   const s = settingsSql(settings);
   if (s) pool.on('connect', (c: any) => c.query(s));
   return {
@@ -90,10 +109,10 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
 }
 
 /** `pglite`, `pglite:./data`, or a `postgres://` URL. */
-export async function openDb(spec: string | undefined, settings: SessionSettings = {}): Promise<Db> {
+export async function openDb(spec: string | undefined, settings: SessionSettings = {}, pool: PoolOptions = {}): Promise<Db> {
   if (!spec || spec === 'pglite' || spec === 'memory') return openPGlite(undefined, settings);
   if (spec.startsWith('pglite:')) return openPGlite(spec.slice('pglite:'.length), settings);
-  return openPostgres(spec, settings);
+  return openPostgres(spec, settings, pool);
 }
 
 export function sqlDir(): string {

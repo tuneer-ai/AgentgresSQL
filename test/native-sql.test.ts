@@ -3,7 +3,10 @@
  * agentsql-proxy, and the agent is defined, run and approved with native statements.
  * Needs AGENTSQL_TEST_PG (a postgres:// URL) and AGENTSQL_PROXY_BIN (the built proxy binary).
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import net from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
@@ -122,5 +125,33 @@ describe.skipIf(!pgUrl || !bin)('native SQL through agentsql-proxy', () => {
     const steps = (await client.sql('SHOW RUN $1', [runA])).rows;
     expect(steps.map((s: any) => s.kind)).toEqual(['plan', 'tool', 'tool', 'output']);
     await ex.stop();
+  });
+
+  it('connects over TLS when the proxy requires it', async () => {
+    // a self-signed certificate for localhost (openssl ships with macOS and the CI runners)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-tls-'));
+    const crt = path.join(dir, 'server.crt'), key = path.join(dir, 'server.key');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', crt], { stdio: 'ignore' });
+    const up = new URL(pgUrl!);
+    const port = await freePort();
+    const p = spawn(bin!, ['--listen', `127.0.0.1:${port}`, '--upstream', `${up.hostname}:${up.port || 5432}`,
+      '--tls-cert', crt, '--tls-key', key, '--require-tls'], { stdio: 'ignore' });
+    try {
+      await waitForPort(port);
+      const u = new URL(dbUrl);
+      u.hostname = 'localhost';
+      u.port = String(port);
+      // verified against the certificate we just made
+      const secure = await AgentSQL.open(u.toString(), {}, { migrate: false, pool: { ssl: { ca: fs.readFileSync(crt, 'utf8') } } });
+      expect((await secure.sql('SHOW AGENTS')).rows.map((r: any) => r.name)).toContain('refund_agent');
+      await secure.close();
+      // without TLS the proxy refuses the connection
+      const plain = await AgentSQL.open(u.toString(), {}, { migrate: false, pool: { ssl: false } });
+      await expect(plain.sql('SELECT 1')).rejects.toThrow(/requires TLS/);
+      await plain.close();
+    } finally {
+      p.kill();
+    }
   });
 });

@@ -18,6 +18,12 @@ datafusion-sql = { version = "55.3.0", default-features = false }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal"] }
 bytes = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = { version = "1.12", features = ["std"] }
+rustls-native-certs = "0.8"
 
 [dev-dependencies]
 tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.14"
+rcgen = "0.14"
