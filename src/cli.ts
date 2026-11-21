@@ -8,6 +8,7 @@ import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from '.
 import { runEval } from './evals.js';
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
+import { deployLambda, loadTool, packageLambda, placement, registration, runToolTests, scaffold, type Placement } from './toolkit.js';
 
 const HELP = `agentsql — build, run, govern and improve agents with SQL
 
@@ -22,6 +23,12 @@ Usage:
   agentsql skill import <dir> --db <spec> [--draft]     Import an Agent Skills folder (SKILL.md)
   agentsql skill export <name> <dir> --db <spec>        Write a skill as an Agent Skills folder
   agentsql skill list --db <spec>                       List skills
+  agentsql tool init <dir> [--runtime python|javascript]  Start a tool folder (tool.yaml, handler, tests)
+  agentsql tool test <dir> [--target …]                 Run the tool's tests where it would run
+  agentsql tool dev <dir> --db <spec>                   Register the tool to run from this folder (development)
+  agentsql tool deploy <dir> --db <spec> [--target auto|sandbox|lambda|http] [--role <arn>] [--region <r>] [--skip-tests]
+                                                        Test, then register: sandbox if it needs nothing else,
+                                                        otherwise a Lambda function (tagged agentsql:tool=true) or HTTP endpoint
 
 <spec> is "pglite" (in memory), "pglite:./dir" (persisted) or a postgres:// URL.
 Options: --tenant <id>  --principal <name>  --concurrency <n>`;
@@ -46,6 +53,7 @@ function executor(client: AgentSQL, flags: Record<string, string>) {
     db: client.db,
     model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) }),
     mcpServers: mcpConfig(flags),
+    functions: { allowLocalCommands: !!flags['allow-local-functions'] || process.env.AGENTSQL_ALLOW_LOCAL_FUNCTIONS === '1' },
     concurrency: flags.concurrency ? Number(flags.concurrency) : 10,
     onEvent: flags.quiet ? undefined : (e) => console.log(JSON.stringify({ t: new Date().toISOString(), ...e })),
   });
@@ -111,8 +119,63 @@ async function main() {
       }
       await c.close(); return;
     }
+    case 'tool': {
+      await toolCommand(pos, flags);
+      return;
+    }
     default:
       console.log(HELP);
+  }
+}
+
+async function toolCommand(pos: string[], flags: Record<string, string>) {
+  const sub = pos[1];
+  const dir = path.resolve(pos[2] ?? '.');
+  if (sub === 'init') {
+    const runtime = flags.runtime === 'javascript' || flags.runtime === 'js' ? 'javascript' : 'python';
+    scaffold(dir, flags.name ?? path.basename(dir).replace(/[^a-z0-9_]/gi, '_').toLowerCase(), runtime);
+    console.log(`created ${dir}: edit tool.yaml and the handler, then: agentsql tool test ${pos[2] ?? '.'}`);
+    return;
+  }
+  const spec = loadTool(dir);
+  const chosen = (flags.target && flags.target !== 'auto' ? flags.target : undefined) as Placement | undefined;
+  const where = sub === 'dev' ? { where: 'local' as Placement, reason: 'development: runs from this folder' } : placement(spec, chosen);
+  console.log(`${spec.name}: ${where.where} (${where.reason})`);
+
+  const test = async () => {
+    if (!spec.tests.length) { console.log('no tests in tool.yaml'); return true; }
+    const results = await runToolTests(spec, where.where === 'sandbox' ? 'sandbox' : 'local');
+    for (const r of results) console.log(`  ${r.ok ? 'pass' : 'FAIL'}  ${r.name}${r.ok ? '' : ` — ${r.message}`}`);
+    const failed = results.filter((r) => !r.ok).length;
+    console.log(failed ? `${failed} of ${results.length} tests failed` : `${results.length} tests passed`);
+    return failed === 0;
+  };
+
+  if (sub === 'test') { process.exitCode = (await test()) ? 0 : 1; return; }
+  if (sub !== 'dev' && sub !== 'deploy') { console.log(HELP); return; }
+  if (!flags['skip-tests'] && !(await test())) {
+    if (where.where === 'sandbox') console.log('hint: if it needs packages or the network, set network: true or add requirements.txt / package.json');
+    process.exitCode = 1; return;
+  }
+
+  let target: Record<string, unknown> | undefined;
+  if (where.where === 'lambda') {
+    const zip = packageLambda(spec);
+    const arn = await deployLambda(spec, zip, { roleArn: flags.role, region: flags.region, log: (s) => console.log(s) });
+    target = { lambda: arn };
+  } else if (where.where === 'http') {
+    const url = flags['http-url'] ?? spec.http.url;
+    if (!url) throw new Error('an HTTP target needs http.url in tool.yaml or --http-url');
+    target = { http: { url, method: spec.http.method ?? 'POST', ...(spec.http.signing_secret ? { signing_secret: spec.http.signing_secret } : {}) } };
+  }
+  const c = await open(flags);
+  try {
+    const reg = registration(spec, where.where, target);
+    const version = await c.createTool(reg as any);
+    console.log(`registered ${spec.name} version ${version} as a ${reg.kind} tool${target ? ` → ${JSON.stringify(target)}` : ''}`);
+    if (sub === 'dev') console.log('run the executor with --allow-local-functions (or AGENTSQL_ALLOW_LOCAL_FUNCTIONS=1) to let it run local tools');
+  } finally {
+    await c.close();
   }
 }
 

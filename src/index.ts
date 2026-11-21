@@ -7,3 +7,7 @@ export { runEval, deployAgentVersion, type EvalResult } from './evals.js';
 export { importSkill, exportSkill, parseSkillMd, renderSkillMd } from './skills.js';
 export { skillBuiltins } from './executor.js';
 export type * from './types.js';
+export { FunctionToolAdapter, sign, verifySignature, interpret, type FunctionRequest, type FunctionAdapterOptions, type LambdaClientLike } from './functions.js';
+export { PythonSandbox, PythonError } from './python.js';
+export { PyodideSandbox } from './tools.js';
+export { loadTool, placement, runToolTests, packageLambda, deployLambda, registration, scaffold, sandboxCode, localCommand, type ToolSpec, type Placement } from './toolkit.js';

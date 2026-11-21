@@ -23,7 +23,7 @@ export class AgentSQL {
   createModel(name: string, provider: string, options: Record<string, unknown> = {}, secretRef?: string) {
     return this.sql('SELECT agentsql.create_model($1, $2, $3, $4)', [name, provider, j(options), secretRef ?? null]);
   }
-  async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
+  async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'function'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
                           side_effect?: 'read' | 'write'; idempotency?: 'none' | 'key' | 'natural'; timeout_ms?: number; retry?: unknown; sandbox?: unknown }) {
     const { name, kind, description, params, body, target, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_tool($1, $2, $3, $4, $5, $6, $7) AS v',

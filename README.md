@@ -33,6 +33,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Learning memory](#learning-memory)
   - [Evals and policy tests](#evals-and-policy-tests)
   - [Skills](#skills)
+- [Writing tools](#writing-tools)
 - [Native SQL (agentsql-proxy)](#native-sql-agentsql-proxy)
 - [TypeScript SDK](#typescript-sdk)
 - [CLI](#cli)
@@ -559,6 +560,18 @@ Other functions: `agentsql.attach_skill`, `detach_skill`, `retire_skill`, `get_s
 
 ---
 
+## Writing tools
+
+Tools can be SQL queries, sandboxed **JavaScript or Python** code, **functions** (your own code on AWS Lambda, behind an HTTP endpoint, or a local process while developing), HTTP calls, MCP tools or other agents. The `agentsql tool` CLI works on tool folders: a `tool.yaml`, a handler and tests. It runs the tests, decides where the tool should run, and registers it:
+
+```bash
+agentsql tool init ./score_claim --runtime python
+agentsql tool test ./score_claim
+agentsql tool deploy ./score_claim --db postgres://…     # sandbox if it needs nothing else, otherwise a Lambda function
+```
+
+The full guide is in [docs/tools.md](docs/tools.md): the sandbox's isolation, the function protocol, signed HTTP calls, Lambda deployment and the `tool.yaml` reference.
+
 ## Native SQL (agentsql-proxy)
 
 Everything above uses SQL functions, which work on PGlite and any Postgres. With **agentsql-proxy** (Rust, in `proxy/`) you can also write AgentSQL as statements, from psql or any Postgres client or driver:
@@ -826,6 +839,7 @@ test/                      TypeScript tests, run on PGlite and Postgres (proxy e
 docs/
   sql-reference.md         every SQL function, view and error code
   native-sql.md            native statement grammar (CREATE AGENT, RUN AGENT, …) and the proxy
+  tools.md                 writing tools: sandboxed JS/Python, function tools (Lambda, HTTP, local), tool folders and the CLI
   testing-on-mac.md        step-by-step setup and test walkthrough on macOS, with troubleshooting
   status.md                what's built and known limitations
   design/                  design packet (16 documents + combined file)

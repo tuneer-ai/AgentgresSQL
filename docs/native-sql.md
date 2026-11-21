@@ -121,7 +121,8 @@ CREATE [OR REPLACE] TOOL name KIND sql | http | mcp | agent | code
   [PARAMS (field, …)]
   [DESCRIPTION 'text']
   [AS 'body' | AS $$body$$]
-  [TARGET AGENT agent | TARGET MCP server.tool | TARGET HTTP method 'url' | TARGET [JSON] '{…}']
+  [TARGET AGENT agent | TARGET MCP server.tool | TARGET HTTP method 'url' | TARGET LAMBDA 'arn'
+   | TARGET COMMAND 'cmd' | TARGET [JSON] '{…}']
   [WITH (side_effect = read|write, idempotency = none|key|natural, timeout_ms = n, retry = JSON '{…}', …)]
 ```
 
@@ -141,7 +142,17 @@ CREATE TOOL run_js KIND code PARAMS (code text, input jsonb OPTIONAL)
   DESCRIPTION 'Run JavaScript; the last expression is the result' WITH (timeout_ms = 2000, memory_mb = 32);
 
 CREATE TOOL weather KIND http PARAMS (city text) TARGET HTTP GET 'https://api.example.com/weather/{{city}}';
+
+CREATE TOOL stats KIND code PARAMS (xs numeric[]) AS $$import statistics
+statistics.mean(args["xs"])$$ WITH (language = python);
+
+CREATE TOOL score_claim KIND function PARAMS (claim_id text) DESCRIPTION 'Score a claim'
+  TARGET LAMBDA 'arn:aws:lambda:us-east-1:123456789012:function:agentsql-tool-score-claim';
+CREATE TOOL enrich KIND function PARAMS (email text) TARGET HTTP POST 'https://tools.example.com/enrich'
+  WITH (signing_secret = 'env:TOOL_SIGNING_KEY');
 ```
+
+For `KIND function`, `TARGET HTTP` is an endpoint that receives the function request; `signing_secret` and `headers` go into it. See [Writing tools](tools.md) for the function protocol and tool folders.
 
 `idempotency_arg`, `headers` and `body` given in `WITH` go into the target. `language` and `memory_mb` (and `timeout_ms` for code tools) go into the sandbox settings. If `DESCRIPTION` is left out, the tool's name is used.
 

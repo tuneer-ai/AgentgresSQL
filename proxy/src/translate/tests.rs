@@ -152,3 +152,16 @@ fn literals_cannot_break_out() {
     let s = tr("CREATE MODEL m PROVIDER 'p'';--' ");
     assert!(s.contains("'p'';--'"), "{s}");
 }
+
+#[test]
+fn function_tools() {
+    let s = tr("CREATE TOOL score_claim KIND function PARAMS (claim_id text) DESCRIPTION 'Score a claim' TARGET LAMBDA 'arn:aws:lambda:us-east-1:123:function:score' WITH (timeout_ms = 30000)");
+    assert!(s.contains(r#"'{"lambda":"arn:aws:lambda:us-east-1:123:function:score"}'::jsonb"#), "{s}");
+    let s = tr("CREATE TOOL enrich KIND function PARAMS (email text) TARGET HTTP POST 'https://fn.example.com/enrich' WITH (signing_secret = 'env:ENRICH_KEY', side_effect = read)");
+    assert!(s.contains(r#"'{"http":{"method":"POST","signing_secret":"env:ENRICH_KEY","url":"https://fn.example.com/enrich"}}'::jsonb"#), "{s}");
+    assert!(s.contains(r#"'{"side_effect":"read"}'::jsonb"#), "{s}");
+    let s = tr("CREATE TOOL dev_tool KIND function TARGET COMMAND 'python3 handler.py' WITH (cwd = '/tmp/tool')");
+    assert!(s.contains(r#"'{"command":"python3 handler.py","cwd":"/tmp/tool"}'::jsonb"#), "{s}");
+    let s = tr("CREATE TOOL stats KIND code PARAMS (xs numeric[]) AS $$import statistics\nstatistics.mean(args['xs'])$$ WITH (language = python, timeout_ms = 3000)");
+    assert!(s.contains(r#""sandbox":{"language":"python","timeout_ms":3000}"#), "{s}");
+}

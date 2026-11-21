@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS agentsql.tools (
   tenant_id     text NOT NULL DEFAULT agentsql.tenant(),
   name          text NOT NULL,
   version       int  NOT NULL DEFAULT 1,
-  kind          text NOT NULL CHECK (kind IN ('sql','mcp','http','agent','code')),
+  kind          text NOT NULL CHECK (kind IN ('sql','mcp','http','agent','code','function')),
   description   text NOT NULL,
   params        jsonb NOT NULL DEFAULT '[]',
   params_schema jsonb NOT NULL,
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS agentsql.tools (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tools_one_current ON agentsql.tools (tenant_id, name) WHERE is_current;
 ALTER TABLE agentsql.tools DROP CONSTRAINT IF EXISTS tools_kind_check;
-ALTER TABLE agentsql.tools ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code'));
+ALTER TABLE agentsql.tools ADD CONSTRAINT tools_kind_check CHECK (kind IN ('sql','mcp','http','agent','code','function'));
 
 CREATE TABLE IF NOT EXISTS agentsql.agents (
   tenant_id     text NOT NULL DEFAULT agentsql.tenant(),

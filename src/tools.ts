@@ -4,7 +4,7 @@ import type { RunRow, StepRow, ToolDef } from './types.js';
 export interface ToolResult {
   ok: boolean;
   result?: unknown;
-  error?: { class: string; message: string; retryable?: boolean };
+  error?: { class: string; message: string; retryable?: boolean; [k: string]: unknown };
 }
 
 /** Thrown by a tool adapter to simulate the executor process dying mid-step (crash testing). */
@@ -235,15 +235,46 @@ export class QuickJsSandbox implements CodeSandboxProvider {
  * Without a body, the model supplies the program: arguments {code, input}.
  * Limits come from tool.sandbox: {language, timeout_ms, memory_mb}.
  */
+/** Python in Pyodide, in a locked-down child process (see python.ts). Started on first use. */
+export class PyodideSandbox implements CodeSandboxProvider {
+  private sb?: import('./python.js').PythonSandbox;
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number }): Promise<ToolResult> {
+    const { PythonSandbox } = await import('./python.js');
+    this.sb ??= new PythonSandbox();
+    try {
+      const r = await this.sb.run(req.code, req.input, req.timeoutMs);
+      return { ok: true, result: { value: r.value, logs: r.logs } };
+    } catch (e: any) {
+      return { ok: false, error: { class: e.kind === 'timeout' ? 'timeout' : e.kind === 'sandbox_error' ? 'sandbox_error' : 'code_error', message: e.message, ...(e.detail ? { detail: e.detail } : {}) },
+        ...(e.logs?.length ? { result: { logs: e.logs } } : {}) };
+    }
+  }
+  close() { this.sb?.close(); }
+}
+
+const LANGUAGES: Record<string, 'javascript' | 'python'> = { javascript: 'javascript', js: 'javascript', python: 'python', py: 'python' };
+
+/**
+ * Code tools: JavaScript in QuickJS, Python in Pyodide. The tool's body is the code (its arguments are
+ * `input`; in Python also `args`), or, with no body, the model passes `code` and an optional `input`.
+ * The value of the last expression is the result.
+ */
 export class CodeToolAdapter implements ToolAdapter {
-  constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox()) {}
+  private python: CodeSandboxProvider & { close?(): void };
+  constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox(), python?: CodeSandboxProvider) {
+    this.python = python ?? new PyodideSandbox();
+  }
   async execute(tool: ToolDef, args: Record<string, any>): Promise<ToolResult> {
     const sb = tool.sandbox ?? {};
     const code = tool.body ?? args.code;
     if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: 'no code to run' } };
-    return this.sandbox.run({
-      language: sb.language ?? 'javascript', code, input: tool.body ? args : (args.input ?? null),
-      timeoutMs: Number(sb.timeout_ms ?? 2000), memoryMb: Number(sb.memory_mb ?? 32),
-    });
+    const language = LANGUAGES[String(sb.language ?? 'javascript').toLowerCase()];
+    if (!language) return { ok: false, error: { class: 'config', message: `unsupported language ${sb.language} (javascript or python)` } };
+    const req = {
+      language, code, input: tool.body ? args : (args.input ?? null),
+      timeoutMs: Number(sb.timeout_ms ?? (language === 'python' ? 5000 : 2000)), memoryMb: Number(sb.memory_mb ?? 32),
+    };
+    return language === 'python' ? this.python.run(req) : this.sandbox.run(req);
   }
+  close() { this.python.close?.(); }
 }

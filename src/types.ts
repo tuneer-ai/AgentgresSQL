@@ -3,7 +3,7 @@ export type Json = null | boolean | number | string | Json[] | { [k: string]: Js
 export interface ToolDef {
   name: string;
   version: number;
-  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'builtin';
+  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'function' | 'builtin';
   description: string;
   params_schema: any;
   body?: string | null;

@@ -1,0 +1,186 @@
+/**
+ * Python for code tools, with Pyodide (CPython compiled to WebAssembly) in a separate Node process.
+ *
+ * Layers of isolation:
+ *  1. The process runs under Node's permission model: it can read only Pyodide's own files and its
+ *     runner script; no file writes, child processes, worker threads, native addons or WASI.
+ *  2. Before Python loads, Node's network APIs (fetch, net, tls, dgram, dns, http, https) are disabled
+ *     in that process. (Node 22's permission model doesn't cover the network, so this is done in-process.)
+ *  3. Pyodide gets an empty `js` module, and the modules that bridge to JavaScript are removed and
+ *     blocked from being imported again.
+ *  4. Every call runs with fresh globals; a call that runs past its time limit kills the process.
+ *
+ * The standard library is available; extra packages are not. Code that needs packages or the network
+ * belongs in a `function` tool.
+ */
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export interface PythonResult { value: unknown; logs: string[] }
+export class PythonError extends Error {
+  constructor(message: string, readonly kind: 'timeout' | 'code_error' | 'sandbox_error') { super(message); }
+}
+
+const RUNNER = String.raw`
+import net from 'node:net'; import tls from 'node:tls'; import dgram from 'node:dgram'; import dns from 'node:dns';
+import http from 'node:http'; import https from 'node:https'; import readline from 'node:readline';
+const deny = () => { throw new Error('network access is disabled in the Python sandbox'); };
+net.connect = net.createConnection = deny; net.Socket.prototype.connect = deny; net.createServer = deny;
+tls.connect = deny; dgram.createSocket = deny;
+for (const k of ['lookup', 'resolve', 'resolve4', 'resolve6', 'lookupService']) { dns[k] = deny; dns.promises[k] = deny; }
+http.request = http.get = https.request = https.get = deny;
+for (const k of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) { try { delete globalThis[k]; } catch {} }
+// no signals to other processes (the executor that started this one)
+process.kill = process._kill = () => { throw new Error('signals are disabled in the Python sandbox'); };
+
+// Pyodide's NODEFS reads file-flag constants through process.binding, which the permission model denies
+import fsmod from 'node:fs'; import osmod from 'node:os';
+process.binding = (name) => {
+  if (name === 'constants') return { fs: fsmod.constants, os: osmod.constants };
+  throw new Error('process.binding is disabled in the Python sandbox');
+};
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\n');
+let logs = [];
+const { loadPyodide } = await import(process.env.AGENTSQL_PYODIDE_MJS);
+const py = await loadPyodide({
+  indexURL: process.env.AGENTSQL_PYODIDE_DIR + '/',
+  jsglobals: {},
+  stdout: (l) => logs.push(l), stderr: (l) => logs.push(l),
+});
+py.runPython(String.raw` + '`' + String.raw`
+import sys, json, importlib.abc
+_BLOCKED = ('js', 'pyodide', '_pyodide', 'pyodide_js', 'micropip', 'pyodide_http')
+for _m in list(sys.modules):
+    if _m.split('.')[0] in _BLOCKED:
+        del sys.modules[_m]
+sys.meta_path[:] = [f for f in sys.meta_path if 'Js' not in type(f).__name__]
+class _Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split('.')[0] in _BLOCKED:
+            raise ImportError(f"module {name!r} is not available in the sandbox")
+        return None
+sys.meta_path.insert(0, _Block())
+def __agentsql_json(v):
+    return json.dumps(v, default=str)
+` + '`' + String.raw`);
+const toJson = py.globals.get('__agentsql_json');
+const dict = py.globals.get('dict');
+py.globals.delete('__agentsql_json');
+send({ ready: true });
+
+const rl = readline.createInterface({ input: process.stdin });
+for await (const line of rl) {
+  const req = JSON.parse(line);
+  logs = [];
+  const g = dict();
+  try {
+    const input = py.toPy(req.input ?? null);
+    g.set('input', input); g.set('args', input);
+    const r = py.runPython(req.code, { globals: g });
+    const json = toJson(r);
+    if (r && typeof r.destroy === 'function') r.destroy();
+    send({ id: req.id, ok: true, value: JSON.parse(json), logs });
+  } catch (e) {
+    const msg = String(e && e.message || e).trim().split('\n').filter(Boolean);
+    send({ id: req.id, ok: false, error: msg[msg.length - 1] ?? 'error', detail: msg.slice(-6).join('\n'), logs });
+  } finally {
+    g.destroy();
+  }
+}
+`;
+
+/** One sandbox process, reused across calls; restarted after a timeout or a crash. */
+export class PythonSandbox {
+  private proc?: ChildProcessWithoutNullStreams;
+  private ready?: Promise<void>;
+  private queue: Promise<unknown> = Promise.resolve();
+  private seq = 0;
+
+  constructor(private opts: { heapMb?: number; startTimeoutMs?: number } = {}) {}
+
+  private start() {
+    const require = createRequire(import.meta.url);
+    const dir = path.dirname(require.resolve('pyodide/package.json'));
+    const runner = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-py-')), 'runner.mjs');
+    fs.writeFileSync(runner, RUNNER);
+    const proc = spawn(process.execPath, [
+      '--permission', `--allow-fs-read=${dir}`, `--allow-fs-read=${runner}`,
+      `--max-old-space-size=${this.opts.heapMb ?? 256}`, runner,
+    ], {
+      env: { AGENTSQL_PYODIDE_DIR: dir, AGENTSQL_PYODIDE_MJS: pathToFileURL(path.join(dir, 'pyodide.mjs')).href, PATH: '' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.proc = proc;
+    let stderr = '';
+    proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    this.ready = new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new PythonError('Python sandbox did not start in time', 'sandbox_error')), this.opts.startTimeoutMs ?? 30000);
+      const onLine = (line: string) => {
+        if (line.includes('"ready":true')) { clearTimeout(t); resolve(); }
+      };
+      this.lines(proc, onLine);
+      proc.once('exit', (code) => { clearTimeout(t); reject(new PythonError(`Python sandbox exited (${code}): ${stderr.trim().split('\n').slice(-3).join(' ')}`, 'sandbox_error')); });
+    });
+    proc.once('exit', () => { if (this.proc === proc) { this.proc = undefined; this.ready = undefined; } });
+  }
+
+  private listeners = new Map<number, (m: any) => void>();
+  private lines(proc: ChildProcessWithoutNullStreams, first: (l: string) => void) {
+    let buf = '';
+    proc.stdout.on('data', (d) => {
+      buf += d;
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        first(line);
+        try {
+          const m = JSON.parse(line);
+          if (m.id !== undefined) this.listeners.get(m.id)?.(m);
+        } catch { /* not a protocol line */ }
+      }
+    });
+  }
+
+  /** Run code with `input` (and its alias `args`) set; the value of the last expression is returned. */
+  run(code: string, input: unknown, timeoutMs = 5000): Promise<PythonResult> {
+    const job = this.queue.then(() => this.runNow(code, input, timeoutMs));
+    this.queue = job.catch(() => undefined);
+    return job;
+  }
+
+  private async runNow(code: string, input: unknown, timeoutMs: number): Promise<PythonResult> {
+    if (!this.proc) this.start();
+    await this.ready;
+    const proc = this.proc!;
+    const id = ++this.seq;
+    return new Promise<PythonResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.listeners.delete(id);
+        proc.off('exit', onExit);
+        if (this.proc === proc) { this.proc = undefined; this.ready = undefined; }
+        proc.kill('SIGKILL');   // the only reliable way to stop a busy interpreter; the next call starts a fresh one
+        reject(new PythonError(`timed out after ${timeoutMs} ms`, 'timeout'));
+      }, timeoutMs);
+      const onExit = () => { clearTimeout(timer); this.listeners.delete(id); reject(new PythonError('Python sandbox stopped unexpectedly', 'sandbox_error')); };
+      proc.once('exit', onExit);
+      this.listeners.set(id, (m) => {
+        clearTimeout(timer);
+        proc.off('exit', onExit);
+        this.listeners.delete(id);
+        if (m.ok) resolve({ value: m.value, logs: m.logs });
+        else reject(Object.assign(new PythonError(m.error, 'code_error'), { detail: m.detail, logs: m.logs }));
+      });
+      proc.stdin.write(JSON.stringify({ id, code, input }) + '\n');
+    });
+  }
+
+  close() {
+    this.proc?.kill('SIGKILL');
+    this.proc = undefined;
+  }
+}

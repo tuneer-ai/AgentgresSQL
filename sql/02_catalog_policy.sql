@@ -54,6 +54,13 @@ RETURNS int LANGUAGE plpgsql AS $$
 DECLARE v int;
 BEGIN
   IF kind = 'agent' AND (target->>'agent') IS NULL THEN PERFORM agentsql.raise('AS103', 'agent tools need target {"agent": "<name>"}'); END IF;
+  -- function tools: your own code, run as a Lambda function, behind an HTTP endpoint, or (development) a local command
+  IF kind = 'function' AND (
+       target IS NULL
+       OR (SELECT count(*) FROM jsonb_object_keys(target) k WHERE k IN ('lambda', 'http', 'command')) <> 1
+       OR (target ? 'http' AND (target->'http'->>'url') IS NULL)) THEN
+    PERFORM agentsql.raise('AS104', 'function tools need one target: {"lambda": "<function ARN>"}, {"http": {"url": "…"}} or {"command": "…"}');
+  END IF;
   SELECT coalesce(max(t.version), 0) + 1 INTO v FROM agentsql.tools t WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency, timeout_ms, retry, sandbox)

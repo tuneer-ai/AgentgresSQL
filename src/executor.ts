@@ -2,6 +2,7 @@ import os from 'node:os';
 import type { Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
+import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, resolveStub, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 
 export interface ExecutorOptions {
@@ -13,7 +14,9 @@ export interface ExecutorOptions {
   leaseSeconds?: number;
   pollMs?: number;
   mcpServers?: Record<string, McpServerConfig>;
-  adapters?: Partial<Record<'sql' | 'http' | 'mcp' | 'code', ToolAdapter>>;
+  adapters?: Partial<Record<'sql' | 'http' | 'mcp' | 'code' | 'function', ToolAdapter>>;
+  /** Function tools: Lambda client and region, HTTP fetch, and whether local commands may run (development). */
+  functions?: FunctionAdapterOptions;
   /** Sandbox for 'code' tools; defaults to QuickJS (WebAssembly). */
   codeSandbox?: CodeSandboxProvider;
   /** Called on every notable event; useful for logging and demos. */
@@ -78,6 +81,7 @@ export class Executor {
       http: opts.adapters?.http ?? new HttpToolAdapter(),
       mcp: opts.adapters?.mcp ?? this.mcp ?? { execute: async () => ({ ok: false, error: { class: 'config', message: 'no MCP servers configured' } }) },
       code: opts.adapters?.code ?? new CodeToolAdapter(opts.codeSandbox),
+      function: opts.adapters?.function ?? new FunctionToolAdapter(opts.functions),
     };
   }
 
@@ -102,6 +106,7 @@ export class Executor {
     this.stopped = true;
     await this.loop;
     await this.mcp?.close();
+    for (const a of Object.values(this.adapters)) (a as { close?(): void }).close?.();
   }
 
   async reap() {

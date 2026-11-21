@@ -61,6 +61,16 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Per-run executors (Lambda): `exec_claim_run`, `Executor.runOne` with a time budget, `drain`; tenant taken from the run so pooled connections need no session setting | ✅ |
 | DataFusion queries over archived runs; WebAssembly parser for PGlite | ❌ next |
 
+## 2.4 — writing tools
+| Item | Status |
+|---|---|
+| Python code tools: Pyodide in a locked-down process (Node permission model, network and signals disabled, no JS bridge, kill on timeout) | ✅ escape attempts tested, including arbitrary JavaScript inside the sandbox process |
+| `function` tools: AWS Lambda, signed HTTP endpoints, local commands (development); one request/response protocol; error classes and retries | ✅ |
+| Tool folders and `agentsql tool init / test / dev / deploy`: placement (sandbox, Lambda, HTTP, local), tests where the tool runs, Lambda packaging for ARM64 and tagged deployment | ✅ Lambda deploy tested against a fake API, not a real account |
+| Native SQL: `TARGET LAMBDA`, `TARGET COMMAND`, `TARGET HTTP` for functions, `language = python` | ✅ |
+| Memory limit for the Python sandbox | ❌ time limit only |
+| MCP server registry, secret references, draft tool versions and publish approval | ❌ next |
+
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.

@@ -585,6 +585,29 @@ impl<'a> P<'a> {
             }
         }
         let kind = kind.ok_or("AgentSQL: CREATE TOOL needs KIND (sql, http, mcp, agent or code)")?;
+        // a function tool's HTTP target is an endpoint that receives the standard function request
+        if kind == "function" {
+            if let Some(Value::Object(t)) = target.as_mut() {
+                if t.contains_key("url") && !t.contains_key("http") {
+                    let http = Value::Object(std::mem::take(t));
+                    t.insert("http".into(), http);
+                }
+            }
+            for k in ["signing_secret", "headers"] {
+                if let Some(v) = opts.remove(k) {
+                    if let Some(Value::Object(t)) = target.as_mut() {
+                        if let Some(Value::Object(h)) = t.get_mut("http") {
+                            h.insert(k.into(), v);
+                        }
+                    }
+                }
+            }
+            if let Some(v) = opts.remove("cwd") {
+                if let Some(Value::Object(t)) = target.as_mut() {
+                    t.insert("cwd".into(), v);
+                }
+            }
+        }
         // target settings written as options belong in the target
         for k in ["idempotency_arg", "headers", "body"] {
             if let Some(v) = opts.remove(k) {
@@ -625,8 +648,15 @@ impl<'a> P<'a> {
         ))
     }
 
-    /// TARGET AGENT name | TARGET MCP server.tool | TARGET HTTP METHOD 'url' | TARGET [JSON] '{…}'
+    /// TARGET AGENT name | TARGET MCP server.tool | TARGET HTTP METHOD 'url' | TARGET LAMBDA 'arn'
+    /// | TARGET COMMAND 'cmd' | TARGET [JSON] '{…}'
     fn target(&mut self) -> R<Value> {
+        if self.eat("LAMBDA") {
+            return Ok(json!({ "lambda": self.literal("a Lambda function name or ARN")? }));
+        }
+        if self.eat("COMMAND") {
+            return Ok(json!({ "command": self.literal("a command")? }));
+        }
         if self.eat("AGENT") {
             return Ok(json!({ "agent": self.ident("an agent name")? }));
         }
