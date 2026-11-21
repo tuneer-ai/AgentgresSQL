@@ -87,7 +87,8 @@ describe('planning and self-check', () => {
     expect(rb.plan_source).toBe('identical');
     expect(rb.steps[0].kind).toBe('plan');
     expect(rb.steps[0].args.source).toBe('memory');
-    expect(rb.steps[0].thought).toBe('[ ] get_order(order_id)\n[ ] fraud_check(order_id)\n[ ] issue_refund(amount, order_id)');
+    expect(rb.steps[0].thought).toBe('[ ] get_order(order_id ← request)\n[ ] fraud_check(order_id ← request)\n'
+      + '[ ] issue_refund(amount ← get_order 0.amount, order_id ← request)\n[ ] answer with decision = "approve"');
     expect(rb.model_calls).toBe(ra.model_calls - 1);
   });
 });

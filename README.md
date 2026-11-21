@@ -8,7 +8,7 @@ AgentSQL treats an agent as *data plus a loop*. Models, tools, agents and polici
 SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 ```
 
-> **Status: 0.2.0-alpha.** Phase 1 (demo) and Phase 2 (open-source alpha) of the [design packet](docs/design/00-README.md). Tested on PGlite 0.5 (Postgres 18 in WebAssembly) and PostgreSQL 16. See [docs/status.md](docs/status.md) for exactly what is and isn't built.
+> **Status: 0.3.0-alpha.** Phase 1 (demo), Phase 2 (open-source alpha) and Phase 3 (learning memory v1) of the [design packet](docs/design/00-README.md). Tested on PGlite 0.5 (Postgres 18 in WebAssembly) and PostgreSQL 16. See [docs/status.md](docs/status.md) for exactly what is and isn't built.
 
 ---
 
@@ -270,7 +270,7 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 
 **Tool options:** `side_effect` (`read` / `write`; SQL tools declared `read` run in a read-only transaction, so a write fails), `idempotency` (`none` / `key` / `natural`), `timeout_ms`, `retry {max_attempts, base_ms}` (5xx, 429 and network errors; never retries a non-idempotent write), `sandbox {shadow_result}`.
 
-**Agent options:** `memory_scope`, `memory_mode` (`off` / `read` / `read_write`), `max_steps` (20), `max_depth` (3), `max_fanout` (10), `budget_usd`, `timeout` (`1 hour`), `require_eval`.
+**Agent options:** `memory_scope`, `memory_mode` (`off` / `read` / `read_write`), `memory_match` (`auto`), `max_steps` (20), `max_depth` (3), `max_fanout` (10), `budget_usd`, `timeout` (`1 hour`), `require_eval`.
 
 The model always gets one extra tool, `final_answer`, whose input schema is the agent's output schema. Calling it proposes the final output.
 
@@ -465,25 +465,46 @@ A stub-mode call with no matching mock or recording fails with `AS700`.
 
 ### Learning memory
 
-When a **live** run of an agent with a `memory_scope` finishes, `memory.extract_run` turns its committed tool steps into a **plan** (the tool sequence plus template Gherkin scenarios), keyed by the normalized goal. IDs, amounts and emails in the input become placeholders, so "Order A-1042 arrived broken" and "Order A-1043 arrived broken" share a goal.
+When a **live** run of an agent with a `memory_scope` finishes, memory learns from it straight away, in the database (no model needed):
 
-At the start of the next run, the executor calls `memory.match_plan(...)`:
+- **A plan graph.** Nodes are the committed tool calls, grouped by turn (calls in one turn ran in parallel), plus an answer node carrying the answer's categorical fields (`decision = "approve"`). Every argument records **where its value came from**: the request, an earlier tool's result (with its path, e.g. `get_order 0.amount`), or a literal.
+- **A normalized goal.** IDs, amounts and emails become placeholders, so "Order A-1042 arrived broken" and "Order A-1043 arrived broken" share a goal.
+- **A goal graph with branches.** All remembered paths for a goal are merged. Where they split, the branch is labelled with a condition read from the results the runs actually saw, for example `fraud_check.risk <= 0.05` → refund, `fraud_check.risk >= 1` → escalate.
+- **Facts** (scope option `facts: true`): what read tools returned, as subject–predicate–object (`order_id=A-1042`, `get_order.amount`, `42`). Newer values supersede older ones; personal data and secrets are skipped.
+
+If the scope names an **`extractor_model`**, a background job then has that cheap model write the Gherkin wording. The database accepts it only if every node has a scenario, each names its tool, and no personal data or run values (IDs, amounts) leaked into the text; otherwise the template stays.
+
+At the start of the next run, the executor calls `memory.match_plan(...)` (agent option `memory_match`, default `auto`):
 
 | Match | Meaning | What the model gets |
 |---|---|---|
-| `identical` | Same normalized goal, plan active with enough successes | The plan as a checklist |
+| `identical` | Same normalized goal, plan active with enough successes | The goal's branching checklist (or the plan, if only one path) |
 | `closest` | Similar goal by embedding cosine | The plan as an example |
+| `structural` | Loosely similar goal; a tool flow that worked for at least two different goals | The flow as a skeleton, with evidence pooled across goals |
 | `generated` | Nothing suitable | Nothing — plans from scratch |
 
-Plans are scored from outcomes: score = (successes + 1) / (uses + 2). They become `active` after `promote_after` uses with score ≥ `min_success`, and `retired` below `retire_below` after 10 uses. `agentsql.record_outcome(run_id, success, ...)` feeds human or automated feedback back into scores. `memory.promote_plan` and `memory.retire_plan` override manually.
-
-```sql
-SELECT memory.create_scope('refund_memory', '{"promote_after":1,"min_success":0.6,"retire_below":0.4}');
-SELECT * FROM memory.match_plan('Order B-9 arrived broken', 'refund_memory');
-SELECT memory.stats('refund_memory');     -- plans, runs and cost per success by plan source
+```
+1. get_order(order_id ← request)
+2. fraud_check(order_id ← request)
+- If fraud_check.risk <= 0.05 (seen in 2 runs):
+   3. issue_refund(amount ← get_order 0.amount, order_id ← request)
+   4. answer with decision = "approve"
+- If fraud_check.risk >= 1 (seen in 1 run):
+   3. answer with decision = "escalate"
 ```
 
-In the alpha, extraction is template-based and embeddings are hashing-trick vectors. Model-based extraction and real plan graphs are Phase 3.
+Plans are scored from outcomes with time decay: score = (Σw·successes + 1) / (Σw + 2), w = exp(−age / `decay_days`). They become `active` after `promote_after` uses with score ≥ `min_success`, and `retired` below `retire_below` after 10 uses. `agentsql.record_outcome(...)` feeds feedback back into scores; `memory.promote_plan` / `memory.retire_plan` override; `memory.forget_run` removes everything learned from a run.
+
+```sql
+SELECT memory.create_scope('refund_memory', '{"extractor_model":"haiku","facts":true,"decay_days":90}');
+SELECT * FROM memory.match_plan('Order B-9 arrived broken', 'refund_memory', 'auto');
+SELECT * FROM memory.match_procedure('issue_refund', 'Order B-9 arrived broken', 'refund_memory');  -- where arguments came from
+SELECT * FROM memory.query_facts('refund_memory', 'order_id=A-1042');
+SELECT memory.stats('refund_memory');                -- reuse rate, cost per success by plan source, extraction jobs
+SELECT * FROM memory.stats_series('refund_memory', 10);   -- the same, per batch of runs
+```
+
+On a fixed workload of 48 refund requests, memory reuses a plan in 96% of runs ([benchmark](docs/memory-benchmark.md)). The extractor model can be scored on the bundled extraction eval set: `agentsql memory eval-extraction --provider anthropic --model <id>`. Full guide: [docs/memory.md](docs/memory.md).
 
 ### Evals and policy tests
 

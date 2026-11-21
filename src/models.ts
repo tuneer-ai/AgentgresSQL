@@ -34,6 +34,24 @@ export interface ScriptSet {
   /** Mid-run progress review. */
   progress?: (c: ScriptContext, recent: string) => Review;
   summarize?: (c: ScriptContext, text: string) => string;
+  /** Memory extraction (the cheap model's job): receives the extraction input, returns {title, scenarios, facts}. */
+  extract?: (c: ScriptContext, job: any) => any;
+}
+
+/** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
+export function templateExtraction(job: any): any {
+  const nodes: any[] = job?.plan?.nodes ?? [];
+  return {
+    title: `Procedure for "${job?.goal ?? 'this request'}"`,
+    scenarios: nodes.map((n) => n.kind === 'answer' || n.kind === 'stop'
+      ? { node: n.id, name: 'Answer', given: 'the earlier steps are done', when: 'the agent answers',
+          then: Object.entries(n.fields ?? {}).map(([k, v]) => `${k} is ${JSON.stringify(v)}`).join(' and ') || 'the answer is returned' }
+      : { node: n.id, name: `Use ${n.tool}`, given: n.group <= 1 ? 'a request is received' : 'the earlier results are known',
+          when: `the agent calls ${n.tool} with ${Object.entries(n.args ?? {}).map(([k, v]: [string, any]) =>
+            (v && typeof v === 'object' && 'value' in v ? `${k} ${JSON.stringify(v.value)}` : `<${k.toUpperCase()}>`)).join(', ') || 'no arguments'}`,
+          then: `the ${n.tool} result is known` }),
+    facts: [],
+  };
 }
 
 function policyMessage(s: StepRow): string | null {
@@ -116,7 +134,8 @@ export class ScriptedModel implements ModelProvider {
     return { ...turn, usage: this.usage(ctx, turn) };
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
-    const set = this.set(ctx);
+    // extraction works without a script for the agent (falls back to the template wording)
+    const set = purpose === 'extract' && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
@@ -125,6 +144,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
+    } else if (purpose === 'extract') {
+      text = JSON.stringify(set.extract?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? templateExtraction(JSON.parse(input.slice(input.indexOf('{')))));
     } else {
       text = set.summarize?.(c, input) ?? `Summary of earlier steps: ${input.slice(0, 600)}`;
     }
@@ -150,11 +171,65 @@ function stepText(s: StepRow) {
   return `${s.status}: ${policyMessage(s) ?? 'not executed'}`;
 }
 
+/** One remembered argument: where its value came from (the request, an earlier result, or a literal). */
+function argText(name: string, src: any): string {
+  if (!src || typeof src !== 'object') return name;
+  if ('value' in src) return `${name} = ${JSON.stringify(src.value)}`;
+  if (src.from === 'input') return `${name} ← request`;
+  if (src.path) return `${name} ← ${src.tool} ${src.path}`;
+  return `${name} = ?`;
+}
+
+/** One call in a remembered plan or graph: tool(args) or the answer's outcome fields. */
+export function callText(n: any): string {
+  if (n.kind === 'answer' || n.kind === 'stop') {
+    const f = Object.entries(n.fields ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ');
+    return n.kind === 'stop' ? `stop (${f || 'no answer'})` : `answer${f ? ` with ${f}` : ''}`;
+  }
+  return `${n.tool}(${Object.entries(n.args ?? {}).map(([k, v]) => argText(k, v)).join(', ')})`;
+}
+
 /** A remembered plan as a short checklist (identical matches) — cheaper to carry than full Gherkin. */
 export function planChecklist(plan: any): string {
+  if (plan?.version === 2 && Array.isArray(plan.nodes)) {
+    const groups = new Map<number, any[]>();
+    for (const n of plan.nodes) (groups.get(n.group) ?? groups.set(n.group, []).get(n.group)!).push(n);
+    return [...groups.entries()].sort((a, b) => a[0] - b[0])
+      .map(([, ns], i) => `${i + 1}. ${ns.map(callText).join(' and ')}${ns.length > 1 ? ' (in parallel)' : ''}`).join('\n');
+  }
   const steps: any[] = plan?.steps ?? [];
   if (!steps.length) return '';
   return steps.map((s, i) => `${i + 1}. ${s.tool}(${(s.args ?? []).join(', ')})`).join('\n');
+}
+
+/**
+ * A goal's merged graph as a branching checklist: shared steps once, then one indented block per
+ * branch with the condition the remembered runs saw at the branch point.
+ */
+export function graphChecklist(graph: any): string {
+  const nodes = new Map<string, any>((graph?.nodes ?? []).map((n: any) => [n.id, n]));
+  const edges: any[] = graph?.edges ?? [];
+  const order = new Map<string, number>((graph?.nodes ?? []).map((n: any, i: number) => [n.id, i]));
+  // branches in the order they were first remembered
+  const kids = (id: string | null) => edges.filter((e) => (e.from ?? null) === id).sort((a, b) => (order.get(a.to) ?? 0) - (order.get(b.to) ?? 0));
+  const lines: string[] = [];
+  const walk = (id: string, indent: string, n: number) => {
+    const node = nodes.get(id);
+    if (!node) return;
+    const calls: any[] = node.calls ?? [];
+    lines.push(`${indent}${n}. ${calls.map(callText).join(' and ')}${calls.length > 1 ? ' (in parallel)' : ''}`);
+    branch(kids(id), indent, n + 1);
+  };
+  const branch = (out: any[], indent: string, n: number) => {
+    if (out.length === 1) return walk(out[0].to, indent, n);
+    for (const e of out) {
+      const seen = e.seen ? ` (seen in ${e.seen} run${e.seen === 1 ? '' : 's'})` : '';
+      lines.push(`${indent}- If ${e.when ?? 'the other branches do not apply'}${seen}:`);
+      walk(e.to, `${indent}   `, n);
+    }
+  };
+  branch(kids(null), '', 1);
+  return lines.join('\n');
 }
 
 /**
@@ -168,8 +243,12 @@ export function buildMessages(ctx: RunContext): any[] {
   const ownPlan = currentPlan(ctx.steps);
   if (ctx.plan && ownPlan?.args?.source !== 'memory') {   // a remembered plan already in use is the to-do list
     first += ctx.plan.source === 'identical'
-      ? `\n\nA plan that worked for this kind of request before (follow it unless a condition fails):\n${planChecklist(ctx.plan.plan) || ctx.plan.gherkin}`
-      : `\n\nA similar plan that worked before (use as an example):\n${ctx.plan.gherkin}`;
+      ? (ctx.plan.graph
+        ? `\n\nWhat worked for this kind of request before (follow the branch whose condition holds; conditions are what earlier runs saw, not rules):\n${graphChecklist(ctx.plan.graph)}`
+        : `\n\nA plan that worked for this kind of request before (follow it unless a condition fails):\n${planChecklist(ctx.plan.plan) || ctx.plan.gherkin}`)
+      : ctx.plan.source === 'structural'
+        ? `\n\nA procedure that worked for related requests (same tools in the same order; adapt the arguments to this task):\n${planChecklist(ctx.plan.plan) || ctx.plan.gherkin}`
+        : `\n\nA similar plan that worked before (use as an example):\n${ctx.plan.gherkin}`;
   }
   if (ownPlan?.args?.items?.length) {
     first += `\n\nYour to-do list ([ ] pending, [~] in progress, [x] done, [-] dropped).`
@@ -238,6 +317,7 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   plan: 'Before acting, write a short numbered plan (3-7 steps) for this task using the available tools. Do not call tools. Reply with the plan only.',
   progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
+  extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
   summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
 };
 
@@ -246,7 +326,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
-  const content = purpose === 'plan'
+  const content = purpose === 'extract' ? input : purpose === 'plan'
     ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
     : purpose === 'review'
       ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
@@ -256,7 +336,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   return {
     system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
     content,
-    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : 1200,
+    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' ? 2000 : 1200,
   };
 }
 

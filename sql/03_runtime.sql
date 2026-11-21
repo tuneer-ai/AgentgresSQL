@@ -146,8 +146,12 @@ BEGIN
       AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))));
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
   IF r.plan_id IS NOT NULL THEN
-    SELECT jsonb_build_object('plan_id', p.plan_id, 'plan', p.plan, 'gherkin', p.gherkin, 'score', p.score, 'source', r.plan_source)
-      INTO plan FROM memory.plans p WHERE p.plan_id = r.plan_id;
+    -- the goal's merged graph comes along for identical matches with more than one remembered path
+    SELECT jsonb_build_object('plan_id', p.plan_id, 'plan', p.plan, 'gherkin', p.gherkin, 'score', p.score, 'source', r.plan_source,
+             'graph', CASE WHEN r.plan_source = 'identical' AND gg.paths > 1 THEN gg.graph END)
+      INTO plan FROM memory.plans p
+      LEFT JOIN memory.goal_graphs gg ON gg.tenant_id = p.tenant_id AND gg.scope = p.scope AND gg.goal_hash = p.goal_hash
+     WHERE p.plan_id = r.plan_id;
   END IF;
   RETURN jsonb_build_object('run', to_jsonb(r), 'agent', to_jsonb(a), 'tools', tools, 'steps', steps, 'plan', plan,
                             'skills', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description,

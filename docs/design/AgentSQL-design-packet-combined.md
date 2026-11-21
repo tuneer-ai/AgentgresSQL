@@ -1992,6 +1992,19 @@ Because the executor only depends on the `memory.*` contract (and the `MemoryPro
 3. Controlled vocabulary for intents: learned automatically, curated, or both?
 4. Should promoted plans be compilable into deterministic workflows (no model) for maximum cost reduction?
 
+## Addendum (0.3.0): what learning memory v1 implements
+
+User guide: [docs/memory.md](../memory.md). Differences from the design above:
+
+- **Plan DAG.** Nodes are committed tool calls grouped by turn (a turn = parallel calls) plus an answer node with the answer's categorical fields. Arguments record their source (request, earlier result path, literal). Scenarios live inline on nodes (`node.scenario`), not in a separate scenarios table.
+- **Branches come from merging paths.** One run is one path. `memory.goal_graphs` merges all paths of a goal into a prefix tree over turns; branch conditions are found by separating the results seen at the branch point (categorical values, numeric ranges, empty lookups). Conditions describe observations, not rules.
+- **Extraction pipeline.** Steps 1–6 of §4 run synchronously in SQL with templates (events-first). Steps 2–3 with a cheap model run afterwards as `memory.extraction_jobs`, leased by executors; the model only words scenarios for nodes the trace already fixed, so it cannot invent tools. `before_memory_write` is implemented as fixed checks (complete scenarios, tool named, no PII/secrets, no leaked run values) rather than user policies.
+- **Structural match** requires the flow to have worked for ≥ 2 distinct goals and scores on pooled evidence; no graph-edit distance yet.
+- **Procedures** are derived from plan nodes at query time (`memory.match_procedure`), not a separate table.
+- **Facts** are extracted from read-tool results when the scope opts in, plus model-proposed facts at confidence 0.7.
+- **Not yet:** pgvector/model embeddings (hashing embedding remains), `match_scenarios`, `search_events`, `ingest_event` and the log-miner agent, RLS and `SECURITY DEFINER` grants, near-duplicate clustering, memory service mode.
+- **Open question 1** now has a harness: `evals/extraction/cases.json` and `agentsql memory eval-extraction`.
+
 ---
 
 # 08 — API Specification
@@ -2805,6 +2818,7 @@ Tuneer.AI's knowledge engineering platform supplies structured enterprise knowle
 | Amazon Bedrock provider (Converse API) | ✅ |
 | Managed AWS deployment (AgentSQL-managed: RDS starts Lambda executors, proxy on ECS, CDK) | ✅ built and tested locally; not yet deployed to a real account |
 | Writing tools: Python sandbox, function tools, tool folders and CLI | ✅ 0.2.4 |
+| Phase 3 learning memory v1: plan graphs with argument sources, goal graphs with observed branch conditions, cheap-model Gherkin extraction (validated, background), structural matching, time-decayed scores, procedures, facts, extraction eval set, reuse/cost benchmark | ✅ 0.3.0 |
 | **Next:** MCP server registry and secret references; skill scripts as tools; draft versions with publish approval and database roles; container-job tools | Planned |
 
 ---

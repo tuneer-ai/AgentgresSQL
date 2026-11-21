@@ -1,4 +1,4 @@
-# SQL reference (0.2.0-alpha)
+# SQL reference (0.3.0-alpha)
 
 Session settings: `agentsql.tenant_id` (default `default`) and `agentsql.principal` (default `current_user`).
 Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
@@ -15,7 +15,7 @@ Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
 | `agentsql.test_policies(policy)` | jsonb | `{tests, failed, passed, failures}` |
 | `agentsql.create_budget(name, scope_kind 'agent'\|'tenant', scope_value, limit_usd, period, on_exceed)` | void | Checked at run start |
 | `agentsql.create_mock(tool, args_match jsonb, result jsonb, error jsonb, priority)` | uuid | Used in stub mode (JSON containment match) |
-| `memory.create_scope(name, options jsonb)` | void | options: `promote_after` (1), `min_success` (0.6), `retire_below` (0.4) |
+| `memory.create_scope(name, options jsonb)` | void | options: `promote_after` (1), `min_success` (0.6), `retire_below` (0.4), `min_similarity` (0.6), `structural_min_similarity` (0.3), `decay_days` (90), `extractor_model`, `facts` (false), `allow_pii` (false), `fact_ttl_days` |
 
 ### Policy expressions
 Bind variables: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:output`, `:input`, and any tool parameter (`before_tool`) or output field (`before_output`) by name, typed from its schema.
@@ -60,11 +60,19 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`.
 ## Memory
 | Function | Notes |
 |---|---|
-| `memory.match_plan(goal, scope, mode, min_success, k, min_similarity, run_id)` | mode `identical` \| `closest` \| `identical_then_closest` |
+| `memory.match_plan(goal, scope, mode, min_success, k, min_similarity, run_id)` | mode `identical` \| `closest` \| `structural` \| `identical_then_closest` \| `auto`. Rows: plan_id, match_kind, similarity, score, uses, plan, gherkin, graph (the goal's merged graph), structure_sig |
+| `memory.match_procedure(tool, context, scope, k)` | How the tool was used in similar goals: args (sources), after_tool, uses, success_rate, similarity, example_goal |
+| `memory.get_plan(plan_id)` → jsonb | Plan, stats, Gherkin and goal graph, without storage details |
 | `memory.extract_run(run_id)` | Runs automatically when a live run with a memory scope finishes |
+| `memory.build_plan(run_id)` | The plan graph of a run (plan, node_steps), without storing it |
 | `memory.record_feedback(run_id, success)` | Rescores plans built from that run |
-| `memory.promote_plan(plan_id)` / `memory.retire_plan(plan_id)` | Lifecycle overrides |
-| `memory.stats(scope)` | Plans, active plans, runs and cost per success by plan source |
+| `memory.promote_plan(plan_id)` / `memory.retire_plan(plan_id)` | Lifecycle overrides (a manual retirement sticks) |
+| `memory.forget_run(run_id)` → jsonb | Deletes the run's provenance, facts and extraction jobs, and plans left with no evidence |
+| `memory.upsert_fact(scope, subject, predicate, object, confidence, source)` → uuid | A different value supersedes the current one. MEM201 for personal data or secrets |
+| `memory.query_facts(scope, subject, predicate, as_of)` | Current facts, or as of a time |
+| `memory.claim_extraction(worker, lease_s)` / `memory.apply_extraction(job, worker, result, cost)` / `memory.fail_extraction(...)` | The extraction worker's protocol (the executor runs it) |
+| `memory.stats(scope)` | Plans by status, branching goals, reuse rate, runs, success rate, model calls and cost per success by plan source, extraction jobs, facts |
+| `memory.stats_series(scope, batch)` | Per batch of finished runs: reuse_rate, success_rate, cost_per_success, avg_model_calls, avg_steps |
 
 ## Skills
 | Function | Notes |
@@ -85,4 +93,4 @@ Built-in tools offered to agents with skills: `load_skill(name)`, `read_skill_fi
 `agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)`, `agentsql.eval_report(eval_run_id)`.
 
 ## Error codes
-AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs exactly one target · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs exactly one target · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss · MEM101 extraction job not held by this worker · MEM201 fact contains personal data or a secret

@@ -122,7 +122,28 @@ export class AgentSQL {
     return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success, score ?? null, feedback ?? null]);
   }
   async memoryStats(scope: string) { return (await this.sql('SELECT memory.stats($1) AS s', [scope])).rows[0].s; }
-  async matchPlan(goal: string, scope: string, mode = 'identical_then_closest') {
-    return (await this.sql('SELECT plan_id, match_kind, similarity, score, uses, gherkin FROM memory.match_plan($1, $2, $3)', [goal, scope, mode])).rows;
+  /** Modes: identical | closest | structural | identical_then_closest | auto. */
+  async matchPlan(goal: string, scope: string, mode = 'identical_then_closest', opts: { minSuccess?: number; k?: number; minSimilarity?: number } = {}) {
+    return (await this.sql('SELECT plan_id, match_kind, similarity, score, uses, gherkin, graph, structure_sig FROM memory.match_plan($1, $2, $3, $4, $5, $6)',
+      [goal, scope, mode, opts.minSuccess ?? 0.6, opts.k ?? 3, opts.minSimilarity ?? 0.6])).rows;
   }
+  /** Reuse rate, success rate, model calls and cost per success, per batch of finished runs. */
+  async memoryStatsSeries(scope: string, batch = 10) {
+    return (await this.sql('SELECT * FROM memory.stats_series($1, $2)', [scope, batch])).rows;
+  }
+  async getPlan(planId: string) { return (await this.sql('SELECT memory.get_plan($1) AS p', [planId])).rows[0].p; }
+  /** How a tool was used successfully in contexts like this one: where each argument came from. */
+  async matchProcedure(tool: string, context: string, scope: string, k = 3) {
+    return (await this.sql('SELECT * FROM memory.match_procedure($1, $2, $3, $4)', [tool, context, scope, k])).rows;
+  }
+  async queryFacts(scope: string, subject: string, predicate?: string, asOf?: string) {
+    return (await this.sql('SELECT * FROM memory.query_facts($1, $2, $3, $4)', [scope, subject, predicate ?? null, asOf ?? null])).rows;
+  }
+  async upsertFact(scope: string, subject: string, predicate: string, object: unknown, confidence = 1) {
+    return (await this.sql(`SELECT memory.upsert_fact($1, $2, $3, $4, $5, 'manual') AS id`, [scope, subject, predicate, j(object), confidence])).rows[0].id as string;
+  }
+  /** Remove what memory learned from a run (provenance, facts, and plans left with no evidence). */
+  async forgetRun(runId: string) { return (await this.sql('SELECT memory.forget_run($1) AS r', [runId])).rows[0].r; }
+  promotePlan(planId: string) { return this.sql('SELECT memory.promote_plan($1)', [planId]); }
+  retirePlan(planId: string) { return this.sql('SELECT memory.retire_plan($1)', [planId]); }
 }

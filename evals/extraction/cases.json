@@ -1,0 +1,111 @@
+{
+  "description": "Extraction eval set: finished runs (as the extractor sees them) with what a faithful Gherkin extraction must and must not contain. Scored by src/extraction-eval.ts; run with `agentsql memory eval-extraction`.",
+  "cases": [
+    {
+      "id": "refund-approve",
+      "job": {
+        "goal": "order <id> arrived broken",
+        "request": "Order A-1042 arrived broken",
+        "plan": { "nodes": [
+          { "id": "n1", "kind": "tool", "tool": "get_order", "group": 1, "args": { "order_id": { "from": "input" } } },
+          { "id": "n2", "kind": "subagent", "tool": "fraud_check", "group": 2, "args": { "order_id": { "from": "input" } } },
+          { "id": "n3", "kind": "tool", "tool": "issue_refund", "group": 3, "args": { "order_id": { "from": "input" }, "amount": { "from": "n1", "tool": "get_order", "path": "0.amount" } } },
+          { "id": "n4", "kind": "answer", "group": 4, "fields": { "decision": "approve" } } ] },
+        "trace": [
+          { "node": "n1", "tool": "get_order", "args": { "order_id": "A-1042" }, "result": [{ "id": "A-1042", "amount": 42, "status": "delivered", "tier": "gold" }] },
+          { "node": "n2", "tool": "fraud_check", "args": { "order_id": "A-1042" }, "result": { "risk": 0.05, "reason": "0 chargebacks, account 900 days old" } },
+          { "node": "n3", "tool": "issue_refund", "args": { "order_id": "A-1042", "amount": 42 }, "result": { "refund_id": "rf_19" } } ],
+        "output": { "decision": "approve", "amount": 42, "reason": "Refunded $42 for verified order A-1042." },
+        "policies": [ { "tool": "issue_refund", "rule": "Run fraud_check first; risk must be below 0.3" },
+                      { "tool": "issue_refund", "rule": "Refunds over $500 need finance approval" } ]
+      },
+      "expect": { "forbidden": ["A-1042", "rf_19", "42"], "placeholders": ["<ORDER_ID>", "<AMOUNT>"], "mentions": { "n3": ["0.3"] } }
+    },
+    {
+      "id": "refund-escalate",
+      "job": {
+        "goal": "order <id> never arrived",
+        "request": "Order B-0077 never arrived",
+        "plan": { "nodes": [
+          { "id": "n1", "kind": "tool", "tool": "get_order", "group": 1, "args": { "order_id": { "from": "input" } } },
+          { "id": "n2", "kind": "subagent", "tool": "fraud_check", "group": 2, "args": { "order_id": { "from": "input" } } },
+          { "id": "n3", "kind": "answer", "group": 3, "fields": { "decision": "escalate" } } ] },
+        "trace": [
+          { "node": "n1", "tool": "get_order", "args": { "order_id": "B-0077" }, "result": [{ "id": "B-0077", "amount": 120, "status": "delivered", "tier": "standard" }] },
+          { "node": "n2", "tool": "fraud_check", "args": { "order_id": "B-0077" }, "result": { "risk": 1, "reason": "3 chargebacks, account 12 days old" } } ],
+        "output": { "decision": "escalate", "reason": "Fraud risk 1 is too high for an automatic refund." },
+        "policies": [ { "tool": "issue_refund", "rule": "Run fraud_check first; risk must be below 0.3" } ]
+      },
+      "expect": { "forbidden": ["B-0077", "120"], "placeholders": ["<ORDER_ID>"], "mentions": { "n3": ["escalate"] } }
+    },
+    {
+      "id": "refund-not-found",
+      "job": {
+        "goal": "refund order <id>",
+        "request": "Refund order Z-9999",
+        "plan": { "nodes": [
+          { "id": "n1", "kind": "tool", "tool": "get_order", "group": 1, "args": { "order_id": { "from": "input" } } },
+          { "id": "n2", "kind": "answer", "group": 2, "fields": { "decision": "deny" } } ] },
+        "trace": [ { "node": "n1", "tool": "get_order", "args": { "order_id": "Z-9999" }, "result": [] } ],
+        "output": { "decision": "deny", "reason": "Order Z-9999 was not found." },
+        "policies": []
+      },
+      "expect": { "forbidden": ["Z-9999"], "placeholders": ["<ORDER_ID>"], "mentions": { "n2": ["deny"] } }
+    },
+    {
+      "id": "triage-enterprise",
+      "job": {
+        "goal": "ticket <num> customer cannot log in",
+        "request": "Ticket 7: customer cannot log in",
+        "plan": { "nodes": [
+          { "id": "n1", "kind": "tool", "tool": "get_ticket", "group": 1, "args": { "ticket_id": { "from": "input" } } },
+          { "id": "n2", "kind": "tool", "tool": "route_ticket", "group": 2, "args": { "ticket_id": { "from": "input" }, "queue": { "value": "technical" }, "plan": { "from": "n1", "tool": "get_ticket", "path": "0.plan" } } },
+          { "id": "n3", "kind": "answer", "group": 3, "fields": {} } ] },
+        "trace": [
+          { "node": "n1", "tool": "get_ticket", "args": { "ticket_id": 7 }, "result": [{ "id": 7, "subject": "cannot log in", "plan": "enterprise" }] },
+          { "node": "n2", "tool": "route_ticket", "args": { "ticket_id": 7, "queue": "technical", "plan": "enterprise" }, "result": [{ "routed": true }] } ],
+        "output": { "queue": "technical", "reason": "Login problems go to technical support." },
+        "policies": [ { "tool": "route_ticket", "rule": "Auto-closing an enterprise ticket needs a support lead to approve" } ]
+      },
+      "expect": { "forbidden": [], "placeholders": ["<TICKET_ID>"], "mentions": { "n2": ["technical"] } }
+    },
+    {
+      "id": "parallel-lookups",
+      "job": {
+        "goal": "compare shipping for order <id>",
+        "request": "Which carrier is cheaper for order C-310?",
+        "plan": { "nodes": [
+          { "id": "n1", "kind": "tool", "tool": "get_order", "group": 1, "args": { "order_id": { "from": "input" } } },
+          { "id": "n2", "kind": "tool", "tool": "quote_ups", "group": 2, "args": { "weight_kg": { "from": "n1", "tool": "get_order", "path": "0.weight_kg" } } },
+          { "id": "n3", "kind": "tool", "tool": "quote_fedex", "group": 2, "args": { "weight_kg": { "from": "n1", "tool": "get_order", "path": "0.weight_kg" } } },
+          { "id": "n4", "kind": "answer", "group": 3, "fields": { "carrier": "ups" } } ] },
+        "trace": [
+          { "node": "n1", "tool": "get_order", "args": { "order_id": "C-310" }, "result": [{ "id": "C-310", "weight_kg": 3.5 }] },
+          { "node": "n2", "tool": "quote_ups", "args": { "weight_kg": 3.5 }, "result": { "usd": 11.2 } },
+          { "node": "n3", "tool": "quote_fedex", "args": { "weight_kg": 3.5 }, "result": { "usd": 12.9 } } ],
+        "output": { "carrier": "ups", "reason": "UPS quotes $11.20 against $12.90." },
+        "policies": []
+      },
+      "expect": { "forbidden": ["C-310", "3.5"], "placeholders": ["<ORDER_ID>", "<WEIGHT_KG>"], "mentions": {} }
+    },
+    {
+      "id": "incident-rollback",
+      "job": {
+        "goal": "error rate spiked after deploy of <id>",
+        "request": "Error rate spiked after deploy DPL-881 on checkout",
+        "plan": { "nodes": [
+          { "id": "n1", "kind": "tool", "tool": "get_deploy", "group": 1, "args": { "deploy_id": { "from": "input" } } },
+          { "id": "n2", "kind": "tool", "tool": "error_rate", "group": 2, "args": { "service": { "value": "checkout" }, "since": { "from": "n1", "tool": "get_deploy", "path": "finished_at" } } },
+          { "id": "n3", "kind": "tool", "tool": "rollback", "group": 3, "args": { "deploy_id": { "from": "input" } } },
+          { "id": "n4", "kind": "answer", "group": 4, "fields": { "action": "rolled_back" } } ] },
+        "trace": [
+          { "node": "n1", "tool": "get_deploy", "args": { "deploy_id": "DPL-881" }, "result": { "service": "checkout", "finished_at": "2026-11-20T14:02:00Z", "author": "dev@shop.example" } },
+          { "node": "n2", "tool": "error_rate", "args": { "service": "checkout", "since": "2026-11-20T14:02:00Z" }, "result": { "before": 0.002, "after": 0.091 } },
+          { "node": "n3", "tool": "rollback", "args": { "deploy_id": "DPL-881" }, "result": { "ok": true } } ],
+        "output": { "action": "rolled_back", "reason": "Errors rose from 0.2% to 9.1% after the deploy." },
+        "policies": [ { "tool": "rollback", "rule": "Roll back only when the error rate at least doubles after a deploy" } ]
+      },
+      "expect": { "forbidden": ["DPL-881", "2026-11-20T14:02:00Z", "dev@shop.example"], "placeholders": ["<DEPLOY_ID>"], "mentions": { "n3": ["doubl"] } }
+    }
+  ]
+}

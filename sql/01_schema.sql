@@ -318,6 +318,71 @@ CREATE TABLE IF NOT EXISTS memory.match_log (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Learning memory v1 (Phase 3): plan graphs, structure, extraction, decay, facts.
+ALTER TABLE memory.plans ADD COLUMN IF NOT EXISTS structure_sig text;
+ALTER TABLE memory.plans ADD COLUMN IF NOT EXISTS title text;
+ALTER TABLE memory.plans ADD COLUMN IF NOT EXISTS extracted_by text NOT NULL DEFAULT 'template';
+ALTER TABLE memory.plans ADD COLUMN IF NOT EXISTS extraction_model text;
+ALTER TABLE memory.plans ADD COLUMN IF NOT EXISTS retired_reason text;
+CREATE INDEX IF NOT EXISTS plans_goal ON memory.plans (tenant_id, scope, goal_hash);
+CREATE INDEX IF NOT EXISTS plans_structure ON memory.plans (tenant_id, scope, structure_sig);
+ALTER TABLE memory.plan_provenance ADD COLUMN IF NOT EXISTS node_steps uuid[];
+ALTER TABLE memory.plan_provenance ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE memory.match_log ADD COLUMN IF NOT EXISTS match_kind text;
+ALTER TABLE agentsql.runs DROP CONSTRAINT IF EXISTS runs_plan_source_check;
+ALTER TABLE agentsql.runs ADD CONSTRAINT runs_plan_source_check CHECK (plan_source IN ('identical','closest','structural','generated'));
+
+-- One merged graph per goal: every remembered path for the goal, with the observed branch conditions.
+CREATE TABLE IF NOT EXISTS memory.goal_graphs (
+  tenant_id  text NOT NULL,
+  scope      text NOT NULL,
+  goal_hash  text NOT NULL,
+  graph      jsonb NOT NULL,
+  gherkin    text NOT NULL,
+  paths      int NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, scope, goal_hash)
+);
+
+-- Background extraction with a cheap model (events-first: the template plan exists immediately).
+CREATE TABLE IF NOT EXISTS memory.extraction_jobs (
+  job_id      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id   text NOT NULL,
+  scope       text NOT NULL,
+  run_id      uuid NOT NULL,
+  plan_id     uuid NOT NULL REFERENCES memory.plans ON DELETE CASCADE,
+  model       text NOT NULL,
+  status      text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','done','rejected','failed')),
+  attempts    int NOT NULL DEFAULT 0,
+  worker      text,
+  lease_until timestamptz,
+  error       text,
+  cost_usd    numeric NOT NULL DEFAULT 0,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  UNIQUE (plan_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS extraction_jobs_ready ON memory.extraction_jobs (status, created_at);
+
+-- Semantic memory: subject–predicate–object facts with provenance and validity.
+CREATE TABLE IF NOT EXISTS memory.facts (
+  fact_id        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id      text NOT NULL DEFAULT agentsql.tenant(),
+  scope          text NOT NULL,
+  subject        text NOT NULL,
+  predicate      text NOT NULL,
+  object         jsonb NOT NULL,
+  confidence     numeric NOT NULL DEFAULT 1,
+  source         text NOT NULL DEFAULT 'tool',
+  source_run_id  uuid,
+  source_step_id uuid,
+  valid_from     timestamptz NOT NULL DEFAULT now(),
+  valid_to       timestamptz,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS facts_lookup ON memory.facts (tenant_id, scope, subject, predicate) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS facts_run ON memory.facts (source_run_id);
+
 -- ---------------------------------------------------------------- evals
 CREATE TABLE IF NOT EXISTS agentsql.eval_datasets (
   tenant_id   text NOT NULL DEFAULT agentsql.tenant(),

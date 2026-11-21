@@ -1,0 +1,166 @@
+# Learning memory
+
+Memory makes agents cheaper and more reliable with use: it learns which procedures worked for which requests and hands them to the next similar run. Everything lives in the `memory` schema of the same database, and you use it through `memory.*` functions.
+
+## Turn it on
+
+Give an agent a memory scope. Runs read and write memory by default (`memory_mode` `read_write`); a run can opt out with `{"memory":"off"}`.
+
+```sql
+SELECT agentsql.create_agent('refund_agent', 'claude', 'Handle refund requests…', ARRAY['get_order','fraud_check','issue_refund'], NULL,
+  '{"memory_scope":"refund_memory","plan_first":true}');
+
+-- optional: tune the scope
+SELECT memory.create_scope('refund_memory', '{
+  "extractor_model": "haiku",      -- a cheap model writes the Gherkin in the background
+  "facts": true,                   -- remember what read tools returned
+  "decay_days": 90,                -- older evidence counts less
+  "promote_after": 1, "min_success": 0.6, "retire_below": 0.4,
+  "min_similarity": 0.6, "structural_min_similarity": 0.3
+}');
+```
+
+Only **live** runs teach memory (not `shadow` or `stub` runs, and not evals).
+
+## What a finished run teaches
+
+### 1. A plan graph (straight away, no model)
+
+```sql
+SELECT plan FROM memory.plans WHERE scope = 'refund_memory' LIMIT 1;
+```
+
+```json
+{"version": 2,
+ "nodes": [
+  {"id": "n1", "kind": "tool",     "tool": "get_order",    "group": 1, "args": {"order_id": {"from": "input"}}},
+  {"id": "n2", "kind": "subagent", "tool": "fraud_check",  "group": 2, "args": {"order_id": {"from": "input"}}},
+  {"id": "n3", "kind": "tool",     "tool": "issue_refund", "group": 3,
+   "args": {"order_id": {"from": "input"}, "amount": {"from": "n1", "tool": "get_order", "path": "0.amount"}}},
+  {"id": "n4", "kind": "answer", "group": 4, "fields": {"decision": "approve"}}],
+ "edges": [{"from": "n1", "to": "n2"}, {"from": "n2", "to": "n3"}, {"from": "n3", "to": "n4"}]}
+```
+
+- **group** is the turn; calls in the same turn ran in parallel.
+- **args** record where each value came from: `{"from":"input"}` (it appears in the request), `{"from":"n1","path":"0.amount"}` (an earlier result), `{"value":…}` (a literal such as a queue name), or `{"from":"unknown"}`.
+- **The answer node** keeps the answer's categorical fields (enums and booleans in the output schema), so paths that end differently stay distinct.
+- **structure_sig** hashes the tool flow without wording or arguments; plans with the same signature are the same procedure.
+
+The goal is normalized ("Order A-1042 arrived broken" → `order <id> arrived broken`), and identical plans for the same goal merge their evidence.
+
+### 2. A goal graph with branches
+
+All remembered paths for one goal are merged into a graph. Where they diverge, AgentSQL looks at the results the runs got at the branch point and finds a value that separates them:
+
+```sql
+SELECT graph, gherkin FROM memory.goal_graphs WHERE scope = 'refund_memory';
+```
+
+```
+1. get_order(order_id ← request)
+2. fraud_check(order_id ← request)
+- If fraud_check.risk <= 0.05 (seen in 2 runs):
+   3. issue_refund(amount ← get_order 0.amount, order_id ← request)
+   4. answer with decision = "approve"
+- If fraud_check.risk >= 1 (seen in 1 run):
+   3. answer with decision = "escalate"
+```
+
+Separators, in order of preference: one categorical value per branch (`tier = 'gold'`), non-overlapping numeric ranges (`risk <= 0.05` / `risk >= 1`), several categorical values per branch. Empty lookups count too: `get_order.rows <= 0` → deny. Free text and ID fields are never used. A condition is **what the runs saw**, not the rule; it narrows as more runs arrive, and the extractor model can state the real rule (for example the 0.3 threshold from a policy) in the scenario wording.
+
+### 3. Gherkin, written by a cheap model (optional, in the background)
+
+Every plan gets template Gherkin immediately. With `extractor_model` set, a job is queued, and an executor runs it when idle (or `agentsql memory extract --db …`). The model sees the plan nodes, the trace (args and results), the answer and the policies on those tools, and writes one scenario per node plus a title.
+
+Before the wording is used, values from the run are replaced with placeholders named after their argument (`A-1042` → `<ORDER_ID>`, `42` → `<AMOUNT>`, emails → `<EMAIL>`), and the database checks that:
+
+- every node has a complete scenario (name, given, when, then);
+- each tool scenario names its tool in its When;
+- no text contains personal data or secrets;
+- no value from the run's arguments or request survived.
+
+A reply that fails is **rejected** and the template stays; the reason is in `memory.extraction_jobs.error`. Model cost goes on the job (`cost_usd`), not on the run.
+
+```sql
+SELECT status, error, cost_usd FROM memory.extraction_jobs ORDER BY created_at DESC;
+```
+
+### 4. Facts (optional)
+
+With `facts: true`, results of **read** tools become facts. The subject is the call's arguments, the predicate is `tool.field`:
+
+```sql
+SELECT * FROM memory.query_facts('refund_memory', 'order_id=A-1042');
+--  order_id=A-1042 | get_order.amount | 42     | tool
+--  order_id=A-1042 | get_order.tier   | "gold" | tool
+--  order_id=A-1042 | fraud_check.risk | 0.05   | tool
+
+SELECT memory.upsert_fact('refund_memory', 'order_id=A-1042', 'get_order.status', '"returned"');   -- supersedes "delivered"
+SELECT * FROM memory.query_facts('refund_memory', 'order_id=A-1042', 'get_order.status', now() - interval '1 day');  -- as of yesterday
+```
+
+Values that look like personal data (emails, card or social-security numbers, fields named email, phone, address…) and secrets are skipped; writing one directly fails with `MEM201`. `allow_pii: true` lifts the personal-data check (never the secrets check). `fact_ttl_days` hides older facts.
+
+## What the next run gets
+
+At run start the executor calls `memory.match_plan` with the agent's `memory_match` option (default `auto`, which tries each kind in turn):
+
+| `runs.plan_source` | When | What the model sees |
+|---|---|---|
+| `identical` | Same normalized goal; plan `active`/`promoted` with score ≥ `min_success` | The goal's branching checklist (or the single plan). With `plan_first`, it **becomes the to-do list** and the planning call is skipped |
+| `closest` | Goal cosine ≥ `min_similarity` | The plan's Gherkin as an example |
+| `structural` | Goal cosine ≥ `structural_min_similarity`, and the same tool flow worked for **at least two different goals** | The flow as a skeleton, scored on the pooled evidence |
+| `generated` | Nothing suitable | Nothing |
+
+A remembered plan never bypasses policy: every step is still proposed and gated.
+
+**Procedures** answer "how was this tool used in situations like this?":
+
+```sql
+SELECT * FROM memory.match_procedure('issue_refund', 'Order B-9 arrived broken', 'refund_memory');
+-- args: {"amount":{"from":"n1","tool":"get_order","path":"0.amount"},"order_id":{"from":"input"}}
+-- after_tool: fraud_check · uses: 12 · success_rate: 0.93
+```
+
+## Scoring and lifecycle
+
+- **Score** = (Σ w·success + 1) / (Σ w + 2), where w = exp(−age in days / `decay_days`). Evidence from long ago counts less, so a plan that stopped being used drifts back to 0.5.
+- **candidate → active** after `promote_after` uses with score ≥ `min_success`; only active and promoted plans are reused as identical.
+- **retired** when the score is below `retire_below` after 10 uses, or by `memory.retire_plan` (a manual retirement sticks).
+- **promoted** by `memory.promote_plan`; preferred over other identical plans.
+- **Feedback:** `agentsql.record_outcome(run_id, success, …)` or `memory.record_feedback(run_id, success)` rescores the plans built from a run (for example when a refund is later reversed).
+- **Forgetting:** `memory.forget_run(run_id)` removes the run's provenance, facts and extraction jobs; plans left with no evidence are deleted.
+
+## Measuring it
+
+```sql
+SELECT memory.stats('refund_memory');
+-- reuse_rate, runs_by_plan_source, success_rate_by_source, cost_per_success_by_source,
+-- avg_model_calls_by_source, plans_by_status, branching_goals, extraction {jobs, cost_usd}, facts
+
+SELECT * FROM memory.stats_series('refund_memory', 10);   -- per batch of 10 finished runs
+```
+
+`npm run bench:memory` runs a fixed workload of 48 refund requests with memory off and on and writes [memory-benchmark.md](memory-benchmark.md) with this chart:
+
+![Reuse rate and cost per successful run, memory on vs off](memory-benchmark.svg)
+
+With the scripted model the cost is estimated from prompt size; pass `-- --provider anthropic --model <id>` for real numbers.
+
+## Choosing an extractor model
+
+`evals/extraction/cases.json` holds six finished runs (refund approve, escalate and not-found, ticket triage, parallel lookups, an incident rollback) with what a faithful extraction must contain and must not leak. Score a model before pointing a scope at it:
+
+```bash
+agentsql memory eval-extraction --provider anthropic --model claude-haiku-5-5
+agentsql memory eval-extraction --provider bedrock --model <model-id> --region us-east-1
+```
+
+Each case reports `coverage`, `tool_named`, `no_leaks`, `placeholders` and `rules` (does the wording carry the rule behind a step, like the 0.3 risk threshold). A case is **accepted** when it would pass the database's checks. The template wording scores about 0.94 with rules at 0.67; a good model should reach 1 on everything.
+
+## Limits in v1
+
+- Goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms. pgvector and model embeddings come next.
+- Branch conditions are only looked for in the branch point's own results.
+- Facts are a SQL API; agents don't read them during runs yet.
+- The log-mining agent and memory as a separate service are later phases.

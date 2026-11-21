@@ -1,7 +1,7 @@
 export { AgentSQL, type ParamDef } from './client.js';
 export { Executor, UPDATE_PLAN_TOOL, keepsPlan, type ExecutorOptions } from './executor.js';
 export { openDb, openPGlite, openPostgres, migrate, type Db, type PgSsl, type PoolOptions, type SessionSettings } from './db.js';
-export { ScriptedModel, AnthropicModel, BedrockModel, toConverseMessages, completionPrompt, type BedrockClientLike, providerRegistry, buildMessages, toolSchemas, systemPrompt, estimateContextTokens, parseReview, renderSteps, renderTodo, parsePlanItems, currentPlan, type ScriptSet, type TodoItem, type Review, FINAL_TOOL, type Script, type ScriptContext } from './models.js';
+export { ScriptedModel, AnthropicModel, BedrockModel, toConverseMessages, completionPrompt, type BedrockClientLike, providerRegistry, buildMessages, toolSchemas, systemPrompt, estimateContextTokens, parseReview, renderSteps, renderTodo, parsePlanItems, currentPlan, planChecklist, graphChecklist, callText, templateExtraction, type ScriptSet, type TodoItem, type Review, FINAL_TOOL, type Script, type ScriptContext } from './models.js';
 export { SqlToolAdapter, HttpToolAdapter, McpToolAdapter, CodeToolAdapter, QuickJsSandbox, ExecutorCrash, resolveStub, type ToolAdapter, type McpServerConfig, type CodeSandboxProvider } from './tools.js';
 export { runEval, deployAgentVersion, type EvalResult } from './evals.js';
 export { importSkill, exportSkill, parseSkillMd, renderSkillMd } from './skills.js';
@@ -11,3 +11,5 @@ export { FunctionToolAdapter, sign, verifySignature, interpret, type FunctionReq
 export { PythonSandbox, PythonError } from './python.js';
 export { PyodideSandbox } from './tools.js';
 export { loadTool, placement, runToolTests, packageLambda, deployLambda, registration, scaffold, sandboxCode, localCommand, type ToolSpec, type Placement } from './toolkit.js';
+export { MemoryWorker, extractionInput, parseExtraction, placeholderize, type ExtractionOutcome } from './memory.js';
+export { runExtractionEval, scoreExtraction, defaultExtractionCases, type ExtractionCase, type CaseScore } from './extraction-eval.js';

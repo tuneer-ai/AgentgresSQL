@@ -1,7 +1,8 @@
 import os from 'node:os';
 import type { Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, RunContext, RunRow, StepRow, ToolDef } from './types.js';
-import { currentPlan, estimateContextTokens, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
+import { currentPlan, estimateContextTokens, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
+import { MemoryWorker } from './memory.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, resolveStub, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 
@@ -25,6 +26,8 @@ export interface ExecutorOptions {
   maxTurnsPerClaim?: number;
   /** Default token budget for the model's view before older steps are compacted (agent option compact_at_tokens overrides). */
   compactAtTokens?: number;
+  /** Process memory extraction jobs (cheap-model Gherkin) when idle. Default true. */
+  memoryWorker?: boolean;
 }
 
 /** Built-in tools offered to agents that have skills attached. */
@@ -71,6 +74,7 @@ export class Executor {
   private mcp?: McpToolAdapter;
   /** Per-run deadlines (epoch ms) set by runOne/drain: hand the run back before this time. */
   private deadlines = new Map<string, number>();
+  private memory: MemoryWorker;
 
   constructor(private opts: ExecutorOptions) {
     this.db = opts.db;
@@ -83,6 +87,12 @@ export class Executor {
       code: opts.adapters?.code ?? new CodeToolAdapter(opts.codeSandbox),
       function: opts.adapters?.function ?? new FunctionToolAdapter(opts.functions),
     };
+    this.memory = new MemoryWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+  }
+
+  /** Run pending memory extraction jobs (background Gherkin writing by the scope's extractor_model). */
+  async extractMemory(max = 100): Promise<number> {
+    return this.memory.drain(max);
   }
 
   private emit(type: string, run_id: string, extra: Record<string, unknown> = {}) {
@@ -97,7 +107,8 @@ export class Executor {
       while (!this.stopped) {
         if (n++ % 10 === 0) await this.reap();
         const did = await this.tick();
-        if (!did) await sleep(this.opts.pollMs ?? 200);
+        const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
+        if (!did && !extracted) await sleep(this.opts.pollMs ?? 200);
       }
     })();
   }
@@ -129,6 +140,7 @@ export class Executor {
       await this.reap();
       const did = await this.tick();
       if (did) continue;
+      if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
       const busy = await this.db.query(`SELECT count(*)::int AS n FROM agentsql.runs WHERE status IN ('runnable','running','pending')`);
       if (busy.rows[0].n === 0) return;
       await sleep(20);
@@ -343,8 +355,12 @@ export class Executor {
     const run = ctx.run;
     if (run.step_count > 0 || run.plan_source || run.memory_mode === 'off' || !ctx.agent.memory_scope) return;
     const goal = typeof run.input === 'string' ? run.input : JSON.stringify(run.input);
+    // agent option memory_match: identical | closest | structural | identical_then_closest | auto (default)
+    const mode = ctx.agent.options?.memory_match ?? 'auto';
     const m = await this.db.query(
-      `SELECT * FROM memory.match_plan($1, $2, 'identical_then_closest', 0.6, 1, 0.6, $3)`, [goal, ctx.agent.memory_scope, run.run_id]);
+      `SELECT * FROM memory.match_plan($1, $2, $3, memory.scope_opt($2, 'min_success', 0.6, $4), 1,
+         memory.scope_opt($2, 'min_similarity', 0.6, $4)::float8, $5)`,
+      [goal, ctx.agent.memory_scope, mode, run.tenant_id, run.run_id]);
     const hit = m.rows[0];
     await this.db.query('SELECT agentsql.exec_set_plan($1, $2, $3, $4)', [run.run_id, this.id, hit?.plan_id ?? null, hit ? hit.match_kind : 'generated']);
     if (hit) this.emit('plan_reused', run.run_id, { plan_id: hit.plan_id, kind: hit.match_kind, score: Number(hit.score) });
@@ -375,7 +391,7 @@ export class Executor {
     let text: string | null;
     let source: string;
     if (fromMemory) {
-      text = planChecklist(ctx.plan!.plan) || ctx.plan!.gherkin;
+      text = (ctx.plan!.graph ? graphChecklist(ctx.plan!.graph) : planChecklist(ctx.plan!.plan)) || ctx.plan!.gherkin;
       source = 'memory';
     } else {
       text = await this.complete(ctx, 'plan', feedback

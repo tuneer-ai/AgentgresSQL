@@ -78,10 +78,12 @@ export interface AgentRow {
 
 export interface PlanHint {
   plan_id: string;
-  source: 'identical' | 'closest';
+  source: 'identical' | 'closest' | 'structural';
   plan: any;
   gherkin: string;
   score: number;
+  /** The goal's merged graph (all remembered paths with branch conditions), for identical matches with more than one path. */
+  graph?: any;
 }
 
 export interface RunContext {
@@ -107,7 +109,7 @@ export interface ModelTurn {
 }
 
 /** Side calls the executor makes besides acting: planning, self-review and summarizing history. */
-export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize';
+export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'extract';
 export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
 
 export interface ModelProvider {

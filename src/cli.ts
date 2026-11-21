@@ -6,6 +6,7 @@ import { AgentSQL } from './client.js';
 import { Executor } from './executor.js';
 import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from './models.js';
 import { runEval } from './evals.js';
+import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js';
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
 import { deployLambda, loadTool, packageLambda, placement, registration, runToolTests, scaffold, type Placement } from './toolkit.js';
@@ -29,6 +30,11 @@ Usage:
   agentsql tool deploy <dir> --db <spec> [--target auto|sandbox|lambda|http] [--role <arn>] [--region <r>] [--skip-tests]
                                                         Test, then register: sandbox if it needs nothing else,
                                                         otherwise a Lambda function (tagged agentsql:tool=true) or HTTP endpoint
+
+  agentsql memory stats <scope> --db <spec> [--batch n]  Reuse rate and cost per success, overall and per batch of runs
+  agentsql memory extract --db <spec>                   Run pending extraction jobs (cheap-model Gherkin) and exit
+  agentsql memory eval-extraction --provider anthropic|bedrock|scripted --model <id> [--cases f.json]
+                                                        Score an extractor model on the extraction eval set
 
 <spec> is "pglite" (in memory), "pglite:./dir" (persisted) or a postgres:// URL.
 Options: --tenant <id>  --principal <name>  --concurrency <n>`;
@@ -117,6 +123,29 @@ async function main() {
         const r = await c.sql(`SELECT name, version, status, source, is_current, tools, left(description, 80) AS description FROM agentsql.skills WHERE tenant_id = agentsql.tenant() ORDER BY name, version`);
         console.table(r.rows);
       }
+      await c.close(); return;
+    }
+    case 'memory': {
+      if (pos[1] === 'eval-extraction') {
+        const providers: Record<string, any> = { anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) };
+        const prov = flags.provider ?? 'scripted';
+        if (!providers[prov]) throw new Error(`unknown provider ${prov}`);
+        const cases = flags.cases ? JSON.parse(fs.readFileSync(flags.cases, 'utf8')).cases : defaultExtractionCases();
+        const options = flags.region ? { region: flags.region } : {};
+        const r = await runExtractionEval(providers[prov], { name: flags.model ?? prov, provider: prov, options }, cases);
+        console.table(r.cases.map((x) => ({ case: x.id, score: x.score, accepted: x.accepted, ...x.metrics, error: x.error ?? '' })));
+        console.log(JSON.stringify(r.summary, null, 2));
+        process.exit(r.summary.accepted === 1 ? 0 : 1);
+      }
+      const c = await open(flags);
+      if (pos[1] === 'extract') {
+        const ex = executor(c, flags);
+        console.log(JSON.stringify({ processed: await ex.extractMemory() }));
+        await ex.stop();
+      } else if (pos[1] === 'stats') {
+        console.log(JSON.stringify(await c.memoryStats(pos[2]), null, 2));
+        console.table(await c.memoryStatsSeries(pos[2], Number(flags.batch ?? 10)));
+      } else throw new Error('usage: agentsql memory stats|extract|eval-extraction');
       await c.close(); return;
     }
     case 'tool': {

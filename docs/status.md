@@ -1,4 +1,4 @@
-# Status: what 0.2.0-alpha covers
+# Status: what 0.3.0-alpha covers
 
 Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postgres 18 in WASM) and PostgreSQL 16.
 
@@ -71,13 +71,33 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Memory limit for the Python sandbox | ❌ time limit only |
 | MCP server registry, secret references, draft tool versions and publish approval | ❌ next |
 
+## Phase 3 — learning memory v1 ✅
+| Item | Status |
+|---|---|
+| Plan DAG per run: turns (parallel calls), argument sources (request / earlier result path / literal), answer outcome | ✅ `memory.build_plan` |
+| Normalization: entity values → placeholders in goals and scenarios | ✅ goals by regex; scenarios by placeholderize + database validation |
+| Goal graphs: all paths for a goal merged, branch conditions read from observed results | ✅ numeric ranges, categorical values, empty results (`rows`) at the branch point |
+| Gherkin extraction with a cheap model, in the background (events-first) | ✅ scope `extractor_model`; jobs leased and retried; validated before use; cost recorded |
+| Identical / closest / structural matching | ✅ structural pools evidence across goals with the same tool flow |
+| Scoring with time decay; lifecycle (candidate, active, promoted, retired) | ✅ `decay_days`; manual retirement sticks |
+| Procedures (how a tool's arguments were filled in similar goals) | ✅ `memory.match_procedure` (derived from plans) |
+| Facts with provenance, supersession and validity | ✅ from read-tool results (opt-in), from the extractor, or manual; PII and secrets refused |
+| `forget_run`, `get_plan` | ✅ |
+| `memory.stats` / `memory.stats_series` | ✅ reuse rate, success, model calls and cost per success by source and over time |
+| Extraction eval set | ✅ 6 cases in `evals/extraction/cases.json`; `agentsql memory eval-extraction` |
+| Reuse-rate and cost-per-success chart on a fixed workload | ✅ `npm run bench:memory` → [memory-benchmark.md](memory-benchmark.md) (scripted model; real-model run not done yet) |
+| pgvector / model embeddings | ❌ goals still use the 128-dim hashing embedding; synonyms don't match as closest |
+| Facts used by agents during runs | ❌ SQL API only; no recall tool yet |
+| Log-mining agent for external events | ❌ |
+| Memory as a separate service | ❌ Phase 5 |
+
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
 - **Single tenant by default.** `tenant_id` is on every table and set from the session, but there are no RLS policies yet.
 - **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
 - **Native SQL needs agentsql-proxy**; PGlite uses the functions.
-- **Memory extraction is template-based.** Gherkin is generated from step templates and embeddings are hashing-trick vectors. Model-based extraction, pgvector and structural matching are Phase 3.
+- **Memory:** goal similarity uses hashing-trick embeddings (word overlap, no synonyms). Branch conditions are the ranges the runs saw (e.g. `risk <= 0.05`), not the true threshold, until more runs or the extractor model's wording narrow them; conditions are only looked for at the branch point's own results. The extractor model has only been run with the scripted model here; score a real one with `agentsql memory eval-extraction` first.
 - **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
 - **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.
 - **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
