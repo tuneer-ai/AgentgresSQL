@@ -1,0 +1,23 @@
+[package]
+name = "agentsql-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "Native SQL for AgentSQL: a Postgres wire-protocol proxy that turns CREATE AGENT, RUN AGENT and friends into agentsql.* calls"
+license = "Apache-2.0"
+
+[lib]
+name = "agentsql_proxy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agentsql-proxy"
+path = "src/main.rs"
+
+[dependencies]
+datafusion-sql = { version = "55.3.0", default-features = false }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal"] }
+bytes = "1"
+
+[dev-dependencies]
+tokio-postgres = "0.7"
