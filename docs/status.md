@@ -1,0 +1,43 @@
+# Status: what 0.2.0-alpha covers
+
+Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postgres 18 in WASM) and PostgreSQL 16.
+
+## Phase 1 — demo ✅
+| Item | Status |
+|---|---|
+| PGlite + TypeScript executor | ✅ |
+| SQL functions for models, tools, agents, policies | ✅ |
+| Refund agent + fraud subagent + MCP payments tool | ✅ |
+| Policy gate trigger (allowed / blocked / awaiting_approval), fail closed | ✅ |
+| Approval pause (no lease held) and resume; deny; expiry via reaper | ✅ |
+| Basic plan reuse: identical (normalized-goal hash) and closest (embedding cosine) | ✅ hashing-trick embeddings |
+| Stub model swappable for Claude | ✅ `AnthropicModel` (request format tested with a mocked API; not tested against the live API from this environment) |
+
+## Phase 2 — open-source alpha
+| Item | Status |
+|---|---|
+| Postgres support (same schema and SQL) | ✅ full suite passes on Postgres 16 |
+| Tool adapters: SQL, HTTP, MCP | ✅ SQL, HTTP (templating, idempotency header, retries), MCP over stdio. MCP over streamable HTTP implemented, untested |
+| Leases, heartbeats, reaper | ✅ |
+| Idempotency keys; exactly-once retry after crash; uncertain-outcome handling for non-idempotent writes | ✅ |
+| Replay in stub mode + diff | ✅ |
+| Sandboxes: `shadow`, `stub`, tool mocks | ✅ (`fork` is Phase 4) |
+| Budgets: per run (tree), per agent/tenant per period | ✅ |
+| Eval datasets, deterministic scorers (exact, numeric, schema, sql, trajectory, policy, cost), eval gates on agent versions | ✅ |
+| Policy tests, required before a new policy version activates | ✅ |
+| CLI (`demo`, `migrate`, `executor`, `eval`, `test-policies`, `runs`, `sql`) | ✅ |
+| npm package build | ✅ `npm run build` (not published) |
+| CI workflow on PGlite + Postgres | ✅ written (`.github/workflows/ci.yml`); runs locally, not yet run on GitHub |
+| Examples: 3 agents | ✅ refund_agent, fraud_agent, triage_agent (+ hasty_refund_agent for policy demos) |
+
+## Known limitations (alpha)
+- **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
+- **Single tenant by default.** `tenant_id` is on every table and set from the session, but there are no RLS policies yet.
+- **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
+- **Functions only.** Native `CREATE AGENT` syntax (L2) is not implemented.
+- **Memory extraction is template-based.** Gherkin is generated from step templates and embeddings are hashing-trick vectors. Model-based extraction, pgvector and structural matching are Phase 3.
+- **No context compaction.** Long runs send the full step history to the model.
+- **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.
+- **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
+- **Not yet:** `fork` sandboxes, `code` tools in isolated runtimes, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
+- **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

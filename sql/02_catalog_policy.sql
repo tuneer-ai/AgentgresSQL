@@ -1,0 +1,440 @@
+-- Catalog API, policy compilation, policy built-ins and the step gate.
+
+-- ---------------------------------------------------------------- helpers
+CREATE OR REPLACE FUNCTION agentsql.params_to_schema(params jsonb) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE p jsonb; props jsonb := '{}'; req jsonb := '[]'; prop jsonb;
+BEGIN
+  FOR p IN SELECT * FROM jsonb_array_elements(coalesce(params, '[]')) LOOP
+    prop := jsonb_build_object('type', coalesce(p->>'type', 'string'));
+    IF p ? 'description' THEN prop := prop || jsonb_build_object('description', p->'description'); END IF;
+    IF p ? 'enum' THEN prop := prop || jsonb_build_object('enum', p->'enum'); END IF;
+    props := props || jsonb_build_object(p->>'name', prop);
+    IF coalesce((p->>'required')::boolean, true) THEN req := req || to_jsonb(p->>'name'); END IF;
+  END LOOP;
+  RETURN jsonb_build_object('type', 'object', 'properties', props, 'required', req);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.validate_output(schema jsonb, output jsonb) RETURNS text
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE k text; prop jsonb; v jsonb; t text;
+BEGIN
+  IF schema IS NULL THEN RETURN NULL; END IF;
+  IF jsonb_typeof(output) <> 'object' THEN RETURN 'output must be an object'; END IF;
+  FOR k IN SELECT jsonb_array_elements_text(coalesce(schema->'required', '[]')) LOOP
+    IF NOT output ? k OR output->k = 'null'::jsonb THEN RETURN format('missing required field "%s"', k); END IF;
+  END LOOP;
+  FOR k, prop IN SELECT * FROM jsonb_each(coalesce(schema->'properties', '{}')) LOOP
+    IF NOT output ? k OR output->k = 'null'::jsonb THEN CONTINUE; END IF;
+    v := output->k; t := prop->>'type';
+    IF t IN ('number','integer') AND jsonb_typeof(v) <> 'number' THEN RETURN format('field "%s" must be a number', k); END IF;
+    IF t = 'string' AND jsonb_typeof(v) <> 'string' THEN RETURN format('field "%s" must be a string', k); END IF;
+    IF t = 'boolean' AND jsonb_typeof(v) <> 'boolean' THEN RETURN format('field "%s" must be a boolean', k); END IF;
+    IF prop ? 'enum' AND NOT (prop->'enum') @> jsonb_build_array(v) THEN
+      RETURN format('field "%s" must be one of %s', k, prop->'enum');
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+
+-- ---------------------------------------------------------------- catalog API
+CREATE OR REPLACE FUNCTION agentsql.create_model(name text, provider text, options jsonb DEFAULT '{}', secret_ref text DEFAULT NULL)
+RETURNS void LANGUAGE sql AS $$
+  INSERT INTO agentsql.models (name, provider, options, secret_ref) VALUES (name, provider, options, secret_ref)
+  ON CONFLICT (tenant_id, name) DO UPDATE SET provider = EXCLUDED.provider, options = EXCLUDED.options, secret_ref = EXCLUDED.secret_ref
+$$;
+
+CREATE OR REPLACE FUNCTION agentsql.create_tool(
+  name text, kind text, params jsonb, description text,
+  body text DEFAULT NULL, target jsonb DEFAULT NULL, options jsonb DEFAULT '{}')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE v int;
+BEGIN
+  IF kind = 'agent' AND (target->>'agent') IS NULL THEN PERFORM agentsql.raise('AS103', 'agent tools need target {"agent": "<name>"}'); END IF;
+  SELECT coalesce(max(t.version), 0) + 1 INTO v FROM agentsql.tools t WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
+  UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
+  INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency, timeout_ms, retry, sandbox)
+  VALUES (name, v, kind, description, coalesce(params, '[]'), agentsql.params_to_schema(params), body, target,
+          coalesce(options->>'side_effect', 'read'), coalesce(options->>'idempotency', 'none'),
+          coalesce((options->>'timeout_ms')::int, 60000),
+          coalesce(options->'retry', '{"max_attempts":3,"base_ms":200}'), coalesce(options->'sandbox', '{}'));
+  RETURN v;
+END $$;
+
+-- Creates version 1, or a new version. If the agent requires an eval, the new version is a candidate
+-- until agentsql.activate_agent_version() finds a passing eval run for it.
+CREATE OR REPLACE FUNCTION agentsql.create_agent(
+  name text, model text, instructions text, tools text[],
+  output_schema jsonb DEFAULT NULL, options jsonb DEFAULT '{}')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE v int; prev agentsql.agents; gated boolean;
+BEGIN
+  SELECT * INTO prev FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name AND a.is_current;
+  SELECT coalesce(max(a.version), 0) + 1 INTO v FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name;
+  gated := prev.name IS NOT NULL AND coalesce(options->'require_eval', prev.required_eval) IS NOT NULL;
+  IF NOT gated THEN
+    UPDATE agentsql.agents a SET is_current = false WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name;
+  END IF;
+  INSERT INTO agentsql.agents (name, version, model, instructions, tools, output_schema, memory_scope, memory_mode,
+                               max_steps, max_depth, max_fanout, budget_usd, timeout, options, required_eval, status, is_current)
+  VALUES (name, v, model, instructions, coalesce(tools, '{}'), output_schema,
+          options->>'memory_scope', coalesce(options->>'memory_mode', CASE WHEN options ? 'memory_scope' THEN 'read_write' ELSE 'off' END),
+          coalesce((options->>'max_steps')::int, 20), coalesce((options->>'max_depth')::int, 3),
+          coalesce((options->>'max_fanout')::int, 10), (options->>'budget_usd')::numeric,
+          coalesce((options->>'timeout')::interval, '1 hour'), options,
+          coalesce(options->'require_eval', prev.required_eval),
+          CASE WHEN gated THEN 'candidate' ELSE 'active' END, NOT gated);
+  IF options ? 'memory_scope' THEN
+    INSERT INTO memory.scopes (name) VALUES (options->>'memory_scope') ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN v;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.activate_agent_version(name text, version int) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE a agentsql.agents; ok boolean;
+BEGIN
+  SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = agentsql.tenant() AND x.name = activate_agent_version.name AND x.version = activate_agent_version.version;
+  IF a.name IS NULL THEN PERFORM agentsql.raise('AS101', 'agent version not found'); END IF;
+  IF a.required_eval IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1 FROM agentsql.eval_runs e
+      WHERE e.tenant_id = a.tenant_id AND e.agent_name = a.name AND e.agent_version = a.version
+        AND e.eval_name = a.required_eval->>'eval' AND e.status IN ('passed','failed')
+        AND CASE coalesce(a.required_eval->>'op', '>=')
+              WHEN '>=' THEN e.score >= (a.required_eval->>'threshold')::numeric
+              WHEN '>'  THEN e.score >  (a.required_eval->>'threshold')::numeric
+              ELSE e.score >= (a.required_eval->>'threshold')::numeric END
+    ) INTO ok;
+    IF NOT ok THEN
+      PERFORM agentsql.raise('AS210', format('eval gate failed: %s must score %s %s for %s v%s',
+        a.required_eval->>'eval', coalesce(a.required_eval->>'op','>='), a.required_eval->>'threshold', a.name, a.version));
+    END IF;
+  END IF;
+  UPDATE agentsql.agents x SET is_current = false WHERE x.tenant_id = a.tenant_id AND x.name = a.name;
+  UPDATE agentsql.agents x SET is_current = true, status = 'active' WHERE x.tenant_id = a.tenant_id AND x.name = a.name AND x.version = a.version;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.create_budget(name text, scope_kind text, scope_value text, limit_usd numeric, period text, on_exceed text DEFAULT 'deny')
+RETURNS void LANGUAGE sql AS $$
+  INSERT INTO agentsql.budgets (name, scope_kind, scope_value, limit_usd, period, on_exceed)
+  VALUES (name, scope_kind, scope_value, limit_usd, period, on_exceed)
+  ON CONFLICT (tenant_id, name) DO UPDATE SET scope_kind = EXCLUDED.scope_kind, scope_value = EXCLUDED.scope_value,
+    limit_usd = EXCLUDED.limit_usd, period = EXCLUDED.period, on_exceed = EXCLUDED.on_exceed
+$$;
+
+CREATE OR REPLACE FUNCTION agentsql.create_mock(tool text, args_match jsonb, result jsonb DEFAULT NULL, error jsonb DEFAULT NULL, priority int DEFAULT 100)
+RETURNS uuid LANGUAGE sql AS $$
+  INSERT INTO agentsql.tool_mocks (tool_name, args_match, result, error, priority) VALUES (tool, args_match, result, error, priority) RETURNING mock_id
+$$;
+
+-- ---------------------------------------------------------------- policy built-ins
+CREATE OR REPLACE FUNCTION agentsql.cur_run() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('agentsql.cur_run', true), '')::uuid $$;
+CREATE OR REPLACE FUNCTION agentsql.cur_step() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('agentsql.cur_step', true), '')::uuid $$;
+CREATE OR REPLACE FUNCTION agentsql.cur_policy() RETURNS text LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('agentsql.cur_policy', true), '') $$;
+
+CREATE OR REPLACE FUNCTION agentsql.approval_granted() RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF current_setting('agentsql.test_mode', true) = 'on' THEN
+    RETURN coalesce(current_setting('agentsql.test_approval', true), 'false')::boolean;
+  END IF;
+  RETURN EXISTS (SELECT 1 FROM agentsql.approvals a WHERE a.step_id = agentsql.cur_step()
+                 AND a.policy_name = agentsql.cur_policy() AND a.status = 'approved');
+END $$;
+
+-- A committed step in this run for `tool` whose row satisfies `predicate` (SQL over steps columns, e.g. result).
+CREATE OR REPLACE FUNCTION agentsql.step_exists(tool text, predicate text DEFAULT 'true') RETURNS boolean
+LANGUAGE plpgsql STABLE AS $$
+DECLARE ok boolean;
+BEGIN
+  IF current_setting('agentsql.test_mode', true) = 'on' THEN
+    SELECT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(current_setting('agentsql.test_steps', true), '[]')::jsonb) s
+                   WHERE s->>'tool' = tool) INTO ok;
+    RETURN ok;
+  END IF;
+  EXECUTE format('SELECT EXISTS (SELECT 1 FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND status = ''committed'' AND (%s))', predicate)
+    INTO ok USING agentsql.cur_run(), tool;
+  RETURN ok;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.step_count(tool text) RETURNS int LANGUAGE sql STABLE AS $$
+  SELECT count(*)::int FROM agentsql.steps WHERE run_id = agentsql.cur_run() AND tool_name = tool AND status = 'committed'
+$$;
+
+CREATE OR REPLACE FUNCTION agentsql.spent_usd(scope text DEFAULT 'run') RETURNS numeric LANGUAGE sql STABLE AS $$
+  SELECT CASE scope
+    WHEN 'run'  THEN (SELECT cost_usd FROM agentsql.runs WHERE run_id = agentsql.cur_run())
+    WHEN 'root' THEN (SELECT sum(r.cost_usd) FROM agentsql.runs r
+                      WHERE r.root_run_id = (SELECT root_run_id FROM agentsql.runs WHERE run_id = agentsql.cur_run()))
+    WHEN 'agent_day' THEN (SELECT sum(r.cost_usd) FROM agentsql.runs r, agentsql.runs c
+                           WHERE c.run_id = agentsql.cur_run() AND r.agent_name = c.agent_name AND r.tenant_id = c.tenant_id
+                             AND r.created_at >= date_trunc('day', now()))
+    ELSE 0 END
+$$;
+
+CREATE OR REPLACE FUNCTION agentsql.contains_pii(t text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(t, '') ~* '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}'
+      OR coalesce(t, '') ~ '\m\d{3}-\d{2}-\d{4}\M'
+      OR coalesce(t, '') ~ '\m(?:\d[ -]?){13,16}\M'
+$$;
+CREATE OR REPLACE FUNCTION agentsql.contains_secret(t text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(t, '') ~ '(sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})' OR coalesce(t, '') ~* 'password\s*[=:]'
+$$;
+CREATE OR REPLACE FUNCTION agentsql.run_depth() RETURNS int LANGUAGE sql STABLE AS $$
+  SELECT depth FROM agentsql.runs WHERE run_id = agentsql.cur_run()
+$$;
+CREATE OR REPLACE FUNCTION agentsql.tool_idempotent(tool text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT idempotency <> 'none' FROM agentsql.tools WHERE tenant_id = agentsql.tenant() AND name = tool AND is_current
+$$;
+
+-- ---------------------------------------------------------------- policy compilation
+-- Rewrites :name bind variables in check_sql into lookups on the ctx jsonb, typed from the tool's
+-- parameters (before_tool) or the agent's output schema (before_output).
+CREATE OR REPLACE FUNCTION agentsql.compile_check(check_sql text, phase text, phase_tool text, target_kind text, target_name text)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  expr text := check_sql; nm text; typ text; repl text; schema jsonb;
+BEGIN
+  IF phase = 'before_tool' AND phase_tool IS NOT NULL AND phase_tool <> '*' THEN
+    SELECT params_schema INTO schema FROM agentsql.tools WHERE tenant_id = agentsql.tenant() AND name = phase_tool AND is_current;
+  ELSIF phase = 'before_output' AND target_kind = 'agent' THEN
+    SELECT output_schema INTO schema FROM agentsql.agents WHERE tenant_id = agentsql.tenant() AND name = target_name AND is_current;
+  END IF;
+  FOR nm IN SELECT DISTINCT m[1] FROM regexp_matches(check_sql, '(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)', 'g') AS m LOOP
+    IF nm IN ('run_id','root_run_id','parent_run_id','agent','tool','invoker','sandbox_mode','tenant_id') THEN
+      repl := format('(ctx->>%L)', nm);
+    ELSIF nm IN ('agent_version','step_seq','depth') THEN
+      repl := format('((ctx->>%L)::int)', nm);
+    ELSIF nm IN ('args','output','input') THEN
+      repl := format('(ctx->%L)', nm);
+    ELSE
+      typ := schema->'properties'->nm->>'type';
+      repl := CASE
+        WHEN typ IN ('number','integer') THEN format('((ctx->%L->>%L)::numeric)', CASE WHEN phase = 'before_output' THEN 'output' ELSE 'args' END, nm)
+        WHEN typ = 'boolean'             THEN format('((ctx->%L->>%L)::boolean)', CASE WHEN phase = 'before_output' THEN 'output' ELSE 'args' END, nm)
+        WHEN typ IN ('object','array')   THEN format('(ctx->%L->%L)',  CASE WHEN phase = 'before_output' THEN 'output' ELSE 'args' END, nm)
+        ELSE format('(ctx->%L->>%L)', CASE WHEN phase = 'before_output' THEN 'output' ELSE 'args' END, nm) END;
+    END IF;
+    expr := regexp_replace(expr, '(?<!:):' || nm || '(?![a-zA-Z0-9_])', repl, 'g');
+  END LOOP;
+  RETURN expr;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.create_policy(
+  name text, target jsonb, phase text, check_sql text,
+  on_fail text DEFAULT 'deny', options jsonb DEFAULT '{}')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]';
+  tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN '*' END);
+BEGIN
+  SELECT coalesce(max(p.version), 0) + 1 INTO v FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
+  fn := format('agentsql_pol.%I', regexp_replace(lower(agentsql.tenant() || '__' || name), '[^a-z0-9_]', '_', 'g') || '_v' || v);
+  expr := agentsql.compile_check(check_sql, phase, ptool, tk, tn);
+  BEGIN
+    EXECUTE format('CREATE FUNCTION %s(ctx jsonb) RETURNS boolean LANGUAGE sql STABLE SET search_path = agentsql, pg_catalog AS $f$ SELECT (%s)::boolean $f$', fn, expr);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM agentsql.raise('AS300', format('policy "%s" does not compile: %s', name, SQLERRM));
+  END;
+  -- policy tests must pass before the new version becomes current
+  FOR t IN SELECT * FROM agentsql.policy_tests pt WHERE pt.tenant_id = agentsql.tenant() AND pt.policy_name = create_policy.name LOOP
+    ok := agentsql.eval_policy_fn(fn, t.context);
+    IF (ok AND t.expected = 'fail') OR (NOT ok AND t.expected = 'pass') THEN
+      failures := failures || jsonb_build_object('test_id', t.test_id, 'expected', t.expected, 'got', CASE WHEN ok THEN 'pass' ELSE 'fail' END);
+    END IF;
+  END LOOP;
+  IF jsonb_array_length(failures) > 0 THEN
+    PERFORM agentsql.raise('AS212', format('policy tests failed for "%s": %s', name, failures));
+  END IF;
+  UPDATE agentsql.policies p SET is_current = false WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
+  INSERT INTO agentsql.policies (name, version, target_kind, target_name, phase, phase_tool, check_sql, fn_name, on_fail,
+                                 approver_role, approval_ttl, message, priority, inherit)
+  VALUES (name, v, tk, tn, phase, ptool, check_sql, fn, on_fail, options->>'approver_role',
+          coalesce((options->>'approval_ttl')::interval, '24 hours'), options->>'message',
+          coalesce((options->>'priority')::int, 100), coalesce((options->>'inherit')::boolean, true));
+  RETURN v;
+END $$;
+
+-- Evaluate a compiled policy against a test context (no run needed).
+CREATE OR REPLACE FUNCTION agentsql.eval_policy_fn(fn text, ctx jsonb) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE ok boolean;
+BEGIN
+  PERFORM set_config('agentsql.test_mode', 'on', true);
+  PERFORM set_config('agentsql.test_approval', coalesce(ctx->>'approval_granted', 'false'), true);
+  PERFORM set_config('agentsql.test_steps', coalesce(ctx->'steps', '[]')::text, true);
+  EXECUTE format('SELECT %s($1)', fn) INTO ok USING ctx;
+  PERFORM set_config('agentsql.test_mode', 'off', true);
+  RETURN coalesce(ok, false);
+EXCEPTION WHEN OTHERS THEN
+  PERFORM set_config('agentsql.test_mode', 'off', true);
+  RETURN false;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.create_policy_test(policy text, context jsonb, expected text) RETURNS uuid
+LANGUAGE sql AS $$
+  INSERT INTO agentsql.policy_tests (policy_name, context, expected) VALUES (policy, context, expected) RETURNING test_id
+$$;
+
+CREATE OR REPLACE FUNCTION agentsql.test_policies(policy text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE t record; ok boolean; total int := 0; failures jsonb := '[]';
+BEGIN
+  FOR t IN SELECT pt.*, p.fn_name FROM agentsql.policy_tests pt
+           JOIN agentsql.policies p ON p.tenant_id = pt.tenant_id AND p.name = pt.policy_name AND p.is_current
+           WHERE pt.tenant_id = agentsql.tenant() AND (policy IS NULL OR pt.policy_name = policy) LOOP
+    total := total + 1;
+    ok := agentsql.eval_policy_fn(t.fn_name, t.context);
+    IF (ok AND t.expected = 'fail') OR (NOT ok AND t.expected = 'pass') THEN
+      failures := failures || jsonb_build_object('policy', t.policy_name, 'test_id', t.test_id, 'expected', t.expected,
+                                                 'got', CASE WHEN ok THEN 'pass' ELSE 'fail' END, 'context', t.context);
+    END IF;
+  END LOOP;
+  RETURN jsonb_build_object('tests', total, 'failed', jsonb_array_length(failures), 'passed', jsonb_array_length(failures) = 0, 'failures', failures);
+END $$;
+
+-- ---------------------------------------------------------------- policy evaluation
+-- Runs every applicable policy for a phase. Returns {"decision": allow|deny|approval, "results": [...]}.
+-- Policies of ancestor runs' agents apply too when inherit = true.
+CREATE OR REPLACE FUNCTION agentsql.eval_policies(p_phase text, p_run agentsql.runs, p_tool text, p_ctx jsonb, p_step uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+  p record; ok boolean; msg text; results jsonb := '[]'; need_approval boolean := false; appr record;
+BEGIN
+  PERFORM set_config('agentsql.cur_run', p_run.run_id::text, true);
+  PERFORM set_config('agentsql.cur_step', coalesce(p_step::text, ''), true);
+  FOR p IN
+    WITH RECURSIVE chain AS (
+      SELECT r.run_id, r.parent_run_id, r.agent_name, 0 AS lvl FROM agentsql.runs r WHERE r.run_id = p_run.run_id
+      UNION ALL
+      SELECT r.run_id, r.parent_run_id, r.agent_name, c.lvl + 1 FROM agentsql.runs r JOIN chain c ON r.run_id = c.parent_run_id
+    )
+    SELECT DISTINCT ON (pol.name) pol.* FROM agentsql.policies pol
+    WHERE pol.tenant_id = p_run.tenant_id AND pol.is_current AND pol.enabled AND pol.phase = p_phase
+      AND (p_phase <> 'before_tool' OR pol.phase_tool IN ('*', p_tool))
+      AND ( pol.target_kind = 'all_agents'
+         OR (pol.target_kind = 'tool' AND pol.target_name = p_tool)
+         OR (pol.target_kind = 'agent' AND pol.target_name = p_run.agent_name)
+         OR (pol.target_kind = 'agent' AND pol.inherit AND pol.target_name IN (SELECT agent_name FROM chain WHERE lvl > 0)) )
+    ORDER BY pol.name, pol.priority
+  LOOP
+    PERFORM set_config('agentsql.cur_policy', p.name, true);
+    msg := p.message;
+    BEGIN
+      EXECUTE format('SELECT %s($1)', p.fn_name) INTO ok USING p_ctx;
+      ok := coalesce(ok, false);
+    EXCEPTION WHEN OTHERS THEN
+      ok := false; p.on_fail := 'deny'; msg := 'policy_error: ' || SQLERRM;   -- fail closed
+    END;
+    IF ok THEN
+      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'pass');
+      CONTINUE;
+    END IF;
+    IF p.on_fail = 'warn' THEN
+      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'warn', 'message', msg);
+    ELSIF p.on_fail = 'require_approval' AND p_step IS NOT NULL THEN
+      SELECT * INTO appr FROM agentsql.approvals a WHERE a.step_id = p_step AND a.policy_name = p.name ORDER BY a.created_at DESC LIMIT 1;
+      IF appr.approval_id IS NOT NULL AND appr.status IN ('denied','expired') THEN
+        results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'deny',
+                     'message', format('approval %s: %s', appr.status, coalesce(appr.decision_reason, coalesce(msg, p.name))));
+        RETURN jsonb_build_object('decision', 'deny', 'results', results);
+      END IF;
+      IF appr.approval_id IS NULL THEN
+        INSERT INTO agentsql.approvals (tenant_id, run_id, step_id, policy_name, policy_version, approver_role, request, expires_at)
+        VALUES (p_run.tenant_id, p_run.run_id, p_step, p.name, p.version, p.approver_role,
+                jsonb_build_object('agent', p_run.agent_name, 'tool', p_tool, 'args', p_ctx->'args', 'message', msg, 'input', p_run.input),
+                now() + p.approval_ttl);
+      END IF;
+      need_approval := true;
+      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'require_approval', 'message', msg);
+    ELSE
+      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'deny', 'message', coalesce(msg, p.name || ' failed'));
+      RETURN jsonb_build_object('decision', 'deny', 'results', results);
+    END IF;
+  END LOOP;
+  RETURN jsonb_build_object('decision', CASE WHEN need_approval THEN 'approval' ELSE 'allow' END, 'results', results);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.policy_ctx(r agentsql.runs, tool text, args jsonb, seq int) RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT jsonb_build_object('run_id', r.run_id, 'root_run_id', r.root_run_id, 'parent_run_id', r.parent_run_id,
+    'agent', r.agent_name, 'agent_version', r.agent_version, 'tool', tool, 'args', coalesce(args, '{}'),
+    'output', coalesce(args, '{}'), 'input', r.input, 'invoker', r.invoker, 'sandbox_mode', r.sandbox_mode,
+    'step_seq', seq, 'depth', r.depth, 'tenant_id', r.tenant_id)
+$$;
+
+-- ---------------------------------------------------------------- the step gate
+-- Steps must be inserted as 'proposed'. Only this trigger moves a step to allowed / blocked /
+-- awaiting_approval. Executors move steps through running -> executed -> committed afterwards.
+CREATE OR REPLACE FUNCTION agentsql.steps_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  r agentsql.runs; a agentsql.agents; d jsonb; err text; phase text; spent numeric; b record;
+BEGIN
+  IF TG_OP = 'UPDATE' AND NOT (OLD.status = 'awaiting_approval' AND NEW.status = 'proposed') THEN
+    IF NEW.status = OLD.status THEN RETURN NEW; END IF;
+    IF NOT (
+         (OLD.status = 'allowed'   AND NEW.status IN ('running','committed','cancelled'))
+      OR (OLD.status = 'running'   AND NEW.status IN ('running','executed','committed','failed','cancelled'))
+      OR (OLD.status = 'executed'  AND NEW.status IN ('committed','failed'))
+      OR (OLD.status = 'failed'    AND NEW.status IN ('running'))
+      OR (OLD.status = 'committed' AND NEW.status IN ('compensated'))
+      OR (OLD.status = 'awaiting_approval' AND NEW.status IN ('cancelled'))
+      OR (OLD.status = 'proposed'  AND NEW.status IN ('cancelled'))
+    ) THEN
+      PERFORM agentsql.raise('AS002', format('illegal step transition %s -> %s', OLD.status, NEW.status));
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status <> 'proposed' THEN PERFORM agentsql.raise('AS001', 'steps must be inserted as proposed'); END IF;
+
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = NEW.run_id;
+  -- serialize spend checks across the run tree
+  PERFORM 1 FROM agentsql.runs WHERE run_id = r.root_run_id FOR UPDATE;
+  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+
+  IF NEW.kind = 'note' THEN NEW.status := 'committed'; RETURN NEW; END IF;
+
+  -- structural limits
+  IF NEW.kind IN ('tool','subagent') THEN
+    IF NOT (NEW.tool_name = ANY (a.tools)) THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny',
+                             'message', format('tool "%s" is not available to agent %s', NEW.tool_name, a.name)));
+      RETURN NEW;
+    END IF;
+    IF NEW.kind = 'subagent' AND r.depth + 1 > a.max_depth THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message', 'max subagent depth reached'));
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  -- budgets
+  IF r.budget_usd IS NOT NULL THEN
+    SELECT sum(cost_usd) INTO spent FROM agentsql.runs WHERE root_run_id = r.root_run_id;
+    IF spent >= r.budget_usd THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'budget', 'outcome', 'deny',
+                             'message', format('run budget of $%s reached (spent $%s)', r.budget_usd, round(spent, 6))));
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  -- output validation
+  IF NEW.kind = 'output' THEN
+    err := agentsql.validate_output(a.output_schema, NEW.args);
+    IF err IS NOT NULL THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'output_schema', 'outcome', 'deny', 'message', err));
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  phase := CASE WHEN NEW.kind = 'output' THEN 'before_output' ELSE 'before_tool' END;
+  d := agentsql.eval_policies(phase, r, NEW.tool_name, agentsql.policy_ctx(r, NEW.tool_name, NEW.args, NEW.seq), NEW.step_id);
+  NEW.policy_result := d->'results';
+  NEW.status := CASE d->>'decision' WHEN 'allow' THEN 'allowed' WHEN 'deny' THEN 'blocked' ELSE 'awaiting_approval' END;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS steps_gate ON agentsql.steps;
+CREATE TRIGGER steps_gate BEFORE INSERT OR UPDATE ON agentsql.steps
+FOR EACH ROW EXECUTE FUNCTION agentsql.steps_guard();

@@ -1,0 +1,106 @@
+import { migrate, openDb, type Db, type SessionSettings } from './db.js';
+
+export interface ParamDef { name: string; type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'; required?: boolean; description?: string; enum?: unknown[] }
+
+const j = (v: unknown) => JSON.stringify(v ?? null);
+const TERMINAL = ['succeeded', 'failed', 'cancelled', 'budget_exceeded', 'timed_out'];
+
+/** Thin TypeScript client over the AgentSQL SQL functions. Everything here can also be done in plain SQL. */
+export class AgentSQL {
+  constructor(readonly db: Db) {}
+
+  /** `pglite` (in memory), `pglite:./dir`, or a postgres:// URL. Applies the schema unless migrate is false. */
+  static async open(spec?: string, settings: SessionSettings = {}, opts: { migrate?: boolean } = {}) {
+    const db = await openDb(spec, settings);
+    if (opts.migrate !== false) await migrate(db);
+    return new AgentSQL(db);
+  }
+
+  sql<T = any>(text: string, params?: unknown[]) { return this.db.query<T>(text, params); }
+  close() { return this.db.close(); }
+
+  // ---------------------------------------------------------------- catalog
+  createModel(name: string, provider: string, options: Record<string, unknown> = {}, secretRef?: string) {
+    return this.sql('SELECT agentsql.create_model($1, $2, $3, $4)', [name, provider, j(options), secretRef ?? null]);
+  }
+  async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
+                          side_effect?: 'read' | 'write'; idempotency?: 'none' | 'key' | 'natural'; timeout_ms?: number; retry?: unknown; sandbox?: unknown }) {
+    const { name, kind, description, params, body, target, ...options } = def;
+    const r = await this.sql('SELECT agentsql.create_tool($1, $2, $3, $4, $5, $6, $7) AS v',
+      [name, kind, j(params ?? []), description, body ?? null, target === undefined ? null : j(target), j(options)]);
+    return r.rows[0].v as number;
+  }
+  async createAgent(def: { name: string; model: string; instructions: string; tools: string[]; output_schema?: unknown;
+                           memory_scope?: string; memory_mode?: 'off' | 'read' | 'read_write'; max_steps?: number; max_depth?: number;
+                           max_fanout?: number; budget_usd?: number; timeout?: string;
+                           require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
+    const { name, model, instructions, tools, output_schema, ...options } = def;
+    const r = await this.sql('SELECT agentsql.create_agent($1, $2, $3, $4::text[], $5, $6) AS v',
+      [name, model, instructions, tools, output_schema === undefined ? null : j(output_schema), j(options)]);
+    return r.rows[0].v as number;
+  }
+  activateAgentVersion(name: string, version: number) {
+    return this.sql('SELECT agentsql.activate_agent_version($1, $2)', [name, version]);
+  }
+  async createPolicy(def: { name: string; target: { kind: 'agent' | 'tool' | 'all_agents'; name?: string }; phase: 'on_run_start' | 'before_tool' | 'before_output';
+                            check: string; on_fail?: 'deny' | 'require_approval' | 'warn'; phase_tool?: string; message?: string;
+                            approver_role?: string; approval_ttl?: string; priority?: number; inherit?: boolean }) {
+    const { name, target, phase, check, on_fail, ...options } = def;
+    const r = await this.sql('SELECT agentsql.create_policy($1, $2, $3, $4, $5, $6) AS v', [name, j(target), phase, check, on_fail ?? 'deny', j(options)]);
+    return r.rows[0].v as number;
+  }
+  createPolicyTest(policy: string, context: unknown, expected: 'pass' | 'fail') {
+    return this.sql('SELECT agentsql.create_policy_test($1, $2, $3)', [policy, j(context), expected]);
+  }
+  async testPolicies(policy?: string) {
+    return (await this.sql('SELECT agentsql.test_policies($1) AS r', [policy ?? null])).rows[0].r;
+  }
+  createBudget(name: string, scopeKind: 'agent' | 'tenant', scopeValue: string | null, limitUsd: number, period: 'day' | 'week' | 'month', onExceed: 'deny' | 'warn' = 'deny') {
+    return this.sql('SELECT agentsql.create_budget($1, $2, $3, $4, $5, $6)', [name, scopeKind, scopeValue, limitUsd, period, onExceed]);
+  }
+  createMock(tool: string, argsMatch: unknown, result: unknown, error?: unknown) {
+    return this.sql('SELECT agentsql.create_mock($1, $2, $3, $4)', [tool, j(argsMatch), j(result), error === undefined ? null : j(error)]);
+  }
+  createMemoryScope(name: string, options: Record<string, unknown> = {}) {
+    return this.sql('SELECT memory.create_scope($1, $2)', [name, j(options)]);
+  }
+
+  // ---------------------------------------------------------------- runs
+  async run(agent: string, input: unknown, options: { sandbox?: 'live' | 'shadow' | 'stub'; memory?: 'off' | 'read' | 'read_write'; mocks?: unknown[];
+                                                   budget_usd?: number; priority?: 'interactive' | 'batch'; idempotency_key?: string; tags?: unknown;
+                                                   agent_version?: number; model?: string } = {}) {
+    const r = await this.sql('SELECT agentsql.run_agent($1, $2, $3) AS id', [agent, j(input), j(options)]);
+    return r.rows[0].id as string;
+  }
+  async getRun(runId: string) { return (await this.sql('SELECT agentsql.get_run($1) AS r', [runId])).rows[0].r; }
+  async status(runId: string) { return (await this.sql('SELECT status FROM agentsql.runs WHERE run_id = $1', [runId])).rows[0]?.status as string; }
+
+  /** Poll until the run is terminal (or waiting, if stopOnWaiting). Something else must be executing runs. */
+  async waitFor(runId: string, opts: { timeoutMs?: number; stopOnWaiting?: boolean } = {}) {
+    const deadline = Date.now() + (opts.timeoutMs ?? 30000);
+    while (Date.now() < deadline) {
+      const s = await this.status(runId);
+      if (TERMINAL.includes(s) || (opts.stopOnWaiting && s === 'waiting')) return this.getRun(runId);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`timed out waiting for run ${runId}`);
+  }
+  async pendingApprovals(runId?: string) {
+    return (await this.sql(`SELECT * FROM agentsql.v_approvals_pending WHERE $1::uuid IS NULL OR run_id = $1::uuid ORDER BY created_at`, [runId ?? null])).rows;
+  }
+  decideApproval(approvalId: string, decision: 'approve' | 'deny', reason?: string, decidedBy?: string) {
+    return this.sql('SELECT agentsql.decide_approval($1, $2, $3, $4)', [approvalId, decision, reason ?? null, decidedBy ?? null]);
+  }
+  cancel(runId: string, reason?: string) { return this.sql('SELECT agentsql.cancel_run($1, true, $2)', [runId, reason ?? null]); }
+  async replay(runId: string, overrides: Record<string, unknown> = {}) {
+    return (await this.sql('SELECT agentsql.replay_run($1, $2) AS id', [runId, j(overrides)])).rows[0].id as string;
+  }
+  async replayDiff(replayRunId: string) { return (await this.sql('SELECT agentsql.replay_diff($1) AS d', [replayRunId])).rows[0].d; }
+  recordOutcome(runId: string, success: boolean, score?: number, feedback?: string) {
+    return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success, score ?? null, feedback ?? null]);
+  }
+  async memoryStats(scope: string) { return (await this.sql('SELECT memory.stats($1) AS s', [scope])).rows[0].s; }
+  async matchPlan(goal: string, scope: string, mode = 'identical_then_closest') {
+    return (await this.sql('SELECT plan_id, match_kind, similarity, score, uses, gherkin FROM memory.match_plan($1, $2, $3)', [goal, scope, mode])).rows;
+  }
+}

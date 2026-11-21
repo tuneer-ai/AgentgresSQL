@@ -1,0 +1,176 @@
+import type { Db } from './db.js';
+import type { RunRow, StepRow, ToolDef } from './types.js';
+
+export interface ToolResult {
+  ok: boolean;
+  result?: unknown;
+  error?: { class: string; message: string; retryable?: boolean };
+}
+
+/** Thrown by a tool adapter to simulate the executor process dying mid-step (crash testing). */
+export class ExecutorCrash extends Error {
+  constructor(msg = 'simulated executor crash') { super(msg); this.name = 'ExecutorCrash'; }
+}
+
+export interface ToolContext {
+  db: Db;
+  run: RunRow;
+  step: StepRow;
+  idempotencyKey: string;
+}
+
+export interface ToolAdapter {
+  execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult>;
+}
+
+export function deepContains(hay: any, needle: any): boolean {
+  if (needle === null || typeof needle !== 'object') return hay === needle;
+  if (Array.isArray(needle)) return Array.isArray(hay) && needle.every((n) => hay.some((h: any) => deepContains(h, n)));
+  if (hay === null || typeof hay !== 'object') return false;
+  return Object.entries(needle).every(([k, v]) => deepContains(hay[k], v));
+}
+
+function errMessage(e: unknown) {
+  return e instanceof Error ? e.message : String(e);
+}
+
+// ---------------------------------------------------------------- SQL tools
+/** Runs the tool body with :name parameters bound from the arguments. Returns the rows. */
+export class SqlToolAdapter implements ToolAdapter {
+  async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
+    const names: string[] = [];
+    const sql = (tool.body ?? '').replace(/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)/g, (_m, n) => {
+      let i = names.indexOf(n);
+      if (i < 0) { names.push(n); i = names.length - 1; }
+      return `$${i + 1}`;
+    });
+    try {
+      const params = names.map((n) => {
+        const v = args[n];
+        return v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null;
+      });
+      const r = await ctx.db.query(sql, params);
+      return { ok: true, result: r.rows };
+    } catch (e) {
+      return { ok: false, error: { class: 'sql', message: errMessage(e), retryable: false } };
+    }
+  }
+}
+
+// ---------------------------------------------------------------- HTTP tools
+function fill(template: any, args: Record<string, any>): any {
+  if (typeof template === 'string') {
+    const whole = template.match(/^\{\{(\w+)\}\}$/);
+    if (whole) return args[whole[1]];
+    return template.replace(/\{\{(\w+)\}\}/g, (_m, k) => encodeURIComponent(String(args[k] ?? '')));
+  }
+  if (Array.isArray(template)) return template.map((t) => fill(t, args));
+  if (template && typeof template === 'object') return Object.fromEntries(Object.entries(template).map(([k, v]) => [k, fill(v, args)]));
+  return template;
+}
+
+/** target: {"method":"POST","url":"https://api/x/{{id}}","headers":{...},"body":{"amount":"{{amount}}"}} */
+export class HttpToolAdapter implements ToolAdapter {
+  constructor(private fetchImpl: typeof fetch = fetch) {}
+  async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
+    const t = tool.target ?? {};
+    const headers: Record<string, string> = { 'content-type': 'application/json', ...(fill(t.headers ?? {}, args)) };
+    if (tool.idempotency === 'key') headers['Idempotency-Key'] = ctx.idempotencyKey;
+    const method = (t.method ?? 'GET').toUpperCase();
+    try {
+      const res = await this.fetchImpl(fill(t.url, args), {
+        method, headers,
+        body: method === 'GET' ? undefined : JSON.stringify(t.body ? fill(t.body, args) : args),
+        signal: AbortSignal.timeout(tool.timeout_ms),
+      });
+      const text = await res.text();
+      let body: unknown = text;
+      try { body = JSON.parse(text); } catch { /* keep text */ }
+      if (!res.ok) return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${text.slice(0, 500)}`, retryable: res.status >= 500 || res.status === 429 } };
+      return { ok: true, result: body };
+    } catch (e) {
+      return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
+    }
+  }
+}
+
+// ---------------------------------------------------------------- MCP tools
+export type McpServerConfig = { command: string; args?: string[]; env?: Record<string, string> } | { url: string };
+
+/**
+ * target: {"server":"payments","tool":"refund","idempotency_arg":"idempotency_key"}
+ * The idempotency key is also sent in the request _meta.
+ */
+export class McpToolAdapter implements ToolAdapter {
+  private clients = new Map<string, Promise<any>>();
+  constructor(private servers: Record<string, McpServerConfig>) {}
+
+  private async client(name: string) {
+    if (!this.clients.has(name)) {
+      this.clients.set(name, (async () => {
+        const cfg = this.servers[name];
+        if (!cfg) throw new Error(`MCP server "${name}" is not configured`);
+        const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+        const client = new Client({ name: 'agentsql-executor', version: '0.2.0' });
+        if ('url' in cfg) {
+          const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+          await client.connect(new StreamableHTTPClientTransport(new URL(cfg.url)));
+        } else {
+          const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+          await client.connect(new StdioClientTransport({ command: cfg.command, args: cfg.args ?? [], env: { ...(process.env as any), ...(cfg.env ?? {}) } }));
+        }
+        return client;
+      })());
+    }
+    return this.clients.get(name)!;
+  }
+
+  async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
+    const t = tool.target ?? {};
+    try {
+      const client = await this.client(t.server);
+      const callArgs = { ...args };
+      if (t.idempotency_arg) callArgs[t.idempotency_arg] = ctx.idempotencyKey;
+      const res: any = await client.callTool({ name: t.tool ?? tool.name, arguments: callArgs, _meta: { idempotencyKey: ctx.idempotencyKey } });
+      const text = (res.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+      let body: unknown = res.structuredContent ?? text;
+      if (!res.structuredContent) { try { body = JSON.parse(text); } catch { /* keep text */ } }
+      if (res.isError) return { ok: false, error: { class: 'tool_error', message: text || 'MCP tool error', retryable: false } };
+      return { ok: true, result: body };
+    } catch (e) {
+      return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
+    }
+  }
+
+  async close() {
+    for (const p of this.clients.values()) { try { (await p).close(); } catch { /* ignore */ } }
+    this.clients.clear();
+  }
+}
+
+// ---------------------------------------------------------------- sandbox resolution
+/**
+ * Stub mode: tool results come from per-run mocks, then recordings of the replayed run, then the
+ * tool_mocks table. Nothing real is called. Returns undefined when no stub matches.
+ */
+export async function resolveStub(db: Db, run: RunRow, tool: string, args: any): Promise<ToolResult | undefined> {
+  for (const m of (run.mocks ?? []) as any[]) {
+    if (m.tool === tool && deepContains(args, m.args_match ?? {})) {
+      return m.error ? { ok: false, error: { class: 'mock', message: JSON.stringify(m.error) } } : { ok: true, result: m.result };
+    }
+  }
+  if (run.replay_of) {
+    const r = await db.query(
+      `SELECT result FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND args = $3::jsonb AND status = 'committed'
+       ORDER BY seq LIMIT 1`, [run.replay_of, tool, JSON.stringify(args ?? {})]);
+    if (r.rows.length) return { ok: true, result: r.rows[0].result };
+  }
+  const m = await db.query(
+    `SELECT result, error FROM agentsql.tool_mocks WHERE tenant_id = $1 AND tool_name = $2 AND $3::jsonb @> args_match
+     ORDER BY priority LIMIT 1`, [run.tenant_id, tool, JSON.stringify(args ?? {})]);
+  if (m.rows.length) {
+    const row = m.rows[0];
+    return row.error ? { ok: false, error: { class: 'mock', message: JSON.stringify(row.error) } } : { ok: true, result: row.result };
+  }
+  return undefined;
+}

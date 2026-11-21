@@ -1,0 +1,107 @@
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+
+export interface ToolDef {
+  name: string;
+  version: number;
+  kind: 'sql' | 'mcp' | 'http' | 'agent';
+  description: string;
+  params_schema: any;
+  body?: string | null;
+  target?: any;
+  side_effect: 'read' | 'write';
+  idempotency: 'none' | 'key' | 'natural';
+  timeout_ms: number;
+  retry: { max_attempts?: number; base_ms?: number };
+  sandbox: any;
+}
+
+export interface StepRow {
+  step_id: string;
+  run_id: string;
+  seq: number;
+  group_seq: number;
+  kind: 'tool' | 'subagent' | 'output' | 'note';
+  thought: string | null;
+  tool_name: string | null;
+  args: any;
+  result: any;
+  error: any;
+  status: string;
+  policy_result: any[];
+  idempotency_key: string | null;
+  attempt: number;
+}
+
+export interface RunRow {
+  run_id: string;
+  tenant_id: string;
+  root_run_id: string;
+  parent_run_id: string | null;
+  depth: number;
+  agent_name: string;
+  agent_version: number;
+  model_name: string;
+  input: any;
+  output: any;
+  status: string;
+  status_reason: string | null;
+  sandbox_mode: 'live' | 'shadow' | 'stub';
+  memory_mode: string;
+  mocks: any;
+  replay_of: string | null;
+  plan_id: string | null;
+  plan_source: string | null;
+  step_count: number;
+  model_calls: number;
+  cost_usd: number | string;
+  budget_usd: number | string | null;
+  invoker: string;
+  tags: any;
+}
+
+export interface AgentRow {
+  name: string;
+  version: number;
+  model: string;
+  instructions: string;
+  tools: string[];
+  output_schema: any;
+  memory_scope: string | null;
+  memory_mode: string;
+  max_steps: number;
+  budget_usd: number | string | null;
+  options: any;
+}
+
+export interface PlanHint {
+  plan_id: string;
+  source: 'identical' | 'closest';
+  plan: any;
+  gherkin: string;
+  score: number;
+}
+
+export interface RunContext {
+  run: RunRow;
+  agent: AgentRow;
+  tools: ToolDef[];
+  steps: StepRow[];
+  plan: (PlanHint & { source: string }) | null;
+  model: { name: string; provider: string; options: any; secret_ref: string | null } | null;
+}
+
+export interface ToolCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ModelTurn {
+  thought?: string;
+  toolCalls?: ToolCall[];
+  final?: Record<string, unknown>;
+  usage: { tokens_in: number; tokens_out: number; usd: number };
+}
+
+export interface ModelProvider {
+  call(ctx: RunContext): Promise<ModelTurn>;
+}
