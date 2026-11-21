@@ -1,0 +1,15 @@
+<section id="how">
+<p class="eyebrow">How it works</p>
+<h2>Agents are data plus a loop</h2>
+<div class="row" style="gap:24px">
+<div class="card rise" style="--i:0"><p class="big">1</p><p class="ctitle">Define</p><p class="ctext">Models, tools, agents and policies are SQL objects</p></div>
+<x-shape kind="arrow-right" class="arrow"></x-shape>
+<div class="card rise" style="--i:1"><p class="big">2</p><p class="ctitle">Run</p><p class="ctext">Running an agent is a query: one input, every row of a table, or on an event</p></div>
+<x-shape kind="arrow-right" class="arrow"></x-shape>
+<div class="card rise" style="--i:2"><p class="big">3</p><p class="ctitle">Govern</p><p class="ctext">The database approves, blocks or pauses each step before it runs</p></div>
+<x-shape kind="arrow-right" class="arrow"></x-shape>
+<div class="card rise" style="--i:3"><p class="big">4</p><p class="ctitle">Improve</p><p class="ctext">Finished runs become plans the next run can reuse</p></div>
+</div>
+<p class="lead muted" style="margin-top:56px">A stateless worker runs the loop. The database holds all state and enforces every rule.</p>
+<aside>Runs on PGlite for development and on any Postgres in production, with the same schema. The executor can crash at any time; another one picks up from the last committed step.</aside>
+</section>

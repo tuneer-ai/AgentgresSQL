@@ -1,0 +1,65 @@
+# Status: what 0.2.0-alpha covers
+
+Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postgres 18 in WASM) and PostgreSQL 16.
+
+## Phase 1 — demo ✅
+| Item | Status |
+|---|---|
+| PGlite + TypeScript executor | ✅ |
+| SQL functions for models, tools, agents, policies | ✅ |
+| Refund agent + fraud subagent + MCP payments tool | ✅ |
+| Policy gate trigger (allowed / blocked / awaiting_approval), fail closed | ✅ |
+| Approval pause (no lease held) and resume; deny; expiry via reaper | ✅ |
+| Basic plan reuse: identical (normalized-goal hash) and closest (embedding cosine) | ✅ hashing-trick embeddings |
+| Stub model swappable for Claude | ✅ `AnthropicModel` with retries on 429/529/5xx; mocked-API tests in the main suite, live tests in `test/live.test.ts` (run with a key) |
+
+## Phase 2 — open-source alpha
+| Item | Status |
+|---|---|
+| Postgres support (same schema and SQL) | ✅ full suite passes on Postgres 16 |
+| Tool adapters: SQL, HTTP, MCP | ✅ SQL, HTTP (templating, idempotency header, retries), MCP over stdio. MCP over streamable HTTP implemented, untested |
+| Leases, heartbeats, reaper | ✅ |
+| Idempotency keys; exactly-once retry after crash; uncertain-outcome handling for non-idempotent writes | ✅ |
+| Replay in stub mode + diff | ✅ |
+| Sandboxes: `shadow`, `stub`, tool mocks | ✅ (`fork` is Phase 4) |
+| Budgets: per run (tree), per agent/tenant per period | ✅ |
+| Eval datasets, deterministic scorers (exact, numeric, schema, sql, trajectory, policy, cost), eval gates on agent versions | ✅ |
+| Policy tests, required before a new policy version activates | ✅ |
+| CLI (`demo`, `migrate`, `executor`, `eval`, `test-policies`, `runs`, `sql`) | ✅ |
+| npm package build | ✅ `npm run build` (not published) |
+| CI workflow on PGlite + Postgres | ✅ written (`.github/workflows/ci.yml`); runs locally, not yet run on GitHub |
+| Skills (Agent Skills format): import/export, attach, on-demand loading, skill-unlocked tools, skill-scoped policies, drafting skills from learned plans | ✅ (doc 15) |
+| Examples: 3 agents | ✅ refund_agent, fraud_agent, triage_agent (+ hasty_refund_agent for policy demos) |
+
+## 2.1 — agent loop
+| Item | Status |
+|---|---|
+| Planning before acting (`plan_first`), skipped when memory holds an identical plan | ✅ `plan` steps |
+| Self-check before answering (`self_check`, `max_checks`) with approve/revise | ✅ `check` steps |
+| Context compaction (`compact_at_tokens`, `history_window`); summary pinned in later prompts, full history kept | ✅ `compaction` steps, `runs.summary_upto_seq` |
+| Code tools in an isolated runtime | ✅ QuickJS (WASM): no fs/network/process, memory cap, timeout |
+| Parallel tool calls within a turn | ✅ executed concurrently |
+| Parallel subagents within a turn | ✅ all children start, parent resumes when all finish (`exec_yield_children`) |
+| Live Claude path | ✅ written: `npm run test:live` and a CI `live` job gated on the `ANTHROPIC_API_KEY` secret. Not yet run from this environment (no key) |
+
+## 2.2 — plans and checking
+| Item | Status |
+|---|---|
+| To-do list the agent keeps current (`update_plan` built-in, gated, history kept as plan steps) | ✅ |
+| Plan sign-off before acting (`plan_approval`), replanning from rejection feedback, `max_plan_revisions` | ✅ |
+| Progress reviews on failure or every N turns (`review_on_error`, `review_every`), with revised plans | ✅ |
+| Test-like output checks: SQL (read-only) and JavaScript (sandboxed), `max_revisions` | ✅ |
+| Separate reviewer model for progress and final reviews (`reviewer_model`) | ✅ |
+
+## Known limitations (alpha)
+- **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
+- **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
+- **Single tenant by default.** `tenant_id` is on every table and set from the session, but there are no RLS policies yet.
+- **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
+- **Functions only.** Native `CREATE AGENT` syntax (L2) is not implemented.
+- **Memory extraction is template-based.** Gherkin is generated from step templates and embeddings are hashing-trick vectors. Model-based extraction, pgvector and structural matching are Phase 3.
+- **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
+- **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.
+- **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
+- **Code tools:** JavaScript only, in-process. **Not yet:** `fork` sandboxes, Python/container code tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
+- **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

@@ -1,0 +1,86 @@
+# SQL reference (0.2.0-alpha)
+
+Session settings: `agentsql.tenant_id` (default `default`) and `agentsql.principal` (default `current_user`).
+Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
+
+## Catalog
+| Function | Returns | Notes |
+|---|---|---|
+| `agentsql.create_model(name, provider, options jsonb, secret_ref)` | void | Upsert. `secret_ref` like `env:ANTHROPIC_API_KEY`; secrets are never stored |
+| `agentsql.create_tool(name, kind, params jsonb, description, body, target jsonb, options jsonb)` | version | kind `sql` \| `mcp` \| `http` \| `agent`. params: `[{"name","type","required","description","enum"}]`. options: `side_effect`, `idempotency` (`none`/`key`/`natural`), `timeout_ms`, `retry {max_attempts, base_ms}`, `sandbox {shadow_result}` |
+| `agentsql.create_agent(name, model, instructions, tools text[], output_schema jsonb, options jsonb)` | version | options: `memory_scope`, `memory_mode`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `require_eval {eval, op, threshold}`. With an eval requirement, new versions are candidates |
+| `agentsql.activate_agent_version(name, version)` | void | AS210 if the required eval has not passed for that version |
+| `agentsql.create_policy(name, target jsonb, phase, check_sql, on_fail, options jsonb)` | version | target `{"kind":"agent"\|"tool"\|"all_agents","name"}`; phase `on_run_start` \| `before_tool` \| `before_output`; on_fail `deny` \| `require_approval` \| `warn`; options `phase_tool`, `message`, `approver_role`, `approval_ttl`, `priority`, `inherit`. AS300 compile error, AS212 policy tests fail |
+| `agentsql.create_policy_test(policy, context jsonb, expected 'pass'\|'fail')` | uuid | context: `{"args":{...},"approval_granted":bool,"steps":[{"tool":...}]}` |
+| `agentsql.test_policies(policy)` | jsonb | `{tests, failed, passed, failures}` |
+| `agentsql.create_budget(name, scope_kind 'agent'\|'tenant', scope_value, limit_usd, period, on_exceed)` | void | Checked at run start |
+| `agentsql.create_mock(tool, args_match jsonb, result jsonb, error jsonb, priority)` | uuid | Used in stub mode (JSON containment match) |
+| `memory.create_scope(name, options jsonb)` | void | options: `promote_after` (1), `min_success` (0.6), `retire_below` (0.4) |
+
+### Policy expressions
+Bind variables: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:output`, `:input`, and any tool parameter (`before_tool`) or output field (`before_output`) by name, typed from its schema.
+
+Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count(tool)`, `spent_usd('run'|'root'|'agent_day')`, `contains_pii(text)`, `contains_secret(text)`, `run_depth()`, `tool_idempotent(tool)`.
+
+Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
+
+## Running
+| Function | Notes |
+|---|---|
+| `agentsql.run_agent(agent, input jsonb, options jsonb)` → uuid | options: `sandbox` (`live`/`shadow`/`stub`), `memory`, `mocks`, `budget_usd`, `priority`, `idempotency_key`, `tags`, `agent_version`, `model` |
+| `agentsql.get_run(run_id)` → jsonb | Run + steps + approvals + child run ids |
+| `agentsql.decide_approval(approval_id, 'approve'\|'deny', reason, decided_by)` | Re-runs the gate for the step |
+| `agentsql.cancel_run(run_id, cascade, reason)` | Cancels the tree; expires its pending approvals |
+| `agentsql.record_outcome(run_id, success, score, feedback)` | Feeds memory scores |
+| `agentsql.replay_run(run_id, overrides jsonb)` → uuid | Stub mode by default; overrides `model`, `agent_version`, `sandbox` |
+| `agentsql.replay_diff(replay_run_id)` → jsonb | `{same_trajectory, original_cost, replay_cost, steps[]}` |
+
+Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
+
+## Executor functions (used by the runtime)
+`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
+
+### Agent loop options (`create_agent` options jsonb)
+| Key | Default | Effect |
+|---|---|---|
+| `plan_first` | false | Plan before the first action; reuse an identical memory plan instead of calling the model |
+| `self_check`, `max_checks` | false, 1 | Review the final answer before proposing it; `revise` sends the model back to work |
+| `compact_at_tokens` | 60% of model `context_window`, else 60000 | Summarize older turns when the estimated prompt passes this size |
+| `history_window` | 4 | Recent turns kept verbatim when compacting |
+| `todo` | false | Keep a to-do list with the `update_plan` built-in (implied by `plan_first` and `plan_approval`) |
+| `plan_approval`, `plan_approver_role`, `plan_approval_ttl`, `max_plan_revisions` | false, null, 7 days, 3 | Plan waits for sign-off before any action; `'new_only'` skips sign-off for remembered plans |
+| `review_on_error`, `review_every`, `max_progress_reviews` | false, 0, 5 | Mid-run progress reviews (`continue`/`adjust`) |
+| `checks`, `max_revisions` | [], 2 | Output checks: `{name, sql}` (boolean over `:output`, `:input`, read-only) or `{name, code}` (JS with `output`, `input`, `results`) |
+| `reviewer_model` | null | Model row used for progress and final reviews |
+
+Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`. Tool kinds: `sql`, `http`, `mcp`, `agent`, `code` (QuickJS; `sandbox: {language, timeout_ms, memory_mb}`). Runs carry `summary` and `summary_upto_seq`.
+
+## Memory
+| Function | Notes |
+|---|---|
+| `memory.match_plan(goal, scope, mode, min_success, k, min_similarity, run_id)` | mode `identical` \| `closest` \| `identical_then_closest` |
+| `memory.extract_run(run_id)` | Runs automatically when a live run with a memory scope finishes |
+| `memory.record_feedback(run_id, success)` | Rescores plans built from that run |
+| `memory.promote_plan(plan_id)` / `memory.retire_plan(plan_id)` | Lifecycle overrides |
+| `memory.stats(scope)` | Plans, active plans, runs and cost per success by plan source |
+
+## Skills
+| Function | Notes |
+|---|---|
+| `agentsql.create_skill(name, description, body, options jsonb)` → version | options: `files {path: text}`, `tools` (allowed-tools: unlocked once loaded), `frontmatter`, `status` (`active`/`draft`), `source`. Name: 1–64 lowercase letters, digits, hyphens (AS103) |
+| `agentsql.publish_skill(name, version)` | Makes a version (e.g. a draft) current and active |
+| `agentsql.retire_skill(name)` | Current version stops being loadable |
+| `agentsql.attach_skill(agent, skill)` / `detach_skill` | Updates the agent's current version. Or pass `"skills": [...]` to `create_agent` |
+| `agentsql.get_skill(name, version)` → jsonb | Current active version by default; any version (including drafts) when given |
+| `agentsql.skill_file(name, path)` → text | A bundled file of the current version |
+| `agentsql.export_skill(name, version)` → jsonb | Everything needed to write a SKILL.md folder |
+| `agentsql.loaded_skills(run_id)` → text[] | Skills loaded in a run |
+| `memory.draft_skill_from_plan(plan_id, skill_name)` → version | Draft skill from a learned plan (status `draft`) |
+
+Built-in tools offered to agents with skills: `load_skill(name)`, `read_skill_file(name, path)`. Policies may target `{"kind":"skill","name":...}`; they apply once the skill is loaded in the run.
+
+## Evals
+`agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)`, `agentsql.eval_report(eval_run_id)`.
+
+## Error codes
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss

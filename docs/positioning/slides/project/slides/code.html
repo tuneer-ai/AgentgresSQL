@@ -1,0 +1,15 @@
+<section id="code" class="dark">
+<p class="eyebrow">In practice</p>
+<h2>A governed agent in three SQL statements</h2>
+<div class="row" style="gap:64px;align-items:center">
+<div class="codebox">
+<p class="code"><span style="color:#3DDBB0">CREATE AGENT</span> refund_agent<br>&#160;&#160;MODEL claude<br>&#160;&#160;TOOLS (get_order, fraud_check, issue_refund)<br>&#160;&#160;BUDGET 0.50 USD PER RUN;<br><br><span style="color:#3DDBB0">CREATE POLICY</span> refund_cap ON AGENT refund_agent<br>&#160;&#160;BEFORE TOOL issue_refund<br>&#160;&#160;CHECK (:amount &lt;= 500 OR approval_granted())<br>&#160;&#160;ON FAIL REQUIRE APPROVAL;<br><br><span style="color:#3DDBB0">SELECT</span> * FROM RUN refund_agent('Order A-1042 is broken');</p>
+</div>
+<div class="callouts">
+<div class="callout"><p class="cl-title">Defined in SQL</p><p class="cl-text">Model, tools and spend cap in one statement</p></div>
+<div class="callout"><p class="cl-title">Checked before it acts</p><p class="cl-text">Refunds over $500 wait for a person to approve</p></div>
+<div class="callout"><p class="cl-title">Runs like a query</p><p class="cl-text">Every step is recorded and can be replayed</p></div>
+</div>
+</div>
+<aside>This is the native syntax. The first release ships the same features as plain SQL functions, so it runs on managed Postgres services that restrict extensions.</aside>
+</section>

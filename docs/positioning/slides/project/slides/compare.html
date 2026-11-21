@@ -1,0 +1,17 @@
+<section id="compare">
+<p class="eyebrow">The market</p>
+<h2>What each option covers</h2>
+<table class="tsmall">
+<tr><th style="width:28%">Capability</th><th style="width:12%;text-align:center">AWS AgentCore</th><th style="width:12%;text-align:center">Databricks</th><th style="width:12%;text-align:center">Snowflake</th><th style="width:12%;text-align:center">Temporal / DBOS</th><th style="width:12%;text-align:center">Mem0 / Letta</th><th style="width:12%;text-align:center;color:#0B6E5A">AgentSQL</th></tr>
+<tr class="band"><td>Agents defined in SQL</td><td style="text-align:center">—</td><td style="text-align:center">Partial</td><td style="text-align:center">✓</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center;color:#0B6E5A">✓</td></tr>
+<tr><td>Checked before every action</td><td style="text-align:center">✓</td><td style="text-align:center">Partial</td><td style="text-align:center">Partial</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center;color:#0B6E5A">✓</td></tr>
+<tr class="band"><td>Durable, long-running runs</td><td style="text-align:center">✓</td><td style="text-align:center">✓</td><td style="text-align:center">Partial</td><td style="text-align:center">✓</td><td style="text-align:center">Partial</td><td style="text-align:center;color:#0B6E5A">✓</td></tr>
+<tr><td>Runs queryable with business data</td><td style="text-align:center">—</td><td style="text-align:center">Partial</td><td style="text-align:center">Partial</td><td style="text-align:center">Partial</td><td style="text-align:center">—</td><td style="text-align:center;color:#0B6E5A">✓</td></tr>
+<tr class="band"><td>Learns which plans work</td><td style="text-align:center">Partial</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center;color:#0B6E5A">✓</td></tr>
+<tr><td>Cloud-neutral and on-prem</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center">✓</td><td style="text-align:center">✓</td><td style="text-align:center;color:#0B6E5A">✓</td></tr>
+<tr class="band"><td>Open source</td><td style="text-align:center">Partial</td><td style="text-align:center">—</td><td style="text-align:center">—</td><td style="text-align:center">✓</td><td style="text-align:center">✓</td><td style="text-align:center;color:#0B6E5A">Planned</td></tr>
+</table>
+<div class="spacer"></div>
+<p class="note">Approximate, based on public announcements as of November 2026. Verify before external use.</p>
+<aside>AWS's policy layer is strong but sits at its gateway and is AWS-only. AgentCore Memory is episodic, not plan reuse. DBOS stores workflow state in Postgres, which is why it gets partial credit for queryable runs.</aside>
+</section>
