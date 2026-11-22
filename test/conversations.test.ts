@@ -226,9 +226,9 @@ describe('streaming providers', () => {
       { type: 'message_delta', usage: { output_tokens: 20 } },
       { type: 'message_stop' },
     ];
-    let sentBody: any;
+    let sentBody: any; let sentHeaders: any;
     const fetchImpl = (async (_u: any, init: any) => {
-      sentBody = JSON.parse(init.body);
+      sentBody = JSON.parse(init.body); sentHeaders = init.headers;
       const sse = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
       const bytes = new TextEncoder().encode(sse);
       return new Response(new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += 37) c.enqueue(bytes.slice(i, i + 37)); c.close(); } }), { status: 200 });
@@ -236,12 +236,31 @@ describe('streaming providers', () => {
     const deltas: any[] = [];
     const turn = await new AnthropicModel({ apiKey: 'k', fetchImpl }).call(ctx(), (d) => deltas.push(d));
     expect(sentBody.stream).toBe(true);
+    // without this beta the API sends a tool's input only once it is complete, so the reply would not stream
+    expect(sentHeaders['anthropic-beta']).toBe('fine-grained-tool-streaming-2025-05-14');
     expect(turn.final).toEqual({ answer: 'Hi there' });
     expect(turn.thought).toBe('Let me answer.');
     expect(turn.usage.tokens_in).toBe(12);
     expect(turn.usage.tokens_out).toBe(20);
     expect(deltas.filter((d) => d.kind === 'reply').map((d) => d.text).join('')).toBe('Hi there');
     expect(deltas.find((d) => d.kind === 'text').text).toBe('Let me answer.');
+  });
+
+  it('Anthropic: the stream beta can be changed per model or turned off', async () => {
+    const seen: any[] = [];
+    const sse = (json: string) => [
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't1', name: 'final_answer', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: json } },
+      { type: 'content_block_stop', index: 0 },
+    ].map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
+    const fetchWith = (json: string) => (async (_u: any, init: any) => { seen.push(init.headers['anthropic-beta']); return new Response(sse(json), { status: 200 }); }) as any;
+    await new AnthropicModel({ apiKey: 'k', fetchImpl: fetchWith('{"answer":"a"}'), streamBetas: [] }).call(ctx(), () => {});
+    const c = ctx(); c.model!.options = { stream_betas: ['x-1', 'x-2'] };
+    await new AnthropicModel({ apiKey: 'k', fetchImpl: fetchWith('{"answer":"a"}') }).call(c, () => {});
+    expect(seen).toEqual([undefined, 'x-1,x-2']);
+    // fine-grained streaming does not validate the JSON: a truncated turn gives a clear error
+    await expect(new AnthropicModel({ apiKey: 'k', fetchImpl: fetchWith('{"answer":"cut o') }).call(ctx(), () => {}))
+      .rejects.toThrow(/incomplete input for tool final_answer/);
   });
 
   it('Bedrock: ConverseStream rebuilds tool calls and streams the reply', async () => {

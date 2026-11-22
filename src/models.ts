@@ -2,6 +2,8 @@ import { REPLY_FIELDS, ReplyStreamer, sseEvents } from './streaming.js';
 import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
 
 export const FINAL_TOOL = 'final_answer';
+/** Streams tool input as it is written (see AnthropicModel streamBetas). */
+export const STREAM_BETA = 'fine-grained-tool-streaming-2025-05-14';
 const REASONING_KINDS = new Set(['note', 'plan', 'check', 'compaction', 'message']);
 
 /** What a scripted model sees: a compact view of the run so far. */
@@ -376,7 +378,15 @@ function priced(ctx: RunContext, tokens_in: number, tokens_out: number) {
 
 /** Anthropic Messages API provider. Reads the API key from the model's secret_ref (`env:VAR`) or ANTHROPIC_API_KEY. */
 export class AnthropicModel implements ModelProvider {
-  constructor(private opts: { apiKey?: string; baseUrl?: string; fetchImpl?: typeof fetch; maxRetries?: number } = {}) {}
+  constructor(private opts: {
+    apiKey?: string; baseUrl?: string; fetchImpl?: typeof fetch; maxRetries?: number;
+    /**
+     * anthropic-beta values sent with streamed requests. Default: fine-grained tool streaming. Without it
+     * the API holds back a tool's input until the whole value is written, so a reply carried in
+     * final_answer arrives in one piece at the end instead of as it is written. Pass [] to turn it off.
+     */
+    streamBetas?: string[];
+  } = {}) {}
 
   private key(ctx: RunContext) {
     const m = ctx.model;
@@ -407,6 +417,11 @@ export class AnthropicModel implements ModelProvider {
     return priced(ctx, data.usage?.input_tokens ?? 0, data.usage?.output_tokens ?? 0);
   }
 
+  private betaHeader(ctx: RunContext): Record<string, string> {
+    const betas = ctx.model?.options?.stream_betas ?? this.opts.streamBetas ?? [STREAM_BETA];
+    return betas.length ? { 'anthropic-beta': betas.join(',') } : {};
+  }
+
   /**
    * The same request with stream: true. Text and the final_answer's reply field are reported as
    * they arrive; the content blocks are rebuilt so the result matches a non-streaming call.
@@ -417,7 +432,7 @@ export class AnthropicModel implements ModelProvider {
     for (let attempt = 0; ; attempt++) {
       res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01' },
+        headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01', ...this.betaHeader(ctx) },
         body: JSON.stringify({ ...body, stream: true }),
       });
       if (res.ok) break;
@@ -448,7 +463,13 @@ export class AnthropicModel implements ModelProvider {
           replies.get(d.index)?.feed(d.delta.partial_json);
         }
       } else if (d.type === 'content_block_stop') {
-        if (blocks[d.index]?.type === 'tool_use') blocks[d.index].input = json[d.index] ? JSON.parse(json[d.index]) : {};
+        if (blocks[d.index]?.type === 'tool_use') {
+          // With fine-grained tool streaming the API does not validate the JSON; a turn cut off by
+          // max_tokens can leave it incomplete.
+          try { blocks[d.index].input = json[d.index] ? JSON.parse(json[d.index]) : {}; } catch {
+            throw new Error(`Anthropic API returned incomplete input for tool ${blocks[d.index].name} (raise max_tokens?)`);
+          }
+        }
       } else if (d.type === 'message_delta') {
         if (d.usage?.output_tokens !== undefined) usage.output_tokens = d.usage.output_tokens;
       } else if (d.type === 'error') {

@@ -10,6 +10,7 @@ import { Executor } from '../src/executor.js';
 import { AnthropicModel } from '../src/models.js';
 import { openTestDb } from './helpers.js';
 import { setupRefund } from '../examples/refund.js';
+import { addSupportAgent } from '../examples/support.js';
 
 const live = !!process.env.ANTHROPIC_API_KEY;
 const MODEL = process.env.AGENTSQL_LIVE_MODEL ?? 'claude-haiku-5-5';
@@ -68,6 +69,21 @@ describe.skipIf(!live)('live Claude', () => {
     expect(run.children.length).toBeGreaterThanOrEqual(1);   // fraud_agent subagent ran
     expect(refunds.length).toBe(1);
   }, 240000);
+
+  it('streams a conversation reply as it is written, not in one piece at the end', async () => {
+    await addSupportAgent(client, 'claude');
+    const deltas: { at: number; text: string }[] = [];
+    const sx = new Executor({ db: client.db, model: new AnthropicModel(), pollMs: 20,
+      adapters: { mcp: { execute: async () => ({ ok: true, result: { refund_id: 'rf_stream' } }) } },
+      onEvent: (e: any) => { if (e.type === 'delta' && e.kind === 'reply') deltas.push({ at: Date.now(), text: e.text }); } });
+    const thread = await client.startThread('support_agent');
+    await client.sendMessage(thread, 'Please write me a three-sentence welcome message for our shop. No refund needed.');
+    await sx.runUntilIdle(120000);
+    const reply = (await client.threadMessages(thread)).find((m) => m.role === 'agent');
+    expect(reply).toBeDefined();
+    expect(deltas.map((d) => d.text).join('')).toBe(reply!.content);
+    expect(deltas.length).toBeGreaterThan(1);   // one delta would mean the API held the reply back
+  }, 180000);
 
   it('blocks a refund that policy forbids, even when Claude tries it', async () => {
     const before = refunds.length;
