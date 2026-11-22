@@ -43,7 +43,7 @@ BEGIN
 
   rid := gen_random_uuid();
   INSERT INTO agentsql.runs (run_id, tenant_id, root_run_id, parent_run_id, parent_step_id, depth, agent_name, agent_version,
-      model_name, invoker, input, priority, memory_mode, replay_of, sandbox_mode, mocks, idempotency_key, tags, budget_usd, deadline_at)
+      model_name, invoker, input, priority, memory_mode, replay_of, sandbox_mode, mocks, idempotency_key, tags, budget_usd, deadline_at, thread_id)
   VALUES (rid, a.tenant_id, coalesce(parent.root_run_id, rid), parent.run_id, (p_opts->>'parent_step_id')::uuid,
       coalesce(parent.depth + 1, 0), a.name, a.version, coalesce(p_opts->>'model', a.model),
       coalesce(parent.invoker, agentsql.principal()), input,
@@ -51,7 +51,8 @@ BEGIN
       coalesce(p_opts->>'memory', a.memory_mode), (p_opts->>'replay_of')::uuid,
       coalesce(p_opts->>'sandbox', parent.sandbox_mode, 'live'), coalesce(p_opts->'mocks', parent.mocks),
       p_opts->>'idempotency_key', coalesce(p_opts->'tags', '{}'),
-      coalesce((p_opts->>'budget_usd')::numeric, a.budget_usd), now() + a.timeout)
+      coalesce((p_opts->>'budget_usd')::numeric, a.budget_usd), now() + a.timeout,
+      coalesce((p_opts->>'thread_id')::uuid, parent.thread_id))
   RETURNING * INTO r;
 
   -- period budgets
@@ -154,6 +155,7 @@ BEGIN
      WHERE p.plan_id = r.plan_id;
   END IF;
   RETURN jsonb_build_object('run', to_jsonb(r), 'agent', to_jsonb(a), 'tools', tools, 'steps', steps, 'plan', plan,
+                            'thread', CASE WHEN r.thread_id IS NOT NULL THEN jsonb_build_object('thread_id', r.thread_id, 'history', agentsql.thread_history(r.run_id)) END,
                             'skills', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description,
                                          'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id))) ORDER BY k.name), '[]')
                                        FROM agentsql.skills k WHERE k.tenant_id = r.tenant_id AND k.is_current AND k.status = 'active' AND k.name = ANY (a.skills)),
@@ -351,6 +353,7 @@ CREATE TRIGGER runs_after AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW E
 CREATE OR REPLACE FUNCTION agentsql.exec_yield_wait(p_run uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; s record;
 BEGIN
+  PERFORM 1 FROM agentsql.runs WHERE run_id = p_run FOR UPDATE;   -- serializes with regate_step (an approval decided while parking)
   r := agentsql.fence(p_run, executor);
   FOR s IN SELECT * FROM agentsql.steps WHERE run_id = p_run AND status = 'awaiting_approval' LOOP
     INSERT INTO agentsql.waits (tenant_id, run_id, step_id, kind, spec)
@@ -431,6 +434,7 @@ DECLARE s agentsql.steps;
 BEGIN
   -- re-run the gate only when no approval for this step is still pending
   IF EXISTS (SELECT 1 FROM agentsql.approvals WHERE step_id = p_step AND status = 'pending') THEN RETURN; END IF;
+  PERFORM 1 FROM agentsql.runs WHERE run_id = (SELECT run_id FROM agentsql.steps WHERE step_id = p_step) FOR UPDATE;   -- see exec_yield_wait
   UPDATE agentsql.steps SET status = 'proposed' WHERE step_id = p_step AND status = 'awaiting_approval' RETURNING * INTO s;
   IF s.step_id IS NULL THEN RETURN; END IF;
   UPDATE agentsql.waits SET resolved = true, resolved_at = clock_timestamp() WHERE step_id = p_step AND kind = 'approval' AND NOT resolved;

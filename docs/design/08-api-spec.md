@@ -414,3 +414,7 @@ HTTP mapping: AS1xx → 400/404/409, AS2xx → 403, AS3xx → 422/402 (budget), 
 - `lambda: {function_name, role_arn, memory_mb, region, environment}`;
 - `http: {url, method, signing_secret}`;
 - `tests: [{name, args, expect | expect_error}]`.
+
+## Addendum (0.3.1): conversations API
+
+SQL: `start_thread`, `send_message`, `thread_messages`, `answer_question`, `close_thread`, `thread_channel`; NOTIFY channels `agentsql_events` and `agentsql_thread_<id>`. HTTP (`agentsql serve`): `POST /v1/threads`, `POST|GET /v1/threads/:id/messages`, `GET /v1/threads/:id/events` (Server-Sent Events with replay from `after` / `Last-Event-ID`), `POST /v1/runs/:id/answer`, `POST /v1/approvals/:id`. TypeScript: `client.startThread / sendMessage / threadMessages / answerQuestion / subscribe`, `runChat`, `createGateway`. Details: [docs/conversations.md](../conversations.md).

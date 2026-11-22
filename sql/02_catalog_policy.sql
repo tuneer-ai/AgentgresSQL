@@ -439,13 +439,19 @@ BEGIN
   END IF;
 
   -- reasoning-only steps (notes, plans, self-checks, compaction summaries) take no action
-  IF NEW.kind IN ('note','plan','check','compaction') THEN NEW.status := 'committed'; RETURN NEW; END IF;
+  IF NEW.kind IN ('note','plan','check','compaction','message') THEN NEW.status := 'committed'; RETURN NEW; END IF;
 
   -- structural limits
   IF NEW.kind IN ('tool','subagent') THEN
     IF NEW.tool_name = 'update_plan' THEN
       IF NOT coalesce((a.options->>'plan_first')::boolean OR (a.options->>'todo')::boolean OR a.options ? 'plan_approval', false) THEN
         err := format('agent %s does not keep a plan (set plan_first or todo)', a.name);
+      END IF;
+    ELSIF NEW.tool_name = 'ask_user' THEN
+      IF r.thread_id IS NULL AND NOT coalesce((a.options->>'ask_user')::boolean, false) THEN
+        err := format('agent %s cannot ask the user questions in this run (no conversation thread; set agent option ask_user)', a.name);
+      ELSIF coalesce(NEW.args->>'question', '') = '' THEN
+        err := 'ask_user needs a question';
       END IF;
     ELSIF NEW.tool_name IN ('load_skill', 'read_skill_file') THEN
       err := CASE
@@ -481,7 +487,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN

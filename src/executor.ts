@@ -3,6 +3,7 @@ import type { Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
+import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, resolveStub, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 
@@ -28,6 +29,11 @@ export interface ExecutorOptions {
   compactAtTokens?: number;
   /** Process memory extraction jobs (cheap-model Gherkin) when idle. Default true. */
   memoryWorker?: boolean;
+  /**
+   * Stream model output of conversation runs as 'delta' events on the thread's NOTIFY channel
+   * (batched, not stored). Default true. Deltas also go to onEvent as {type: 'delta'}.
+   */
+  streaming?: boolean;
 }
 
 /** Built-in tools offered to agents that have skills attached. */
@@ -50,6 +56,14 @@ export const UPDATE_PLAN_TOOL: ToolDef = {
     items: { type: 'array', items: { type: 'object', properties: {
       task: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] } }, required: ['task', 'status'] } },
     note: { type: 'string', description: 'Why the plan changed, if it did' } }, required: ['items'] },
+};
+/** Built-in question tool, offered to runs on a conversation thread and to agents with option ask_user. */
+export const ASK_USER_TOOL: ToolDef = {
+  name: 'ask_user', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Ask the user a question and wait for the answer. Use it when you need information only the user has, or a choice only they can make. Ask one clear question.',
+  params_schema: { type: 'object', properties: {
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' }, description: 'Suggested answers, if the choice is between a few options' } }, required: ['question'] },
 };
 export const keepsPlan = (o: Record<string, any> = {}) => !!(o.plan_first || o.todo || o.plan_approval);
 const ACTION_KINDS = ['tool', 'subagent', 'output'];
@@ -154,6 +168,7 @@ export class Executor {
     ctx.skills = ctx.skills ?? [];
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
+    if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
     return ctx;
   }
 
@@ -236,6 +251,11 @@ export class Executor {
     let modelTurns = 0;   // in this claim
     for (let turn = 0; turn < maxTurns; turn++) {
       ctx = await this.context(runId);
+      // messages the user sent on the thread while the run was working become 'message' steps
+      if (ctx.run.thread_id && !ctx.run.parent_run_id) {
+        const took = (await this.db.query('SELECT agentsql.exec_take_messages($1, $2) AS n', [runId, this.id])).rows[0].n;
+        if (took) { this.emit('user_message', runId, { count: took }); ctx = await this.context(runId); }
+      }
       if ((await this.planFirst(ctx)) === 'stop') return;
       ctx = await this.context(runId);
       const steps = ctx.steps;
@@ -277,7 +297,7 @@ export class Executor {
       if (await this.compactIfNeeded(ctx)) ctx = await this.context(runId);
       if (await this.progressReview(ctx)) ctx = await this.context(runId);
 
-      const t = await this.model(ctx).call(ctx);
+      const t = await this.callModel(ctx);
       await this.recordUsage(runId, t.usage);
       this.emit('model_call', runId, { usage: t.usage, tools: (t.toolCalls ?? []).map((c) => c.name), final: !!t.final });
 
@@ -310,6 +330,25 @@ export class Executor {
       // allowed steps run at the top of the next iteration (in parallel); awaiting ones park the run after that
     }
     await this.db.query('SELECT agentsql.exec_yield($1, $2)', [runId, this.id]);
+  }
+
+  /** One model turn; on a conversation thread the text is streamed to the thread as it is written. */
+  private async callModel(ctx: RunContext) {
+    const m = this.model(ctx);
+    const thread = ctx.run.thread_id;
+    if (!thread || this.opts.streaming === false) return m.call(ctx);
+    const runId = ctx.run.run_id;
+    const channel = `agentsql_thread_${thread.replace(/-/g, '')}`;
+    const batcher = new DeltaBatcher(async (d) => {
+      this.emit('delta', runId, { thread_id: thread, kind: d.kind, text: d.text });
+      await this.db.query('SELECT pg_notify($1, $2)', [channel,
+        JSON.stringify({ type: 'delta', run_id: runId, thread_id: thread, depth: ctx.run.depth, kind: d.kind, text: d.text })]);
+    });
+    try {
+      return await m.call(ctx, batcher.push);
+    } finally {
+      await batcher.flush();
+    }
   }
 
   private async finish(runId: string, status: string, reason: string) {
@@ -534,16 +573,21 @@ export class Executor {
     const settled = await Promise.allSettled(steps.map((s) => this.executeStep(ctx, s, s.status === 'running')));
     const failed = settled.find((x): x is PromiseRejectedResult => x.status === 'rejected');
     if (failed) throw failed.reason;
-    const results = settled.map((x) => (x as PromiseFulfilledResult<'done' | 'yield'>).value);
-    if (results.includes('yield')) {
+    const results = settled.map((x) => (x as PromiseFulfilledResult<'done' | 'yield' | 'ask'>).value);
+    if (results.includes('yield')) {   // children first; an open question is asked again when the run resumes
       await this.db.query('SELECT agentsql.exec_yield_children($1, $2)', [ctx.run.run_id, this.id]);
+      return 'yield';
+    }
+    if (results.includes('ask')) {
+      const st = (await this.db.query('SELECT agentsql.exec_yield_user($1, $2) AS s', [ctx.run.run_id, this.id])).rows[0].s;
+      this.emit('waiting_user', ctx.run.run_id, { status: st });
       return 'yield';
     }
     return 'done';
   }
 
-  /** Execute one step. Returns 'yield' when it started subagent runs the parent must wait for. */
-  private async executeStep(ctx: RunContext, s: StepRow, recovering = false): Promise<'done' | 'yield'> {
+  /** Execute one step. Returns 'yield' when it started subagent runs the parent must wait for, 'ask' when it asked the user. */
+  private async executeStep(ctx: RunContext, s: StepRow, recovering = false): Promise<'done' | 'yield' | 'ask'> {
     const run = ctx.run;
     const tool = ctx.tools.find((t) => t.name === s.tool_name);
     if (!tool) {
@@ -560,6 +604,13 @@ export class Executor {
         JSON.stringify({ class: 'uncertain_outcome', code: 'AS501', message: `${tool.name} may or may not have run before a crash; it is not idempotent, so it was not retried` })]);
       this.emit('uncertain_outcome', run.run_id, { tool: tool.name });
       return 'done';
+    }
+
+    if (tool.name === 'ask_user') {
+      if (!recovering) await this.db.query('SELECT agentsql.exec_start_step($1, $2)', [s.step_id, this.id]);
+      await this.db.query('SELECT agentsql.exec_ask_user($1, $2)', [s.step_id, this.id]);
+      this.emit('question', run.run_id, { question: s.args?.question, options: s.args?.options });
+      return 'ask';
     }
 
     const started = (await this.db.query('SELECT agentsql.exec_start_step($1, $2) AS r', [s.step_id, this.id])).rows[0].r;

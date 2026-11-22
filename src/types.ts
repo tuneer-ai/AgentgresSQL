@@ -20,7 +20,7 @@ export interface StepRow {
   run_id: string;
   seq: number;
   group_seq: number;
-  kind: 'tool' | 'subagent' | 'output' | 'note' | 'plan' | 'check' | 'compaction';
+  kind: 'tool' | 'subagent' | 'output' | 'note' | 'plan' | 'check' | 'compaction' | 'message';
   thought: string | null;
   tool_name: string | null;
   args: any;
@@ -57,6 +57,8 @@ export interface RunRow {
   budget_usd: number | string | null;
   summary: string | null;
   summary_upto_seq: number;
+  /** Conversation thread this run belongs to (children inherit it). */
+  thread_id?: string | null;
   invoker: string;
   tags: any;
 }
@@ -94,7 +96,16 @@ export interface RunContext {
   plan: (PlanHint & { source: string }) | null;
   skills: { name: string; description: string; loaded: boolean }[];
   model: { name: string; provider: string; options: any; secret_ref: string | null } | null;
+  /** For runs on a conversation thread: the messages before this run (oldest first). */
+  thread?: { thread_id: string; history: { role: 'user' | 'agent'; content: string }[] } | null;
 }
+
+/**
+ * Text the model produces while it writes, for live display: 'reply' is the user-facing answer
+ * (the reply/answer/message field of final_answer) as it is generated; 'text' is any other prose.
+ */
+export interface Delta { kind: 'reply' | 'text'; text: string }
+export type DeltaHandler = (d: Delta) => void;
 
 export interface ToolCall {
   name: string;
@@ -113,6 +124,7 @@ export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | '
 export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
 
 export interface ModelProvider {
-  call(ctx: RunContext): Promise<ModelTurn>;
+  /** With onDelta, providers that can stream report text as it is generated; the result is the same. */
+  call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn>;
   complete?(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion>;
 }

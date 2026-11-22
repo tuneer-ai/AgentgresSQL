@@ -91,6 +91,17 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Log-mining agent for external events | ❌ |
 | Memory as a separate service | ❌ Phase 5 |
 
+## Conversations (3.1) ✅
+| Item | Status |
+|---|---|
+| Threads and messages; delivery as answer / queued / new run; thread history in the prompt | ✅ |
+| `ask_user` built-in: question posted to the thread, run parks without a lease, resumes on the answer | ✅ also for subagents; `answer_question` for runs without a thread |
+| Live events over LISTEN/NOTIFY (message, step, run, delta) | ✅ PGlite and Postgres; `client.subscribe` |
+| Streamed replies | ✅ Anthropic (`stream: true`) and Bedrock (`ConverseStream`), tested with recorded streams; batched NOTIFY, not stored |
+| `agentsql chat` (terminal) and `agentsql chat --demo` | ✅ |
+| HTTP gateway with Server-Sent Events (`agentsql serve`) | ✅ one bearer token, one tenant per gateway |
+| Web chat page, per-user auth, waits for time/events, scheduled runs | ❌ |
+
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
@@ -99,7 +110,7 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 - **Native SQL needs agentsql-proxy**; PGlite uses the functions.
 - **Memory:** goal similarity uses hashing-trick embeddings (word overlap, no synonyms). Branch conditions are the ranges the runs saw (e.g. `risk <= 0.05`), not the true threshold, until more runs or the extractor model's wording narrow them; conditions are only looked for at the branch point's own results. The extractor model has only been run with the scripted model here; score a real one with `agentsql memory eval-extraction` first.
 - **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
-- **Executors poll** (200 ms default). `pg_notify` is emitted but not yet used for wakeups.
+- **Executors poll** (200 ms default). NOTIFY carries conversation events but doesn't wake executors yet.
 - **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
 - **Code tools:** JavaScript (QuickJS, in-process) and Python (Pyodide, separate locked-down process); no packages beyond Python's standard library; Python has no memory limit yet. **Not yet:** `fork` sandboxes, container-job tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
 - **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

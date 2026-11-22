@@ -225,3 +225,11 @@ The loop per claim is now: optional plan → for each turn { compact if the esti
 - **Output checks.** Before the final self-check, each `checks[]` entry is evaluated: SQL via `exec_output_check` in a read-only subtransaction, code in the QuickJS sandbox. One `check` step (`phase = 'checks'`) records all results. Failure → revise (the model sees the messages); after `max_revisions` failures → run `failed`.
 - **Reviewer model.** `progress` and `review` requests use `reviewer_model` when set; usage is charged to the run.
 - Order on a final answer: output checks → model self-check → output gate (schema and `before_output` policies).
+
+## Addendum (0.3.1): conversations and ask_user
+
+- Runs can belong to a **thread** (`runs.thread_id`; subagents inherit it). `agentsql.send_message` delivers a user message as the answer to an open question, to the run in progress, or as a new run whose prompt starts with the thread history.
+- A message that arrives during a run becomes a `message` step at the start of the next turn (`exec_take_messages`); it is recorded like a note and rendered to the model as a user message.
+- `ask_user` is a built-in tool. Executing it posts the question to the thread and opens a `user_reply` wait; once every step of the turn has settled the run parks (`exec_yield_user`, status `waiting`, no lease). `answer_question` completes the step with `{answer}` and makes the run runnable when no other wait or approval holds it. If children are also pending, the run waits for them first and parks on the question when it resumes.
+- When a top-level thread run ends, its answer (or a stop notice) is posted to the thread; user messages that were never taken start a follow-up run.
+- Events for conversation runs (message, step, run) are sent with NOTIFY at commit; model deltas are sent by the executor, batched, and not stored. Guide: [docs/conversations.md](../conversations.md).

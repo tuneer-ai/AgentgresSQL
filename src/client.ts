@@ -122,6 +122,34 @@ export class AgentSQL {
     return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success, score ?? null, feedback ?? null]);
   }
   async memoryStats(scope: string) { return (await this.sql('SELECT memory.stats($1) AS s', [scope])).rows[0].s; }
+  // ---------------------------------------------------------------- conversations
+  async startThread(agent: string, title?: string, options: Record<string, unknown> = {}) {
+    return (await this.sql('SELECT agentsql.start_thread($1, $2, $3) AS id', [agent, title ?? null, j(options)])).rows[0].id as string;
+  }
+  /** Delivered as the answer to an open question, queued for the run in progress, or as a new run. */
+  async sendMessage(threadId: string, text: string, options: Record<string, unknown> = {}) {
+    return (await this.sql('SELECT agentsql.send_message($1, $2, $3) AS r', [threadId, text, j(options)])).rows[0].r as
+      { message_id: string; delivered: 'answer' | 'queued' | 'new_run'; run_id: string };
+  }
+  async threadMessages(threadId: string, afterSeq = 0) {
+    return (await this.sql('SELECT * FROM agentsql.thread_messages($1, $2)', [threadId, afterSeq])).rows as
+      { seq: number; role: 'user' | 'agent' | 'system'; content: string; run_id: string | null; meta: any; created_at: string; message_id: string }[];
+  }
+  /** Answer a run's ask_user question directly (runs not on a thread). */
+  async answerQuestion(runId: string, text: string) {
+    return (await this.sql('SELECT agentsql.answer_question($1, $2) AS ok', [runId, text])).rows[0].ok as boolean;
+  }
+  closeThread(threadId: string) { return this.sql('SELECT agentsql.close_thread($1)', [threadId]); }
+  /**
+   * Live events (message, step, run, delta) for one thread, or for every thread with null.
+   * Returns an unsubscribe function.
+   */
+  async subscribe(threadId: string | null, onEvent: (e: any) => void) {
+    if (!this.db.listen) throw new Error('this database connection cannot LISTEN');
+    const channel = threadId ? `agentsql_thread_${threadId.replace(/-/g, '')}` : 'agentsql_events';
+    return this.db.listen(channel, (p) => { try { onEvent(JSON.parse(p)); } catch { /* ignore malformed */ } });
+  }
+
   /** Modes: identical | closest | structural | identical_then_closest | auto. */
   async matchPlan(goal: string, scope: string, mode = 'identical_then_closest', opts: { minSuccess?: number; k?: number; minSimilarity?: number } = {}) {
     return (await this.sql('SELECT plan_id, match_kind, similarity, score, uses, gherkin, graph, structure_sig FROM memory.match_plan($1, $2, $3, $4, $5, $6)',

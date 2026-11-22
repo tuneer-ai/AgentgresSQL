@@ -99,4 +99,5 @@
 | Managed AWS deployment (AgentSQL-managed: RDS starts Lambda executors, proxy on ECS, CDK) | ✅ built and tested locally; not yet deployed to a real account |
 | Writing tools: Python sandbox, function tools, tool folders and CLI | ✅ 0.2.4 |
 | Phase 3 learning memory v1: plan graphs with argument sources, goal graphs with observed branch conditions, cheap-model Gherkin extraction (validated, background), structural matching, time-decayed scores, procedures, facts, extraction eval set, reuse/cost benchmark | ✅ 0.3.0 |
+| Conversations: threads, `ask_user`, live events over LISTEN/NOTIFY, streamed replies, `agentsql chat`, HTTP/SSE gateway | ✅ 0.3.1 |
 | **Next:** MCP server registry and secret references; skill scripts as tools; draft versions with publish approval and database roles; container-job tools | Planned |

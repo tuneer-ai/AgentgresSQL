@@ -1,7 +1,8 @@
-import type { Completion, CompletionPurpose, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
+import { REPLY_FIELDS, ReplyStreamer, sseEvents } from './streaming.js';
+import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
 
 export const FINAL_TOOL = 'final_answer';
-const REASONING_KINDS = new Set(['note', 'plan', 'check', 'compaction']);
+const REASONING_KINDS = new Set(['note', 'plan', 'check', 'compaction', 'message']);
 
 /** What a scripted model sees: a compact view of the run so far. */
 export interface ScriptContext {
@@ -18,6 +19,10 @@ export interface ScriptContext {
   todo: TodoItem[];
   /** Feedback from the latest check (self-check, output checks or progress review) asking for a change. */
   revision: string | null;
+  /** On a conversation thread: earlier messages (oldest first). */
+  history: { role: 'user' | 'agent'; content: string }[];
+  /** Everything the user has said in this run, in order: the input, messages sent during the run, answers to ask_user. */
+  userSaid: string[];
   done(tool: string): { args: any; result: any } | undefined;
   last(tool: string): { status: string; message: string | null; result: any } | undefined;
 }
@@ -79,6 +84,12 @@ export function scriptContext(ctx: RunContext): ScriptContext {
     ownPlan: planStep?.thought ?? null,
     todo: planStep?.args?.items ?? [],
     revision,
+    history: ctx.thread?.history ?? [],
+    userSaid: [
+      typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input),
+      ...ctx.steps.flatMap((s) => (s.kind === 'message' && s.thought ? [s.thought]
+        : s.tool_name === 'ask_user' && s.status === 'committed' && s.result?.answer ? [String(s.result.answer)] : [])),
+    ],
     done: (tool) => steps.filter((s) => s.tool === tool && s.status === 'committed').at(-1),
     last: (tool) => steps.filter((s) => s.tool === tool).at(-1),
   };
@@ -129,8 +140,16 @@ export class ScriptedModel implements ModelProvider {
     const tokens_out = estTokens(out) + 40;
     return { tokens_in, tokens_out, usd: (tokens_in * this.price.in_per_mtok + tokens_out * this.price.out_per_mtok) / 1e6 };
   }
-  async call(ctx: RunContext): Promise<ModelTurn> {
+  async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const turn = this.set(ctx).act(scriptContext(ctx));
+    if (onDelta) {   // stream like a real model would: prose first, then the reply as it is "written"
+      const chunks = async (kind: 'text' | 'reply', text: string) => {
+        for (let i = 0; i < text.length; i += 8) { onDelta({ kind, text: text.slice(i, i + 8) }); await new Promise((r) => setImmediate(r)); }
+      };
+      if (turn.thought) await chunks('text', turn.thought);
+      const key = turn.final ? REPLY_FIELDS.find((k) => typeof (turn.final as any)[k] === 'string') : undefined;
+      if (key) await chunks('reply', (turn.final as any)[key]);
+    }
     return { ...turn, usage: this.usage(ctx, turn) };
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
@@ -239,7 +258,10 @@ export function graphChecklist(graph: any): string {
 export function buildMessages(ctx: RunContext): any[] {
   const input = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const upto = ctx.run.summary_upto_seq ?? 0;
-  let first = `Task input:\n${input}`;
+  const history = ctx.thread?.history ?? [];
+  let first = history.length
+    ? `Conversation so far:\n${history.map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${m.content}`).join('\n')}\n\nThe user's new message:\n${input}`
+    : `Task input:\n${input}`;
   const ownPlan = currentPlan(ctx.steps);
   if (ctx.plan && ownPlan?.args?.source !== 'memory') {   // a remembered plan already in use is the to-do list
     first += ctx.plan.source === 'identical'
@@ -270,6 +292,10 @@ export function buildMessages(ctx: RunContext): any[] {
     else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
   };
   for (const [, group] of [...bySeq.entries()].sort((a, b) => a[0] - b[0])) {
+    if (group[0].kind === 'message') {   // the user wrote while the agent was working
+      addUserText(`New message from the user: ${group[0].thought ?? ''}`);
+      continue;
+    }
     if (group[0].kind === 'check') {
       const v = group[0].args ?? {};
       const label = v.phase === 'progress' ? 'Progress review' : v.phase === 'checks' ? 'Automatic checks on your answer' : 'Self-check before answering';
@@ -381,9 +407,61 @@ export class AnthropicModel implements ModelProvider {
     return priced(ctx, data.usage?.input_tokens ?? 0, data.usage?.output_tokens ?? 0);
   }
 
-  async call(ctx: RunContext): Promise<ModelTurn> {
+  /**
+   * The same request with stream: true. Text and the final_answer's reply field are reported as
+   * they arrive; the content blocks are rebuilt so the result matches a non-streaming call.
+   */
+  private async postStream(ctx: RunContext, body: any, onDelta: DeltaHandler): Promise<any> {
+    const max = this.opts.maxRetries ?? 4;
+    let res: Response;
+    for (let attempt = 0; ; attempt++) {
+      res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ ...body, stream: true }),
+      });
+      if (res.ok) break;
+      const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
+      if (!retryable || attempt >= max) throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
+      const after = Number(res.headers.get('retry-after'));
+      await new Promise((r) => setTimeout(r, Number.isFinite(after) && after > 0 ? after * 1000 : 500 * 2 ** attempt));
+    }
+    const blocks: any[] = [];
+    const json: string[] = [];
+    const replies = new Map<number, ReplyStreamer>();
+    const usage = { input_tokens: 0, output_tokens: 0 };
+    for await (const ev of sseEvents(res!.body!)) {
+      const d = JSON.parse(ev.data);
+      if (d.type === 'message_start') Object.assign(usage, d.message?.usage ?? {});
+      else if (d.type === 'content_block_start') {
+        blocks[d.index] = { ...d.content_block };
+        json[d.index] = '';
+        if (d.content_block?.type === 'tool_use' && d.content_block.name === FINAL_TOOL) {
+          replies.set(d.index, new ReplyStreamer((t) => onDelta({ kind: 'reply', text: t })));
+        }
+      } else if (d.type === 'content_block_delta') {
+        if (d.delta?.type === 'text_delta') {
+          blocks[d.index].text = (blocks[d.index].text ?? '') + d.delta.text;
+          onDelta({ kind: 'text', text: d.delta.text });
+        } else if (d.delta?.type === 'input_json_delta') {
+          json[d.index] += d.delta.partial_json;
+          replies.get(d.index)?.feed(d.delta.partial_json);
+        }
+      } else if (d.type === 'content_block_stop') {
+        if (blocks[d.index]?.type === 'tool_use') blocks[d.index].input = json[d.index] ? JSON.parse(json[d.index]) : {};
+      } else if (d.type === 'message_delta') {
+        if (d.usage?.output_tokens !== undefined) usage.output_tokens = d.usage.output_tokens;
+      } else if (d.type === 'error') {
+        throw new Error(`Anthropic API stream error: ${d.error?.message ?? ev.data}`);
+      }
+    }
+    return { content: blocks.filter(Boolean), usage };
+  }
+
+  async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const o = ctx.model?.options ?? {};
-    const data = await this.post(ctx, {
+    const send = (body: any) => (onDelta ? this.postStream(ctx, body, onDelta) : this.post(ctx, body));
+    const data = await send({
       model: o.name ?? 'claude-sonnet-5-5',
       max_tokens: o.max_tokens ?? 4096,
       ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
@@ -486,10 +564,58 @@ export class BedrockModel implements ModelProvider {
     return { maxTokens: maxTokens ?? o.max_tokens ?? 4096, ...(o.temperature !== undefined ? { temperature: o.temperature } : {}) };
   }
 
-  async call(ctx: RunContext): Promise<ModelTurn> {
+  /** ConverseStream, rebuilt into the shape of a Converse response. */
+  private async converseStream(ctx: RunContext, input: any, onDelta: DeltaHandler): Promise<any> {
+    const { ConverseStreamCommand } = await import('@aws-sdk/client-bedrock-runtime');
+    const client = await this.client(ctx);
+    let res: any;
+    try {
+      res = await client.send(new ConverseStreamCommand(input));
+    } catch (e: any) {
+      throw new Error(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`);
+    }
+    const blocks: any[] = [];
+    const json: string[] = [];
+    const replies = new Map<number, ReplyStreamer>();
+    let usage: any = {};
+    let stopReason: string | undefined;
+    for await (const ev of res.stream ?? []) {
+      if (ev.contentBlockStart) {
+        const i = ev.contentBlockStart.contentBlockIndex;
+        const tu = ev.contentBlockStart.start?.toolUse;
+        if (tu) {
+          blocks[i] = { toolUse: { toolUseId: tu.toolUseId, name: tu.name, input: {} } };
+          json[i] = '';
+          if (tu.name === FINAL_TOOL) replies.set(i, new ReplyStreamer((t) => onDelta({ kind: 'reply', text: t })));
+        }
+      } else if (ev.contentBlockDelta) {
+        const i = ev.contentBlockDelta.contentBlockIndex;
+        const d = ev.contentBlockDelta.delta ?? {};
+        if (typeof d.text === 'string') {
+          blocks[i] = blocks[i] ?? { text: '' };
+          blocks[i].text += d.text;
+          onDelta({ kind: 'text', text: d.text });
+        } else if (d.toolUse?.input !== undefined) {
+          json[i] = (json[i] ?? '') + d.toolUse.input;
+          replies.get(i)?.feed(d.toolUse.input);
+        }
+      } else if (ev.contentBlockStop) {
+        const i = ev.contentBlockStop.contentBlockIndex;
+        if (blocks[i]?.toolUse) blocks[i].toolUse.input = json[i] ? JSON.parse(json[i]) : {};
+      } else if (ev.messageStop) stopReason = ev.messageStop.stopReason;
+      else if (ev.metadata) usage = ev.metadata.usage ?? usage;
+      else {
+        const err = ev.internalServerException ?? ev.modelStreamErrorException ?? ev.validationException ?? ev.throttlingException ?? ev.serviceUnavailableException;
+        if (err) throw new Error(`Bedrock stream error: ${err.message ?? JSON.stringify(err)}`);
+      }
+    }
+    return { output: { message: { content: blocks.filter(Boolean) } }, usage, stopReason };
+  }
+
+  async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const o = ctx.model?.options ?? {};
     const choice = o.tool_choice === 'auto' ? { auto: {} } : { any: {} };
-    const data = await this.converse(ctx, {
+    const data = await (onDelta ? (i: any) => this.converseStream(ctx, i, onDelta) : (i: any) => this.converse(ctx, i))({
       modelId: this.modelId(ctx),
       system: [{ text: systemPrompt(ctx) }],
       messages: toConverseMessages(buildMessages(ctx)),

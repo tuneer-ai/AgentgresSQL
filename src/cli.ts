@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentSQL } from './client.js';
 import { Executor } from './executor.js';
 import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from './models.js';
 import { runEval } from './evals.js';
+import { runChat } from './chat.js';
+import { createGateway } from './gateway.js';
 import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js';
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
@@ -31,6 +34,11 @@ Usage:
                                                         Test, then register: sandbox if it needs nothing else,
                                                         otherwise a Lambda function (tagged agentsql:tool=true) or HTTP endpoint
 
+  agentsql chat <agent> --db <spec> [--thread <id>] [--no-executor] [--verbose]
+                                                        Talk to an agent in the terminal, with live replies
+  agentsql chat --demo                                  The same with a built-in support agent (no setup, no keys)
+  agentsql serve --db <spec> [--port 8080] [--host 127.0.0.1] [--token t] [--executor] [--cors <origin>]
+                                                        HTTP gateway for conversations with Server-Sent Events
   agentsql memory stats <scope> --db <spec> [--batch n]  Reuse rate and cost per success, overall and per batch of runs
   agentsql memory extract --db <spec>                   Run pending extraction jobs (cheap-model Gherkin) and exit
   agentsql memory eval-extraction --provider anthropic|bedrock|scripted --model <id> [--cases f.json]
@@ -124,6 +132,46 @@ async function main() {
         console.table(r.rows);
       }
       await c.close(); return;
+    }
+    case 'chat': {
+      const here = path.dirname(fileURLToPath(import.meta.url));
+      const ts = import.meta.url.endsWith('.ts');
+      if (flags.demo) {
+        const c = await AgentSQL.open('pglite');
+        const sup = await import(path.join(here, '..', 'examples', `support.${ts ? 'ts' : 'js'}`));
+        const ref = await import(path.join(here, '..', 'examples', `refund.${ts ? 'ts' : 'js'}`));
+        await sup.setupSupport(c);
+        const ledger = path.join(os.tmpdir(), `agentsql-chat-ledger-${process.pid}.json`);
+        const server = path.join(here, '..', 'examples', `payments-mcp-server.${ts ? 'ts' : 'js'}`);
+        const ex = new Executor({
+          db: c.db, id: 'chat-executor', pollMs: 50,
+          model: new ScriptedModel({ ...ref.refundScripts(), ...sup.supportScripts() }),
+          mcpServers: { payments: { command: process.execPath, args: ts ? ['--import', 'tsx', server] : [server], env: { PAYMENTS_LEDGER: ledger } } },
+        });
+        console.log('Demo: support_agent on an in-memory database with a scripted model. Try "my order arrived broken", then A-1042 (or A-2001 for one that needs approval).');
+        await runChat({ client: c, agent: 'support_agent', executor: ex, verbose: !!flags.verbose });
+        await c.close();
+        return;
+      }
+      if (!pos[1] && !flags.thread) throw new Error('usage: agentsql chat <agent> --db <spec>  (or agentsql chat --demo)');
+      const c = await open(flags);
+      const ex = flags['no-executor'] ? undefined : executor(c, { ...flags, quiet: 'true' });
+      await runChat({ client: c, agent: pos[1], threadId: flags.thread, executor: ex, verbose: !!flags.verbose });
+      await c.close();
+      return;
+    }
+    case 'serve': {
+      const c = await open(flags);
+      const ex = flags.executor ? executor(c, flags) : undefined;
+      ex?.start();
+      const server = createGateway({ client: c, token: flags.token ?? process.env.AGENTSQL_GATEWAY_TOKEN, corsOrigin: flags.cors });
+      const port = Number(flags.port ?? 8080);
+      const host = flags.host ?? '127.0.0.1';
+      server.listen(port, host, () => console.log(`agentsql gateway on http://${host}:${port}${ex ? ` with executor ${ex.id}` : ''}`));
+      const shutdown = async () => { server.close(); await ex?.stop(); await c.close(); process.exit(0); };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+      return;
     }
     case 'memory': {
       if (pos[1] === 'eval-extraction') {

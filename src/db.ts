@@ -10,7 +10,14 @@ export interface Db {
   queryReadOnly<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   exec(sql: string): Promise<void>;
   close(): Promise<void>;
+  /**
+   * LISTEN on a channel; the callback gets each NOTIFY payload. Returns an unsubscribe function.
+   * PGlite and Postgres both support it; custom Db implementations may leave it out.
+   */
+  listen?(channel: string, onPayload: (payload: string) => void): Promise<() => Promise<void>>;
 }
+
+const ident = (c: string) => `"${c.replace(/"/g, '""')}"`;
 
 export interface SessionSettings {
   tenant?: string;
@@ -50,6 +57,7 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
     close: async () => {
       await pg.close();
     },
+    listen: async (channel, onPayload) => pg.listen(channel, onPayload),
   };
 }
 
@@ -79,6 +87,17 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
   });
   const s = settingsSql(settings);
   if (s) pool.on('connect', (c: any) => c.query(s));
+  // One dedicated connection (outside the pool) carries every LISTEN of this Db.
+  const subs = new Map<string, Set<(p: string) => void>>();
+  let listener: Promise<any> | undefined;
+  const listenerClient = () => listener ??= (async () => {
+    const Client = (pgmod as any).default?.Client ?? (pgmod as any).Client;
+    const c = new Client({ connectionString: url, ...(o.ssl !== undefined ? { ssl: o.ssl } : {}) });
+    await c.connect();
+    c.on('notification', (m: any) => subs.get(m.channel)?.forEach((f) => f(m.payload ?? '')));
+    c.on('error', () => { listener = undefined; });
+    return c;
+  })();
   return {
     kind: 'postgres',
     query: async (sql, params) => {
@@ -103,7 +122,18 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       await pool.query(sql);
     },
     close: async () => {
+      if (listener) await (await listener).end().catch(() => {});
       await pool.end();
+    },
+    listen: async (channel, onPayload) => {
+      const c = await listenerClient();
+      if (!subs.has(channel)) { subs.set(channel, new Set()); await c.query(`LISTEN ${ident(channel)}`); }
+      subs.get(channel)!.add(onPayload);
+      return async () => {
+        const set = subs.get(channel);
+        set?.delete(onPayload);
+        if (set && !set.size) { subs.delete(channel); await c.query(`UNLISTEN ${ident(channel)}`).catch(() => {}); }
+      };
     },
   };
 }

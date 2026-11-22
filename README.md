@@ -33,6 +33,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Learning memory](#learning-memory)
   - [Evals and policy tests](#evals-and-policy-tests)
   - [Skills](#skills)
+  - [Conversations](#conversations)
 - [Writing tools](#writing-tools)
 - [Native SQL (agentsql-proxy)](#native-sql-agentsql-proxy)
 - [TypeScript SDK](#typescript-sdk)
@@ -584,6 +585,24 @@ Other functions: `agentsql.attach_skill`, `detach_skill`, `retire_skill`, `get_s
 
 ---
 
+### Conversations
+
+Talk to an agent in a **thread**: messages in, the reply streamed back as it's written, tool calls shown as they happen, and questions from the agent (`ask_user`) answered in the same thread. All of it goes through the same gate, approvals and budgets as any run.
+
+```bash
+npx tsx src/cli.ts chat --demo        # a support agent on an in-memory database, no keys needed
+```
+
+```sql
+SELECT agentsql.start_thread('support_agent');                    -- → thread_id
+SELECT agentsql.send_message('<thread_id>', 'My parcel arrived broken');
+-- delivered as: answer (to the agent's open question) | queued (to the run in progress) | new_run (with the thread as history)
+SELECT seq, role, content FROM agentsql.thread_messages('<thread_id>');
+LISTEN agentsql_thread_<thread id without dashes>;               -- live message, step, run and delta events
+```
+
+`agentsql serve` puts an HTTP API with Server-Sent Events in front of it. Guide: [docs/conversations.md](docs/conversations.md).
+
 ## Writing tools
 
 Tools can be SQL queries, sandboxed **JavaScript or Python** code, **functions** (your own code on AWS Lambda, behind an HTTP endpoint, or a local process while developing), HTTP calls, MCP tools or other agents. The `agentsql tool` CLI works on tool folders: a `tool.yaml`, a handler and tests. It runs the tests, decides where the tool should run, and registers it:
@@ -714,6 +733,9 @@ agentsql sql --db <spec> "<query>"                Run a query, print rows as JSO
 agentsql skill import <dir> --db <spec> [--draft] Import an Agent Skills folder
 agentsql skill export <name> <dir> --db <spec>    Write a skill as an Agent Skills folder
 agentsql skill list --db <spec>                   List skills
+agentsql chat <agent> --db <spec>                 Talk to an agent in the terminal (chat --demo: no setup)
+agentsql serve --db <spec> [--port] [--token]     HTTP gateway for conversations (Server-Sent Events)
+agentsql memory stats|extract|eval-extraction     Memory reuse stats, extraction jobs, extractor eval
 
 Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
 ```
@@ -901,12 +923,12 @@ This is an alpha. The important gaps:
 - **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
 - **Native SQL needs the proxy.** `CREATE AGENT …` statements work through agentsql-proxy (TLS supported on both sides). PGlite and direct Postgres connections use the SQL functions.
 - **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
-- **Basic memory.** Plans are linear tool sequences with template Gherkin and hashing embeddings. Conditional plan graphs and model-based extraction come in Phase 3.
+- **Memory matching is lexical.** Goal similarity uses hashing embeddings (word overlap, no synonyms); branch conditions are what runs observed, not the rule. See [docs/memory.md](docs/memory.md).
 - **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
 - **Checks are only as good as you write them.** Output checks and reviews catch what they're told to look for; the model reviewer can still miss errors. Progress reviews run on failures or at intervals, not after every step.
 - **The sandboxes don't install packages.** JavaScript (QuickJS) and Python (Pyodide) code tools have no packages beyond Python's standard library; use `function` tools for those. The Python sandbox has a time limit but no memory limit yet.
 - **Function tools deploy to Lambda or HTTP endpoints.** Container jobs for long or heavy work aren't built yet. Lambda deployment is tested against a fake Lambda API, not a real account.
-- **Executors poll** (200 ms). `pg_notify` is emitted but not yet used for wakeups.
+- **Executors poll** (200 ms). `NOTIFY` carries conversation events but doesn't wake executors yet. Agents can't wait for a time or an external event, and there are no scheduled runs.
 - **Not yet:** `fork` sandboxes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
 - **Live model coverage is thin.** A live Claude test suite exists (`npm run test:live`) and runs in CI when a key is configured; the main suite uses the scripted model and a mocked Anthropic API.
 
@@ -924,7 +946,8 @@ This is an alpha. The important gaps:
 | 2.4 Writing tools | Python code tools (Pyodide), `function` tools (Lambda, HTTP, local), tool folders and `agentsql tool init/test/dev/deploy` | ✅ |
 | Next | MCP server registry and secret references; skill scripts as tools (`agentsql skill deploy`); draft tool/skill versions with publish approval and database roles; container-job tools | Planned |
 | Later | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite | Planned |
-| 3. Learning memory | Model-based Gherkin extraction, conditional plan DAGs, structural matching | Planned |
+| 3. Learning memory | Plan graphs with branches, cheap-model Gherkin extraction, structural matching, facts, extraction eval set, benchmark | ✅ |
+| 3.1 Conversations | Threads, `ask_user`, live events over LISTEN/NOTIFY, streamed replies (Anthropic, Bedrock), `agentsql chat`, HTTP/SSE gateway | ✅ |
 | 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, monitors, judge scorers | Planned |
 | 5. Enterprise | SSO, audit exports, hybrid packaging | Planned |
 
@@ -938,6 +961,8 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 |---|---|
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
+| [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse |
+| [docs/conversations.md](docs/conversations.md) | Threads, ask_user, live events, streaming, `agentsql chat` and the HTTP gateway |
 | [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation, skills |
 | [docs/positioning/](docs/positioning/AgentSQL-positioning-deck.md) | Positioning deck |
 | [docs/research/](docs/research/agentsql-market-survey.md) | Market survey and earlier drafts |

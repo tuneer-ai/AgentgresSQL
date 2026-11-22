@@ -15,6 +15,12 @@ Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
 | `agentsql.test_policies(policy)` | jsonb | `{tests, failed, passed, failures}` |
 | `agentsql.create_budget(name, scope_kind 'agent'\|'tenant', scope_value, limit_usd, period, on_exceed)` | void | Checked at run start |
 | `agentsql.create_mock(tool, args_match jsonb, result jsonb, error jsonb, priority)` | uuid | Used in stub mode (JSON containment match) |
+| `agentsql.start_thread(agent, title, options)` → uuid | Start a conversation thread; options are passed to each run it starts |
+| `agentsql.send_message(thread, text, options)` → jsonb | `{message_id, delivered: answer\|queued\|new_run, run_id}` |
+| `agentsql.thread_messages(thread, after_seq)` | seq, role (`user`/`agent`/`system`), content, run_id, meta, created_at, message_id |
+| `agentsql.answer_question(run_id, text)` → boolean | Answer an `ask_user` question on a run without a thread |
+| `agentsql.close_thread(thread)` | No more messages |
+| `agentsql.thread_channel(thread)` → text | The thread's NOTIFY channel (`agentsql_thread_<id>`); all events also go to `agentsql_events` |
 | `memory.create_scope(name, options jsonb)` | void | options: `promote_after` (1), `min_success` (0.6), `retire_below` (0.4), `min_similarity` (0.6), `structural_min_similarity` (0.3), `decay_days` (90), `extractor_model`, `facts` (false), `allow_pii` (false), `fact_ttl_days` |
 
 ### Policy expressions

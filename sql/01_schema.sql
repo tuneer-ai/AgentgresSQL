@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS agentsql.steps (
 );
 CREATE INDEX IF NOT EXISTS steps_run  ON agentsql.steps (run_id, seq);
 ALTER TABLE agentsql.steps DROP CONSTRAINT IF EXISTS steps_kind_check;
-ALTER TABLE agentsql.steps ADD CONSTRAINT steps_kind_check CHECK (kind IN ('tool','subagent','output','note','plan','check','compaction'));
+ALTER TABLE agentsql.steps ADD CONSTRAINT steps_kind_check CHECK (kind IN ('tool','subagent','output','note','plan','check','compaction','message'));
 CREATE INDEX IF NOT EXISTS steps_tool ON agentsql.steps (run_id, tool_name);
 
 CREATE TABLE IF NOT EXISTS agentsql.waits (
@@ -223,6 +223,8 @@ CREATE TABLE IF NOT EXISTS agentsql.waits (
   resolved_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS waits_open ON agentsql.waits (run_id) WHERE NOT resolved;
+ALTER TABLE agentsql.waits DROP CONSTRAINT IF EXISTS waits_kind_check;
+ALTER TABLE agentsql.waits ADD CONSTRAINT waits_kind_check CHECK (kind IN ('approval','timer','child_runs','user_reply'));
 
 CREATE TABLE IF NOT EXISTS agentsql.approvals (
   approval_id     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -268,6 +270,43 @@ CREATE TABLE IF NOT EXISTS agentsql.executors (
   capabilities   jsonb NOT NULL DEFAULT '{}',
   last_heartbeat timestamptz NOT NULL DEFAULT now()
 );
+
+-- ---------------------------------------------------------------- conversations
+-- A thread is a conversation with one agent. Each user message either answers a question the
+-- agent asked (ask_user), joins the run already in progress, or starts a new run that sees the
+-- thread's history. The agent's final answer is posted back as a message.
+CREATE TABLE IF NOT EXISTS agentsql.threads (
+  thread_id     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id     text NOT NULL DEFAULT agentsql.tenant(),
+  agent_name    text NOT NULL,
+  title         text,
+  status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  created_by    text NOT NULL DEFAULT agentsql.principal(),
+  options       jsonb NOT NULL DEFAULT '{}',
+  active_run_id uuid,
+  created_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at    timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS threads_recent ON agentsql.threads (tenant_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agentsql.messages (
+  message_id   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id    text NOT NULL,
+  thread_id    uuid NOT NULL REFERENCES agentsql.threads ON DELETE CASCADE,
+  seq          int  NOT NULL,
+  role         text NOT NULL CHECK (role IN ('user','agent','system')),
+  content      text NOT NULL,
+  author       text,
+  run_id       uuid,                 -- the agent run that wrote it (agent/system) or took it (user)
+  meta         jsonb NOT NULL DEFAULT '{}',
+  consumed_at  timestamptz,          -- when a run took a user message
+  created_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (thread_id, seq)
+);
+CREATE INDEX IF NOT EXISTS messages_pending ON agentsql.messages (thread_id) WHERE role = 'user' AND consumed_at IS NULL;
+
+ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS thread_id uuid;
+CREATE INDEX IF NOT EXISTS runs_thread ON agentsql.runs (thread_id) WHERE thread_id IS NOT NULL;
 
 -- ---------------------------------------------------------------- memory
 CREATE TABLE IF NOT EXISTS memory.scopes (
