@@ -767,10 +767,12 @@ During development use `npx tsx src/cli.ts ...`; after `npm run build` use `node
 
 ```json
 {
-  "payments": { "command": "node", "args": ["payments-server.js"], "env": { "API_KEY": "..." } },
-  "crm":      { "url": "https://crm.internal/mcp" }
+  "payments": { "command": "node", "args": ["payments-server.js"], "env": { "API_KEY": "env:PAYMENTS_API_KEY" } },
+  "crm":      { "url": "https://crm.internal/mcp", "headers": { "authorization": "Bearer {{env:CRM_TOKEN}}" } }
 }
 ```
+
+A server started as a process gets only `PATH`, `HOME` and similar basics plus its `env`, not the executor's environment: your model keys and cloud credentials stay with the executor. Values written `env:VAR` are read from the executor's environment. Set `"inheritEnv": true` to pass everything (not recommended for third-party servers).
 
 **Secrets:** models reference keys as `env:VAR`; the Anthropic provider also falls back to `ANTHROPIC_API_KEY`. Bedrock uses the standard AWS credential chain. No secret is written to the database.
 

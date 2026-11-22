@@ -11,8 +11,10 @@ export interface ToolDef {
   side_effect: 'read' | 'write';
   idempotency: 'none' | 'key' | 'natural';
   timeout_ms: number;
-  retry: { max_attempts?: number; base_ms?: number };
+  retry: { max_attempts?: number; base_ms?: number; max_wait_ms?: number };
   sandbox: any;
+  /** Results larger than this (JSON bytes) are cut before they are stored and shown to the model; 0 = no limit. */
+  max_result_bytes?: number;
 }
 
 export interface StepRow {

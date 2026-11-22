@@ -61,7 +61,106 @@ export class SqlToolAdapter implements ToolAdapter {
   }
 }
 
+// ---------------------------------------------------------------- secrets, rate limits, result shaping
+
+const SECRET_REF = /^env:([A-Za-z_][A-Za-z0-9_]*)$/;
+
+/** Resolve a secret reference (`env:VAR`). Other stores are mapped to env by deployments (e.g. Secrets Manager → env). */
+export function secretValue(ref: string | undefined): string | undefined {
+  const m = SECRET_REF.exec(ref ?? '');
+  return m ? process.env[m[1]] : undefined;
+}
+
+/**
+ * An environment for a child process: the few variables a program needs to start (PATH, HOME, …) plus
+ * the ones the configuration lists. Values may be secret references (`env:VAR`). Nothing else from
+ * the executor's environment (model keys, cloud credentials) is passed on unless inherit is true.
+ */
+export function childEnv(extra: Record<string, string> | undefined, inherit = false): { env: Record<string, string>; missing: string[] } {
+  const base: Record<string, string> = {};
+  const keep = process.platform === 'win32'
+    ? ['APPDATA', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'PATH', 'PROCESSOR_ARCHITECTURE', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'USERNAME', 'USERPROFILE', 'PROGRAMFILES']
+    : ['HOME', 'LOGNAME', 'PATH', 'SHELL', 'TERM', 'USER', 'TMPDIR', 'LANG', 'LC_ALL'];
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && (inherit || keep.includes(k)) && !v.startsWith('()')) base[k] = v;
+  }
+  const missing: string[] = [];
+  for (const [k, v] of Object.entries(extra ?? {})) {
+    if (SECRET_REF.test(String(v))) {
+      const val = secretValue(String(v));
+      if (val === undefined) missing.push(String(v)); else base[k] = val;
+    } else base[k] = String(v);
+  }
+  return { env: base, missing };
+}
+
+/**
+ * Is this response a rate limit, and how long until it lifts? 429 always; 403 only with a rate-limit
+ * signal (GitHub and others answer 403 with x-ratelimit-remaining: 0 or Retry-After).
+ */
+export function rateLimit(status: number, headers: Headers, text: string): { limited: boolean; retryAfterMs?: number } {
+  const remaining = headers.get('x-ratelimit-remaining');
+  const retryAfter = headers.get('retry-after');
+  const limited = status === 429 || (status === 403 && (remaining === '0' || retryAfter !== null || /rate limit/i.test(text)));
+  if (!limited) return { limited: false };
+  let ms: number | undefined;
+  if (retryAfter !== null) {
+    const secs = Number(retryAfter);
+    ms = Number.isFinite(secs) ? secs * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now());
+  } else {
+    const reset = Number(headers.get('x-ratelimit-reset') ?? headers.get('ratelimit-reset'));
+    // x-ratelimit-reset is a Unix time (GitHub); the IETF ratelimit-reset is seconds from now
+    if (Number.isFinite(reset) && reset > 0) ms = reset > 1e9 ? Math.max(0, reset * 1000 - Date.now()) : reset * 1000;
+  }
+  return { limited: true, retryAfterMs: ms !== undefined && Number.isFinite(ms) ? Math.round(ms) : undefined };
+}
+
+function pick(v: any, path: string[]): any {
+  let cur = v;
+  for (const p of path) { if (cur === null || typeof cur !== 'object') return undefined; cur = cur[p]; }
+  return cur;
+}
+
+/** Keep only the listed fields ("tag_name", "author.login") of an object, or of each object in a list. */
+export function selectFields(value: unknown, fields: string[] | undefined): unknown {
+  if (!fields?.length || value === null || typeof value !== 'object') return value;
+  const one = (o: any) => {
+    if (o === null || typeof o !== 'object') return o;
+    const out: Record<string, unknown> = {};
+    for (const f of fields) { const v = pick(o, f.split('.')); if (v !== undefined) out[f] = v; }
+    return out;
+  };
+  return Array.isArray(value) ? value.map(one) : one(value);
+}
+
+const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? null) ?? 'null');
+
+/**
+ * Cap a tool result at maxBytes (0 = no cap). Lists keep as many leading items as fit; anything else
+ * is cut to a preview. The result says it was truncated and how to get less, so the model can ask again.
+ */
+export function limitResult(value: unknown, maxBytes: number | undefined): unknown {
+  const max = maxBytes ?? 32768;
+  if (!max || max <= 0) return value;
+  const total = size(value);
+  if (total <= max) return value;
+  const hint = 'Ask for fewer items or narrower fields (a smaller page size, a filter, or the tool\'s select option).';
+  if (Array.isArray(value)) {
+    const wrap = (k: number) => ({ truncated: true, total_bytes: total, total_items: value.length, shown_items: k, items: value.slice(0, k),
+      note: `Result was ${total} bytes; showing the first ${k} of ${value.length} items. ${hint}` });
+    let lo = 0, hi = value.length;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (size(wrap(mid)) <= max) lo = mid; else hi = mid - 1; }
+    if (lo > 0 || size(wrap(0)) <= max) return wrap(lo);
+  }
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  let preview = text.slice(0, Math.max(0, max - 300));
+  while (Buffer.byteLength(preview) > max - 300) preview = preview.slice(0, Math.floor(preview.length * 0.9));
+  return { truncated: true, total_bytes: total, preview, note: `Result was ${total} bytes; showing the first ${preview.length} characters. ${hint}` };
+}
+
 // ---------------------------------------------------------------- HTTP tools
+const PLACEHOLDER = /\{\{(env:[A-Za-z_][A-Za-z0-9_]*|\w+)\}\}/g;
+
 function fill(template: any, args: Record<string, any>): any {
   if (typeof template === 'string') {
     const whole = template.match(/^\{\{(\w+)\}\}$/);
@@ -73,12 +172,32 @@ function fill(template: any, args: Record<string, any>): any {
   return template;
 }
 
-/** target: {"method":"POST","url":"https://api/x/{{id}}","headers":{...},"body":{"amount":"{{amount}}"}} */
+/**
+ * Header values may hold arguments ({{name}}) and secrets ({{env:VAR}}), in one pass so an argument
+ * can never be read as a secret reference. Secrets are allowed in headers only, not the URL or body.
+ */
+export function fillHeaders(template: Record<string, string>, args: Record<string, any>): { headers: Record<string, string>; missing: string[] } {
+  const missing: string[] = [];
+  const headers = Object.fromEntries(Object.entries(template ?? {}).map(([k, v]) => [k, String(v).replace(PLACEHOLDER, (_m, ref: string) => {
+    if (!ref.startsWith('env:')) return String(args[ref] ?? '');
+    const val = secretValue(ref);
+    if (val === undefined) { missing.push(ref); return ''; }
+    return val;
+  })]));
+  return { headers, missing };
+}
+
+/**
+ * target: {"method":"POST","url":"https://api/x/{{id}}","headers":{"authorization":"Bearer {{env:API_TOKEN}}"},
+ *          "body":{"amount":"{{amount}}"},"select":["id","status"]}
+ */
 export class HttpToolAdapter implements ToolAdapter {
   constructor(private fetchImpl: typeof fetch = fetch) {}
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
-    const headers: Record<string, string> = { 'content-type': 'application/json', ...(fill(t.headers ?? {}, args)) };
+    const filled = fillHeaders(t.headers ?? {}, args);
+    if (filled.missing.length) return { ok: false, error: { class: 'config', message: `secret ${filled.missing.join(', ')} is not set`, retryable: false } };
+    const headers: Record<string, string> = { 'content-type': 'application/json', ...filled.headers };
     if (tool.idempotency === 'key') headers['Idempotency-Key'] = ctx.idempotencyKey;
     const method = (t.method ?? 'GET').toUpperCase();
     try {
@@ -90,7 +209,14 @@ export class HttpToolAdapter implements ToolAdapter {
       const text = await res.text();
       let body: unknown = text;
       try { body = JSON.parse(text); } catch { /* keep text */ }
-      if (!res.ok) return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${text.slice(0, 500)}`, retryable: res.status >= 500 || res.status === 429 } };
+      if (!res.ok) {
+        const rl = rateLimit(res.status, res.headers, text);
+        if (rl.limited) {
+          const wait = rl.retryAfterMs !== undefined ? `; it resets in ${Math.ceil(rl.retryAfterMs / 1000)} s` : '';
+          return { ok: false, error: { class: 'rate_limited', message: `${res.status}: rate limited${wait}: ${text.slice(0, 300)}`, retryable: true, status: res.status, ...(rl.retryAfterMs !== undefined ? { retry_after_ms: rl.retryAfterMs } : {}) } };
+        }
+        return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${text.slice(0, 500)}`, retryable: res.status >= 500, status: res.status } };
+      }
       return { ok: true, result: body };
     } catch (e) {
       return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
@@ -99,7 +225,14 @@ export class HttpToolAdapter implements ToolAdapter {
 }
 
 // ---------------------------------------------------------------- MCP tools
-export type McpServerConfig = { command: string; args?: string[]; env?: Record<string, string> } | { url: string };
+/**
+ * A stdio server gets only PATH, HOME and similar, plus `env` (values may be `env:VAR` references);
+ * set inheritEnv to pass the executor's whole environment, model keys and cloud credentials included.
+ * An HTTP server may get `headers`, whose values may hold secrets as {{env:VAR}}.
+ */
+export type McpServerConfig =
+  | { command: string; args?: string[]; env?: Record<string, string>; inheritEnv?: boolean }
+  | { url: string; headers?: Record<string, string> };
 
 /**
  * target: {"server":"payments","tool":"refund","idempotency_arg":"idempotency_key"}
@@ -118,10 +251,14 @@ export class McpToolAdapter implements ToolAdapter {
         const client = new Client({ name: 'agentsql-executor', version: '0.2.0' });
         if ('url' in cfg) {
           const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
-          await client.connect(new StreamableHTTPClientTransport(new URL(cfg.url)));
+          const h = fillHeaders(cfg.headers ?? {}, {});
+          if (h.missing.length) throw new Error(`MCP server "${name}": secret ${h.missing.join(', ')} is not set`);
+          await client.connect(new StreamableHTTPClientTransport(new URL(cfg.url), { requestInit: { headers: h.headers } }));
         } else {
           const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
-          await client.connect(new StdioClientTransport({ command: cfg.command, args: cfg.args ?? [], env: { ...(process.env as any), ...(cfg.env ?? {}) } }));
+          const e = childEnv(cfg.env, cfg.inheritEnv);
+          if (e.missing.length) throw new Error(`MCP server "${name}": secret ${e.missing.join(', ')} is not set`);
+          await client.connect(new StdioClientTransport({ command: cfg.command, args: cfg.args ?? [], env: e.env }));
         }
         return client;
       })());

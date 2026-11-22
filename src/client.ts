@@ -24,7 +24,15 @@ export class AgentSQL {
     return this.sql('SELECT agentsql.create_model($1, $2, $3, $4)', [name, provider, j(options), secretRef ?? null]);
   }
   async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'function'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
-                          side_effect?: 'read' | 'write'; idempotency?: 'none' | 'key' | 'natural'; timeout_ms?: number; retry?: unknown; sandbox?: unknown }) {
+                          side_effect?: 'read' | 'write'; idempotency?: 'none' | 'key' | 'natural'; timeout_ms?: number;
+                          retry?: { max_attempts?: number; base_ms?: number; max_wait_ms?: number };
+                          sandbox?: { language?: 'javascript' | 'python'; timeout_ms?: number; memory_mb?: number; shadow_result?: unknown };
+                          /** Flat form of sandbox.language. */
+                          language?: 'javascript' | 'python';
+                          /** Results above this many JSON bytes are cut before the model sees them (default 32768, 0 = none). */
+                          max_result_bytes?: number;
+                          /** Keep only these fields of the result (http, mcp and function tools), e.g. ['tag_name', 'author.login']. */
+                          select?: string[] }) {
     const { name, kind, description, params, body, target, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_tool($1, $2, $3, $4, $5, $6, $7) AS v',
       [name, kind, j(params ?? []), description, body ?? null, target === undefined ? null : j(target), j(options)]);

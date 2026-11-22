@@ -149,7 +149,7 @@ Any other JSON value is taken as the result itself. The tool folder wrappers do 
 
 - **Errors the model should see** (`{"error": …}`, or HTTP 4xx) fail the step with class `tool_error`. The model sees the message, and they're retried only if `retryable` is true.
 - **Crashes** (an unhandled exception in Lambda) fail the step with class `function_error`.
-- **Throttling, 429 and 5xx responses, and network errors** are retried with backoff, up to the tool's `retry.max_attempts`.
+- **Throttling, 429 and 5xx responses, and network errors** are retried with backoff, up to the tool's `retry.max_attempts`. A `Retry-After` header sets the wait (see rate limits under HTTP tools).
 - **Configuration problems** (function not found, access denied, a signing secret that isn't set) fail without retrying.
 
 ### HTTP endpoints
@@ -178,6 +178,40 @@ You need:
 - an execution role for the function: `--role`, `lambda.role_arn` in `tool.yaml`, or `AGENTSQL_TOOL_ROLE_ARN`. In AgentSQL-managed, the stack output `ToolFunctionRoleArn` is ready to use.
 
 The executor must be allowed to invoke the function. AgentSQL-managed grants `lambda:InvokeFunction` only on functions tagged `agentsql:tool=true`, so the tag is what makes a function usable as a tool.
+
+## HTTP tools
+
+An `http` tool calls an endpoint directly, filling `{{name}}` placeholders from the arguments (URL-encoded in the URL):
+
+```sql
+SELECT agentsql.create_tool('github_releases', 'http',
+  '[{"name":"owner","type":"string"},{"name":"repo","type":"string"}]', 'Latest releases of a GitHub repository', NULL,
+  '{"url": "https://api.github.com/repos/{{owner}}/{{repo}}/releases?per_page=5",
+    "headers": {"authorization": "Bearer {{env:GITHUB_TOKEN}}", "accept": "application/vnd.github+json"},
+    "select": ["tag_name", "published_at", "author.login"]}');
+```
+
+- **Secrets:** `{{env:VAR}}` in a header value is replaced with the executor's environment variable. Secrets are allowed in headers only, never in the URL or body, and an argument can't name one: `{{env:…}}` inside an argument stays literal text. If the variable isn't set, the call isn't made and the step fails with a `config` error.
+- **Rate limits** are retried after the time the service asks for (`Retry-After`, or `x-ratelimit-reset` as GitHub sends it). That includes a 403 that carries a rate-limit signal; a plain 403 is not retried. A limit that lifts later than `retry.max_wait_ms` (default 30 s) is not waited out: the step fails with class `rate_limited` and a message saying when it resets, so the model can tell the user.
+- **`select`** keeps only the listed fields of the result, or of each item when the result is a list. Dotted paths reach into nested objects. It also works for `mcp` and `function` tools.
+
+## Result size
+
+Every tool result larger than `max_result_bytes` (default 32 KB of JSON) is cut before it is stored and shown to the model. A list keeps as many leading items as fit; anything else becomes a preview. The result says it was truncated and suggests asking for less. Set `max_result_bytes` higher for tools that need it, or `0` for no limit. In live testing, one GitHub releases response cost 10 times a normal turn because all of it went to the model; `select` and the limit prevent that.
+
+## Tool options are checked
+
+`create_tool` rejects options it doesn't know (`AS105`), a `language` other than `javascript` or `python`, `language` on a tool that isn't a code tool, and a `select` that isn't a list of strings. Before, a misplaced option was ignored without a word: a code tool meant to run Python ran as JavaScript.
+
+## Environment of local processes
+
+MCP servers started as processes and `command` function targets get only `PATH`, `HOME` and similar basics, plus what you list:
+
+```json
+{"command": "python3 handler.py", "cwd": "/path/to/folder", "env": {"CRM_TOKEN": "env:CRM_TOKEN", "MODE": "dev"}}
+```
+
+Values written `env:VAR` come from the executor's environment. Nothing else is passed on, so a third-party server never sees your model keys or cloud credentials. `inherit_env: true` (for a command) or `inheritEnv: true` (for an MCP server) passes the whole environment.
 
 ## Side effects and idempotency
 

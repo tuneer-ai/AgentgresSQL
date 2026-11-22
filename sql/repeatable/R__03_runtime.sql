@@ -142,7 +142,8 @@ BEGIN
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
   SELECT coalesce(jsonb_agg(jsonb_build_object('name', t.name, 'version', t.version, 'kind', t.kind, 'description', t.description,
            'params_schema', t.params_schema, 'body', t.body, 'target', t.target, 'side_effect', t.side_effect,
-           'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox)), '[]')
+           'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox,
+           'max_result_bytes', t.max_result_bytes)), '[]')
     INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
       AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))));
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;

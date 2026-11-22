@@ -15,7 +15,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { ToolDef } from './types.js';
-import type { ToolAdapter, ToolContext, ToolResult } from './tools.js';
+import { childEnv, fillHeaders, rateLimit, secretValue, type ToolAdapter, type ToolContext, type ToolResult } from './tools.js';
 
 export interface FunctionRequest {
   tool: string;
@@ -66,12 +66,6 @@ export function verifySignature(body: string, header: string | undefined, secret
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(m[2]));
 }
 
-function secretValue(ref: string | undefined): string | undefined {
-  if (!ref) return undefined;
-  if (ref.startsWith('env:')) return process.env[ref.slice(4)];
-  return undefined;   // other secret stores are resolved by deployments (e.g. Secrets Manager → env)
-}
-
 export class FunctionToolAdapter implements ToolAdapter {
   private lambdaClient?: Promise<LambdaClientLike>;
   constructor(private opts: FunctionAdapterOptions = {}) {}
@@ -85,7 +79,7 @@ export class FunctionToolAdapter implements ToolAdapter {
     const timeoutMs = tool.timeout_ms ?? 60000;
     if (t.lambda) return this.lambda(String(t.lambda), req, timeoutMs);
     if (t.http) return this.http(t.http, req, timeoutMs);
-    if (t.command) return this.command(String(t.command), t.cwd, req, timeoutMs);
+    if (t.command) return this.command(String(t.command), t, req, timeoutMs);
     return { ok: false, error: { class: 'config', message: `function tool ${tool.name} has no target` } };
   }
 
@@ -118,12 +112,14 @@ export class FunctionToolAdapter implements ToolAdapter {
 
   private async http(h: Record<string, any>, req: FunctionRequest, timeoutMs: number): Promise<ToolResult> {
     const body = JSON.stringify(req);
+    const extra = fillHeaders(h.headers ?? {}, {});   // values may hold secrets as {{env:VAR}}
+    if (extra.missing.length) return { ok: false, error: { class: 'config', message: `secret ${extra.missing.join(', ')} is not set` } };
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       'x-agentsql-tool': req.tool,
       'x-agentsql-run-id': req.run_id,
       'idempotency-key': req.idempotency_key,
-      ...(h.headers ?? {}),
+      ...extra.headers,
     };
     const key = secretValue(h.signing_secret);
     if (h.signing_secret && !key) return { ok: false, error: { class: 'config', message: `signing secret ${h.signing_secret} is not set` } };
@@ -138,19 +134,25 @@ export class FunctionToolAdapter implements ToolAdapter {
     let payload: any;
     try { payload = text ? JSON.parse(text) : null; } catch { payload = text; }
     if (!res.ok) {
-      const retryable = res.status === 429 || res.status >= 500;
+      const rl = rateLimit(res.status, res.headers, text);
+      const retryable = rl.limited || res.status >= 500;
       const msg = typeof payload === 'object' && payload?.error ? (payload.error.message ?? JSON.stringify(payload.error)) : String(text).slice(0, 500);
-      return { ok: false, error: { class: retryable ? 'network' : 'tool_error', message: `HTTP ${res.status}: ${msg}`, retryable, status: res.status } };
+      return { ok: false, error: { class: rl.limited ? 'rate_limited' : retryable ? 'network' : 'tool_error', message: `HTTP ${res.status}: ${msg}`, retryable, status: res.status,
+        ...(rl.retryAfterMs !== undefined ? { retry_after_ms: rl.retryAfterMs } : {}) } };
     }
     return interpret(payload);
   }
 
-  private command(cmd: string, cwd: string | undefined, req: FunctionRequest, timeoutMs: number): Promise<ToolResult> {
+  private command(cmd: string, t: { cwd?: string; env?: Record<string, string>; inherit_env?: boolean }, req: FunctionRequest, timeoutMs: number): Promise<ToolResult> {
+    const cwd = t.cwd;
     if (!(this.opts.allowLocalCommands || process.env.AGENTSQL_ALLOW_LOCAL_FUNCTIONS === '1')) {
       return Promise.resolve({ ok: false, error: { class: 'config', message: 'local command functions are disabled (set AGENTSQL_ALLOW_LOCAL_FUNCTIONS=1 for development)' } });
     }
     return new Promise((resolve) => {
-      const p = spawn(cmd, { cwd, shell: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      // Only PATH, HOME and the like, plus target.env: not the executor's keys and credentials.
+      const e = childEnv(t.env, t.inherit_env === true);
+      if (e.missing.length) { resolve({ ok: false, error: { class: 'config', message: `secret ${e.missing.join(', ')} is not set` } }); return; }
+      const p = spawn(cmd, { cwd, shell: true, stdio: ['pipe', 'pipe', 'pipe'], env: e.env });
       let out = '', err = '';
       const timer = setTimeout(() => { p.kill('SIGKILL'); resolve({ ok: false, error: { class: 'timeout', message: `timed out after ${timeoutMs} ms` } }); }, timeoutMs);
       p.stdout.on('data', (d) => { out += d; });

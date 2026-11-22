@@ -5,7 +5,7 @@ import { currentPlan, estimateContextTokens, graphChecklist, parsePlanItems, par
 import { MemoryWorker } from './memory.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
-import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, resolveStub, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
+import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -646,6 +646,7 @@ export class Executor {
     }
 
     if (!res) res = await this.callWithRetry(tool, s, run, key);
+    if (res.ok) res = { ...res, result: limitResult(selectFields(res.result, tool.target?.select), tool.max_result_bytes) };
     await this.record(s, res, Date.now() - t0);
     this.emit('tool', run.run_id, { tool: tool.name, ok: res.ok, error: res.ok ? undefined : res.error });
     return 'done';
@@ -689,12 +690,17 @@ export class Executor {
     if (!adapter) return { ok: false, error: { class: 'config', message: `no adapter for tool kind ${tool.kind}` } };
     const max = tool.retry?.max_attempts ?? 3;
     const base = tool.retry?.base_ms ?? 200;
+    // a rate limit that lifts later than this is reported to the model instead of waited out
+    const maxWait = tool.retry?.max_wait_ms ?? 30000;
     let last: ToolResult = { ok: false, error: { class: 'unknown', message: 'not executed' } };
     for (let attempt = 1; attempt <= max; attempt++) {
       last = await adapter.execute(tool, s.args ?? {}, { db: this.db, run, step: s, idempotencyKey: key });
       if (last.ok || !last.error?.retryable || attempt === max) break;
       if (tool.side_effect === 'write' && tool.idempotency === 'none') break;   // never blindly retry unsafe writes
-      await sleep(base * 2 ** (attempt - 1));
+      const after = Number(last.error.retry_after_ms);
+      const wait = Math.max(base * 2 ** (attempt - 1), Number.isFinite(after) ? after : 0);
+      if (wait > maxWait) break;
+      await sleep(wait);
     }
     return last;
   }

@@ -51,23 +51,63 @@ CREATE OR REPLACE FUNCTION agentsql.create_tool(
   name text, kind text, params jsonb, description text,
   body text DEFAULT NULL, target jsonb DEFAULT NULL, options jsonb DEFAULT '{}')
 RETURNS int LANGUAGE plpgsql AS $$
-DECLARE v int;
+DECLARE
+  v int;
+  opts jsonb := coalesce(options, '{}');
+  tgt jsonb := target;
+  sb jsonb;
+  bad text;
+  valid constant text[] := ARRAY['side_effect', 'idempotency', 'timeout_ms', 'retry', 'max_result_bytes', 'sandbox',
+                                 'language', 'memory_mb', 'shadow_result', 'headers', 'body', 'select', 'idempotency_arg'];
 BEGIN
-  IF kind = 'agent' AND (target->>'agent') IS NULL THEN PERFORM agentsql.raise('AS103', 'agent tools need target {"agent": "<name>"}'); END IF;
+  -- Unknown options used to be ignored silently, so a misplaced setting changed nothing without a word.
+  SELECT string_agg(k, ', ' ORDER BY k) INTO bad FROM jsonb_object_keys(opts) k WHERE k <> ALL (valid);
+  IF bad IS NOT NULL THEN
+    PERFORM agentsql.raise('AS105', format('unknown tool option(s): %s. Valid options: %s', bad, array_to_string(valid, ', ')));
+  END IF;
+  IF kind = 'agent' AND (tgt->>'agent') IS NULL THEN PERFORM agentsql.raise('AS103', 'agent tools need target {"agent": "<name>"}'); END IF;
   -- function tools: your own code, run as a Lambda function, behind an HTTP endpoint, or (development) a local command
   IF kind = 'function' AND (
-       target IS NULL
-       OR (SELECT count(*) FROM jsonb_object_keys(target) k WHERE k IN ('lambda', 'http', 'command')) <> 1
-       OR (target ? 'http' AND (target->'http'->>'url') IS NULL)) THEN
+       tgt IS NULL
+       OR (SELECT count(*) FROM jsonb_object_keys(tgt) k WHERE k IN ('lambda', 'http', 'command')) <> 1
+       OR (tgt ? 'http' AND (tgt->'http'->>'url') IS NULL)) THEN
     PERFORM agentsql.raise('AS104', 'function tools need one target: {"lambda": "<function ARN>"}, {"http": {"url": "…"}} or {"command": "…"}');
   END IF;
+
+  -- Sandbox settings may be given flat (language = python), as in CREATE TOOL … WITH (…).
+  sb := coalesce(opts->'sandbox', '{}') || jsonb_strip_nulls(jsonb_build_object(
+          'language', opts->'language', 'memory_mb', opts->'memory_mb', 'shadow_result', opts->'shadow_result'));
+  IF sb ? 'language' THEN
+    IF kind <> 'code' THEN
+      PERFORM agentsql.raise('AS105', format('language applies to code tools only (this tool is kind %s)', kind));
+    END IF;
+    IF lower(sb->>'language') <> ALL (ARRAY['javascript', 'js', 'python', 'py']) THEN
+      PERFORM agentsql.raise('AS105', format('unsupported language %s: use javascript or python', sb->>'language'));
+    END IF;
+  END IF;
+
+  -- Request settings may be given as options too; they belong in the target.
+  IF opts ?| ARRAY['headers', 'body', 'select', 'idempotency_arg'] THEN
+    tgt := coalesce(tgt, '{}') || jsonb_strip_nulls(jsonb_build_object(
+             'headers', opts->'headers', 'body', opts->'body', 'select', opts->'select', 'idempotency_arg', opts->'idempotency_arg'));
+  END IF;
+  IF tgt ? 'select' AND (jsonb_typeof(tgt->'select') <> 'array'
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(tgt->'select') e WHERE jsonb_typeof(e) <> 'string')) THEN
+    PERFORM agentsql.raise('AS105', 'select must be a list of field paths, e.g. ["tag_name", "author.login"]');
+  END IF;
+  IF tgt ? 'select' AND kind NOT IN ('http', 'mcp', 'function') THEN
+    PERFORM agentsql.raise('AS105', format('select applies to http, mcp and function tools (this tool is kind %s)', kind));
+  END IF;
+
   SELECT coalesce(max(t.version), 0) + 1 INTO v FROM agentsql.tools t WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
-  INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency, timeout_ms, retry, sandbox)
-  VALUES (name, v, kind, description, coalesce(params, '[]'), agentsql.params_to_schema(params), body, target,
-          coalesce(options->>'side_effect', 'read'), coalesce(options->>'idempotency', 'none'),
-          coalesce((options->>'timeout_ms')::int, 60000),
-          coalesce(options->'retry', '{"max_attempts":3,"base_ms":200}'), coalesce(options->'sandbox', '{}'));
+  INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency,
+                              timeout_ms, retry, sandbox, max_result_bytes)
+  VALUES (name, v, kind, description, coalesce(params, '[]'), agentsql.params_to_schema(params), body, tgt,
+          coalesce(opts->>'side_effect', 'read'), coalesce(opts->>'idempotency', 'none'),
+          coalesce((opts->>'timeout_ms')::int, 60000),
+          coalesce(opts->'retry', '{"max_attempts":3,"base_ms":200}'), sb,
+          coalesce((opts->>'max_result_bytes')::int, 32768));
   RETURN v;
 END $$;
 
