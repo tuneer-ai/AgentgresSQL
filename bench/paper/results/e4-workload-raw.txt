@@ -1,0 +1,24 @@
+{
+  "provider": "scripted",
+  "runs": 48,
+  "memory_off": {
+    "cost_per_success": 0.012208,
+    "reuse_rate": 0
+  },
+  "memory_on": {
+    "cost_per_success": 0.011081,
+    "reuse_rate": 0.9583,
+    "plans": 8,
+    "branching_goals": 4,
+    "runs_by_plan_source": {
+      "generated": 2,
+      "identical": 44,
+      "structural": 2
+    }
+  },
+  "saving": 9.2,
+  "model_calls_per_run": {
+    "off": 4.75,
+    "on": 3.84
+  }
+}

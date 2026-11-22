@@ -1,0 +1,50 @@
+{
+  "env": {
+    "cpus": 2,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "mem_gb": 8,
+    "node": "v22.23.5",
+    "at": "2026-11-22T01:06:35.187Z"
+  },
+  "runs": 50,
+  "statements_per_run": 30,
+  "db_ms_per_run": 17.72,
+  "wall_ms_per_run": 19.94,
+  "by_function": [
+    {
+      "fn": "agentsql.exec_context",
+      "per_run": 15,
+      "ms_per_run": 7.289
+    },
+    {
+      "fn": "agentsql.exec_record_model_call",
+      "per_run": 4,
+      "ms_per_run": 2.391
+    },
+    {
+      "fn": "agentsql.exec_propose_steps",
+      "per_run": 3,
+      "ms_per_run": 2.896
+    },
+    {
+      "fn": "agentsql.exec_start_step",
+      "per_run": 3,
+      "ms_per_run": 1.829
+    },
+    {
+      "fn": "agentsql.exec_complete_step",
+      "per_run": 3,
+      "ms_per_run": 1.451
+    },
+    {
+      "fn": "agentsql.exec_claim_runs",
+      "per_run": 1,
+      "ms_per_run": 0.804
+    },
+    {
+      "fn": "agentsql.exec_propose_output",
+      "per_run": 1,
+      "ms_per_run": 1.061
+    }
+  ]
+}

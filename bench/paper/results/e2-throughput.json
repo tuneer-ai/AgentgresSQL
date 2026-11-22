@@ -1,0 +1,157 @@
+{
+  "env": {
+    "cpus": 2,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "mem_gb": 8,
+    "node": "v22.23.5",
+    "at": "2026-11-22T00:55:39.578Z"
+  },
+  "n": 300,
+  "concurrency_per_executor": 8,
+  "results": [
+    {
+      "latency_ms": 0,
+      "executors": 1,
+      "failed": 0,
+      "seconds": 2.435,
+      "runs_per_sec": 123.18,
+      "steps_per_sec": 492.72,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 58.373,
+        "p50": 54.019,
+        "p90": 69.871,
+        "p99": 162.951,
+        "max": 170.324
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 3659
+    },
+    {
+      "latency_ms": 0,
+      "executors": 2,
+      "failed": 0,
+      "seconds": 2.629,
+      "runs_per_sec": 114.13,
+      "steps_per_sec": 456.52,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 125.929,
+        "p50": 120.205,
+        "p90": 166.547,
+        "p99": 267.191,
+        "max": 275.938
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 3959
+    },
+    {
+      "latency_ms": 0,
+      "executors": 4,
+      "failed": 0,
+      "seconds": 2.95,
+      "runs_per_sec": 101.71,
+      "steps_per_sec": 406.83,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 283.757,
+        "p50": 261.119,
+        "p90": 449.542,
+        "p99": 589.453,
+        "max": 604.094
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 4287
+    },
+    {
+      "latency_ms": 0,
+      "executors": 8,
+      "failed": 0,
+      "seconds": 3.375,
+      "runs_per_sec": 88.9,
+      "steps_per_sec": 355.6,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 667.155,
+        "p50": 578.673,
+        "p90": 1092.1,
+        "p99": 1235.297,
+        "max": 1243.347
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 4588
+    },
+    {
+      "latency_ms": 250,
+      "executors": 1,
+      "failed": 0,
+      "seconds": 40.569,
+      "runs_per_sec": 7.39,
+      "steps_per_sec": 29.58,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 1061.998,
+        "p50": 1060.765,
+        "p90": 1072.545,
+        "p99": 1141.136,
+        "max": 1143.883
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 3632
+    },
+    {
+      "latency_ms": 250,
+      "executors": 2,
+      "failed": 0,
+      "seconds": 21.314,
+      "runs_per_sec": 14.08,
+      "steps_per_sec": 56.3,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 1103.291,
+        "p50": 1092.283,
+        "p90": 1144.893,
+        "p99": 1323.785,
+        "max": 1328.178
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 3905
+    },
+    {
+      "latency_ms": 250,
+      "executors": 4,
+      "failed": 0,
+      "seconds": 10.998,
+      "runs_per_sec": 27.28,
+      "steps_per_sec": 109.11,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 1098.991,
+        "p50": 1081.074,
+        "p90": 1172.065,
+        "p99": 1317.678,
+        "max": 1326.805
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 4151
+    },
+    {
+      "latency_ms": 250,
+      "executors": 8,
+      "failed": 0,
+      "seconds": 6.393,
+      "runs_per_sec": 46.93,
+      "steps_per_sec": 187.72,
+      "run_latency_ms": {
+        "n": 300,
+        "mean": 1269.428,
+        "p50": 1192.903,
+        "p90": 1536.623,
+        "p99": 1812.931,
+        "max": 1815.944
+      },
+      "step_rows": 1200,
+      "db_bytes_per_run": 4588
+    }
+  ]
+}
