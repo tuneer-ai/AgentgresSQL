@@ -1,6 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runMigrations, type MigrateOptions } from './migrations.js';
 
 /** Minimal database interface shared by PGlite and node-postgres. */
 export interface Db {
@@ -145,18 +143,12 @@ export async function openDb(spec: string | undefined, settings: SessionSettings
   return openPostgres(spec, settings, pool);
 }
 
-export function sqlDir(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  for (const candidate of [path.join(here, '..', 'sql'), path.join(here, '..', '..', 'sql')]) {
-    if (fs.existsSync(path.join(candidate, '01_schema.sql'))) return candidate;
-  }
-  throw new Error('AgentSQL SQL files not found');
-}
+export { sqlDir } from './migrations.js';
 
-/** Apply the AgentSQL schema and functions. Safe to run repeatedly. */
-export async function migrate(db: Db): Promise<void> {
-  const dir = sqlDir();
-  for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
-    await db.exec(fs.readFileSync(path.join(dir, f), 'utf8'));
-  }
+/**
+ * Bring the AgentSQL schema up to date (see src/migrations.ts). Safe to run on every start.
+ * Returns the migration files it applied.
+ */
+export async function migrate(db: Db, opts: MigrateOptions = {}): Promise<string[]> {
+  return runMigrations(db, opts);
 }

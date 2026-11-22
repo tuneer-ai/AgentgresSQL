@@ -16,3 +16,4 @@ export { runExtractionEval, scoreExtraction, defaultExtractionCases, type Extrac
 export { runChat, type ChatOptions } from './chat.js';
 export { createGateway, type GatewayOptions } from './gateway.js';
 export { ReplyStreamer, DeltaBatcher, decodePartialString, sseEvents, REPLY_FIELDS } from './streaming.js';
+export { runMigrations, migrationStatus, newMigration, readMigrations, MigrationError, type MigrateOptions, type MigrationStatus, type MigrationFile } from './migrations.js';

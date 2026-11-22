@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentSQL } from './client.js';
+import { openDb } from './db.js';
+import { migrationStatus, newMigration, runMigrations } from './migrations.js';
 import { Executor } from './executor.js';
 import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from './models.js';
 import { runEval } from './evals.js';
@@ -18,7 +20,9 @@ const HELP = `agentsql — build, run, govern and improve agents with SQL
 
 Usage:
   agentsql demo                                  Run the end-to-end demo (embedded PGlite, scripted model)
-  agentsql migrate  --db <spec>                  Apply the AgentSQL schema
+  agentsql migrate  --db <spec> [--out-of-order] Apply pending schema migrations
+  agentsql migrate status --db <spec>            List migrations: applied, pending, or changed
+  agentsql migrate new <name>                    Create the next sql/migrations/V<n>__<name>.sql
   agentsql executor --db <spec> [--mcp f.json]   Run an executor (providers: anthropic, bedrock)
   agentsql eval <name> --db <spec> [--mcp f.json] Run an eval and print the result
   agentsql test-policies --db <spec>             Run policy tests
@@ -84,7 +88,24 @@ async function main() {
       return;
     }
     case 'migrate': {
-      const c = await open(flags); await c.close(); console.log('schema applied'); return;
+      if (pos[1] === 'new') {
+        if (!pos[2]) throw new Error('usage: agentsql migrate new <name>');
+        console.log(`created ${newMigration(pos.slice(2).join(' '))}`);
+        return;
+      }
+      const db = await openDb(flags.db ?? process.env.AGENTSQL_DB ?? 'pglite', { tenant: flags.tenant, principal: flags.principal });
+      try {
+        if (pos[1] === 'status') {
+          for (const m of await migrationStatus(db)) {
+            console.log(`${m.state.padEnd(8)} ${m.file}${m.appliedAt ? `  (${m.appliedAt})` : ''}`);
+          }
+          return;
+        }
+        if (pos[1]) throw new Error('usage: agentsql migrate [status | new <name>] --db <spec>');
+        const ran = await runMigrations(db, { outOfOrder: !!flags['out-of-order'], log: (l) => console.log(l) });
+        console.log(ran.length ? `${ran.length} file(s) applied` : 'schema is up to date');
+      } finally { await db.close(); }
+      return;
     }
     case 'executor': {
       const c = await open(flags);

@@ -724,7 +724,9 @@ A script receives the input, every step so far (`c.steps`, `c.done(tool)`, `c.la
 
 ```
 agentsql demo                                     Run the end-to-end demo
-agentsql migrate  --db <spec>                     Apply the AgentSQL schema
+agentsql migrate  --db <spec>                     Apply pending schema migrations
+agentsql migrate status --db <spec>               List migrations: applied, pending, or changed
+agentsql migrate new <name>                       Create the next sql/migrations/V<n>__<name>.sql
 agentsql executor --db <spec> [--mcp mcp.json]    Run an executor (Anthropic models)
 agentsql eval <name> --db <spec> [--mcp mcp.json] Run an eval; exit code 1 if it fails
 agentsql test-policies --db <spec>                Run policy tests; exit code 1 if any fail
@@ -857,14 +859,17 @@ GROUP BY 1;
 ## Project layout
 
 ```
-sql/
-  01_schema.sql            tables: catalog, runtime, memory, evals
-  02_catalog_policy.sql    catalog API, policy compiler, built-ins, the step gate trigger
-  03_runtime.sql           run_agent, executor (exec_*) functions, subagents, approvals, reaper, replay, views
-  04_memory.sql            plan extraction, matching, scoring
-  05_evals.sql             datasets, scorers, eval runs, gates
-  06_skills.sql            skills: create, publish, attach, load; drafting skills from plans
-  07_native_sql.sql        helpers used by the native SQL proxy (to_input, native_sql_error)
+sql/                       schema as SQL-first migrations (docs/migrations.md)
+  migrations/
+    V0001__baseline.sql      tables: catalog, runtime, memory, evals, conversations (applied once, never edited)
+  repeatable/                functions and triggers, re-applied when a file changes
+    R__02_catalog_policy.sql catalog API, policy compiler, built-ins, the step gate trigger
+    R__03_runtime.sql        run_agent, executor (exec_*) functions, subagents, approvals, reaper, replay, views
+    R__04_memory.sql         plan extraction, matching, scoring
+    R__05_evals.sql          datasets, scorers, eval runs, gates
+    R__06_skills.sql         skills: create, publish, attach, load; drafting skills from plans
+    R__07_native_sql.sql     helpers used by the native SQL proxy (to_input, native_sql_error)
+    R__08_conversations.sql  threads, messages, ask_user, live events
 proxy/                     agentsql-proxy (Rust): native SQL translator (DataFusion parser) + Postgres wire proxy
 src/
   client.ts                AgentSQL client (thin wrapper over the SQL functions)
@@ -873,7 +878,8 @@ src/
   tools.ts                 SQL, HTTP and MCP adapters; stub resolution
   evals.ts                 eval runner, deployAgentVersion
   skills.ts                SKILL.md parsing, import and export
-  db.ts                    PGlite / Postgres connections, migrations
+  db.ts                    PGlite / Postgres connections
+  migrations.ts            SQL-first migration runner (versioned + repeatable files, schema_migrations)
   cli.ts                   command-line interface
 examples/
   refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset

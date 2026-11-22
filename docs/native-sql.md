@@ -49,7 +49,7 @@ psql "postgres://user:pass@127.0.0.1:6432/mydb"
 | `--upstream-ca` | `AGENTSQL_PROXY_UPSTREAM_CA` | system CAs. A PEM bundle for `verify-full`, such as the Amazon RDS global bundle |
 | `--upstream-tls-name` | `AGENTSQL_PROXY_UPSTREAM_TLS_NAME` | the upstream host. The certificate name to verify |
 
-Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the AgentSQL schema (`agentsql migrate`, or run the files in `sql/`). Migrations can go through the proxy too.
+Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the AgentSQL schema (`agentsql migrate`; see [migrations](migrations.md)). Migrations can go through the proxy too.
 
 To see what a statement becomes, without a database:
 
