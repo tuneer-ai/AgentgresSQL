@@ -258,7 +258,7 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 
 ## Atlas, the super agent
 
-Atlas is a general-purpose agent with a personality, built only from AgentSQL tools, policies and options. It shows that the primitives are enough for an agent that can do a lot out of the box, with every action still checked. Import it from Studio (**Templates → Atlas (super agent)**) or in code with `setupSuper(client)` from [examples/super.ts](examples/super.ts).
+Atlas is a general-purpose agent with a personality, built only from AgentSQL tools, policies and options. It shows that the primitives are enough for an agent that can do a lot out of the box, with every action still checked. Import it from Studio (**Templates → Atlas (super agent)**, choosing one of your registered models) or in code with `setupSuper(client)` from [examples/super.ts](examples/super.ts).
 
 | Atlas can | Built from |
 |---|---|

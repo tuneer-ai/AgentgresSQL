@@ -95,6 +95,20 @@ function clean<T extends Record<string, any>>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null)) as T;
 }
 
+/**
+ * The bundle with every reference to one of its own models (an agent's model, a review or summary
+ * model in its options, a memory scope's extractor) pointed at a registered model instead.
+ */
+export function useModel(b: Bundle, model: string): Bundle {
+  const own = new Set((b.models ?? []).map((m) => m.name));
+  const fix = (o: any): any => {
+    if (Array.isArray(o)) return o.map(fix);
+    if (!o || typeof o !== 'object') return o;
+    return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, /(^|_)model$/.test(k) && typeof v === 'string' && own.has(v) ? model : fix(v)]));
+  };
+  return { ...b, agents: fix(b.agents ?? []), memory_scopes: fix(b.memory_scopes ?? []) };
+}
+
 export interface ImportResult { created: { kind: string; name: string; version?: number }[]; skipped: { kind: string; name: string; reason: string }[]; notes?: string }
 
 /**
@@ -102,10 +116,16 @@ export interface ImportResult { created: { kind: string; name: string; version?:
  * tools, agents, policies and skills get new versions. Policy tests are added after the policies,
  * skipping ones already present, so importing twice doesn't duplicate them.
  */
-export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrite?: boolean; runSetup?: boolean } = {}): Promise<ImportResult> {
+export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrite?: boolean; runSetup?: boolean; model?: string } = {}): Promise<ImportResult> {
   if (b?.format !== 'agentsql-bundle') throw new Error('not an AgentSQL bundle (format must be "agentsql-bundle")');
   const out: ImportResult = { created: [], skipped: [], notes: b.notes };
   const exists = async (sql: string, p: unknown[]) => (await client.sql(sql, p)).rows.length > 0;
+  if (opts.model) {
+    if (!await exists(`SELECT 1 FROM agentsql.models WHERE ${T} AND name = $1`, [opts.model])) throw new Error(`model "${opts.model}" not found`);
+    b = useModel(b, opts.model);
+    for (const m of b.models ?? []) out.skipped.push({ kind: 'model', name: m.name, reason: `using ${opts.model}` });
+    b.models = [];
+  }
   // Bundles exported before intervals were read as text carry approval_ttl "[object Object]": drop it.
   for (const p of b.policies ?? []) if (typeof p.approval_ttl !== 'string' || /object/i.test(p.approval_ttl)) delete p.approval_ttl;
   if (b.setup_sql && opts.runSetup !== false) {

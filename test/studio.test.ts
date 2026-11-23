@@ -121,6 +121,17 @@ describe('studio API', () => {
     expect((await q('thread', { id: plain })).thread.options).toEqual({});
   }, 60000);
 
+  it('imports a template onto a chosen registered model', async () => {
+    const b = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8'));
+    await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'picker', false)`);
+    try {
+      await env.client.createModel('my_model', 'scripted');
+      const r = await a('import_bundle', { bundle: b, model: 'my_model' });
+      expect(r.skipped).toContainEqual({ kind: 'model', name: 'claude_sonnet', reason: 'using my_model' });
+      expect((await env.client.sql(`SELECT model FROM agentsql.agents WHERE tenant_id = 'picker' AND name = 'super_agent' AND is_current`)).rows[0].model).toBe('my_model');
+    } finally { await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`); }
+  }, 60000);
+
   it('answers every named read', async () => {
     const plan = (await q('memory_plans', { scope: 'refund_memory' }))[0];
     const run = (await q('runs'))[0];

@@ -349,7 +349,7 @@ export function superScripts(): Record<string, Script | ScriptSet> {
   return { [SUPER_AGENT]: { act } };
 }
 
-export const SUPER_TEMPLATE_NOTES = 'Needs ANTHROPIC_API_KEY where the executor runs. For web_search, set BRAVE_SEARCH_API_KEY (a Brave Search API key) there too; '
+export const SUPER_TEMPLATE_NOTES = 'Runs on the model you pick when importing; only its own claude_sonnet model needs ANTHROPIC_API_KEY. For web_search, set BRAVE_SEARCH_API_KEY (a Brave Search API key) where the executor runs; '
   + 'without it, searches fail with a clear message and everything else still works. The web_fetch policy blocks local, private and cloud-metadata '
   + 'addresses it can see in the URL; it can\'t see redirects or DNS, so run executors on a network that can\'t reach internal services.';
 

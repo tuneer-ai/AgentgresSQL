@@ -400,7 +400,7 @@ export const ACTIONS: Record<string, Handler> = {
     return { ok: true, native, agents };
   },
   import_bundle: async (a, c) => {
-    try { return await importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false }); }
+    try { return await importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false, model: a.model || undefined }); }
     catch (e: any) { throw new HttpError(400, e.message); }   // a bad bundle or a definition the database refused
   },
   run_eval: async (a, c) => {
