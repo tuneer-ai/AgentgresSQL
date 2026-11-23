@@ -433,7 +433,7 @@ END $$;
 DROP FUNCTION IF EXISTS agentsql.decide_approval(uuid, text, text);
 CREATE OR REPLACE FUNCTION agentsql.decide_approval(p_approval uuid, decision text, reason text DEFAULT NULL, decided_by text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$
-DECLARE ap agentsql.approvals; pending agentsql.approvals; r agentsql.runs; me text; separate boolean;
+DECLARE ap agentsql.approvals; pending agentsql.approvals; r agentsql.runs; me text;
 BEGIN
   IF decision NOT IN ('approve','deny') THEN PERFORM agentsql.raise('AS100', 'decision must be approve or deny'); END IF;
   SELECT * INTO pending FROM agentsql.approvals WHERE approval_id = p_approval;
@@ -450,14 +450,6 @@ BEGIN
       ELSE
         PERFORM agentsql.require('policy', pending.policy_name, 'APPROVE', me, r.tenant_id);
       END IF;
-    END IF;
-    separate := CASE WHEN pending.policy_name = 'plan_approval'
-                     THEN coalesce((SELECT (a.options->>'plan_separate_approver')::boolean FROM agentsql.agents a
-                                    WHERE a.tenant_id = r.tenant_id AND a.name = r.agent_name AND a.version = r.agent_version), false)
-                     ELSE coalesce((SELECT p.separate_approver FROM agentsql.policies p
-                                    WHERE p.tenant_id = r.tenant_id AND p.name = pending.policy_name AND p.version = pending.policy_version), false) END;
-    IF separate AND coalesce(decide_approval.decided_by, me) = r.invoker THEN
-      PERFORM agentsql.raise('AS450', format('%s started this run, so someone else has to decide (%s needs a separate approver)', r.invoker, pending.policy_name));
     END IF;
   END IF;
   UPDATE agentsql.approvals a SET status = CASE decision WHEN 'approve' THEN 'approved' ELSE 'denied' END,

@@ -1,4 +1,4 @@
--- Principals, groups and grants (docs/design/16-grants.md, phases 1 and 2).
+-- Owners and grants (docs/design/16-grants.md).
 --
 -- Every tenant starts in 'open' mode: ownership and grants are recorded, but nothing is refused, so
 -- existing installs behave as before. agentsql.set_security_mode('enforced') turns the checks on.
@@ -10,36 +10,22 @@ CREATE TABLE IF NOT EXISTS agentsql.security (
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
--- Users, services, groups and agents. Agents get a principal named 'agent:<name>', used for the grants
--- an agent holds (the tools it may call, the subagents it may invoke).
+-- Users, services and agents. Agents get a principal named 'agent:<name>', used for the grants an
+-- agent holds (the tools it may call, the subagents it may invoke). The kind check is left open to
+-- more kinds (agentsql-managed adds groups).
 CREATE TABLE IF NOT EXISTS agentsql.principals (
-  tenant_id       text NOT NULL DEFAULT agentsql.tenant(),
-  name            text NOT NULL,
-  kind            text NOT NULL CHECK (kind IN ('user', 'service', 'group', 'agent')),
-  pg_role         text,                     -- a database role that is this principal
-  source          text,                     -- an external directory (okta, scim, …); its groups are read-only here
-  attributes      jsonb NOT NULL DEFAULT '{}',
-  created_by      text,
-  created_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
-  disabled_at     timestamptz,
-  disabled_reason text,
+  tenant_id  text NOT NULL DEFAULT agentsql.tenant(),
+  name       text NOT NULL,
+  kind       text NOT NULL,
+  pg_role    text,                     -- a database role that is this principal
+  created_by text,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant_id, name)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS principals_pg_role ON agentsql.principals (tenant_id, pg_role) WHERE pg_role IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS agentsql.memberships (
-  tenant_id  text NOT NULL DEFAULT agentsql.tenant(),
-  member     text NOT NULL,
-  group_name text NOT NULL,
-  source     text,
-  added_by   text,
-  added_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
-  PRIMARY KEY (tenant_id, member, group_name)
-);
-CREATE INDEX IF NOT EXISTS memberships_group ON agentsql.memberships (tenant_id, group_name);
-
 -- One row per privilege held. object_name '*' means every object of that kind; object_kind 'tenant'
--- holds tenant-wide privileges (CREATE AGENT, ADMIN, IMPERSONATE …).
+-- holds tenant-wide privileges (CREATE AGENT, ADMIN …).
 --   via 'grant'      made with GRANT
 --   via 'definition' an agent's own grants, from its definition (its tools, skills, subagents)
 --   via 'bundle'     made by GRANT … WITH TOOLS; bundle_id ties the set together
@@ -86,11 +72,8 @@ ALTER TABLE agentsql.evals         ADD COLUMN IF NOT EXISTS owner text;
 ALTER TABLE agentsql.scorers       ADD COLUMN IF NOT EXISTS owner text;
 ALTER TABLE memory.scopes          ADD COLUMN IF NOT EXISTS owner text;
 
--- An approval needs someone other than the person who started the run (decision D3).
-ALTER TABLE agentsql.policies ADD COLUMN IF NOT EXISTS separate_approver boolean NOT NULL DEFAULT false;
-
 -- Whose rights a run acts with: its caller (default) or, for RUN AS OWNER agents, the agent's owner.
--- acting_as is that principal; invoked_via is the service that acted for the caller, if any.
+-- acting_as is that principal; invoked_via is the session that acted for the caller, if any.
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS rights      text NOT NULL DEFAULT 'caller' CHECK (rights IN ('caller', 'owner'));
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS acting_as   text;
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS invoked_via text;

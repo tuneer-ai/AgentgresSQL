@@ -330,11 +330,10 @@ BEGIN
   END IF;
   UPDATE agentsql.policies p SET is_current = false WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
   INSERT INTO agentsql.policies (name, version, target_kind, target_name, phase, phase_tool, check_sql, fn_name, on_fail,
-                                 approver_role, approval_ttl, message, priority, inherit, separate_approver)
+                                 approver_role, approval_ttl, message, priority, inherit)
   VALUES (name, v, tk, tn, phase, ptool, check_sql, fn, on_fail, options->>'approver_role',
           coalesce((options->>'approval_ttl')::interval, '24 hours'), options->>'message',
-          coalesce((options->>'priority')::int, 100), coalesce((options->>'inherit')::boolean, true),
-          coalesce((options->>'separate_approver')::boolean, false));
+          coalesce((options->>'priority')::int, 100), coalesce((options->>'inherit')::boolean, true));
   RETURN v;
 END $$;
 

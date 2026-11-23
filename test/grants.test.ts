@@ -63,8 +63,6 @@ beforeAll(async () => {
   const r = (await c.sql(`SELECT agentsql.set_security_mode('enforced') AS r`)).rows[0].r;
   expect(r).toMatchObject({ mode: 'enforced', admin, agents_synced: 1 });
   for (const p of ['alice', 'bob', 'carol']) await c.sql(`SELECT agentsql.create_principal($1)`, [p]);
-  await c.sql(`SELECT agentsql.create_group('support'), agentsql.create_group('finance')`);
-  await c.sql(`SELECT agentsql.add_member('support', 'alice'), agentsql.add_member('finance', 'carol')`);
 }, 120000);
 afterAll(async () => { await ex?.stop(); await c?.close(); });
 beforeEach(async () => { await as(null); });   // each test starts as the ADMIN
@@ -76,35 +74,28 @@ describe('who is calling', () => {
     await as(null);
     expect((await c.sql(`SELECT agentsql.principal() AS p`)).rows[0].p).toBe(admin);
     const log = await c.sql(`SELECT action FROM agentsql.grant_log ORDER BY log_id`);
-    expect(log.rows.map((x: any) => x.action)).toEqual(expect.arrayContaining(['set_security_mode', 'create_principal', 'add_member']));
+    expect(log.rows.map((x: any) => x.action)).toEqual(expect.arrayContaining(['set_security_mode', 'create_principal']));
   });
 
-  it('lets a service act only for the groups it may impersonate', async () => {
+  it('lets a mapped database role be its principal, and act for others only as an ADMIN', async () => {
     const role = `portal_${Date.now()}`;
     await c.sql(`CREATE ROLE ${role} NOLOGIN`);
     await c.sql(`GRANT USAGE ON SCHEMA agentsql, memory, agentsql_pol TO ${role}`);
     await c.sql(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA agentsql, memory TO ${role}`);
     await c.sql(`GRANT USAGE ON ALL SEQUENCES IN SCHEMA agentsql TO ${role}`);
     await c.sql(`SELECT agentsql.create_principal('portal', 'service', $1)`, [role]);
-    const asPortal = async (who: string) => {
+    const asPortal = async (who: string | null) => {
       await c.sql(`SET ROLE ${role}`);
       try {
         await as(who);
         return (await c.sql(`SELECT agentsql.principal() AS p`)).rows[0].p;
       } finally { await as(null); await c.sql(`RESET ROLE`); }
     };
-    await expect(asPortal('alice')).rejects.toThrow(/portal may not act as alice/);
-    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['IMPERSONATE'], 'group', 'support', 'portal')`);
-    expect(await asPortal('alice')).toBe('alice');                      // alice is in support
-    await expect(asPortal('bob')).rejects.toThrow(/portal may not act as bob/);   // bob isn't
-    expect(await asPortal('portal')).toBe('portal');
-  });
-
-  it('refuses a group cycle', async () => {
-    await c.sql(`SELECT agentsql.create_group('emea')`);
-    await c.sql(`SELECT agentsql.add_member('emea', 'support')`);
-    await denied(c.sql(`SELECT agentsql.add_member('support', 'emea')`), /cycle/);
-    await c.sql(`SELECT agentsql.remove_member('emea', 'support')`);
+    expect(await asPortal(null)).toBe('portal');
+    await expect(asPortal('alice')).rejects.toThrow(/portal may not act as alice \(only an ADMIN/);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['ADMIN'], 'tenant', '*', 'portal')`);
+    expect(await asPortal('alice')).toBe('alice');
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['ADMIN'], 'tenant', '*', 'portal')`);
   });
 });
 
@@ -113,7 +104,7 @@ describe('creating and changing', () => {
     await as('alice');
     await denied(c.createAgent({ name: 'alice_agent', model: 'scripted', tools: ['lookup'], instructions: 'x' }), /needs CREATE AGENT/);
     await as(null);
-    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['CREATE AGENT'], 'tenant', '*', 'support')`);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['CREATE AGENT'], 'tenant', '*', 'alice')`);
     await as('alice');
     await denied(c.createAgent({ name: 'alice_agent', model: 'scripted', tools: ['lookup'], instructions: 'x' }), /EXECUTE WITH GRANT OPTION on tool lookup/);
     await as(null);
@@ -189,14 +180,12 @@ describe('invoking: runs act with the caller\'s rights', () => {
     expect(child.steps.find((s: any) => s.tool_name === 'lookup').policy_result[0].message).toMatch(/carol, who started this run, lacks EXECUTE on tool lookup/);
   });
 
-  it('takes a revoke into account at the next call, and a disabled principal can\'t run anything', async () => {
+  it('takes a revoke into account at the next call', async () => {
     await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'bob', false, true)`);
     expect((await run('helper', 'bob')).output.answer).toBe('ok');
-    await c.sql(`SELECT agentsql.disable_principal('bob', 'left the company')`);
-    await as('bob');
-    await denied(c.run('helper', 'go'));
-    await as(null);
-    await c.sql(`SELECT agentsql.enable_principal('bob')`);
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['EXECUTE'], 'tool', 'lookup', 'bob')`);
+    expect((await run('helper', 'bob')).output.answer).toMatch(/bob, who started this run, lacks EXECUTE on tool lookup/);
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'bob', false, true)`);
   });
 });
 
@@ -231,14 +220,13 @@ describe('revoking', () => {
 });
 
 describe('approvals', () => {
-  it('needs APPROVE, decides as the caller, and can require someone other than the invoker', async () => {
+  it('needs APPROVE, and decides as the caller', async () => {
     await c.createTool({ name: 'pay', kind: 'sql', description: 'Pay', params: [{ name: 'amount', type: 'number' }], body: 'SELECT :amount AS paid', side_effect: 'write' });
     await c.createPolicy({ name: 'big_payments', target: { kind: 'tool', name: 'pay' }, phase: 'before_tool', phase_tool: 'pay', check: ':amount <= 100 OR approval_granted()',
-                           on_fail: 'require_approval', separate_approver: true } as any);
+                           on_fail: 'require_approval' });
     await c.createAgent({ name: 'payer', model: 'scripted', tools: ['pay'], instructions: 'pay' });
-    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'payer', 'finance', false, true)`);
-    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['APPROVE'], 'policy', 'big_payments', 'finance')`);
-    await c.sql(`SELECT agentsql.add_member('finance', 'bob')`);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'payer', 'carol', false, true)`);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['APPROVE'], 'policy', 'big_payments', 'bob')`);
     const payer = new Executor({ db: c.db, model: new ScriptedModel({ payer: (s) => s.done('pay') ? { final: { answer: 'paid' } } : { toolCalls: [{ name: 'pay', args: { amount: 500 } }] } }) });
     await as('carol');
     const id = await c.run('payer', 'pay 500');
@@ -247,8 +235,8 @@ describe('approvals', () => {
     const ap = (await c.sql(`SELECT approval_id FROM agentsql.approvals WHERE run_id = $1 AND status = 'pending'`, [id])).rows[0].approval_id;
     await as('alice');   // no APPROVE
     await denied(c.decideApproval(ap, 'approve'), /alice needs APPROVE on policy big_payments/);
-    await as('carol');   // has APPROVE, but started the run
-    await denied(c.decideApproval(ap, 'approve'), /carol started this run, so someone else has to decide/);
+    await as('carol');   // started the run, but holds no APPROVE
+    await denied(c.decideApproval(ap, 'approve'), /carol needs APPROVE/);
     await as('bob');     // can't pretend to be someone else
     await denied(c.decideApproval(ap, 'approve', 'ok', 'carol'), /bob can't decide as carol/);
     await c.decideApproval(ap, 'approve', 'checked');
@@ -263,7 +251,7 @@ describe('approvals', () => {
 
 describe('operating runs', () => {
   it('lets the person who started a run, or OPERATE on its agent, cancel it', async () => {
-    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'support', false, true)`);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'alice', false, true)`);
     await as('alice');
     const id = await c.run('helper', 'go');
     await as('bob');
@@ -279,7 +267,7 @@ describe('looking', () => {
   it('shows what a principal can do and who holds what on an object', async () => {
     const forAlice = (await c.sql(`SELECT object_kind, object_name, privilege, through FROM agentsql.show_grants_for('alice')`)).rows;
     expect(forAlice).toEqual(expect.arrayContaining([
-      { object_kind: 'tenant', object_name: '*', privilege: 'CREATE AGENT', through: 'group support' },
+      { object_kind: 'tenant', object_name: '*', privilege: 'CREATE AGENT', through: 'directly' },
       { object_kind: 'agent', object_name: 'alice_agent', privilege: 'OWNER', through: 'owner' },
     ]));
     const onHelper = (await c.sql(`SELECT grantee, privilege FROM agentsql.show_grants_on('agent', 'helper')`)).rows;

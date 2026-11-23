@@ -187,25 +187,17 @@ export class AgentSQL {
   promotePlan(planId: string) { return this.sql('SELECT memory.promote_plan($1)', [planId]); }
   retirePlan(planId: string) { return this.sql('SELECT memory.retire_plan($1)', [planId]); }
 
-  // ---- access: principals, groups, grants (docs/design/16-grants.md)
+  // ---- access: owners and grants (docs/design/16-grants.md)
   /** 'open' records owners and grants but refuses nothing; 'enforced' checks every call. Switching to enforced makes the caller ADMIN. */
   async setSecurityMode(mode: 'open' | 'enforced') { return (await this.sql('SELECT agentsql.set_security_mode($1) AS r', [mode])).rows[0].r; }
   async securityMode() { return (await this.sql('SELECT agentsql.security_mode() AS m')).rows[0].m as 'open' | 'enforced'; }
-  /** Who calls run as: the mapped principal of the connection's role, or the one this session asserts (needs IMPERSONATE when enforced). */
+  /** Who calls run as: the mapped principal of the connection's role, or the one this session asserts (only an ADMIN may, when enforced). */
   async whoami() { return (await this.sql('SELECT agentsql.principal() AS p')).rows[0].p as string; }
   actAs(principal: string | null) { return this.sql(`SELECT set_config('agentsql.principal', $1, false)`, [principal ?? '']); }
-  createPrincipal(name: string, opts: { kind?: 'user' | 'service' | 'group'; pgRole?: string; source?: string; attributes?: Record<string, unknown> } = {}) {
-    return this.sql('SELECT agentsql.create_principal($1, $2, $3, $4, $5)', [name, opts.kind ?? 'user', opts.pgRole ?? null, opts.source ?? null, j(opts.attributes ?? {})]);
+  /** A user or service; `pgRole` makes connections with that database role act as it. */
+  createPrincipal(name: string, opts: { kind?: 'user' | 'service'; pgRole?: string } = {}) {
+    return this.sql('SELECT agentsql.create_principal($1, $2, $3)', [name, opts.kind ?? 'user', opts.pgRole ?? null]);
   }
-  createGroup(name: string, source?: string) { return this.sql('SELECT agentsql.create_group($1, $2)', [name, source ?? null]); }
-  addMember(group: string, member: string) { return this.sql('SELECT agentsql.add_member($1, $2)', [group, member]); }
-  removeMember(group: string, member: string) { return this.sql('SELECT agentsql.remove_member($1, $2)', [group, member]); }
-  /** Make a group's members exactly `members` (for a directory sync); groups with a source can only change this way. */
-  async syncGroup(source: string, group: string, members: string[]) {
-    return (await this.sql('SELECT agentsql.sync_group($1, $2, $3) AS r', [source, group, members])).rows[0].r;
-  }
-  disablePrincipal(name: string, reason?: string) { return this.sql('SELECT agentsql.disable_principal($1, $2)', [name, reason ?? null]); }
-  enablePrincipal(name: string) { return this.sql('SELECT agentsql.enable_principal($1)', [name]); }
   /** GRANT privileges ON kind name TO grantee [WITH GRANT OPTION] [WITH TOOLS]. Returns the number of grants made. */
   async grant(privileges: string | string[], on: { kind: string; name: string }, to: string, opts: { grantOption?: boolean; withTools?: boolean } = {}) {
     const p = Array.isArray(privileges) ? privileges : [privileges];

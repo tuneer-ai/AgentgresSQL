@@ -59,8 +59,7 @@ Usage:
   agentsql revoke <privs> <kind> <name> <grantee> --db <spec> [--cascade] [--with-tools]
   agentsql access mode [open|enforced] --db <spec>      Show or set the security mode
   agentsql access show <principal> | <kind> <name>      What a principal holds, or who holds what on an object
-  agentsql access whoami | principal <name> [--kind user|service] [--pg-role r] | group <name>
-                  | member add|remove <group> <member> | disable|enable <name> [--reason r]
+  agentsql access whoami | principal <name> [--kind user|service] [--pg-role r]
                   | owner <kind> <name> <new owner> | run-as <agent> caller|owner
   agentsql memory stats <scope> --db <spec> [--batch n]  Reuse rate and cost per success, overall and per batch of runs
   agentsql memory extract --db <spec>                   Run pending extraction jobs (cheap-model Gherkin) and exit
@@ -321,7 +320,7 @@ async function main() {
 }
 
 async function accessCommand(c: AgentSQL, a: string[], flags: Record<string, string>) {
-  const usage = () => { throw new Error('usage: agentsql access mode|show|whoami|principal|group|member|disable|enable|owner|run-as … (see agentsql --help)'); };
+  const usage = () => { throw new Error('usage: agentsql access mode|show|whoami|principal|owner|run-as … (see agentsql --help)'); };
   switch (a[0]) {
     case 'mode':
       if (a[1] === 'open' || a[1] === 'enforced') console.log(JSON.stringify(await c.setSecurityMode(a[1]), null, 2));
@@ -335,17 +334,8 @@ async function accessCommand(c: AgentSQL, a: string[], flags: Record<string, str
       return;
     case 'principal':
       if (!a[1]) usage();
-      await c.createPrincipal(a[1], { kind: (flags.kind as any) ?? 'user', pgRole: flags['pg-role'], source: flags.source });
+      await c.createPrincipal(a[1], { kind: (flags.kind as any) ?? 'user', pgRole: flags['pg-role'] });
       console.log(`principal ${a[1]}`); return;
-    case 'group':
-      if (!a[1]) usage();
-      await c.createGroup(a[1], flags.source); console.log(`group ${a[1]}`); return;
-    case 'member':
-      if (!a[2] || !a[3] || (a[1] !== 'add' && a[1] !== 'remove')) usage();
-      if (a[1] === 'add') await c.addMember(a[2], a[3]); else await c.removeMember(a[2], a[3]);
-      console.log(`${a[1] === 'add' ? 'added' : 'removed'} ${a[3]} ${a[1] === 'add' ? 'to' : 'from'} ${a[2]}`); return;
-    case 'disable': if (!a[1]) usage(); await c.disablePrincipal(a[1], flags.reason); console.log(`disabled ${a[1]}`); return;
-    case 'enable': if (!a[1]) usage(); await c.enablePrincipal(a[1]); console.log(`enabled ${a[1]}`); return;
     case 'owner': if (!a[3]) usage(); await c.alterOwner(a[1], a[2], a[3]); console.log(`${a[1]} ${a[2]} is owned by ${a[3]}`); return;
     case 'run-as':
       if (!a[1] || (a[2] !== 'caller' && a[2] !== 'owner')) usage();
