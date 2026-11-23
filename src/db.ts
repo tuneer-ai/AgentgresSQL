@@ -7,6 +7,13 @@ export interface Db {
   /** Run one statement in a READ ONLY transaction: any write fails. */
   queryReadOnly<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   exec(sql: string): Promise<void>;
+  /**
+   * Run one statement as the system: in its own transaction, with the asserted principal cleared for
+   * that transaction only. The executor and the memory worker use it, so a connection a caller has
+   * asserted a principal on (the CLI's --principal, say) still works for them, and so executor-only
+   * functions can refuse callers acting as a principal. Custom Db implementations may leave it out.
+   */
+  querySystem?<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   close(): Promise<void>;
   /**
    * LISTEN on a channel; the callback gets each NOTIFY payload. Returns an unsubscribe function.
@@ -49,6 +56,11 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
       await tx.exec('SET TRANSACTION READ ONLY');
       const r = await tx.query(sql, params as any[]);
       await tx.rollback();
+      return { rows: r.rows as any[] };
+    }),
+    querySystem: async (sql, params) => pg.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('agentsql.principal', '', true)`);
+      const r = await tx.query(sql, params as any[]);
       return { rows: r.rows as any[] };
     }),
     exec: async (sql) => {
@@ -154,6 +166,23 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
         c.release(gone as any);
       }
     },
+    querySystem: async (sql, params) => {
+      const c = await pool.connect();
+      let gone: unknown;
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT set_config('agentsql.principal', '', true)`);
+        const r = await c.query(sql, params as any[]);
+        await c.query('COMMIT');
+        return { rows: lastRows(r) };
+      } catch (e) {
+        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
+        if (connectionLost(e)) gone = e;
+        throw e;
+      } finally {
+        c.release(gone as any);
+      }
+    },
     exec: async (sql) => {
       // Same connection for the rollback: a script with its own BEGIN that fails must not go back to
       // the pool in an aborted transaction.
@@ -195,4 +224,12 @@ export { sqlDir } from './migrations.js';
  */
 export async function migrate(db: Db, opts: MigrateOptions = {}): Promise<string[]> {
   return runMigrations(db, opts);
+}
+
+/** The same database, with every query run as the system (querySystem), where the Db supports it. */
+export function systemDb(db: Db): Db {
+  if (!db.querySystem || (db as any).__system) return db;
+  const sys: Db = { ...db, query: (sql, params) => db.querySystem!(sql, params) };
+  (sys as any).__system = true;
+  return sys;
 }

@@ -8,7 +8,7 @@
  * database, which validates it (every node covered, tools named, no personal data, no leaked
  * entity values) before it replaces the template wording.
  */
-import type { Db } from './db.js';
+import { systemDb, type Db } from './db.js';
 import type { ModelProvider, RunContext } from './types.js';
 
 export type ExtractionOutcome = 'done' | 'rejected' | 'failed';
@@ -79,7 +79,7 @@ export function placeholderize(result: any, job: any): any {
 }
 
 export class MemoryWorker {
-  constructor(private opts: MemoryWorkerOptions) {}
+  constructor(private opts: MemoryWorkerOptions) { this.opts = { ...opts, db: systemDb(opts.db) }; }
 
   private provider(ctx: RunContext): ModelProvider {
     return typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;

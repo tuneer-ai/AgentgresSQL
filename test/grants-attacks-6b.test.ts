@@ -68,10 +68,13 @@ describe('sixth review: plan sign-off and the eval gate', () => {
     await c.createAgent({ name: 'gagent', model: 'scripted', tools: [], instructions: 'v1', require_eval: { eval: 'qa', threshold: 0.9 } });
     await c.grant('ALTER', { kind: 'agent', name: 'gagent' }, 'bob');
     await c.grant('RUN', { kind: 'eval', name: 'qa' }, 'bob');
+    await c.grant('INVOKE', { kind: 'agent', name: 'gagent' }, 'bob');
     await as('bob');
     const v = await c.createAgent({ name: 'gagent', model: 'scripted', tools: [], instructions: 'v2 unvetted', require_eval: { eval: 'qa', threshold: 0.9 } });
     const er = (await c.sql(`SELECT agentsql.eval_start('qa', $1) AS id`, [v])).rows[0].id;
-    await c.sql(`SELECT agentsql.eval_record_case($1, $2, 1, NULL, '{}', 1.0, true)`, [er, caseId]);
+    await expect(c.sql(`SELECT agentsql.eval_record_case($1, $2, 1, NULL, '{}', 1.0, true)`, [er, caseId])).rejects.toThrow(/needs the run it scores/);
+    const rid = await c.run('gagent', 'q', { agent_version: v, tags: { eval_run_id: er, case_id: caseId } } as any);
+    await c.sql(`SELECT agentsql.eval_record_case($1, $2, 1, $3, '{}', 1.0, true)`, [er, caseId, rid]);
     await c.sql(`SELECT agentsql.eval_finish($1)`, [er]);
     // bob ran the eval himself: without MANAGE on the agent, his scores don't count toward its gate
     await expect(c.activateAgentVersion('gagent', v)).rejects.toThrow(/AS210/);
@@ -87,7 +90,9 @@ describe('sixth review: plan sign-off and the eval gate', () => {
 
   const pass = async (ev: string, caseId: string, ver: number, score: number) => {
     const er = (await c.sql(`SELECT agentsql.eval_start($1, $2) AS id`, [ev, ver])).rows[0].id;
-    await c.sql(`SELECT agentsql.eval_record_case($1, $2, 1, NULL, '{}', $3, true)`, [er, caseId, score]);
+    const agent = (await c.sql(`SELECT agent_name FROM agentsql.evals WHERE name = $1`, [ev])).rows[0].agent_name;
+    const rid = await c.run(agent, 'q', { agent_version: ver, tags: { eval_run_id: er, case_id: caseId } } as any);
+    await c.sql(`SELECT agentsql.eval_record_case($1, $2, 1, $3, '{}', $4, true)`, [er, caseId, rid, score]);
     await c.sql(`SELECT agentsql.eval_finish($1)`, [er]);
   };
 

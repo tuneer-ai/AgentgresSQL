@@ -26,6 +26,7 @@ it('survives a database outage and carries on', async () => {
     query: (sql, p) => (down ? Promise.reject(outage) : client.db.query(sql, p)),
     queryReadOnly: (sql, p) => (down ? Promise.reject(outage) : client.db.queryReadOnly(sql, p)),
     exec: (sql) => (down ? Promise.reject(outage) : client.db.exec(sql)),
+    querySystem: (sql, p) => (down ? Promise.reject(outage) : client.db.querySystem!(sql, p)),
   };
   const events: any[] = [];
   const ex = new Executor({ db: flaky, model: new ScriptedModel({ steady: () => ({ final: { answer: 'ok' } }) }), pollMs: 20,

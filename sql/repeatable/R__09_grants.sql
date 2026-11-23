@@ -182,9 +182,12 @@ BEGIN
   END IF;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.log_access(p_tenant text, p_action text, p_detail jsonb) RETURNS void LANGUAGE sql AS $$
-  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (p_tenant, p_action, agentsql.principal(), p_detail)
-$$;
+-- The log of the caller's own tenant, under the caller's own name; another tenant's only in a trusted context.
+CREATE OR REPLACE FUNCTION agentsql.log_access(p_tenant text, p_action text, p_detail jsonb) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('logging to another tenant'); END IF;
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (p_tenant, p_action, agentsql.principal(), p_detail);
+END $$;
 
 -- Parameters that name a run or tenant other than the caller's own (p_run, p_tenant) are for the
 -- executor, whose pooled connections carry no tenant and act for whichever run they hold. They are
@@ -193,6 +196,22 @@ CREATE OR REPLACE FUNCTION agentsql.require_unasserted(p_what text) RETURNS void
 BEGIN
   IF coalesce(current_setting('agentsql.principal', true), '') <> '' THEN
     PERFORM agentsql.raise('AS100', format('%s is for the executor, not for callers acting as a principal', p_what));
+  END IF;
+END $$;
+
+-- Internal functions that public ones and triggers also call (start_run for someone else, posting an
+-- agent's reply, answering a question...) check that they are called in a trusted context: by a
+-- connection that asserts no principal (the executor, a trusted login), or from inside AgentSQL's own
+-- trigger code, which marks itself with agentsql.internal for its duration. Callers can't set that
+-- marker, just as they can't set agentsql.principal, so calling such a function directly is refused.
+CREATE OR REPLACE FUNCTION agentsql.trusted() RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT coalesce(current_setting('agentsql.principal', true), '') = ''
+      OR coalesce(current_setting('agentsql.internal', true), '') NOT IN ('', '0')
+$$;
+CREATE OR REPLACE FUNCTION agentsql.require_trusted(p_what text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT agentsql.trusted() THEN
+    PERFORM agentsql.raise('AS100', format('%s is internal to AgentSQL', p_what));
   END IF;
 END $$;
 
@@ -248,6 +267,7 @@ CREATE OR REPLACE FUNCTION agentsql.grant_one(p_tenant text, p_kind text, p_name
                                               p_grant_option boolean, p_via text, p_bundle uuid) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE me text := agentsql.principal(); parent uuid; gid uuid;
 BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('granting in another tenant'); END IF;
   IF p_kind = 'tenant' OR p_name = '*' OR p_priv = 'RUN AS OWNER' THEN
     IF agentsql.enforced(p_tenant) AND NOT agentsql.is_admin(p_tenant, me) THEN
       PERFORM agentsql.raise('AS450', format('permission denied: %s needs ADMIN to grant %s on %s', me, p_priv, CASE WHEN p_name = '*' THEN 'all ' || p_kind || 's' ELSE p_kind || ' ' || p_name END));
@@ -408,6 +428,17 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.sync_agent_grants(a agentsql.agents, p_check boolean) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE t text := a.tenant_id; me text := agentsql.principal(); ap text; x text; tgt text; keep text[] := '{}';
 BEGIN
+  -- called for an agent version as it is stored (by the save trigger, or set_security_mode); a row
+  -- made up by a caller, or skipping the checks, is refused
+  IF NOT agentsql.trusted() THEN
+    IF NOT EXISTS (SELECT 1 FROM agentsql.agents sv WHERE sv.tenant_id = a.tenant_id AND sv.name = a.name AND sv.version = a.version
+                   AND to_jsonb(sv) = to_jsonb(a)) OR t IS DISTINCT FROM agentsql.tenant() THEN
+      PERFORM agentsql.raise('AS100', 'sync_agent_grants takes an agent version as stored');
+    END IF;
+    IF NOT p_check AND agentsql.enforced(t) AND NOT agentsql.is_admin(t, me) THEN
+      PERFORM agentsql.raise('AS450', format('permission denied: %s needs ADMIN to sync an agent''s grants unchecked', me));
+    END IF;
+  END IF;
   ap := agentsql.ensure_agent_principal(t, a.name);
   IF p_check AND agentsql.enforced(t) THEN
     FOREACH x IN ARRAY a.tools LOOP
@@ -637,7 +668,9 @@ RETURNS TABLE (agent text, grantee text, granted_by text, bundle_id uuid, missin
               AND NOT EXISTS (SELECT 1 FROM agentsql.agent_needs(agentsql.tenant(), b.agent) n
                               WHERE n.object_kind = g.object_kind AND n.object_name = g.object_name AND n.privilege = g.privilege) ORDER BY 1) AS extra
     FROM b)
-  SELECT agent, grantee, granted_by, bundle_id, missing, extra FROM x WHERE cardinality(missing) > 0 OR cardinality(extra) > 0
+  SELECT agent, grantee, granted_by, bundle_id, missing, extra FROM x WHERE (cardinality(missing) > 0 OR cardinality(extra) > 0)
+    -- who holds what is for those who may manage the agent
+    AND (agentsql.trusted() OR NOT agentsql.enforced() OR agentsql.has_privilege(agentsql.tenant(), agentsql.principal(), 'agent', x.agent, 'MANAGE'))
   ORDER BY agent, grantee
 $$;
 
@@ -1011,6 +1044,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_recheck_step(p_step uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps; r agentsql.runs; cur int;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
   IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN

@@ -140,6 +140,7 @@ DECLARE r agentsql.runs; a agentsql.agents; inp text; st record; nodes jsonb := 
   prev_group text[] := '{}'; cur_group text[] := '{}'; fields jsonb := '{}'; props jsonb;
 BEGIN
   node_steps := '{}';
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_access(p_run, 'trace'); END IF;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
   inp := memory.goal_text(r.input);
@@ -461,7 +462,13 @@ END $$;
 CREATE OR REPLACE FUNCTION memory.extract_run(p_run uuid) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; v_scope text; b record; v_goal text; pid uuid; extractor text;
 BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_operator(p_run, 'learn from it'); END IF;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
+  -- in an enforced tenant only what really happened is learned: a stubbed or mocked run's results
+  -- were made up, and a shared scope would teach them to everyone
+  IF agentsql.enforced(r.tenant_id) AND (r.sandbox_mode <> 'live' OR coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(r.mocks) = 'array' THEN r.mocks END), 0) > 0) THEN
+    RETURN NULL;
+  END IF;
   SELECT a.memory_scope INTO v_scope FROM agentsql.agents a WHERE a.tenant_id = r.tenant_id AND a.name = r.agent_name AND a.version = r.agent_version;
   IF v_scope IS NULL THEN RETURN NULL; END IF;
   IF agentsql.enforced(r.tenant_id) AND NOT agentsql.has_privilege(r.tenant_id, 'agent:' || r.agent_name, 'memory_scope', v_scope, 'WRITE') THEN
@@ -512,6 +519,7 @@ $$;
 CREATE OR REPLACE FUNCTION memory.record_feedback(p_run uuid, success boolean) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE pid uuid;
 BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_operator(p_run, 'record its outcome'); END IF;
   FOR pid IN UPDATE memory.plan_provenance SET success = record_feedback.success WHERE run_id = p_run RETURNING plan_id LOOP
     PERFORM memory.recompute_plan(pid);
     PERFORM memory.refresh_plan_graph(pid);
@@ -564,6 +572,7 @@ END $$;
 CREATE OR REPLACE FUNCTION memory.claim_extraction(p_worker text, lease_seconds int DEFAULT 120) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE j memory.extraction_jobs; p memory.plans; r agentsql.runs; a agentsql.agents; m agentsql.models; pv memory.plan_provenance; trace jsonb; pol jsonb;
 BEGIN
+  PERFORM agentsql.require_unasserted('claim_extraction');   -- executor-only
   SELECT * INTO j FROM memory.extraction_jobs
    WHERE (status = 'pending' OR (status = 'running' AND lease_until < now())) AND attempts < 3
    ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED;
@@ -595,6 +604,7 @@ END $$;
 CREATE OR REPLACE FUNCTION memory.apply_extraction(p_job uuid, p_worker text, result jsonb, cost numeric DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE j memory.extraction_jobs; p memory.plans; nodes jsonb := '[]'; n jsonb; sc jsonb; problem text; texts text; leak text; pv memory.plan_provenance; f jsonb;
 BEGIN
+  PERFORM agentsql.require_unasserted('apply_extraction');   -- executor-only
   SELECT * INTO j FROM memory.extraction_jobs WHERE job_id = p_job FOR UPDATE;
   IF NOT FOUND OR j.status <> 'running' OR j.worker IS DISTINCT FROM p_worker THEN
     PERFORM agentsql.raise('MEM101', 'extraction job not held by this worker');
@@ -651,11 +661,13 @@ BEGIN
   RETURN 'done';
 END $$;
 
-CREATE OR REPLACE FUNCTION memory.fail_extraction(p_job uuid, p_worker text, err text, cost numeric DEFAULT 0) RETURNS void LANGUAGE sql AS $$
+CREATE OR REPLACE FUNCTION memory.fail_extraction(p_job uuid, p_worker text, err text, cost numeric DEFAULT 0) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require_unasserted('fail_extraction');   -- executor-only
   UPDATE memory.extraction_jobs SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
-         error = err, cost_usd = cost_usd + cost, lease_until = NULL, finished_at = CASE WHEN attempts >= 3 THEN now() END
-  WHERE job_id = p_job AND worker = p_worker AND status = 'running'
-$$;
+         error = err, cost_usd = memory.extraction_jobs.cost_usd + cost, lease_until = NULL, finished_at = CASE WHEN attempts >= 3 THEN now() END
+  WHERE job_id = p_job AND worker = p_worker AND status = 'running';
+END $$;
 
 -- ---------------------------------------------------------------- read path
 
@@ -744,14 +756,22 @@ BEGIN
 END $$;
 
 -- A plan as callers see it: no storage details.
-CREATE OR REPLACE FUNCTION memory.plan_json(p_plan uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
+-- A remembered plan in full: READ on its scope, as for get_plan.
+CREATE OR REPLACE FUNCTION memory.plan_json(p_plan uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE sc text; out jsonb;
+BEGIN
+  SELECT p.scope INTO sc FROM memory.plans p WHERE p.plan_id = p_plan AND p.tenant_id = agentsql.tenant();
+  IF sc IS NULL THEN RETURN NULL; END IF;
+  PERFORM memory.require_scope(sc, 'READ');
   SELECT jsonb_build_object('plan_id', p.plan_id, 'scope', p.scope, 'goal', p.goal_text, 'title', p.title, 'status', p.status,
            'score', p.score, 'uses', p.uses, 'successes', p.successes, 'avg_cost_usd', p.avg_cost_usd, 'avg_steps', p.avg_steps,
            'extracted_by', p.extracted_by, 'structure', p.structure_sig, 'plan', p.plan, 'gherkin', p.gherkin,
            'goal_graph', gg.graph, 'goal_gherkin', gg.gherkin)
+  INTO out
   FROM memory.plans p LEFT JOIN memory.goal_graphs gg ON gg.tenant_id = p.tenant_id AND gg.scope = p.scope AND gg.goal_hash = p.goal_hash
-  WHERE p.plan_id = p_plan AND p.tenant_id = agentsql.tenant()
-$$;
+  WHERE p.plan_id = p_plan AND p.tenant_id = agentsql.tenant();
+  RETURN out;
+END $$;
 
 CREATE OR REPLACE FUNCTION memory.get_plan(p_plan uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE sc text;

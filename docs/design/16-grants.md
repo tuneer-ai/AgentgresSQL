@@ -474,3 +474,32 @@ An approval is for the tool version it was requested for. If the tool changes wh
 - **At VIEW SUMMARY,** steps show which policy decided and how, without the policy's message. Runs show no `status_reason`, and approvals show no `decision_reason`.
 - **Policy tests** can be added only to a policy that exists, with ALTER on it. A new policy of a reused name starts without tests.
 - **Secrets listed for a host** go over https to that host, on its default port or a port listed with it (`NAME@host:8443`). Plain http is allowed only to hosts in `AGENTSQL_HTTP_ALLOW`.
+
+### Internal functions and the trusted context
+
+A caller acting as a principal can call any public function. So every function that is internal to AgentSQL checks that it runs in a **trusted context**. That means one of two things:
+
+- a connection that asserts no principal (the executor, a trusted login);
+- AgentSQL's own trigger code, which marks itself with `agentsql.internal` for as long as it runs.
+
+Callers can't set that marker, just as they can't set `agentsql.principal`.
+
+- **Executor-only functions refuse callers acting as a principal (AS100).** These are every `exec_*` function, `fence`, and the memory worker's `claim_extraction`, `apply_extraction` and `fail_extraction`. The executor and the memory worker run each query as the system: in its own transaction, with the principal cleared for that transaction only (`Db.querySystem`). So an executor that shares a connection asserting a principal still works, as with the CLI's `--principal`.
+- **Internal functions that public ones also call check the caller themselves:**
+  - `start_run` for someone else, or below another run, needs a trusted context;
+  - `deliver_answer` needs the run's starter;
+  - `cancel_run_tree`, `memory.extract_run` and `memory.record_feedback` need OPERATE;
+  - `thread_history` and `memory.build_plan` need VIEW TRACE;
+  - `memory.plan_json` needs READ on the scope;
+  - posting an agent or system message, `continue_thread` and `emit_event` are AgentSQL's own work;
+  - `sync_agent_grants` takes only agent versions as stored;
+  - `eval_policies` takes only stored runs and their steps;
+  - `grant_one` and `log_access` stay in the caller's tenant;
+  - `bundle_drift` lists only agents the caller may MANAGE.
+- **No SQL-text oracles:**
+  - `eval_policy_fn` looks up a compiled policy function rather than splicing text, and evaluates nothing else;
+  - `step_exists` takes only a predicate that a saved policy uses;
+  - `score_sql` and `score_scorer` each run their own expression read-only, and there is no shared helper that takes one.
+- **Eval runs** are recorded by whoever started them, or by someone who may MANAGE the agent. Each result needs the run it scores.
+- **Stubbed and mocked runs** teach memory nothing in an enforced tenant.
+- **At VIEW SUMMARY,** steps carry no idempotency key (it is a hash of the arguments), and runs carry no lease owner.

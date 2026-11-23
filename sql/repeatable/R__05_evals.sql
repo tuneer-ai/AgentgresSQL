@@ -87,6 +87,7 @@ BEGIN
     PERFORM agentsql.raise('AS100', 'that case is not in this eval''s dataset');
   END IF;
   SELECT * INTO x FROM agentsql.runs WHERE run_id = p_run;
+  IF p_run IS NULL AND agentsql.enforced(er.tenant_id) THEN PERFORM agentsql.raise('AS100', 'a result needs the run it scores'); END IF;
   IF p_run IS NOT NULL AND (x.tenant_id IS DISTINCT FROM er.tenant_id OR x.agent_name IS DISTINCT FROM er.agent_name
                             OR x.agent_version IS DISTINCT FROM er.agent_version OR x.tags->>'eval_run_id' IS DISTINCT FROM p_eval_run::text
                             OR x.tags->>'case_id' IS DISTINCT FROM p_case::text) THEN
@@ -105,6 +106,12 @@ BEGIN
   END IF;
   IF er.status <> 'running' THEN PERFORM agentsql.raise('AS100', 'eval run is already finished'); END IF;
   PERFORM agentsql.require('eval', er.eval_name, 'RUN', NULL, er.tenant_id);
+  -- an eval run is recorded by whoever started it (or someone who may MANAGE the agent): RUN alone
+  -- doesn't let anyone add results to another person's eval run
+  IF agentsql.enforced(er.tenant_id) AND er.started_by IS DISTINCT FROM agentsql.principal()
+     AND NOT agentsql.has_privilege(er.tenant_id, agentsql.principal(), 'agent', er.agent_name, 'MANAGE') THEN
+    PERFORM agentsql.raise('AS450', format('permission denied: eval run %s was started by %s', p_eval_run, er.started_by));
+  END IF;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.eval_finish(p_eval_run uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
@@ -135,24 +142,14 @@ END $$;
 -- SQL scorer: evaluates an expression over output, expected and run_id; must return a number 0..1.
 -- score_sql runs an expression the caller writes: CREATE TOOL:sql, as for SQL tools. Eval runners
 -- score with score_scorer, which runs the expression saved with the scorer (checked when it was saved).
+-- Both run it read-only in a subtransaction that is rolled back; a failing expression scores 0, and its
+-- error (which could quote data) isn't passed on. There is deliberately no shared helper taking an
+-- expression: any function can be called directly.
+DROP FUNCTION IF EXISTS agentsql.score_expr(text, jsonb, jsonb, uuid);
 CREATE OR REPLACE FUNCTION agentsql.score_sql(expr text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
-BEGIN
-  PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:sql', NULL, NULL, false, 'the expression is SQL you write');
-  RETURN agentsql.score_expr(expr, output, expected, run_id);
-END $$;
-
-CREATE OR REPLACE FUNCTION agentsql.score_scorer(p_scorer text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
-DECLARE sc agentsql.scorers;
-BEGIN
-  SELECT * INTO sc FROM agentsql.scorers x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_scorer;
-  IF sc.name IS NULL OR sc.kind <> 'sql' THEN PERFORM agentsql.raise('AS101', format('sql scorer "%s" not found', p_scorer)); END IF;
-  RETURN agentsql.score_expr(sc.spec->>'expr', output, expected, run_id);
-END $$;
-
-CREATE OR REPLACE FUNCTION agentsql.score_expr(expr text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
 DECLARE v numeric;
 BEGIN
-  -- a scorer is read-only: it scores, it doesn't change anything
+  PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:sql', NULL, NULL, false, 'the expression is SQL you write');
   BEGIN
     SET LOCAL transaction_read_only = on;
     EXECUTE format('SELECT (%s)::numeric FROM (SELECT $1::jsonb AS output, $2::jsonb AS expected, $3::uuid AS run_id) x', expr)
@@ -160,7 +157,26 @@ BEGIN
     RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(v, 0)::text;
   EXCEPTION
     WHEN SQLSTATE 'AS998' THEN v := SQLERRM::numeric;
-    WHEN OTHERS THEN v := 0;   -- a failing scorer scores 0, and its error (which could quote data) isn't passed on
+    WHEN OTHERS THEN v := 0;
+  END;
+  RETURN v;
+END $$;
+
+-- A saved sql scorer, on a run the caller may see in full (its own eval runs, say).
+CREATE OR REPLACE FUNCTION agentsql.score_scorer(p_scorer text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
+DECLARE sc agentsql.scorers; v numeric;
+BEGIN
+  SELECT * INTO sc FROM agentsql.scorers x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_scorer;
+  IF sc.name IS NULL OR sc.kind <> 'sql' THEN PERFORM agentsql.raise('AS101', format('sql scorer "%s" not found', p_scorer)); END IF;
+  IF score_scorer.run_id IS NOT NULL AND agentsql.enforced() THEN PERFORM agentsql.require_run_access(score_scorer.run_id, 'trace'); END IF;
+  BEGIN
+    SET LOCAL transaction_read_only = on;
+    EXECUTE format('SELECT (%s)::numeric FROM (SELECT $1::jsonb AS output, $2::jsonb AS expected, $3::uuid AS run_id) x', sc.spec->>'expr')
+      INTO v USING output, expected, score_scorer.run_id;
+    RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(v, 0)::text;
+  EXCEPTION
+    WHEN SQLSTATE 'AS998' THEN v := SQLERRM::numeric;
+    WHEN OTHERS THEN v := 0;
   END;
   RETURN v;
 END $$;

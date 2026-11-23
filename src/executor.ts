@@ -1,5 +1,5 @@
 import os from 'node:os';
-import type { Db } from './db.js';
+import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
@@ -103,7 +103,7 @@ export class Executor {
   private memory: MemoryWorker;
 
   constructor(private opts: ExecutorOptions) {
-    this.db = opts.db;
+    this.db = systemDb(opts.db);   // the executor acts as the system, whatever principal the connection carries
     this.id = opts.id ?? `ex-${os.hostname()}-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
     this.mcp = opts.mcpServers ? new McpToolAdapter(opts.mcpServers) : undefined;
     this.adapters = {

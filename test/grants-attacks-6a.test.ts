@@ -34,10 +34,11 @@ describe('sixth review: SQL text and internal parameters', () => {
   it('X1: step_exists predicate runs read-write in the caller session: any principal becomes ADMIN', async () => {
     await as('mal');
     expect(await isAdmin('mal')).toBe(false);
-    await c.sql(`SELECT agentsql.step_exists('x', $1)`, [
-      `true)) OR (SELECT CASE WHEN set_config('agentsql.principal', '', true) = '' THEN agentsql.grant_privilege(ARRAY['ADMIN'], 'tenant', '*', 'mal') END) IS NOT NULL OR ((false`]);
-    // the predicate runs read-only and is rolled back, the principal setting with it
-    expect((await c.sql(`SELECT current_setting('agentsql.principal') AS p`)).rows[0].p).toBe('mal');
+    // a predicate of the caller's own is refused (it must be one a saved policy uses), and even a
+    // policy's own predicate runs read-only and is rolled back
+    await expect(c.sql(`SELECT agentsql.step_exists('x', $1)`, [
+      `true)) OR (SELECT CASE WHEN set_config('agentsql.principal', '', true) = '' THEN agentsql.grant_privilege(ARRAY['ADMIN'], 'tenant', '*', 'mal') END) IS NOT NULL OR ((false`]))
+      .rejects.toThrow(/predicate from a saved policy/);
     await as(null);
     expect(await isAdmin('mal')).toBe(false);
   });

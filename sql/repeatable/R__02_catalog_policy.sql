@@ -270,6 +270,13 @@ BEGIN
                    WHERE s->>'tool' = tool) INTO ok;
     RETURN ok;
   END IF;
+  -- the predicate is one a saved policy uses (policies are where it comes from): called directly with a
+  -- predicate of the caller's own, it would read whatever the caller liked
+  IF predicate IS DISTINCT FROM 'true' AND NOT agentsql.trusted() AND NOT EXISTS (
+       SELECT 1 FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.is_current
+         AND (position(quote_literal(predicate) IN p.check_sql) > 0 OR position(predicate IN p.check_sql) > 0)) THEN
+    PERFORM agentsql.raise('AS100', 'step_exists takes a predicate from a saved policy');
+  END IF;
   BEGIN
     SET LOCAL transaction_read_only = on;
     EXECUTE format('SELECT EXISTS (SELECT 1 FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND status = ''committed'' AND (%s))', predicate)
@@ -353,7 +360,7 @@ RETURNS int LANGUAGE plpgsql AS $$
 DECLARE
   v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]'; path text;
   tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN '*' END);
-  cur agentsql.policies;
+  cur agentsql.policies; prev_internal text;
 BEGIN
   -- the caller's right to save this policy comes first: compiling the check and running its tests
   -- before that would let anyone probe the database through the outcome
@@ -389,13 +396,17 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.raise('AS300', format('policy "%s" does not compile: %s', name, SQLERRM));
   END;
-  -- policy tests must pass before the new version becomes current
+  -- policy tests must pass before the new version becomes current (the version isn't saved yet: its
+  -- function is tested as AgentSQL's own work)
+  prev_internal := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);
   FOR t IN SELECT * FROM agentsql.policy_tests pt WHERE pt.tenant_id = agentsql.tenant() AND pt.policy_name = create_policy.name LOOP
     ok := agentsql.eval_policy_fn(fn, t.context);
     IF (ok AND t.expected = 'fail') OR (NOT ok AND t.expected = 'pass') THEN
       failures := failures || jsonb_build_object('test_id', t.test_id, 'expected', t.expected, 'got', CASE WHEN ok THEN 'pass' ELSE 'fail' END);
     END IF;
   END LOOP;
+  PERFORM set_config('agentsql.internal', prev_internal, true);
   IF jsonb_array_length(failures) > 0 THEN
     PERFORM agentsql.raise('AS212', format('policy tests failed for "%s": %s', name, failures));
   END IF;
@@ -409,9 +420,19 @@ BEGIN
 END $$;
 
 -- Evaluate a compiled policy against a test context (no run needed).
+-- fn must name a compiled policy function (looked up, never spliced as text): one of a policy of the
+-- caller's tenant, or, in a trusted context, any (create_policy tests a version before saving it).
 CREATE OR REPLACE FUNCTION agentsql.eval_policy_fn(fn text, ctx jsonb) RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE ok boolean;
+DECLARE ok boolean; f regproc;
 BEGIN
+  BEGIN f := to_regproc(fn); EXCEPTION WHEN OTHERS THEN f := NULL; END;
+  IF f IS NULL OR (SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.oid = f) <> 'agentsql_pol' THEN
+    PERFORM agentsql.raise('AS100', 'not a policy function');
+  END IF;
+  IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND to_regproc(p.fn_name) = f) THEN
+    PERFORM agentsql.raise('AS100', 'not a policy function of this tenant');
+  END IF;
+  fn := f::text;
   PERFORM set_config('agentsql.test_mode', transaction_timestamp()::text, true);
   PERFORM set_config('agentsql.test_approval', coalesce(ctx->>'approval_granted', 'false'), true);
   PERFORM set_config('agentsql.test_steps', coalesce(ctx->'steps', '[]')::text, true);
@@ -489,6 +510,12 @@ DECLARE
   p record; ok boolean; msg text; results jsonb := '[]'; need_approval boolean := false; appr record;
   tool_v text := (SELECT x.version::text FROM agentsql.tools x WHERE x.tenant_id = p_run.tenant_id AND x.name = p_tool AND x.is_current);
 BEGIN
+  -- the gate's: for a run as stored and one of its steps (a row made up by a caller is refused)
+  IF NOT agentsql.trusted() AND (NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = p_run.run_id AND to_jsonb(x) = to_jsonb(p_run))
+     OR p_run.tenant_id IS DISTINCT FROM agentsql.tenant()
+     OR (p_step IS NOT NULL AND EXISTS (SELECT 1 FROM agentsql.steps x WHERE x.step_id = p_step AND x.run_id <> p_run.run_id))) THEN
+    PERFORM agentsql.raise('AS100', 'eval_policies is internal to AgentSQL');
+  END IF;
   PERFORM set_config('agentsql.cur_run', p_run.run_id::text, true);
   PERFORM set_config('agentsql.cur_step', coalesce(p_step::text, ''), true);
   FOR p IN
