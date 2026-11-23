@@ -27,6 +27,7 @@
 | 13 | `13-sandboxing.md` | Sandbox modes (live/shadow/stub/fork), data forks, isolated code execution, environments and promotion |
 | 14 | `14-evaluation.md` | Datasets, scorers, eval gates and suites, policy tests, red-team suites, memory evals, online monitors |
 | 15 | `15-skills.md` | Skills in the Agent Skills format: on-demand loading, skill-unlocked tools, skill-scoped policies, learned skills from memory |
+| 16 | `16-grants.md` | GRANT and REVOKE: principals and identity, privileges per object, owner vs invoker rights, enforcement points, signed step authorizations and a tool broker for tools outside Postgres, grammar, phased plan (proposal) |
 
 `AgentSQL-design-packet-combined.md` contains all documents in one file.
 
