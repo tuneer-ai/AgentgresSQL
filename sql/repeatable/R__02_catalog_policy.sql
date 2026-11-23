@@ -528,6 +528,13 @@ BEGIN
         WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools);
       err := coalesce(err, format('tool "%s" is not available to agent %s', NEW.tool_name, a.name));
     END IF;
+    -- An agent with plan sign-off acts only once a plan is committed (approved, or reused from memory
+    -- under 'new_only'). Asking the user and reading skills are not actions.
+    IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
+       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file')
+       AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed') THEN
+      err := format('agent %s needs a signed-off plan before it uses tools; %s cannot run yet', a.name, NEW.tool_name);
+    END IF;
     IF err IS NOT NULL THEN
       NEW.status := 'blocked';
       NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message', err));

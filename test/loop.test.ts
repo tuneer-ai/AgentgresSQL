@@ -122,6 +122,46 @@ describe('plan sign-off', () => {
   });
 });
 
+describe('plan sign-off for requests that need no tools', () => {
+  it('answers a greeting directly, with no plan and no sign-off', async () => {
+    await client.createAgent({ name: 'chatty_signoff', model: 'scripted', tools: ['lookup'], instructions: 'Help with lookups.', plan_approval: true, output_schema: answer });
+    const asked: (string | undefined)[] = [];
+    const ex = new Executor({ db: client.db, model: new ScriptedModel({ chatty_signoff: {
+      plan: (_c, input) => { asked.push(input); return 'NO_PLAN'; },
+      act: () => ({ final: { answer: 'Hi! What should I look up?' } }),
+    } }) });
+    const id = await client.run('chatty_signoff', 'how are you');
+    await ex.runUntilIdle();
+    const run = await client.getRun(id);
+    expect(run.status).toBe('succeeded');
+    expect(asked[0]).toBeUndefined();   // no feedback on a first plan
+    expect(plansOf(run)).toHaveLength(0);
+    expect(run.steps.find((s: any) => s.kind === 'note')?.args.plan).toBe('none');
+    expect(await pendingApproval(id)).toBeUndefined();
+  });
+
+  it('makes an agent that skipped planning write a plan and wait for sign-off before it uses a tool', async () => {
+    await client.createAgent({ name: 'sneaky_signoff', model: 'scripted', tools: ['lookup'], instructions: 'x', plan_approval: true, output_schema: answer });
+    const asked: (string | undefined)[] = [];
+    const ex = new Executor({ db: client.db, model: new ScriptedModel({ sneaky_signoff: {
+      plan: (_c, input) => { asked.push(input); return asked.length === 1 ? 'NO_PLAN' : '1. Look up the value\n2. Answer'; },
+      act: (c) => c.done('lookup') ? { final: { answer: 'done' } } : { toolCalls: [{ name: 'lookup', args: { q: 'x' } }] },
+    } }) });
+    const id = await client.run('sneaky_signoff', 'Look up x');
+    await ex.runUntilIdle();
+    let run = await client.getRun(id);
+    expect(run.status).toBe('waiting');
+    const blocked = run.steps.find((s: any) => s.tool_name === 'lookup' && s.status === 'blocked');
+    expect(blocked.policy_result[0].message).toMatch(/needs a signed-off plan/);
+    expect(asked[1]).toMatch(/needs tools/);   // the second time, skipping is not offered
+    await decide((await pendingApproval(id)).approval_id, 'approve', 'ok');
+    await ex.runUntilIdle();
+    run = await client.getRun(id);
+    expect(run.status).toBe('succeeded');
+    expect(run.steps.some((s: any) => s.tool_name === 'lookup' && s.status === 'committed')).toBe(true);
+  });
+});
+
 describe('checking throughout the run', () => {
   it('reviews progress after a failure and steers the agent to a new approach', async () => {
     await client.createAgent({ name: 'steered_agent', model: 'scripted', tools: ['lookup', 'flaky'], instructions: 'Find the value.',

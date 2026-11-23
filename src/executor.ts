@@ -72,6 +72,8 @@ export const ASK_USER_TOOL: ToolDef = {
 };
 export const keepsPlan = (o: Record<string, any> = {}) => !!(o.plan_first || o.todo || o.plan_approval);
 const ACTION_KINDS = ['tool', 'subagent', 'output'];
+/** The planner's reply for a request that needs no tools (see the plan prompt in models.ts). */
+const NO_PLAN = /^\W*NO_PLAN\W*$/;
 
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -457,7 +459,12 @@ export class Executor {
     if (!(o.plan_first || o.plan_approval)) return 'ok';
     const plans = ctx.steps.filter((s) => s.kind === 'plan');
     if (plans.some((s) => s.status === 'committed' || s.status === 'awaiting_approval')) return 'ok';
-    if (ctx.steps.some((s) => ACTION_KINDS.includes(s.kind))) return 'ok';
+    // A request that needs no tools (a greeting, say) gets no plan. If the agent then reaches for a
+    // tool anyway, the gate blocks it and it plans now, without the no-plan option.
+    const skipped = [...ctx.steps].reverse().find((s) => s.kind === 'note' && s.args?.plan === 'none');
+    const blockedSinceSkip = !!skipped && ctx.steps.some((s) => s.seq > skipped.seq && (s.kind === 'tool' || s.kind === 'subagent') && s.status === 'blocked');
+    if (skipped && !blockedSinceSkip) return 'ok';
+    if (ctx.steps.some((s) => ACTION_KINDS.includes(s.kind) && s.status !== 'blocked')) return 'ok';
     const rejected = plans.filter((s) => s.status === 'blocked');
     const maxRev = Number(o.max_plan_revisions ?? 3);
     if (rejected.length >= maxRev) {
@@ -473,9 +480,16 @@ export class Executor {
       text = (ctx.plan!.graph ? graphChecklist(ctx.plan!.graph) : planChecklist(ctx.plan!.plan)) || ctx.plan!.gherkin;
       source = 'memory';
     } else {
+      // the planning prompt lets a request that needs no tools reply NO_PLAN; that is honoured only on a first plan
+      const mayPass = !feedback && !skipped;
       text = await this.complete(ctx, 'plan', feedback
-        ? `Your previous plan was rejected at sign-off. Reviewer feedback: ${feedback}\nWrite a new plan that addresses it.` : '');
+        ? `Your previous plan was rejected at sign-off. Reviewer feedback: ${feedback}\nWrite a new plan that addresses it.`
+        : skipped ? 'You started to act without a plan, but this request needs tools. Write the plan; NO_PLAN is not an option now.' : '');
       source = 'model';
+      if (mayPass && text && NO_PLAN.test(text)) {
+        await this.note(ctx, 'note', 'No plan: this request needs no tools, so the agent answers directly.', { plan: 'none' });
+        return 'ok';
+      }
     }
     if (!text) return 'ok';
     const items = parsePlanItems(text);
