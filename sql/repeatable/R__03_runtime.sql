@@ -44,6 +44,11 @@ DROP FUNCTION IF EXISTS agentsql.check_run_options(text, text, jsonb);
 CREATE OR REPLACE FUNCTION agentsql.check_run_options(p_tenant text, p_agent text, p_opts jsonb, p_principal text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE a agentsql.agents; rank_of jsonb := '{"off":0,"read":1,"read_write":2}';
 BEGIN
+  -- a replay reads the recorded results of the run it replays: that run must be in this tenant,
+  -- open or not (an open tenant can't replay an enforced one's runs)
+  IF p_opts->>'replay_of' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = (p_opts->>'replay_of')::uuid AND x.tenant_id = p_tenant) THEN
+    PERFORM agentsql.raise('AS101', 'run to replay not found');
+  END IF;
   IF NOT agentsql.enforced(p_tenant) THEN RETURN; END IF;
   IF p_principal IS NOT NULL AND p_principal IS DISTINCT FROM agentsql.principal() AND p_opts ? 'replay_of' THEN
     PERFORM agentsql.raise('AS100', 'replay_of can''t be set for someone else (a thread''s options can''t replay runs)');
@@ -503,7 +508,8 @@ BEGIN
         PERFORM agentsql.raise('AS450', format('permission denied: %s can''t decide as %s', me, decide_approval.decided_by));
       END IF;
       IF pending.policy_name = 'plan_approval' THEN
-        PERFORM agentsql.require('agent', (SELECT x.agent_name FROM agentsql.runs x WHERE x.run_id = r.root_run_id), 'APPROVE PLAN', me, r.tenant_id);
+        -- the plan is the agent's whose run it is (a subagent's plan is its own, not its caller's)
+        PERFORM agentsql.require('agent', r.agent_name, 'APPROVE PLAN', me, r.tenant_id);
       ELSE
         PERFORM agentsql.require('policy', pending.policy_name, 'APPROVE', me, r.tenant_id);
       END IF;

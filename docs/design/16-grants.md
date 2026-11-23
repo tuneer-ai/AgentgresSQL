@@ -454,3 +454,11 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
 ### Approvals and changed tools
 
 An approval is for the tool version it was requested for. If the tool changes while a call waits, the approval no longer counts: the gate expires the pending request, or ignores the approved one, and asks again for the new version. Just before running any call, the executor checks again that the tool's version and the caller's privileges are the ones the gate checked.
+
+### Owner rights, plan sign-off and policy saves
+
+- **RUN AS OWNER is checked at every run and every call.** It counts only on the agent's current version, and only while whoever turned it on still holds RUN AS OWNER (an ADMIN does). Revoking that grant, or saving a version without it, returns new runs to caller rights and moves runs in progress, subagents included, back to caller rights at their next call. Pinning an old version with `agent_version` doesn't bring owner rights back.
+- **Plan sign-off.** For an agent with `plan_approval`, only a plan that went through sign-off allows tool calls (or, under `new_only`, a plan reused from memory). A to-do list the agent writes with `update_plan`, or a progress review's adjustment, doesn't count. The sign-off is decided with APPROVE PLAN on the agent whose plan it is, a subagent's included, not on the root agent.
+- **Saving a policy checks the caller first.** ALTER (or CREATE POLICY, and MANAGE on the target) is checked before the check is compiled or its tests are run, so a failed save says nothing about the data. Adding a policy test needs ALTER on the policy.
+- **Replays stay in their tenant**, open tenants included. Activating an older agent version passes the current version's required eval.
+- **Redirects:** a redirect to another origin (host, port or scheme) drops the tool's headers; on a 307 or 308 that would resend the body to another origin, the call fails.

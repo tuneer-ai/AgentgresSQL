@@ -92,7 +92,7 @@ function checkUrl(u: URL) {
 export async function toolFetch(url: string, init: RequestInit, opts: { enforced: boolean; toolHeaders?: string[]; fetchImpl?: typeof fetch }): Promise<Response> {
   if (!opts.enforced) return (opts.fetchImpl ?? fetch)(url, init);
   let u = new URL(url);
-  const first = u.host;
+  const first = u.origin;
   let method = (init.method ?? 'GET').toUpperCase();
   let body = init.body;
   let headers = { ...(init.headers as Record<string, string>) };
@@ -105,7 +105,10 @@ export async function toolFetch(url: string, init: RequestInit, opts: { enforced
     if (res.status < 300 || res.status >= 400 || !loc) return res;
     await res.body?.cancel().catch(() => {});
     const next = new URL(loc, u);
-    if (next.host !== first) {
+    // another origin (host, port or scheme: https to http too) gets neither the tool's headers nor,
+    // on a 307/308, its body
+    if (next.origin !== first) {
+      if ((res.status === 307 || res.status === 308) && body != null) throw new EgressError('a redirect to another origin would resend the request body');
       for (const h of opts.toolHeaders ?? []) {
         for (const k of Object.keys(headers)) if (k.toLowerCase() === h.toLowerCase()) delete headers[k];
       }

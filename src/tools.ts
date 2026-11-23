@@ -369,8 +369,9 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
   }
   if (run.replay_of) {
     const r = await db.query(
-      `SELECT result FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND args = $3::jsonb AND status = 'committed'
-       ORDER BY seq LIMIT 1`, [run.replay_of, tool, JSON.stringify(args ?? {})]);
+      `SELECT s.result FROM agentsql.steps s JOIN agentsql.runs r ON r.run_id = s.run_id
+       WHERE s.run_id = $1 AND r.tenant_id = $4 AND s.tool_name = $2 AND s.args = $3::jsonb AND s.status = 'committed'
+       ORDER BY s.seq LIMIT 1`, [run.replay_of, tool, JSON.stringify(args ?? {}), run.tenant_id]);
     if (r.rows.length) return { ok: true, result: r.rows[0].result };
   }
   const m = await db.query(

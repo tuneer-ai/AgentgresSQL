@@ -159,6 +159,10 @@ DECLARE a agentsql.agents; ok boolean;
 BEGIN
   SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = agentsql.tenant() AND x.name = activate_agent_version.name AND x.version = activate_agent_version.version;
   IF a.name IS NULL THEN PERFORM agentsql.raise('AS101', 'agent version not found'); END IF;
+  -- going back to an older version passes today's gate, not the one that version was saved with
+  IF a.required_eval IS NULL THEN
+    SELECT x.required_eval INTO a.required_eval FROM agentsql.agents x WHERE x.tenant_id = a.tenant_id AND x.name = a.name AND x.is_current;
+  END IF;
   IF a.required_eval IS NOT NULL THEN
     -- the eval named is the one the agent was built against (a grant from its definition), not one
     -- someone else created later under the same name
@@ -338,7 +342,18 @@ RETURNS int LANGUAGE plpgsql AS $$
 DECLARE
   v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]'; path text;
   tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN '*' END);
+  cur agentsql.policies;
 BEGIN
+  -- the caller's right to save this policy comes first: compiling the check and running its tests
+  -- before that would let anyone probe the database through the outcome
+  SELECT * INTO cur FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name AND p.is_current;
+  IF cur.name IS NOT NULL THEN
+    PERFORM agentsql.require('policy', create_policy.name, 'ALTER');
+  ELSE
+    PERFORM agentsql.require('tenant', '*', 'CREATE POLICY');
+  END IF;
+  PERFORM agentsql.check_definition('policy', jsonb_build_object('tenant_id', agentsql.tenant(), 'name', create_policy.name, 'target_kind', tk, 'target_name', tn),
+                                    CASE WHEN cur.name IS NOT NULL THEN to_jsonb(cur) END);
   SELECT coalesce(max(p.version), 0) + 1 INTO v FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
   fn := format('agentsql_pol.%I', regexp_replace(lower(agentsql.tenant() || '__' || name), '[^a-z0-9_]', '_', 'g') || '_v' || v);
   expr := agentsql.compile_check(check_sql, phase, ptool, tk, tn);
@@ -396,10 +411,21 @@ EXCEPTION WHEN OTHERS THEN
   RETURN false;
 END $$;
 
+-- A policy's tests decide whether its next version may be saved: adding one needs ALTER on it (or
+-- CREATE POLICY before it exists).
 CREATE OR REPLACE FUNCTION agentsql.create_policy_test(policy text, context jsonb, expected text) RETURNS uuid
-LANGUAGE sql AS $$
-  INSERT INTO agentsql.policy_tests (policy_name, context, expected) VALUES (policy, context, expected) RETURNING test_id
-$$;
+LANGUAGE plpgsql AS $$
+DECLARE id uuid;
+BEGIN
+  IF EXISTS (SELECT 1 FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy_test.policy) THEN
+    PERFORM agentsql.require('policy', create_policy_test.policy, 'ALTER');
+  ELSE
+    PERFORM agentsql.require('tenant', '*', 'CREATE POLICY');
+  END IF;
+  INSERT INTO agentsql.policy_tests (policy_name, context, expected) VALUES (create_policy_test.policy, create_policy_test.context, create_policy_test.expected)
+  RETURNING test_id INTO id;
+  RETURN id;
+END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.test_policies(policy text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE t record; ok boolean; total int := 0; failures jsonb := '[]';
@@ -617,7 +643,10 @@ BEGIN
     -- under 'new_only'). Asking the user and reading skills are not actions.
     IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
        AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file')
-       AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed') THEN
+       -- only a plan that went through sign-off counts (a to-do list the agent wrote itself with
+       -- update_plan, or a review's adjustment, doesn't), or under 'new_only' one reused from memory
+       AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
+                         AND (p.args->>'approval' = 'required' OR (a.options->>'plan_approval' = 'new_only' AND p.args->>'source' = 'memory'))) THEN
       err := format('agent %s needs a signed-off plan before it uses tools; %s cannot run yet', a.name, NEW.tool_name);
     END IF;
     -- grants: the agent's, and the caller's (runs act with the caller's rights)

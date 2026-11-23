@@ -543,6 +543,16 @@ BEGIN
     RETURN OLD;
   END IF;
   t := NEW.tenant_id; nm := NEW.name;
+  -- RUN AS OWNER remembers who turned it on (that grant is checked at every run, so revoking it turns
+  -- owner rights off); a value written in by the definition itself is ignored
+  IF kind = 'agent' THEN
+    IF NEW.options->>'run_as' = 'owner' THEN
+      NEW.options := NEW.options || jsonb_build_object('run_as_by',
+        CASE WHEN TG_OP = 'UPDATE' AND OLD.options->>'run_as' = 'owner' THEN OLD.options->'run_as_by' ELSE to_jsonb(agentsql.principal()) END);
+    ELSE
+      NEW.options := NEW.options - 'run_as_by';
+    END IF;
+  END IF;
   -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
   -- by the gate (no grant checks) while the executor ran the tool
   IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'final_answer') THEN
@@ -681,12 +691,29 @@ DROP TRIGGER IF EXISTS guard_child ON agentsql.eval_cases;
 CREATE TRIGGER guard_child BEFORE INSERT OR UPDATE OR DELETE ON agentsql.eval_cases FOR EACH ROW EXECUTE FUNCTION agentsql.guard_child('dataset', 'dataset');
 
 -- ---------------------------------------------------------------- runs and conversations
+-- Whose rights a run of an agent acts with when the agent runs as its owner: the owner, if the agent's
+-- current version says RUN AS OWNER and whoever turned that on still holds RUN AS OWNER (an ADMIN does).
+-- NULL otherwise. Older versions' settings don't count, so a version pinned with agent_version can't
+-- bring back rights since taken away.
+CREATE OR REPLACE FUNCTION agentsql.owner_rights(p_tenant text, p_agent text) RETURNS text LANGUAGE plpgsql STABLE AS $$
+DECLARE o jsonb; own text;
+BEGIN
+  SELECT a.options INTO o FROM agentsql.agents a WHERE a.tenant_id = p_tenant AND a.name = p_agent AND a.is_current;
+  IF o->>'run_as' IS DISTINCT FROM 'owner' THEN RETURN NULL; END IF;
+  own := agentsql.object_owner(p_tenant, 'agent', p_agent);
+  IF agentsql.enforced(p_tenant)
+     AND NOT agentsql.has_privilege(p_tenant, coalesce(o->>'run_as_by', own), 'agent', p_agent, 'RUN AS OWNER') THEN
+    RETURN NULL;
+  END IF;
+  RETURN own;
+END $$;
+
 -- A top-level run needs INVOKE on its agent. It acts with its caller's rights, or its agent owner's
 -- for RUN AS OWNER agents; a subagent run carries that on, unless its own agent runs as its owner.
 CREATE OR REPLACE FUNCTION agentsql.runs_before_insert() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE opts jsonb; parent agentsql.runs; sess text;
+DECLARE owner_as text; parent agentsql.runs; sess text;
 BEGIN
-  SELECT a.options INTO opts FROM agentsql.agents a WHERE a.tenant_id = NEW.tenant_id AND a.name = NEW.agent_name AND a.version = NEW.agent_version;
+  owner_as := agentsql.owner_rights(NEW.tenant_id, NEW.agent_name);
   IF agentsql.enforced(NEW.tenant_id) AND NEW.model_name IS NOT NULL
      AND NOT agentsql.has_privilege(NEW.tenant_id, 'agent:' || NEW.agent_name, 'model', NEW.model_name, 'USE')
      AND NOT agentsql.has_privilege(NEW.tenant_id, coalesce(NEW.invoker, agentsql.principal()), 'model', NEW.model_name, 'USE') THEN
@@ -696,16 +723,16 @@ BEGIN
     PERFORM agentsql.require('agent', NEW.agent_name, 'INVOKE', NEW.invoker, NEW.tenant_id);
     sess := agentsql.session_principal(NEW.tenant_id);
     IF sess IS DISTINCT FROM NEW.invoker THEN NEW.invoked_via := sess; END IF;
-    IF opts->>'run_as' = 'owner' THEN
-      NEW.rights := 'owner'; NEW.acting_as := agentsql.object_owner(NEW.tenant_id, 'agent', NEW.agent_name);
+    IF owner_as IS NOT NULL THEN
+      NEW.rights := 'owner'; NEW.acting_as := owner_as;
     ELSE
       NEW.rights := 'caller'; NEW.acting_as := NEW.invoker;
     END IF;
   ELSE
     SELECT * INTO parent FROM agentsql.runs WHERE run_id = NEW.parent_run_id;
     NEW.invoked_via := parent.invoked_via;
-    IF opts->>'run_as' = 'owner' THEN
-      NEW.rights := 'owner'; NEW.acting_as := agentsql.object_owner(NEW.tenant_id, 'agent', NEW.agent_name);
+    IF owner_as IS NOT NULL THEN
+      NEW.rights := 'owner'; NEW.acting_as := owner_as;
     ELSE
       -- below a RUN AS OWNER agent, its owner's grants stand in for the caller's: the subagent's tool
       -- calls need the owner's grants (caller rights, acting as the owner), not just its own
@@ -881,9 +908,8 @@ BEGIN
   SELECT a.approval_id, a.run_id, a.step_id, a.policy_name, a.approver_role,
          CASE WHEN x.decide OR agentsql.run_access(a.run_id, me) = 'trace' THEN a.request END, a.expires_at, a.created_at, x.decide
   FROM agentsql.approvals a JOIN agentsql.runs r ON r.run_id = a.run_id
-  JOIN agentsql.runs root ON root.run_id = coalesce(r.root_run_id, r.run_id)
   CROSS JOIN LATERAL (SELECT CASE WHEN a.policy_name = 'plan_approval'
-                                  THEN agentsql.has_privilege(t, me, 'agent', root.agent_name, 'APPROVE PLAN')
+                                  THEN agentsql.has_privilege(t, me, 'agent', r.agent_name, 'APPROVE PLAN')
                                   ELSE agentsql.has_privilege(t, me, 'policy', a.policy_name, 'APPROVE') END AS decide) x
   WHERE a.status = 'pending' AND r.tenant_id = t AND (p_run IS NULL OR a.run_id = p_run)
     AND (x.decide OR agentsql.run_access(a.run_id, me) IS NOT NULL)
@@ -914,6 +940,15 @@ DECLARE t text := r.tenant_id; ag text := 'agent:' || r.agent_name; caller text 
 BEGIN
   IF NOT agentsql.enforced(t) OR s.kind NOT IN ('tool', 'subagent') THEN RETURN NULL; END IF;
   IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file') THEN RETURN NULL; END IF;
+  -- owner rights hold only while they would still be given: if RUN AS OWNER was turned off or its
+  -- grant revoked since the run (or the owner run above it) started, the run falls back to its caller's
+  IF caller IS DISTINCT FROM r.invoker AND NOT EXISTS (
+       WITH RECURSIVE up AS (SELECT x.run_id, x.parent_run_id, x.agent_name, x.rights, x.acting_as FROM agentsql.runs x WHERE x.run_id = r.run_id
+                             UNION ALL
+                             SELECT x.run_id, x.parent_run_id, x.agent_name, x.rights, x.acting_as FROM agentsql.runs x JOIN up ON x.run_id = up.parent_run_id)
+       SELECT 1 FROM up WHERE up.rights = 'owner' AND up.acting_as = caller AND agentsql.owner_rights(t, up.agent_name) = caller) THEN
+    r.rights := 'caller'; caller := r.invoker;
+  END IF;
   IF s.tool_name = 'load_skill' THEN
     skill := s.args->>'name';
     IF NOT agentsql.has_privilege(t, ag, 'skill', skill, 'USE') THEN

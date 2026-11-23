@@ -478,13 +478,16 @@ export class Executor {
     const o = ctx.agent.options ?? {};
     if (!(o.plan_first || o.plan_approval)) return 'ok';
     const plans = ctx.steps.filter((s) => s.kind === 'plan');
-    if (plans.some((s) => s.status === 'committed' || s.status === 'awaiting_approval')) return 'ok';
+    // with sign-off, only a plan that went through it (or a remembered one, under 'new_only') counts;
+    // a to-do list written with update_plan doesn't stand in for it
+    const counts = (s: any) => !o.plan_approval || s.args?.approval === 'required' || (o.plan_approval === 'new_only' && s.args?.source === 'memory');
+    if (plans.some((s) => (s.status === 'committed' || s.status === 'awaiting_approval') && counts(s))) return 'ok';
     // A request that needs no tools (a greeting, say) gets no plan. If the agent then reaches for a
     // tool anyway, the gate blocks it and it plans now, without the no-plan option.
     const skipped = [...ctx.steps].reverse().find((s) => s.kind === 'note' && s.args?.plan === 'none');
     const blockedSinceSkip = !!skipped && ctx.steps.some((s) => s.seq > skipped.seq && (s.kind === 'tool' || s.kind === 'subagent') && s.status === 'blocked');
     if (skipped && !blockedSinceSkip) return 'ok';
-    if (ctx.steps.some((s) => ACTION_KINDS.includes(s.kind) && s.status !== 'blocked')) return 'ok';
+    if (!o.plan_approval && ctx.steps.some((s) => ACTION_KINDS.includes(s.kind) && s.status !== 'blocked')) return 'ok';
     const rejected = plans.filter((s) => s.status === 'blocked');
     const maxRev = Number(o.max_plan_revisions ?? 3);
     if (rejected.length >= maxRev) {
