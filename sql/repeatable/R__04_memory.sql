@@ -125,6 +125,15 @@ BEGIN
 END $$;
 
 -- The plan graph of one finished run, and the step behind each node (for branch conditions).
+-- Whether a remembered plan was ever signed off: one of the successful runs it was learned from had
+-- its plan approved. Under plan_approval 'new_only' only such a plan is reused without sign-off.
+CREATE OR REPLACE FUNCTION memory.plan_signed_off(p_plan uuid, p_tenant text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM memory.plans p JOIN memory.plan_provenance pp ON pp.plan_id = p.plan_id
+                 JOIN agentsql.steps s ON s.run_id = pp.run_id
+                 WHERE p.plan_id = p_plan AND p.tenant_id = p_tenant AND pp.success
+                   AND s.kind = 'plan' AND s.status = 'committed' AND s.args->>'approval' = 'required')
+$$;
+
 CREATE OR REPLACE FUNCTION memory.build_plan(p_run uuid, OUT plan jsonb, OUT node_steps uuid[]) LANGUAGE plpgsql STABLE AS $$
 DECLARE r agentsql.runs; a agentsql.agents; inp text; st record; nodes jsonb := '[]'; edges jsonb := '[]'; prior jsonb := '[]';
   i int := 0; g int := 0; last_seq int := -1; args jsonb; k text; v jsonb; nid text;
@@ -384,6 +393,7 @@ CREATE OR REPLACE FUNCTION memory.upsert_fact(p_scope text, subject text, predic
                                               p_tenant text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE tn text := coalesce(p_tenant, agentsql.tenant()); cur memory.facts; fid uuid;
 BEGIN
+  IF p_tenant IS NOT NULL AND p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_unasserted('p_tenant'); END IF;
   PERFORM memory.require_scope(p_scope, 'WRITE', p_run);
   IF agentsql.contains_pii(object::text) OR agentsql.contains_secret(object::text) OR agentsql.contains_pii(subject) THEN
     PERFORM agentsql.raise('MEM201', 'facts must not contain personal data or secrets');

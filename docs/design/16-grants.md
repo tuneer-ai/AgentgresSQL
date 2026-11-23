@@ -462,3 +462,15 @@ An approval is for the tool version it was requested for. If the tool changes wh
 - **Saving a policy checks the caller first.** ALTER (or CREATE POLICY, and MANAGE on the target) is checked before the check is compiled or its tests are run, so a failed save says nothing about the data. Adding a policy test needs ALTER on the policy.
 - **Replays stay in their tenant**, open tenants included. Activating an older agent version passes the current version's required eval.
 - **Redirects:** a redirect to another origin (host, port or scheme) drops the tool's headers; on a 307 or 308 that would resend the body to another origin, the call fails.
+
+### SQL text, internal parameters and the eval gate
+
+- **Functions that take SQL text run it read-only and roll it back.** This covers `step_exists`'s predicate, `dataset_from_runs`'s filter, and `score_sql`'s expression. None of them can change anything, not even a session setting. `dataset_from_runs` with a filter other than `true`, and `score_sql`, need CREATE TOOL:sql. Eval runners score with `score_scorer(name, …)`, which runs the expression saved with the scorer. A failing scorer scores 0 and its error isn't passed on.
+- **`p_run` and `p_tenant` parameters are for the executor.** These are on `match_plan`, `upsert_fact`, `get_skill` and `skill_file`, and the memory scope checks behind them. A caller acting as a principal gets AS100 for them. A connection that asserts no principal is a trusted login, as described above.
+- **Reading skills.** `export_skill` and `skill_file` check like `get_skill`: USE for the current active version, ALTER for any other.
+- **Remembered plans and sign-off.** Under `plan_approval: 'new_only'`, a remembered plan skips sign-off only if one of the successful runs it was learned from had its plan signed off.
+- **Owner rights are for the current version only.** A run of an older version or a candidate, pinned with `agent_version`, acts with its caller's rights.
+- **The eval gate.** Eval scores are recorded by whoever runs the eval. In an enforced tenant, only eval runs started by someone who may MANAGE the agent count toward its gate, so ALTER and RUN alone can't pass it. A recorded case must be in the eval's dataset, and its run must be the eval's run of that case on that version. Activating any version passes the current version's gate. A candidate's eval is bound when the candidate is saved.
+- **At VIEW SUMMARY,** steps show which policy decided and how, without the policy's message. Runs show no `status_reason`, and approvals show no `decision_reason`.
+- **Policy tests** can be added only to a policy that exists, with ALTER on it. A new policy of a reused name starts without tests.
+- **Secrets listed for a host** go over https to that host, on its default port or a port listed with it (`NAME@host:8443`). Plain http is allowed only to hosts in `AGENTSQL_HTTP_ALLOW`.

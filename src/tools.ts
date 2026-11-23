@@ -87,9 +87,15 @@ export function secretAllowed(name: string, destination: string | undefined, enf
     const [n, hosts] = entry.split('@');
     if (n !== name) continue;
     if (!hosts) return true;
-    let host = '';
-    try { host = destination ? new URL(destination).hostname.toLowerCase() : ''; } catch { return false; }
-    return hosts.split('|').map((h) => h.trim().toLowerCase()).includes(host);
+    let u: URL;
+    try { if (!destination) return false; u = new URL(destination); } catch { return false; }
+    const host = u.hostname.toLowerCase();
+    const listed = hosts.split('|').map((h) => h.trim().toLowerCase());
+    // https to a listed host, on its default port or one listed with it (host:port); plain http only to
+    // a host the operator allows it for (AGENTSQL_HTTP_ALLOW), so the secret can't leave unencrypted
+    if (u.protocol === 'https:') return listed.includes(u.port ? `${host}:${u.port}` : host);
+    const httpOk = (process.env.AGENTSQL_HTTP_ALLOW ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    return u.protocol === 'http:' && httpOk.includes(host) && listed.some((h) => h === host || h.startsWith(host + ':'));
   }
   return false;
 }

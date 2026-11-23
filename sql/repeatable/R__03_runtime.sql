@@ -675,13 +675,16 @@ BEGIN
     lvl := 'trace';
   END IF;
   SELECT CASE WHEN lvl = 'trace' THEN to_jsonb(r)
-              WHEN r.parent_run_id IS NOT NULL THEN to_jsonb(r) - 'input' - 'mocks' - 'summary' - 'output'   -- a subagent's answer is a step result
-              ELSE to_jsonb(r) - 'input' - 'mocks' - 'summary' END || jsonb_build_object(
+              WHEN r.parent_run_id IS NOT NULL THEN to_jsonb(r) - 'input' - 'mocks' - 'summary' - 'output' - 'status_reason'   -- a subagent's answer is a step result
+              ELSE to_jsonb(r) - 'input' - 'mocks' - 'summary' - 'status_reason' END || jsonb_build_object(
     'access', lvl,
     'steps', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(s)
-                                             ELSE to_jsonb(s) - 'args' - 'result' - 'thought' - 'error' - 'model_request' - 'model_response' END
+                                             -- which policy decided and how, not its message (which can quote arguments or errors)
+                                             ELSE to_jsonb(s) - 'args' - 'result' - 'thought' - 'error' - 'model_request' - 'model_response'
+                                                  || jsonb_build_object('policy_result', (SELECT jsonb_agg(jsonb_build_object('policy', e->'policy', 'outcome', e->'outcome'))
+                                                                                          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.policy_result) = 'array' THEN s.policy_result ELSE '[]' END) e)) END
                                         ORDER BY s.seq, s.group_seq), '[]') FROM agentsql.steps s WHERE s.run_id = r.run_id),
-    'approvals', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(a) ELSE to_jsonb(a) - 'request' END ORDER BY a.created_at), '[]')
+    'approvals', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(a) ELSE to_jsonb(a) - 'request' - 'decision_reason' END ORDER BY a.created_at), '[]')
                   FROM agentsql.approvals a WHERE a.run_id = r.run_id),
     'children', (SELECT coalesce(jsonb_agg(c.run_id ORDER BY c.created_at), '[]') FROM agentsql.runs c WHERE c.parent_run_id = r.run_id))
   INTO out;

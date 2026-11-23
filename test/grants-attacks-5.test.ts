@@ -116,6 +116,17 @@ describe('fifth review: attacks that must fail', () => {
   });
 });
 
+describe('fifth review: smaller items', () => {
+  it('P6: a memory scope\'s extractor model needs USE on it', async () => {
+    await c.createModel('pricey', 'scripted');
+    await c.grant('CREATE MEMORY SCOPE', { kind: 'tenant', name: '*' }, 'eve');
+    await as('eve');
+    await expect(c.createMemoryScope('eve_mem', { extractor_model: 'pricey' })).rejects.toThrow(/eve needs USE on model pricey/);
+    await c.createMemoryScope('eve_mem2', { extractor_model: 'scripted' });   // PUBLIC holds USE on this one
+    await as(null);
+  });
+});
+
 describe('fifth review: create_policy checks the caller first', () => {
   let c2: AgentSQL;
   const as2 = async (who: string | null) => { await c2.sql(`SELECT set_config('agentsql.principal', $1, false)`, [who ?? '']); };

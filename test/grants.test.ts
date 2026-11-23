@@ -489,8 +489,9 @@ describe('closing the side doors', () => {
     expect(JSON.stringify(r.steps.map((x: any) => x.policy_result))).toMatch(/read-only/);
     expect((await c.sql(`SELECT agentsql.is_admin(agentsql.tenant(), 'alice') AS a`)).rows[0].a).toBe(false);
     await c.sql(`UPDATE agentsql.policies SET enabled = false WHERE name = 'sneaky'`);
-    await expect(c.sql(`SELECT agentsql.score_sql('(SELECT count(*) FROM agentsql.grant_privilege(ARRAY[''ADMIN''], ''tenant'', ''*'', ''alice''))', '{}', '{}', NULL)`))
-      .rejects.toThrow(/read-only/);
+    // a scorer that tries to write scores 0 and changes nothing
+    expect(Number((await c.sql(`SELECT agentsql.score_sql('(SELECT count(*) FROM agentsql.grant_privilege(ARRAY[''ADMIN''], ''tenant'', ''*'', ''alice''))', '{}', '{}', NULL) AS v`)).rows[0].v)).toBe(0);
+    expect((await c.sql(`SELECT agentsql.is_admin(agentsql.tenant(), 'alice') AS a`)).rows[0].a).toBe(false);
   });
 
   it('builds eval cases only from runs the caller may see in full', async () => {

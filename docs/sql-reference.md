@@ -97,7 +97,7 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`.
 Built-in tools offered to agents with skills: `load_skill(name)`, `read_skill_file(name, path)`. Policies may target `{"kind":"skill","name":...}`; they apply once the skill is loaded in the run.
 
 ## Evals
-`agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)`, `agentsql.eval_report(eval_run_id)`.
+`agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)` (needs CREATE TOOL:sql when checks are on), `agentsql.score_scorer(scorer, output, expected, run_id)` (runs a saved sql scorer), `agentsql.eval_report(eval_run_id)`.
 
 ## Access (principals and grants)
 See [design/16-grants.md](design/16-grants.md) and the README's *Access* section.

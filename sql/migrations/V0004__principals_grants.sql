@@ -80,6 +80,7 @@ ALTER TABLE memory.scopes          ADD COLUMN IF NOT EXISTS owner text;
 -- acting_as is that principal; invoked_via is the session that acted for the caller, if any.
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS rights      text NOT NULL DEFAULT 'caller' CHECK (rights IN ('caller', 'owner'));
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS acting_as   text;
+ALTER TABLE agentsql.eval_runs ADD COLUMN IF NOT EXISTS started_by text;   -- who ran it: the eval gate counts runs by MANAGE holders
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS invoked_via text;
 
 -- Who set a budget: changing it takes them, or an ADMIN.

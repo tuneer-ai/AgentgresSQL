@@ -15,15 +15,29 @@ RETURNS uuid LANGUAGE sql AS $$
 $$;
 
 -- Build cases from real runs (e.g. human-labelled successes): input + output as expected.
+-- The filter is SQL the caller writes (CREATE TOOL:sql, as for SQL tools). It only picks runs: it is
+-- run read-only, in a subtransaction that is rolled back, and the copy is made afterwards.
 CREATE OR REPLACE FUNCTION agentsql.dataset_from_runs(dataset text, filter_sql text) RETURNS int LANGUAGE plpgsql AS $$
-DECLARE n int;
+DECLARE n int; ids uuid[];
 BEGIN
+  IF coalesce(btrim(filter_sql), '') NOT IN ('', 'true') THEN   -- "all the runs I may see" needs no SQL privilege
+    PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:sql', NULL, NULL, false, 'the filter is SQL you write');
+  END IF;
+  filter_sql := coalesce(nullif(btrim(filter_sql), ''), 'true');
   PERFORM agentsql.create_dataset(dataset);
-  -- only this tenant's runs, and only runs the caller may see in full
-  EXECUTE format('INSERT INTO agentsql.eval_cases (dataset, input, expected, tags)
-                  SELECT $1, input, output, ARRAY[''from_run:'' || run_id] FROM agentsql.runs
-                  WHERE tenant_id = agentsql.tenant() AND status = ''succeeded'' AND agentsql.run_access(run_id) = ''trace'' AND (%s)', filter_sql)
-  USING dataset;
+  BEGIN
+    SET LOCAL transaction_read_only = on;
+    EXECUTE format('SELECT coalesce(array_agg(run_id), ''{}'') FROM agentsql.runs WHERE tenant_id = $1 AND (%s)', filter_sql)
+      INTO ids USING agentsql.tenant();
+    RAISE SQLSTATE 'AS998' USING MESSAGE = ids::text;
+  EXCEPTION
+    WHEN SQLSTATE 'AS998' THEN ids := SQLERRM::uuid[];
+    WHEN OTHERS THEN PERFORM agentsql.raise('AS100', 'the filter did not run');
+  END;
+  -- only this tenant's succeeded runs, and only those the caller may see in full
+  INSERT INTO agentsql.eval_cases (dataset, input, expected, tags)
+  SELECT dataset_from_runs.dataset, r.input, r.output, ARRAY['from_run:' || r.run_id] FROM agentsql.runs r
+  WHERE r.run_id = ANY (ids) AND r.tenant_id = agentsql.tenant() AND r.status = 'succeeded' AND agentsql.run_access(r.run_id) = 'trace';
   GET DIAGNOSTICS n = ROW_COUNT;
   RETURN n;
 END $$;
@@ -55,7 +69,7 @@ BEGIN
   IF e.name IS NULL THEN PERFORM agentsql.raise('AS101', format('eval "%s" not found', p_eval)); END IF;
   PERFORM agentsql.require('eval', e.name, 'RUN', NULL, e.tenant_id);
   v := coalesce(p_version, (SELECT version FROM agentsql.agents WHERE tenant_id = e.tenant_id AND name = e.agent_name AND is_current));
-  INSERT INTO agentsql.eval_runs (eval_name, agent_name, agent_version, status) VALUES (e.name, e.agent_name, v, 'running')
+  INSERT INTO agentsql.eval_runs (eval_name, agent_name, agent_version, status, started_by) VALUES (e.name, e.agent_name, v, 'running', agentsql.principal())
   RETURNING eval_run_id INTO id;
   RETURN id;
 END $$;
@@ -63,8 +77,21 @@ END $$;
 -- Recording a case and finishing an eval run are the eval runner's: RUN on the eval, in this tenant.
 CREATE OR REPLACE FUNCTION agentsql.eval_record_case(p_eval_run uuid, p_case uuid, p_repeat int, p_run uuid, scores jsonb, score numeric, passed boolean, notes jsonb DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$
+DECLARE er agentsql.eval_runs; ds text; x agentsql.runs;
 BEGIN
   PERFORM agentsql.require_eval_runner(p_eval_run);
+  -- a result is for a case of this eval's dataset, from a run of the agent version under test made for it
+  SELECT * INTO er FROM agentsql.eval_runs WHERE eval_run_id = p_eval_run;
+  SELECT e.dataset INTO ds FROM agentsql.evals e WHERE e.tenant_id = er.tenant_id AND e.name = er.eval_name;
+  IF NOT EXISTS (SELECT 1 FROM agentsql.eval_cases c WHERE c.case_id = p_case AND c.tenant_id = er.tenant_id AND c.dataset = ds) THEN
+    PERFORM agentsql.raise('AS100', 'that case is not in this eval''s dataset');
+  END IF;
+  SELECT * INTO x FROM agentsql.runs WHERE run_id = p_run;
+  IF p_run IS NOT NULL AND (x.tenant_id IS DISTINCT FROM er.tenant_id OR x.agent_name IS DISTINCT FROM er.agent_name
+                            OR x.agent_version IS DISTINCT FROM er.agent_version OR x.tags->>'eval_run_id' IS DISTINCT FROM p_eval_run::text
+                            OR x.tags->>'case_id' IS DISTINCT FROM p_case::text) THEN
+    PERFORM agentsql.raise('AS100', 'that run is not this eval''s run of the case');
+  END IF;
   INSERT INTO agentsql.eval_case_results (eval_run_id, case_id, repeat, run_id, scores, score, passed, notes)
   VALUES (p_eval_run, p_case, p_repeat, p_run, scores, score, passed, notes);
 END $$;
@@ -106,7 +133,23 @@ BEGIN
 END $$;
 
 -- SQL scorer: evaluates an expression over output, expected and run_id; must return a number 0..1.
+-- score_sql runs an expression the caller writes: CREATE TOOL:sql, as for SQL tools. Eval runners
+-- score with score_scorer, which runs the expression saved with the scorer (checked when it was saved).
 CREATE OR REPLACE FUNCTION agentsql.score_sql(expr text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:sql', NULL, NULL, false, 'the expression is SQL you write');
+  RETURN agentsql.score_expr(expr, output, expected, run_id);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.score_scorer(p_scorer text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
+DECLARE sc agentsql.scorers;
+BEGIN
+  SELECT * INTO sc FROM agentsql.scorers x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_scorer;
+  IF sc.name IS NULL OR sc.kind <> 'sql' THEN PERFORM agentsql.raise('AS101', format('sql scorer "%s" not found', p_scorer)); END IF;
+  RETURN agentsql.score_expr(sc.spec->>'expr', output, expected, run_id);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.score_expr(expr text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
 DECLARE v numeric;
 BEGIN
   -- a scorer is read-only: it scores, it doesn't change anything
@@ -115,7 +158,9 @@ BEGIN
     EXECUTE format('SELECT (%s)::numeric FROM (SELECT $1::jsonb AS output, $2::jsonb AS expected, $3::uuid AS run_id) x', expr)
       INTO v USING output, expected, run_id;
     RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(v, 0)::text;
-  EXCEPTION WHEN SQLSTATE 'AS998' THEN v := SQLERRM::numeric;
+  EXCEPTION
+    WHEN SQLSTATE 'AS998' THEN v := SQLERRM::numeric;
+    WHEN OTHERS THEN v := 0;   -- a failing scorer scores 0, and its error (which could quote data) isn't passed on
   END;
   RETURN v;
 END $$;

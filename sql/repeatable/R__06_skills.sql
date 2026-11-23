@@ -60,9 +60,10 @@ DROP FUNCTION IF EXISTS agentsql.get_skill(text, int);
 -- A skill as an agent sees it. Called with p_tenant by the executor for a run's load_skill (the agent's
 -- USE was checked in the gate); otherwise the caller needs USE on the skill, or ALTER for a version that
 -- isn't the current one (a draft made from a memory plan, say).
-CREATE OR REPLACE FUNCTION agentsql.get_skill(name text, version int DEFAULT NULL, p_tenant text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+CREATE OR REPLACE FUNCTION agentsql.get_skill(name text, version int DEFAULT NULL, p_tenant text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE out jsonb; cur boolean;
 BEGIN
+  IF p_tenant IS NOT NULL THEN PERFORM agentsql.require_unasserted('p_tenant'); END IF;
   IF p_tenant IS NULL AND agentsql.enforced() THEN
     SELECT k.is_current AND k.status = 'active' INTO cur FROM agentsql.skills k
     WHERE k.tenant_id = agentsql.tenant() AND k.name = get_skill.name AND (get_skill.version IS NULL OR k.version = get_skill.version)
@@ -82,17 +83,31 @@ BEGIN
 END $$;
 
 DROP FUNCTION IF EXISTS agentsql.skill_file(text, text);
-CREATE OR REPLACE FUNCTION agentsql.skill_file(name text, path text, p_tenant text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
-  SELECT k.files->>path FROM agentsql.skills k
-  WHERE k.tenant_id = coalesce(p_tenant, agentsql.tenant()) AND k.name = skill_file.name AND k.is_current AND k.status = 'active'
-$$;
+-- A file of a skill's current version: USE on the skill, as for get_skill (p_tenant is the executor's).
+CREATE OR REPLACE FUNCTION agentsql.skill_file(name text, path text, p_tenant text DEFAULT NULL) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE out text;
+BEGIN
+  IF p_tenant IS NOT NULL THEN PERFORM agentsql.require_unasserted('p_tenant');
+  ELSIF EXISTS (SELECT 1 FROM agentsql.skills k WHERE k.tenant_id = agentsql.tenant() AND k.name = skill_file.name) THEN
+    PERFORM agentsql.require('skill', skill_file.name, 'USE');
+  END IF;
+  SELECT k.files->>skill_file.path INTO out FROM agentsql.skills k
+  WHERE k.tenant_id = coalesce(p_tenant, agentsql.tenant()) AND k.name = skill_file.name AND k.is_current AND k.status = 'active';
+  RETURN out;
+END $$;
 
 -- Full export (all fields and file contents) for writing a SKILL.md folder.
-CREATE OR REPLACE FUNCTION agentsql.export_skill(name text, version int DEFAULT NULL) RETURNS jsonb LANGUAGE sql STABLE AS $$
-  SELECT to_jsonb(k) FROM agentsql.skills k
-  WHERE k.tenant_id = agentsql.tenant() AND k.name = export_skill.name
-    AND CASE WHEN export_skill.version IS NULL THEN k.is_current ELSE k.version = export_skill.version END
-$$;
+-- Exporting is reading the whole thing: USE for the current active version, ALTER for any other (a draft).
+CREATE OR REPLACE FUNCTION agentsql.export_skill(name text, version int DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE k agentsql.skills;
+BEGIN
+  SELECT * INTO k FROM agentsql.skills x
+  WHERE x.tenant_id = agentsql.tenant() AND x.name = export_skill.name
+    AND CASE WHEN export_skill.version IS NULL THEN x.is_current ELSE x.version = export_skill.version END;
+  IF k.name IS NULL THEN RETURN NULL; END IF;
+  PERFORM agentsql.require('skill', k.name, CASE WHEN k.is_current AND k.status = 'active' THEN 'USE' ELSE 'ALTER' END);
+  RETURN to_jsonb(k);
+END $$;
 
 -- ---------------------------------------------------------------- learned skills
 -- Draft a skill from a memory plan. Drafts are invisible to agents until agentsql.publish_skill().
