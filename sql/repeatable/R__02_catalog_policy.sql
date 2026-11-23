@@ -58,7 +58,8 @@ DECLARE
   sb jsonb;
   bad text;
   valid constant text[] := ARRAY['side_effect', 'idempotency', 'timeout_ms', 'retry', 'max_result_bytes', 'sandbox',
-                                 'language', 'memory_mb', 'shadow_result', 'headers', 'body', 'select', 'idempotency_arg'];
+                                 'language', 'memory_mb', 'shadow_result', 'headers', 'body', 'select', 'idempotency_arg',
+                                 'cwd', 'env', 'inherit_env'];
 BEGIN
   -- Unknown options used to be ignored silently, so a misplaced setting changed nothing without a word.
   SELECT string_agg(k, ', ' ORDER BY k) INTO bad FROM jsonb_object_keys(opts) k WHERE k <> ALL (valid);
@@ -90,6 +91,16 @@ BEGIN
   IF opts ?| ARRAY['headers', 'body', 'select', 'idempotency_arg'] THEN
     tgt := coalesce(tgt, '{}') || jsonb_strip_nulls(jsonb_build_object(
              'headers', opts->'headers', 'body', opts->'body', 'select', opts->'select', 'idempotency_arg', opts->'idempotency_arg'));
+  END IF;
+  -- settings of a local command target (development) may be given as options too
+  IF opts ?| ARRAY['cwd', 'env', 'inherit_env'] THEN
+    IF NOT coalesce(tgt ? 'command', false) THEN
+      PERFORM agentsql.raise('AS105', 'cwd, env and inherit_env apply to function tools with a command target');
+    END IF;
+    IF opts ? 'env' AND jsonb_typeof(opts->'env') <> 'object' THEN
+      PERFORM agentsql.raise('AS105', 'env must be an object of variable names to values, e.g. {"TOKEN": "env:MY_TOKEN"}');
+    END IF;
+    tgt := tgt || jsonb_strip_nulls(jsonb_build_object('cwd', opts->'cwd', 'env', opts->'env', 'inherit_env', opts->'inherit_env'));
   END IF;
   IF tgt ? 'select' AND (jsonb_typeof(tgt->'select') <> 'array'
        OR EXISTS (SELECT 1 FROM jsonb_array_elements(tgt->'select') e WHERE jsonb_typeof(e) <> 'string')) THEN

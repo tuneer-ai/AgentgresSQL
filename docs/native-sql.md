@@ -123,7 +123,8 @@ CREATE [OR REPLACE] TOOL name KIND sql | http | mcp | agent | code
   [AS 'body' | AS $$body$$]
   [TARGET AGENT agent | TARGET MCP server.tool | TARGET HTTP method 'url' | TARGET LAMBDA 'arn'
    | TARGET COMMAND 'cmd' | TARGET [JSON] '{…}']
-  [WITH (side_effect = read|write, idempotency = none|key|natural, timeout_ms = n, retry = JSON '{…}', …)]
+  [WITH (side_effect = read|write, idempotency = none|key|natural, timeout_ms = n, retry = JSON '{…}',
+         max_result_bytes = n, select = ('field', 'nested.field'), …)]
 ```
 
 ```sql
@@ -143,6 +144,12 @@ CREATE TOOL run_js KIND code PARAMS (code text, input jsonb OPTIONAL)
 
 CREATE TOOL weather KIND http PARAMS (city text) TARGET HTTP GET 'https://api.example.com/weather/{{city}}';
 
+CREATE TOOL gh_releases KIND http PARAMS (owner text, repo text) DESCRIPTION 'Latest releases of a GitHub repository'
+  TARGET HTTP GET 'https://api.github.com/repos/{{owner}}/{{repo}}/releases?per_page=5'
+  WITH (headers = JSON '{"authorization": "Bearer {{env:GITHUB_TOKEN}}"}',
+        select = ('tag_name', 'published_at', 'author.login'),
+        retry = JSON '{"max_attempts": 3, "max_wait_ms": 30000}');
+
 CREATE TOOL stats KIND code PARAMS (xs numeric[]) AS $$import statistics
 statistics.mean(args["xs"])$$ WITH (language = python);
 
@@ -150,11 +157,15 @@ CREATE TOOL score_claim KIND function PARAMS (claim_id text) DESCRIPTION 'Score 
   TARGET LAMBDA 'arn:aws:lambda:us-east-1:123456789012:function:agentsql-tool-score-claim';
 CREATE TOOL enrich KIND function PARAMS (email text) TARGET HTTP POST 'https://tools.example.com/enrich'
   WITH (signing_secret = 'env:TOOL_SIGNING_KEY');
+CREATE TOOL dev_tool KIND function PARAMS (text text) TARGET COMMAND 'python3 handler.py'
+  WITH (cwd = '/path/to/folder', env = JSON '{"CRM_TOKEN": "env:CRM_TOKEN"}');
 ```
 
 For `KIND function`, `TARGET HTTP` is an endpoint that receives the function request; `signing_secret` and `headers` go into it. See [Writing tools](tools.md) for the function protocol and tool folders.
 
-`idempotency_arg`, `headers` and `body` given in `WITH` go into the target. `language` and `memory_mb` (and `timeout_ms` for code tools) go into the sandbox settings. If `DESCRIPTION` is left out, the tool's name is used.
+`idempotency_arg`, `headers`, `body` and `select` given in `WITH` go into the target, as do `cwd`, `env` and `inherit_env` for a `TARGET COMMAND`. `language` and `memory_mb` (and `timeout_ms` for code tools) go into the sandbox settings. If `DESCRIPTION` is left out, the tool's name is used.
+
+Header values may hold secrets as `{{env:VAR}}`, and a command's `env` values may be `env:VAR` references; see [Writing tools](tools.md#http-tools). `max_result_bytes` caps what the model sees of a result (default 32768, `0` for no limit). An unknown or misplaced option fails with `AS105`, for example `WITH (langauge = python)` or `language` on an `http` tool.
 
 → `agentsql.create_tool(name, kind, params, description, body, target, options)`
 
@@ -170,7 +181,7 @@ CREATE [OR REPLACE] AGENT name
   [WITH (…)]
 ```
 
-`MODEL` and `INSTRUCTIONS` are required. Options are the agent options in the [SQL reference](sql-reference.md), for example: `memory_scope`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `plan_first`, `todo`, `plan_approval`, `self_check`, `review_on_error`, `review_every`, `reviewer_model`, `checks`, `compact_at_tokens`, `require_eval`.
+`MODEL` and `INSTRUCTIONS` are required. Options are the agent options in the [SQL reference](sql-reference.md), for example: `memory_scope`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `plan_first`, `todo`, `plan_approval`, `self_check`, `review_on_error`, `review_every`, `reviewer_model`, `checks`, `compact_at_tokens`, `require_eval`, `max_repeated_failures` (see [recovery](recovery.md)).
 
 Every `CREATE` makes a new version, so `OR REPLACE` is accepted but changes nothing. If the agent has an eval gate, the new version is a candidate until it passes.
 

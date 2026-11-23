@@ -127,6 +127,28 @@ describe.skipIf(!pgUrl || !bin)('native SQL through agentsql-proxy', () => {
     await ex.stop();
   });
 
+  it('passes the tool and agent options added for external tools and recovery', async () => {
+    await client.db.exec(`
+      CREATE TOOL gh_releases KIND http PARAMS (owner text, repo text) DESCRIPTION 'Releases'
+        TARGET HTTP GET 'https://api.github.com/repos/{{owner}}/{{repo}}/releases'
+        WITH (headers = JSON '{"authorization": "Bearer {{env:GITHUB_TOKEN}}"}', select = ('tag_name', 'author.login'),
+              max_result_bytes = 0, retry = JSON '{"max_attempts": 3, "max_wait_ms": 5000}');
+      CREATE TOOL py_native KIND code PARAMS (code text) DESCRIPTION 'Run Python' WITH (language = python, timeout_ms = 3000);
+      CREATE TOOL cmd_native KIND function PARAMS (t text) DESCRIPTION 'x' TARGET COMMAND 'python3 h.py'
+        WITH (cwd = '/tmp', env = JSON '{"TOKEN": "env:MY_TOKEN"}');
+      CREATE AGENT recovering MODEL scripted TOOLS (gh_releases, py_native) INSTRUCTIONS 'x' WITH (max_repeated_failures = 5);
+    `);
+    const t = Object.fromEntries((await client.sql(`SELECT name, target, sandbox, retry, max_result_bytes FROM agentsql.tools
+      WHERE name IN ('gh_releases', 'py_native', 'cmd_native') AND is_current`)).rows.map((r: any) => [r.name, r]));
+    expect(t.gh_releases.target).toMatchObject({ method: 'GET', select: ['tag_name', 'author.login'], headers: { authorization: 'Bearer {{env:GITHUB_TOKEN}}' } });
+    expect(t.gh_releases).toMatchObject({ max_result_bytes: 0, retry: { max_attempts: 3, max_wait_ms: 5000 } });
+    expect(t.py_native.sandbox).toEqual({ language: 'python', timeout_ms: 3000 });
+    expect(t.cmd_native.target).toEqual({ command: 'python3 h.py', cwd: '/tmp', env: { TOKEN: 'env:MY_TOKEN' } });
+    expect((await client.sql(`SELECT options FROM agentsql.agents WHERE name = 'recovering'`)).rows[0].options).toMatchObject({ max_repeated_failures: 5 });
+    await expect(client.db.exec(`CREATE TOOL typo KIND code PARAMS (code text) WITH (langauge = python)`)).rejects.toThrow(/AS105.*langauge/);
+    await expect(client.db.exec(`CREATE TOOL misplaced KIND http TARGET HTTP GET 'https://x' WITH (language = python)`)).rejects.toThrow(/code tools only/);
+  });
+
   it('connects over TLS when the proxy requires it', async () => {
     // a self-signed certificate for localhost (openssl ships with macOS and the CI runners)
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-tls-'));

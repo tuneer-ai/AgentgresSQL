@@ -32,7 +32,9 @@ export class AgentSQL {
                           /** Results above this many JSON bytes are cut before the model sees them (default 32768, 0 = none). */
                           max_result_bytes?: number;
                           /** Keep only these fields of the result (http, mcp and function tools), e.g. ['tag_name', 'author.login']. */
-                          select?: string[] }) {
+                          select?: string[];
+                          /** For a function tool with a command target: working directory, extra environment (values may be env:VAR), or the whole environment. */
+                          cwd?: string; env?: Record<string, string>; inherit_env?: boolean }) {
     const { name, kind, description, params, body, target, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_tool($1, $2, $3, $4, $5, $6, $7) AS v',
       [name, kind, j(params ?? []), description, body ?? null, target === undefined ? null : j(target), j(options)]);
