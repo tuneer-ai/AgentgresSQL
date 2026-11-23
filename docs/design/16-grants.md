@@ -61,6 +61,24 @@ The engine has two hooks for this, both plain functions that managed replaces:
 
 Grants and their enforcement never depend on the managed version: it changes where identities come from and adds people-scale features, not whether checks happen.
 
+## Threat model (open source)
+
+What enforcement protects, and from whom, in AgentSQL without the managed version:
+
+- **Trusted:** anyone with a database login that can write AgentSQL's tables, and the executors. Without lockdown (managed), such a login can write around any check, so it is the tenant's administrator in practice. The proxy's native statements and the studio are used with such logins.
+- **Not trusted:** callers who reach AgentSQL through a front that says who they are. That front is the gateway, acting as its own principal, or your application, which asserts a principal per request with `agentsql.principal`; only an ADMIN session may assert someone else. The database checks everything such a caller does through the client API and the gateway:
+  - what they create or change;
+  - which agents they run, and with which options;
+  - what each tool call, subagent and skill does on their behalf;
+  - what they read: runs, steps, threads, memory, evals and grants;
+  - what they approve, cancel, replay or answer.
+- **Builders' SQL.** `CREATE TOOL OF KIND sql` (and `CREATE TOOL`, which includes it), `CREATE POLICY` and SQL checks in an agent's definition all run SQL someone wrote:
+  - SQL tools run with the executor's database rights, and tools declared `read` run read-only;
+  - policy checks, policy tests, output checks and SQL scorers always run read-only.
+
+  They can still *read* what the evaluating session can read. Grant these only to people you would give read access to the database; lockdown in the managed version runs them as a restricted role.
+- **Functions not in the SQL reference** (`start_run`, `deliver_answer`, `exec_*`, `bundle_drift` …) are internal: they assume their caller has already checked. The client and the gateway never expose them.
+
 ## Where we are today
 
 - `agentsql.tenant()` and `agentsql.principal()` read session settings that any client can set. Tenant isolation is a `WHERE tenant_id = agentsql.tenant()` in each query, not row-level security.

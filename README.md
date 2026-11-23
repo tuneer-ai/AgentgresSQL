@@ -371,6 +371,7 @@ Through agentsql-proxy the same is native SQL: `GRANT INVOKE ON AGENT support_bo
 - **Approvals.** Deciding needs `APPROVE` on the policy, and `decided_by` is the caller.
 - **Revokes take effect at the next step.** Revoking a grant others were given through it fails (`AS451`) unless `cascade => true`. A failed check raises `AS450`; in the gate it blocks the step and the agent sees why.
 - **Open by default.** A new or upgraded database is in `open` mode: owners and grants are recorded but nothing is refused.
+- **Who it protects against.** Callers who come through the gateway or your app (which sets who they are) are checked on everything, including what they read. A database login that can write AgentSQL's tables is trusted, and so are people allowed to write SQL tools or policy checks; see the [threat model](docs/design/16-grants.md#threat-model-open-source).
 - **Teams and companies** (groups, directory sync, sign-in per person, Access screens, lockdown) are in the managed version.
 
 ### Subagents
