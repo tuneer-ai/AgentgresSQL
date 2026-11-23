@@ -295,6 +295,24 @@ describe('runs: asking, shadow mode, replay, crashes', () => {
   }, 120000);
 });
 
+describe('on an out-of-date executor', () => {
+  it('says the executor must be updated instead of failing on a database constraint', async () => {
+    // an executor from before SQL tools got the run's IDs binds them as NULL, like a run with none of them
+    const adapter = new SqlToolAdapter();
+    const ctx = { db: c.db, run: {} as any, step: {} as any, idempotencyKey: 'k' };
+    const tool = async (name: string) => (await c.sql(`SELECT to_jsonb(t) AS t FROM agentsql.tools t WHERE name = $1 AND is_current`, [name])).rows[0].t;
+    const cases: [string, Record<string, unknown>, string][] = [
+      ['write_file', { path: 'a.txt', content: 'x' }, 'tenant_id'], ['read_file', { path: 'a.txt' }, 'root_run_id'],
+      ['edit_file', { path: 'a.txt', old_text: 'x', new_text: 'y' }, 'root_run_id'], ['list_files', {}, 'root_run_id'],
+      ['recall', { question: 'anything' }, 'tenant_id'], ['remember', { subject: 's', predicate: 'p', value: 'v' }, 'tenant_id']];
+    for (const [name, args, missing] of cases) {
+      const r: any = await adapter.execute(await tool(name), args, ctx);
+      expect(r.ok, name).toBe(false);
+      expect(r.error.message, name).toBe(`the executor running this agent is out of date: it did not pass :${missing} to SQL tools. Update AgentSQL where the executor runs (git pull && npm run build) and restart it.`);
+    }
+  });
+});
+
 describe('SQL tools know which run called them', () => {
   it('fills in the run\'s IDs, ignores the model trying to set them, and lets a declared parameter win', async () => {
     const id = await c.run(SUPER_AGENT, 'hi', { memory: 'off' });
