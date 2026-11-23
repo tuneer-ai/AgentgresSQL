@@ -786,12 +786,12 @@ During development use `npx tsx src/cli.ts ...`; after `npm run build` use `node
 ## Configuration
 
 **Executor secrets and powers in enforced tenants.** When other people define tools:
-- `AGENTSQL_SECRET_ENV` lists the environment variables tools may use as secrets, and where they may send them: `GITHUB_TOKEN@api.github.com,SLACK_TOKEN@slack.com|hooks.slack.com`.
+- `AGENTSQL_SECRET_ENV` lists the environment variables tools may use as secrets, and where they may send them: `GITHUB_TOKEN@api.github.com,SLACK_TOKEN@slack.com|hooks.slack.com`. A model's `env:` key must be listed too.
 - `AGENTSQL_LAMBDA_ALLOW` lists the Lambda functions function tools may invoke: names or ARNs, with a trailing `*` for a prefix.
 - Local command functions are refused.
 - HTTP tools can't reach private or local addresses unless the host is in `AGENTSQL_HTTP_ALLOW`.
 - `AGENTSQL_MCP_ALLOW` (optional) narrows which MCP servers or tools definitions may use.
-- Python code tools need `AGENTSQL_PYTHON_IN_ENFORCED=1`.
+- Python code tools need `AGENTSQL_PYTHON_IN_ENFORCED=1`. Setting it accepts that Python code may reach the executor's JavaScript and network.
 - Open tenants (the default) aren't affected, except that every run gets its own Python process.
 
 **Database spec** (`--db`, or `AGENTSQL_DB`):

@@ -194,13 +194,19 @@ export function limitResult(value: unknown, maxBytes: number | undefined): unkno
 }
 
 // ---------------------------------------------------------------- HTTP tools
+export class BadArgs extends Error {}
 const PLACEHOLDER = /\{\{(env:[A-Za-z_][A-Za-z0-9_]*|\w+)\}\}/g;
 
 function fill(template: any, args: Record<string, any>): any {
   if (typeof template === 'string') {
     const whole = template.match(/^\{\{(\w+)\}\}$/);
     if (whole) return args[whole[1]];
-    return template.replace(/\{\{(\w+)\}\}/g, (_m, k) => encodeURIComponent(String(args[k] ?? '')));
+    return template.replace(/\{\{(\w+)\}\}/g, (_m, k) => {
+      const v = String(args[k] ?? '');
+      // "." and ".." are path steps, not values: they would move the request to another endpoint
+      if (v === '.' || v === '..') throw new BadArgs(`argument ${k} may not be "${v}"`);
+      return encodeURIComponent(v);
+    });
   }
   if (Array.isArray(template)) return template.map((t) => fill(t, args));
   if (template && typeof template === 'object') return Object.fromEntries(Object.entries(template).map(([k, v]) => [k, fill(v, args)]));
@@ -237,7 +243,9 @@ export class HttpToolAdapter implements ToolAdapter {
   constructor(private fetchImpl: typeof fetch = fetch) {}
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
-    const url0 = typeof t.url === 'string' ? fill(t.url, args) : undefined;
+    let url0: string | undefined;
+    try { url0 = typeof t.url === 'string' ? fill(t.url, args) : undefined; }
+    catch (e) { if (e instanceof BadArgs) return { ok: false, error: { class: 'bad_args', message: e.message, retryable: false } }; throw e; }
     const enforced = await runEnforced(ctx);
     const filled = fillHeaders(t.headers ?? {}, args, { url: url0, enforced });
     if (filled.refused.length) return refusedError(filled.refused, url0);
@@ -264,6 +272,7 @@ export class HttpToolAdapter implements ToolAdapter {
       }
       return { ok: true, result: body };
     } catch (e) {
+      if (e instanceof BadArgs) return { ok: false, error: { class: 'bad_args', message: e.message, retryable: false } };
       if (e instanceof EgressError || (e as any)?.cause instanceof EgressError) {
         return { ok: false, error: { class: 'config', message: errMessage((e as any)?.cause instanceof EgressError ? (e as any).cause : e), retryable: false } };
       }
@@ -436,6 +445,7 @@ export class QuickJsSandbox implements CodeSandboxProvider {
  */
 export class PyodideSandbox implements CodeSandboxProvider {
   private procs = new Map<string, import('./python.js').PythonSandbox>();
+  private busy = new Map<string, number>();
   constructor(private max = 4) {}
   async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
@@ -444,17 +454,22 @@ export class PyodideSandbox implements CodeSandboxProvider {
     if (sb) this.procs.delete(key);   // re-insert: most recently used last
     sb ??= new PythonSandbox();
     this.procs.set(key, sb);
-    while (this.procs.size > this.max) {
-      const [k, old] = this.procs.entries().next().value!;
-      this.procs.delete(k);
-      old.close();
+    // close the least recently used idle processes beyond the limit (a busy one is never killed for
+    // another run's sake)
+    for (const [k, old] of [...this.procs]) {
+      if (this.procs.size <= this.max) break;
+      if (k !== key && !this.busy.has(k)) { this.procs.delete(k); old.close(); }
     }
+    this.busy.set(key, (this.busy.get(key) ?? 0) + 1);
     try {
       const r = await sb.run(req.code, req.input, req.timeoutMs);
       return { ok: true, result: { value: r.value, logs: r.logs } };
     } catch (e: any) {
       return { ok: false, error: { class: e.kind === 'timeout' ? 'timeout' : e.kind === 'sandbox_error' ? 'sandbox_error' : 'code_error', message: e.message, ...(e.detail ? { detail: e.detail } : {}) },
         ...(e.logs?.length ? { result: { logs: e.logs } } : {}) };
+    } finally {
+      const n = (this.busy.get(key) ?? 1) - 1;
+      if (n > 0) this.busy.set(key, n); else this.busy.delete(key);
     }
   }
   close() { for (const sb of this.procs.values()) sb.close(); this.procs.clear(); }

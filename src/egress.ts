@@ -15,29 +15,48 @@
  */
 import dns from 'node:dns';
 import net from 'node:net';
+import os from 'node:os';
 import { Agent, fetch as undiciFetch } from 'undici';
 
 const blocked = new net.BlockList();
 for (const [a, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
-  ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]] as const) blocked.addSubnet(a, p, 'ipv4');
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]] as const) blocked.addSubnet(a, p, 'ipv4');
 // (IPv4-mapped and NAT64 addresses are judged by the IPv4 address inside them, below: a BlockList
 // rule for ::ffff:0:0/96 would match every IPv4 address)
-for (const [a, p] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]] as const) {
+for (const [a, p] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['64:ff9b:1::', 48],
+  ['100::', 64], ['2001:db8::', 32]] as const) {
   blocked.addSubnet(a, p, 'ipv6');
 }
 
 /** Is this an address a tool may connect to? (IPv4-mapped IPv6 is judged as IPv4.) */
 export function publicAddress(ip: string): boolean {
-  const mapped = /^(?:::ffff:|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (ownAddresses().has(ip.toLowerCase())) return false;   // the executor's own interfaces
+  // IPv4 inside IPv6: mapped (::ffff:), compatible (::), ::ffff:0: (SIIT), NAT64 (64:ff9b::) — judged as the IPv4 address
+  const mapped = /^(?:::ffff:|::|::ffff:0:|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
   if (mapped) return publicAddress(mapped[1]);
-  const hex = /^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);   // the same, written in hex
+  const hex = /^(?:::ffff:|::|::ffff:0:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);   // the same, written in hex
   if (hex) {
-    const n = (parseInt(hex[1], 16) << 16) >>> 0 | parseInt(hex[2], 16);
+    const n = ((parseInt(hex[1], 16) << 16) >>> 0) + parseInt(hex[2], 16);
     return publicAddress([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.'));
+  }
+  const sixto4 = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):/i.exec(ip);   // 6to4 carries an IPv4 address too
+  if (sixto4) {
+    const n = ((parseInt(sixto4[1], 16) << 16) >>> 0) + parseInt(sixto4[2], 16);
+    if (!publicAddress([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.'))) return false;
   }
   const fam = net.isIP(ip);
   if (!fam) return false;
   return !blocked.check(ip, fam === 4 ? 'ipv4' : 'ipv6');
+}
+
+let own: Set<string> | undefined;
+function ownAddresses(): Set<string> {
+  if (!own) {
+    own = new Set<string>();
+    for (const list of Object.values(os.networkInterfaces())) for (const i of list ?? []) own.add(i.address.toLowerCase());
+  }
+  return own;
 }
 
 const allowedHosts = () => new Set((process.env.AGENTSQL_HTTP_ALLOW ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));

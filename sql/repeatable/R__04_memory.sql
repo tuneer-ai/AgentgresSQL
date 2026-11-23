@@ -454,6 +454,9 @@ BEGIN
   SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
   SELECT a.memory_scope INTO v_scope FROM agentsql.agents a WHERE a.tenant_id = r.tenant_id AND a.name = r.agent_name AND a.version = r.agent_version;
   IF v_scope IS NULL THEN RETURN NULL; END IF;
+  IF agentsql.enforced(r.tenant_id) AND NOT agentsql.has_privilege(r.tenant_id, 'agent:' || r.agent_name, 'memory_scope', v_scope, 'WRITE') THEN
+    RETURN NULL;   -- the agent may not write there (any more)
+  END IF;
   IF memory.scope_text(v_scope, 'facts', r.tenant_id) = 'true' THEN PERFORM memory.extract_facts(p_run, v_scope); END IF;
   SELECT * INTO b FROM memory.build_plan(p_run);
   IF b.plan IS NULL THEN RETURN NULL; END IF;

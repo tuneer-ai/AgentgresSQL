@@ -36,8 +36,17 @@ for (const k of ['lookup', 'resolve', 'resolve4', 'resolve6', 'lookupService']) 
 for (const R of [dns.Resolver, dns.promises.Resolver]) {
   for (const k of Object.getOwnPropertyNames(R.prototype)) { if (k !== 'constructor' && typeof R.prototype[k] === 'function') R.prototype[k] = deny; }
 }
-try { const h2 = await import('node:http2'); h2.connect = deny; } catch {}
+let h2 = null; try { h2 = await import('node:http2'); h2.connect = deny; } catch {}
+for (const k of ['send', 'bind', 'connect']) dgram.Socket.prototype[k] = deny;
 http.request = http.get = https.request = https.get = deny;
+// locked, so code that reaches JavaScript (Python escaping to the host) can't put them back: the module
+// objects frozen; on the socket prototypes only the connecting methods (stdout is a socket too)
+const lock = (o, k) => Object.defineProperty(o, k, { value: deny, writable: false, configurable: false });
+lock(net.Socket.prototype, 'connect');
+for (const k of ['send', 'bind', 'connect']) lock(dgram.Socket.prototype, k);
+for (const o of [net, tls, dgram, dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype, http, https, h2 && (h2.default ?? h2)]) {
+  try { if (o) Object.freeze(o); } catch {}
+}
 for (const k of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) { try { delete globalThis[k]; } catch {} }
 // no signals to other processes (the executor that started this one)
 process.kill = process._kill = () => { throw new Error('signals are disabled in the Python sandbox'); };

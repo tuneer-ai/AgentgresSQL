@@ -82,12 +82,12 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
   - **Local commands.** Local command functions, which are for development, are refused.
   - **Network.** HTTP tools and function endpoints can't reach loopback, private, link-local or metadata addresses, unless the host is in `AGENTSQL_HTTP_ALLOW`. The address checked is the one connected to. Redirects are followed one hop at a time, each checked, and a redirect to another host drops the tool's own headers.
   - **MCP.** `AGENTSQL_MCP_ALLOW` can narrow which configured servers, or which of their tools, tool definitions may use.
-  - **Python.** Python code tools are off unless the operator sets `AGENTSQL_PYTHON_IN_ENFORCED=1`: Pyodide's isolation is WebAssembly plus in-process patches, not an operating-system boundary. Each run gets its own Python process either way.
+  - **Python.** Python code tools are off unless the operator sets `AGENTSQL_PYTHON_IN_ENFORCED=1`: Pyodide's isolation is WebAssembly plus in-process patches, not an operating-system boundary. An operator who sets it accepts that a determined tool author may reach the executor's JavaScript and network. Each run gets its own Python process either way, and a busy process is never closed to make room for another run.
   - **Streaming.** An answer that a `before_output` policy or the agent's checks may still block isn't streamed as it is written.
   - Open tenants keep the old behaviour. Every run still gets its own Python process.
 - **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
 - **The eval gate** a version must pass is the previous version's, unless someone who may `MANAGE` the agent changes it. **Budgets** someone set can be changed by them or an ADMIN.
-- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
+- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. The same holds for everything an agent definition names: its tools, its subagents, its skills' tools, its model and reviewer model, its memory scope and its required eval. The author must hold the matching privilege when saving, and the agent gets its own grant, which goes when the object goes. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
 - **Below a `RUN AS OWNER` agent,** subagents act with the owner's grants (caller rights, with the owner as the caller). Changing the agent's owner turns `RUN AS OWNER` off until it is granted again.
 - **Reading memory.** `READ` on a scope shows the plans learned there, including the normalized requests they were learned from: grant it as you would `VIEW SUMMARY` on the agents that use the scope.
 - **Open mode is open.** While a tenant is open, anyone can switch it to enforced and become its ADMIN. Agents saved while it was open get their grants recorded unchecked when it is enforced: enforce before letting other people in.
@@ -450,3 +450,7 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
 | D6 | Trace redaction finer than summary/trace (per field, per tool) | Not in phase 3; revisit with real audit needs |
 | D7 | How step authorizations are signed | HMAC-SHA256 per endpoint in phase 3b; Ed25519 through the broker once it exists |
 | D8 | Is the tool broker required for external tools | Optional per tool (`broker = required`) and per tenant; recommended for production and on by default for tools with `side_effect = write` |
+
+### Approvals and changed tools
+
+An approval is for the tool version it was requested for. If the tool changes while a call waits, the approval no longer counts: the gate expires the pending request, or ignores the approved one, and asks again for the new version. Just before running any call, the executor checks again that the tool's version and the caller's privileges are the ones the gate checked.

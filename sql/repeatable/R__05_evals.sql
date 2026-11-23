@@ -28,10 +28,15 @@ BEGIN
   RETURN n;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.create_scorer(name text, kind text, spec jsonb DEFAULT '{}') RETURNS void LANGUAGE sql AS $$
-  INSERT INTO agentsql.scorers (name, kind, spec) VALUES (name, kind, spec)
-  ON CONFLICT (tenant_id, name) DO UPDATE SET kind = EXCLUDED.kind, spec = EXCLUDED.spec
-$$;
+-- A sql scorer runs SQL its author writes (read-only): CREATE TOOL:sql, as for SQL tools.
+CREATE OR REPLACE FUNCTION agentsql.create_scorer(name text, kind text, spec jsonb DEFAULT '{}') RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF create_scorer.kind = 'sql' THEN
+    PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:sql', NULL, NULL, false, format('scorer %s runs SQL you write', create_scorer.name));
+  END IF;
+  INSERT INTO agentsql.scorers AS x (name, kind, spec) VALUES (create_scorer.name, create_scorer.kind, create_scorer.spec)
+  ON CONFLICT ON CONSTRAINT scorers_pkey DO UPDATE SET kind = EXCLUDED.kind, spec = EXCLUDED.spec;
+END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.create_eval(name text, agent text, dataset text, scorers jsonb,
                                                 threshold numeric DEFAULT 0.9, aggregate text DEFAULT 'weighted_mean',
@@ -55,15 +60,30 @@ BEGIN
   RETURN id;
 END $$;
 
+-- Recording a case and finishing an eval run are the eval runner's: RUN on the eval, in this tenant.
 CREATE OR REPLACE FUNCTION agentsql.eval_record_case(p_eval_run uuid, p_case uuid, p_repeat int, p_run uuid, scores jsonb, score numeric, passed boolean, notes jsonb DEFAULT NULL)
-RETURNS void LANGUAGE sql AS $$
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require_eval_runner(p_eval_run);
   INSERT INTO agentsql.eval_case_results (eval_run_id, case_id, repeat, run_id, scores, score, passed, notes)
-  VALUES (p_eval_run, p_case, p_repeat, p_run, scores, score, passed, notes)
-$$;
+  VALUES (p_eval_run, p_case, p_repeat, p_run, scores, score, passed, notes);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.require_eval_runner(p_eval_run uuid) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE er agentsql.eval_runs;
+BEGIN
+  SELECT * INTO er FROM agentsql.eval_runs WHERE eval_run_id = p_eval_run;
+  IF er.eval_run_id IS NULL OR (agentsql.enforced(er.tenant_id) AND er.tenant_id <> agentsql.tenant()) THEN
+    PERFORM agentsql.raise('AS101', 'eval run not found');
+  END IF;
+  IF er.status <> 'running' THEN PERFORM agentsql.raise('AS100', 'eval run is already finished'); END IF;
+  PERFORM agentsql.require('eval', er.eval_name, 'RUN', NULL, er.tenant_id);
+END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.eval_finish(p_eval_run uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE er agentsql.eval_runs; e agentsql.evals; sc numeric; by_scorer jsonb; cost numeric; st text;
 BEGIN
+  PERFORM agentsql.require_eval_runner(p_eval_run);
   SELECT * INTO er FROM agentsql.eval_runs WHERE eval_run_id = p_eval_run;
   SELECT * INTO e FROM agentsql.evals WHERE tenant_id = er.tenant_id AND name = er.eval_name;
   SELECT CASE e.aggregate

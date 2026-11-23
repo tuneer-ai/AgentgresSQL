@@ -24,6 +24,8 @@ export interface StepRow {
   group_seq: number;
   kind: 'tool' | 'subagent' | 'output' | 'note' | 'plan' | 'check' | 'compaction' | 'message';
   thought: string | null;
+  /** The tool version the gate checked (tool and subagent steps). */
+  tool_version?: number | null;
   tool_name: string | null;
   args: any;
   result: any;
@@ -91,6 +93,8 @@ export interface PlanHint {
 }
 
 export interface RunContext {
+  /** Whether the run's tenant enforces grants (set by the executor). */
+  enforced?: boolean;
   /** Whether the run's answer is checked before it is accepted (then it isn't streamed); cached per run. */
   outputChecked?: boolean;
   run: RunRow;

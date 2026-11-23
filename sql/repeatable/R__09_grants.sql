@@ -437,6 +437,23 @@ BEGIN
     VALUES (t, 'tool', x, 'EXECUTE', ap, coalesce(a.owner, me), 'definition', agentsql.backing_grant(t, me, 'tool', x, 'EXECUTE'))
     ON CONFLICT DO NOTHING;
   END LOOP;
+  -- what it refers to by name (model, memory scope, the eval its versions must pass): granted to it too,
+  -- so that if the object is deleted and someone else creates that name, the agent holds nothing on it
+  FOR x, tgt IN SELECT k, p FROM (VALUES
+        ('model:' || a.model, 'USE'),
+        ('model:' || (a.options->>'reviewer_model'), 'USE'),
+        ('memory_scope:' || a.memory_scope, CASE WHEN a.memory_mode <> 'off' THEN 'READ' END),
+        ('memory_scope:' || a.memory_scope, CASE WHEN a.memory_mode = 'read_write' THEN 'WRITE' END),
+        ('eval:' || (a.required_eval->>'eval'), 'RUN')) v(k, p)
+      WHERE k IS NOT NULL AND p IS NOT NULL LOOP
+    IF agentsql.object_exists(t, split_part(x, ':', 1), substr(x, length(split_part(x, ':', 1)) + 2)) THEN
+      keep := keep || x;
+      INSERT INTO agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via, parent_grant)
+      VALUES (t, split_part(x, ':', 1), substr(x, length(split_part(x, ':', 1)) + 2), tgt, ap, coalesce(a.owner, me), 'definition',
+              agentsql.backing_grant(t, me, split_part(x, ':', 1), substr(x, length(split_part(x, ':', 1)) + 2), tgt, false))
+      ON CONFLICT DO NOTHING;
+    END IF;
+  END LOOP;
   -- the agents behind its agent tools: the gate checks the agent holds INVOKE on them
   FOR tgt IN SELECT DISTINCT tt.target->>'agent' FROM agentsql.tools tt
              WHERE tt.tenant_id = t AND tt.name = ANY (a.tools) AND tt.is_current AND tt.kind = 'agent' AND tt.target ? 'agent' LOOP
@@ -444,6 +461,17 @@ BEGIN
     INSERT INTO agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via, parent_grant)
     VALUES (t, 'agent', tgt, 'INVOKE', ap, coalesce(a.owner, me), 'definition', agentsql.backing_grant(t, me, 'agent', tgt, 'INVOKE'))
     ON CONFLICT DO NOTHING;
+  END LOOP;
+  -- the tools its skills unlock: granted to the agent like its own, backed by the skill owner's grant (so
+  -- a revoke from them, or the tool's deletion, takes them away)
+  FOR x, tgt IN SELECT DISTINCT st, sk.owner FROM agentsql.skills sk, unnest(sk.tools) st
+                WHERE sk.tenant_id = t AND sk.name = ANY (a.skills) AND sk.is_current LOOP
+    IF NOT ('tool:' || x) = ANY (keep) AND EXISTS (SELECT 1 FROM agentsql.tools tt WHERE tt.tenant_id = t AND tt.name = x) THEN
+      keep := keep || ('tool:' || x);
+      INSERT INTO agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via, parent_grant)
+      VALUES (t, 'tool', x, 'EXECUTE', ap, coalesce(tgt, a.owner, me), 'definition', agentsql.backing_grant(t, coalesce(tgt, me), 'tool', x, 'EXECUTE'))
+      ON CONFLICT DO NOTHING;
+    END IF;
   END LOOP;
   FOREACH x IN ARRAY a.skills LOOP
     keep := keep || ('skill:' || x);
@@ -659,6 +687,11 @@ CREATE OR REPLACE FUNCTION agentsql.runs_before_insert() RETURNS trigger LANGUAG
 DECLARE opts jsonb; parent agentsql.runs; sess text;
 BEGIN
   SELECT a.options INTO opts FROM agentsql.agents a WHERE a.tenant_id = NEW.tenant_id AND a.name = NEW.agent_name AND a.version = NEW.agent_version;
+  IF agentsql.enforced(NEW.tenant_id) AND NEW.model_name IS NOT NULL
+     AND NOT agentsql.has_privilege(NEW.tenant_id, 'agent:' || NEW.agent_name, 'model', NEW.model_name, 'USE')
+     AND NOT agentsql.has_privilege(NEW.tenant_id, coalesce(NEW.invoker, agentsql.principal()), 'model', NEW.model_name, 'USE') THEN
+    PERFORM agentsql.raise('AS450', format('permission denied: neither agent %s nor %s holds USE on model %s', NEW.agent_name, NEW.invoker, NEW.model_name));
+  END IF;
   IF NEW.parent_run_id IS NULL THEN
     PERFORM agentsql.require('agent', NEW.agent_name, 'INVOKE', NEW.invoker, NEW.tenant_id);
     sess := agentsql.session_principal(NEW.tenant_id);
@@ -809,8 +842,12 @@ BEGIN
   IF p_run IS NOT NULL THEN
     SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
     IF r.run_id IS NOT NULL AND EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = r.tenant_id AND a.name = r.agent_name
-                                        AND a.version = r.agent_version AND a.memory_scope = p_scope) THEN
-      RETURN;
+                                        AND a.version = r.agent_version AND a.memory_scope = p_scope)
+       AND (NOT agentsql.enforced(r.tenant_id) OR agentsql.has_privilege(r.tenant_id, 'agent:' || r.agent_name, 'memory_scope', p_scope, p_priv)) THEN
+      RETURN;   -- the run's own agent, which holds the privilege (from its definition)
+    END IF;
+    IF r.run_id IS NOT NULL AND agentsql.enforced(r.tenant_id) THEN
+      PERFORM agentsql.raise('AS450', format('permission denied: agent %s holds no %s on memory scope %s', r.agent_name, p_priv, p_scope));
     END IF;
   END IF;
   PERFORM agentsql.require('memory_scope', p_scope, p_priv, NULL, coalesce(r.tenant_id, agentsql.tenant()));
@@ -887,11 +924,9 @@ BEGIN
     END IF;
     RETURN NULL;
   END IF;
-  -- a tool unlocked by a skill the agent loaded counts as the agent's own, if it may use that skill
-  via_skill := EXISTS (SELECT 1 FROM unnest(agentsql.loaded_skills(r.run_id)) k
-                       JOIN agentsql.skills sk ON sk.tenant_id = t AND sk.name = k AND sk.is_current
-                       WHERE s.tool_name = ANY (sk.tools) AND agentsql.has_privilege(t, ag, 'skill', k, 'USE'));
-  IF NOT via_skill AND NOT agentsql.has_privilege(t, ag, 'tool', s.tool_name, 'EXECUTE') THEN
+  -- the agent's own grant: from its definition, its skills' tools included (backed by grants, so
+  -- revokes and deletions reach them)
+  IF NOT agentsql.has_privilege(t, ag, 'tool', s.tool_name, 'EXECUTE') THEN
     RETURN format('agent %s lacks EXECUTE on tool %s', r.agent_name, s.tool_name);
   END IF;
   IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'tool', s.tool_name, 'EXECUTE') THEN
@@ -907,6 +942,22 @@ BEGIN
     END IF;
   END IF;
   RETURN NULL;
+END $$;
+
+-- Just before the executor runs an allowed step (and before each retry): is it still allowed? A revoke
+-- between the gate and the call, or a new version of the tool, stops it. NULL when it may run.
+CREATE OR REPLACE FUNCTION agentsql.exec_recheck_step(p_step uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE s agentsql.steps; r agentsql.runs; cur int;
+BEGIN
+  SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
+  r := agentsql.fence(s.run_id, executor);
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
+    SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
+    IF cur IS DISTINCT FROM s.tool_version THEN
+      RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));
+    END IF;
+  END IF;
+  RETURN agentsql.gate_privilege_error(r, s);
 END $$;
 
 -- ---------------------------------------------------------------- turning enforcement on

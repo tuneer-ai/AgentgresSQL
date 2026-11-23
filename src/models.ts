@@ -1,3 +1,4 @@
+import { secretAllowed } from './tools.js';
 import { REPLY_FIELDS, ReplyStreamer, sseEvents } from './streaming.js';
 import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
 
@@ -446,6 +447,10 @@ export class AnthropicModel implements ModelProvider {
 
   private key(ctx: RunContext) {
     const m = ctx.model;
+    // in an enforced tenant a model's key comes from the executor's list too, like a tool's secrets
+    if (ctx.enforced && m?.secret_ref?.startsWith('env:') && !secretAllowed(m.secret_ref.slice(4), 'https://api.anthropic.com', true)) {
+      throw new Error(`model ${m.name}: secret ${m.secret_ref} may not be used: list it in the executor's AGENTSQL_SECRET_ENV`);
+    }
     const key = this.opts.apiKey
       ?? (m?.secret_ref?.startsWith('env:') ? process.env[m.secret_ref.slice(4)] : undefined)
       ?? process.env.ANTHROPIC_API_KEY;

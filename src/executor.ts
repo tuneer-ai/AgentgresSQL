@@ -189,6 +189,7 @@ export class Executor {
     const r = await this.db.query('SELECT agentsql.exec_context($1, $2) AS c', [runId, this.id]);
     const ctx = r.rows[0].c as RunContext;
     ctx.skills = ctx.skills ?? [];
+    ctx.enforced = !!(await this.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
@@ -670,6 +671,16 @@ export class Executor {
     if (!tool) {
       await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify({ class: 'config', message: `tool ${s.tool_name} not found` })]);
       return 'done';
+    }
+    if (tool.kind !== 'builtin') {
+      // still allowed, and still the version the gate checked? (a revoke, or a new version, since)
+      const why = (await this.db.query('SELECT agentsql.exec_recheck_step($1, $2) AS e', [s.step_id, this.id])).rows[0]?.e;
+      const stale = s.tool_version != null && tool.version !== s.tool_version;
+      if (why || stale) {
+        await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id,
+          JSON.stringify({ class: 'denied', message: why ?? `tool ${tool.name} changed since this call was checked`, retryable: false })]);
+        return 'done';
+      }
     }
     if (recovering && tool.kind === 'agent') {
       // a subagent step left running: children already exist if a wait was recorded

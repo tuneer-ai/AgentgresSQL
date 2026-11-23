@@ -160,6 +160,12 @@ BEGIN
   SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = agentsql.tenant() AND x.name = activate_agent_version.name AND x.version = activate_agent_version.version;
   IF a.name IS NULL THEN PERFORM agentsql.raise('AS101', 'agent version not found'); END IF;
   IF a.required_eval IS NOT NULL THEN
+    -- the eval named is the one the agent was built against (a grant from its definition), not one
+    -- someone else created later under the same name
+    IF agentsql.enforced(a.tenant_id) AND NOT agentsql.has_privilege(a.tenant_id, 'agent:' || a.name, 'eval', a.required_eval->>'eval', 'RUN') THEN
+      PERFORM agentsql.raise('AS210', format('eval gate failed: eval %s is not the one agent %s was built against (save the agent again to bind it)',
+        a.required_eval->>'eval', a.name));
+    END IF;
     SELECT EXISTS (
       SELECT 1 FROM agentsql.eval_runs e
       WHERE e.tenant_id = a.tenant_id AND e.agent_name = a.name AND e.agent_version = a.version
@@ -236,8 +242,12 @@ BEGIN
   IF current_setting('agentsql.test_mode', true) = transaction_timestamp()::text THEN
     RETURN coalesce(current_setting('agentsql.test_approval', true), 'false')::boolean;
   END IF;
-  RETURN EXISTS (SELECT 1 FROM agentsql.approvals a WHERE a.step_id = agentsql.cur_step()
-                 AND a.policy_name = agentsql.cur_policy() AND a.status = 'approved');
+  -- the latest request counts, and only for the tool version it was asked about
+  RETURN coalesce((SELECT a.status = 'approved'
+                     AND (a.request->>'tool' IS NULL OR a.request->>'tool_version' IS NOT DISTINCT FROM
+                          (SELECT x.version::text FROM agentsql.tools x WHERE x.tenant_id = a.tenant_id AND x.name = a.request->>'tool' AND x.is_current))
+                   FROM agentsql.approvals a WHERE a.step_id = agentsql.cur_step() AND a.policy_name = agentsql.cur_policy()
+                   ORDER BY a.created_at DESC LIMIT 1), false);
 END $$;
 
 -- A committed step in this run for `tool` whose row satisfies `predicate` (SQL over steps columns, e.g. result).
@@ -420,7 +430,7 @@ BEGIN
     SELECT r.run_id, r.parent_run_id, r.agent_name, r.agent_version, r.tenant_id FROM agentsql.runs r JOIN chain c ON r.run_id = c.parent_run_id)
 SELECT agentsql.enforced((SELECT r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run)) AND (
          EXISTS (SELECT 1 FROM agentsql.agents a JOIN chain c ON a.tenant_id = c.tenant_id AND a.name = c.agent_name AND a.version = c.agent_version
-                 WHERE c.run_id = p_run AND (jsonb_array_length(coalesce(a.options->'checks', '[]')) > 0 OR coalesce((a.options->>'self_check')::boolean, false)))
+                 WHERE (jsonb_array_length(coalesce(a.options->'checks', '[]')) > 0 OR coalesce((a.options->>'self_check')::boolean, false)))
       OR EXISTS (SELECT 1 FROM agentsql.policies pol, chain c
                  WHERE pol.tenant_id = c.tenant_id AND pol.is_current AND pol.enabled AND pol.phase = 'before_output'
                    AND (pol.target_kind IN ('all_agents', 'skill') OR (pol.target_kind = 'agent' AND pol.target_name = c.agent_name)))) INTO out;
@@ -434,6 +444,7 @@ CREATE OR REPLACE FUNCTION agentsql.eval_policies(p_phase text, p_run agentsql.r
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   p record; ok boolean; msg text; results jsonb := '[]'; need_approval boolean := false; appr record;
+  tool_v text := (SELECT x.version::text FROM agentsql.tools x WHERE x.tenant_id = p_run.tenant_id AND x.name = p_tool AND x.is_current);
 BEGIN
   PERFORM set_config('agentsql.cur_run', p_run.run_id::text, true);
   PERFORM set_config('agentsql.cur_step', coalesce(p_step::text, ''), true);
@@ -475,6 +486,13 @@ BEGIN
       results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'warn', 'message', msg);
     ELSIF p.on_fail = 'require_approval' AND p_step IS NOT NULL THEN
       SELECT * INTO appr FROM agentsql.approvals a WHERE a.step_id = p_step AND a.policy_name = p.name ORDER BY a.created_at DESC LIMIT 1;
+      -- an approval is for the tool as it was when asked: if the tool has changed since, ask again
+      IF appr.approval_id IS NOT NULL AND appr.status IN ('approved', 'pending') AND p_tool IS NOT NULL
+         AND appr.request->>'tool_version' IS DISTINCT FROM tool_v THEN
+        UPDATE agentsql.approvals SET status = 'expired', decision_reason = 'the tool changed after this was requested', decided_at = now()
+        WHERE approval_id = appr.approval_id AND status = 'pending';
+        SELECT * INTO appr FROM agentsql.approvals a WHERE false;   -- none that counts
+      END IF;
       IF appr.approval_id IS NOT NULL AND appr.status IN ('denied','expired') THEN
         results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'deny',
                      'message', format('approval %s: %s', appr.status, coalesce(appr.decision_reason, coalesce(msg, p.name))));
@@ -483,7 +501,7 @@ BEGIN
       IF appr.approval_id IS NULL THEN
         INSERT INTO agentsql.approvals (tenant_id, run_id, step_id, policy_name, policy_version, approver_role, request, expires_at)
         VALUES (p_run.tenant_id, p_run.run_id, p_step, p.name, p.version, p.approver_role,
-                jsonb_build_object('agent', p_run.agent_name, 'tool', p_tool, 'args', p_ctx->'args', 'message', msg, 'input', p_run.input),
+                jsonb_build_object('agent', p_run.agent_name, 'tool', p_tool, 'tool_version', tool_v, 'args', p_ctx->'args', 'message', msg, 'input', p_run.input),
                 now() + p.approval_ttl);
       END IF;
       need_approval := true;
@@ -533,6 +551,13 @@ BEGIN
   -- serialize spend checks across the run tree
   PERFORM 1 FROM agentsql.runs WHERE run_id = r.root_run_id FOR UPDATE;
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+
+  -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
+  -- current version and kind. The executor runs only that version.
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
+    SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO NEW.tool_version, NEW.kind
+    FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
+  END IF;
 
   -- A plan that needs sign-off waits for a human before the agent acts (agent option plan_approval).
   IF NEW.kind = 'plan' AND NEW.args->>'approval' = 'required' THEN
