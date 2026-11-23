@@ -41,3 +41,15 @@ it('survives a database outage and carries on', async () => {
   expect((await client.getRun(id)).status).toBe('succeeded');
   expect(events.some((e) => e.type === 'db_recovered')).toBe(true);
 }, 30000);
+
+it('keeps the session (and its settings) after a query fails', async () => {
+  // a failed statement must not cost the connection: the principal a caller asserted lives on it
+  await client.sql(`SELECT set_config('agentsql.test_marker', 'kept', false)`);
+  await expect(client.sql(`SELECT 1/0`)).rejects.toThrow();
+  await expect(client.sql(`SELECT $1::int / 0`, [1])).rejects.toThrow();
+  const pid = (await client.sql(`SELECT pg_backend_pid() AS p`)).rows[0].p;
+  await expect(client.sql(`SELECT no_such_column FROM agentsql.agents`)).rejects.toThrow();
+  const after = (await client.sql(`SELECT current_setting('agentsql.test_marker', true) AS m, pg_backend_pid() AS p`)).rows[0];
+  if (client.db.kind === 'pglite') expect(after.m).toBe('kept');
+  else expect(after.p).toBe(pid);   // the pool may hand out another connection, but not because this one was dropped
+});
