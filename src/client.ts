@@ -107,7 +107,7 @@ export class AgentSQL {
     return r.rows[0].id as string;
   }
   async getRun(runId: string) { return (await this.sql('SELECT agentsql.get_run($1) AS r', [runId])).rows[0].r; }
-  async status(runId: string) { return (await this.sql('SELECT status FROM agentsql.runs WHERE run_id = $1', [runId])).rows[0]?.status as string; }
+  async status(runId: string) { return (await this.sql('SELECT agentsql.run_status($1) AS status', [runId])).rows[0]?.status as string; }
 
   /** Poll until the run is terminal (or waiting, if stopOnWaiting). Something else must be executing runs. */
   async waitFor(runId: string, opts: { timeoutMs?: number; stopOnWaiting?: boolean } = {}) {
@@ -120,7 +120,8 @@ export class AgentSQL {
     throw new Error(`timed out waiting for run ${runId}`);
   }
   async pendingApprovals(runId?: string) {
-    return (await this.sql(`SELECT * FROM agentsql.v_approvals_pending WHERE $1::uuid IS NULL OR run_id = $1::uuid ORDER BY created_at`, [runId ?? null])).rows;
+    // the ones the caller may decide or whose run they may see (all of them in an open tenant)
+    return (await this.sql(`SELECT * FROM agentsql.my_approvals($1::uuid)`, [runId ?? null])).rows;
   }
   decideApproval(approvalId: string, decision: 'approve' | 'deny', reason?: string, decidedBy?: string) {
     return this.sql('SELECT agentsql.decide_approval($1, $2, $3, $4)', [approvalId, decision, reason ?? null, decidedBy ?? null]);
@@ -163,7 +164,11 @@ export class AgentSQL {
    */
   async subscribe(threadId: string | null, onEvent: (e: any) => void) {
     if (!this.db.listen) throw new Error('this database connection cannot LISTEN');
-    const channel = threadId ? `agentsql_thread_${threadId.replace(/-/g, '')}` : 'agentsql_events';
+    // a thread's events go to whoever may read it; all events, to an ADMIN (checked once, here: the
+    // gateway also rechecks at each heartbeat)
+    await this.sql('SELECT agentsql.require_events_access($1::uuid)', [threadId]);
+    const channel = threadId ? `agentsql_thread_${threadId.replace(/-/g, '')}`
+      : (await this.sql('SELECT agentsql.events_channel(agentsql.tenant()) AS c')).rows[0].c as string;
     return this.db.listen(channel, (p) => { try { onEvent(JSON.parse(p)); } catch { /* ignore malformed */ } });
   }
 
@@ -217,5 +222,7 @@ export class AgentSQL {
   /** 'caller' (default): runs check the caller's grants too. 'owner': only the agent's own (needs RUN AS OWNER). */
   setRunAs(agent: string, mode: 'caller' | 'owner') { return this.sql('SELECT agentsql.set_run_as($1, $2)', [agent, mode]); }
   async showGrantsFor(principal: string) { return (await this.sql('SELECT * FROM agentsql.show_grants_for($1)', [principal])).rows; }
+  /** Grants made WITH TOOLS that their agent outgrew (missing) or that give more than it now uses (extra). */
+  async staleBundles(agent?: string) { return (await this.sql('SELECT * FROM agentsql.stale_bundles($1)', [agent ?? null])).rows; }
   async showGrantsOn(kind: string, name: string) { return (await this.sql('SELECT * FROM agentsql.show_grants_on($1, $2)', [kind, name])).rows; }
 }

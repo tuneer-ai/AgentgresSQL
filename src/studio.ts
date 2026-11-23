@@ -484,9 +484,9 @@ export function createStudio(o: StudioOptions): http.Server {
       // a Postgres error the request caused (bad SQL, a constraint, a RAISE) is the caller's to fix: 400;
       // connection, resource and internal errors stay 500
       const sqlstate = typeof (e as any)?.code === 'string' && /^[0-9A-Z]{5}$/.test((e as any).code) ? (e as any).code as string : undefined;
-      const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code ? 400
+      const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code === 'AS450' ? 403 : code ? 400
         : sqlstate && !/^(08|53|57|58|XX)/.test(sqlstate) ? 400 : 500;
-      send(res, status, { error: err.message.replace(/^error: /, ''), ...(code ? { code } : sqlstate ? { sqlstate } : {}) });
+      send(res, status, { error: status >= 500 ? 'internal error' : err.message.replace(/^error: /, ''), ...(code ? { code } : sqlstate ? { sqlstate } : {}) });
     }
   });
 }

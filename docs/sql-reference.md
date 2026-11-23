@@ -98,7 +98,7 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`.
 Built-in tools offered to agents with skills: `load_skill(name)`, `read_skill_file(name, path)`. Policies may target `{"kind":"skill","name":...}`; they apply once the skill is loaded in the run.
 
 ## Evals
-`agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)`, `agentsql.eval_report(eval_run_id)`.
+`agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)` (needs CREATE TOOL:sql when checks are on), `agentsql.score_scorer(scorer, output, expected, run_id)` (runs a saved sql scorer), `agentsql.eval_report(eval_run_id)`.
 
 ## Access (principals and grants)
 See [design/16-grants.md](design/16-grants.md) and the README's *Access* section.
@@ -110,10 +110,18 @@ See [design/16-grants.md](design/16-grants.md) and the README's *Access* section
 | `agentsql.create_principal(name, kind 'user'\|'service', pg_role)` | Add a principal; `pg_role` maps a database role to it (ADMIN only) |
 | `agentsql.grant_privilege(privileges[], object_kind, object_name, grantee, grant_option, with_tools)` → int | Grant; needs ownership, `MANAGE`, or the privilege `WITH GRANT OPTION`. `with_tools` on an agent also grants what it uses, as one bundle |
 | `agentsql.revoke_privilege(privileges[], object_kind, object_name, grantee, cascade, with_tools)` → int | Revoke; `AS451` if others hold grants through it, unless `cascade` |
-| `agentsql.alter_owner(object_kind, object_name, new_owner)` | Hand an object to someone else |
+| `agentsql.alter_owner(object_kind, object_name, new_owner)` | Hand an object to someone else (ADMIN, when checks are on) |
 | `agentsql.set_run_as(agent, 'caller' \| 'owner')` | `owner` checks only the agent's grants; needs `RUN AS OWNER` (granted by an ADMIN) |
 | `agentsql.has_privilege(tenant, principal, kind, name, privilege, grant_option)` → boolean | The check every entry point uses |
-| `agentsql.show_grants_for(principal)`, `agentsql.show_grants_on(kind, name)` | What a principal holds and through what; who holds what on an object |
+
+**Reading.** `get_run` shows everything to whoever started the run (or its root), and to holders of `VIEW TRACE` on the root's agent; `VIEW SUMMARY` or `OPERATE` gives the run without step arguments, results, thoughts or errors. `thread_messages` needs the thread's starter or `VIEW TRACE`; memory functions need `READ` on the scope (`upsert_fact`: `WRITE`), except for the run's own agent; `eval_report` needs `VIEW` on the eval; replay needs `OPERATE` and `VIEW TRACE`.
+
+**Writing.** Answering a run's question, or adding to a conversation while its run is going, is for the run's starter (or an ADMIN). Running a non-current version needs `ALTER`. So do run options that widen a run (a bigger budget or more memory access); another model needs `USE` on it, and `replay_of` needs `VIEW TRACE`. Mocks need `ALTER` on the tool. Budgets need `MANAGE` on the agent, or `ADMIN` for the tenant, for both the old and the new scope. A skill's tools need `EXECUTE WITH GRANT OPTION`. An agent tool's target needs `INVOKE WITH GRANT OPTION`. SQL checks in an agent need `CREATE TOOL:sql`. Policy checks, policy tests, output checks and SQL scorers run read-only.
+
+**Exports carry no grants or owners.** An exported agent (`agentsql export`) is a definition; who may use it belongs to the database it's imported into, where the importer owns it.
+| `agentsql.show_grants_for(principal)`, `agentsql.show_grants_on(kind, name)` | What a principal holds and through what (yourself, or ADMIN); who holds what on an object (owner, MANAGE or ADMIN) |
+| `agentsql.stale_bundles(agent)` | Grants made `WITH TOOLS` that no longer match their agent: what's missing and what's extra. Granting `WITH TOOLS` again (same grantor) refreshes the bundle; saving the agent also raises a notice |
+| `agentsql.run_access(run)`, `agentsql.my_approvals(run)` | How much of a run the caller may see (`trace`, `summary` or none); the pending approvals they may decide or follow |
 
 Object kinds and privileges: `tenant` (`ADMIN`, `CREATE AGENT`, `CREATE TOOL` or `CREATE TOOL:<kind>`, `CREATE SKILL`, `CREATE POLICY`, `CREATE MODEL`, `CREATE MEMORY SCOPE`, `CREATE EVAL`), `agent` (`INVOKE`, `VIEW SUMMARY`, `VIEW TRACE`, `OPERATE`, `APPROVE PLAN`, `RUN AS OWNER`), `tool` (`EXECUTE`), `skill` and `model` (`USE`), `memory_scope` (`READ`, `WRITE`), `policy` (`APPROVE`), `eval` (`RUN`, `VIEW`), `dataset` and `scorer` (`VIEW`); every kind except `tenant` also has `ALTER`, `DROP`, `MANAGE` and `ALL`. Grant on a name, or on `*` for every object of that kind (ADMIN only). Grantees are principals, `agent:<name>` and `PUBLIC`. Groups, directory sync and `IMPERSONATE` come with agentsql-managed, through the `agentsql.principal_groups()` and `agentsql.can_act_as()` hooks.
 

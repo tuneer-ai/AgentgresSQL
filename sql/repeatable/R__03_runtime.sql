@@ -19,13 +19,88 @@ DROP TRIGGER IF EXISTS runs_guard ON agentsql.runs;
 CREATE TRIGGER runs_guard BEFORE UPDATE OF status ON agentsql.runs FOR EACH ROW EXECUTE FUNCTION agentsql.runs_guard();
 
 -- ---------------------------------------------------------------- starting runs
+-- Start a run. This is the public entry point: it checks every option a caller can set, then
+-- agentsql.start_run does the work as the caller. Subagent runs (parent_run_id) are started only by
+-- the executor, through exec_spawn_children.
 CREATE OR REPLACE FUNCTION agentsql.run_agent(agent text, input jsonb, p_opts jsonb DEFAULT '{}')
+RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE prev text; rid uuid;
+BEGIN
+  IF p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id' THEN
+    PERFORM agentsql.raise('AS100', 'parent_run_id and parent_step_id are set by the executor for subagent runs');
+  END IF;
+  PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(p_opts, '{}'));
+  IF p_opts ? 'thread_id' THEN
+    PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'OPERATE');
+    PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'VIEW TRACE');   -- the run reads the conversation
+  END IF;
+  -- start_run is internal (it trusts its options): called, once checked, as AgentSQL's own work
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);
+  rid := agentsql.start_run(agent, input, p_opts, agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
+  RETURN rid;
+END $$;
+
+-- Options that could widen what a run may do or see need more than INVOKE: another model needs USE
+-- on it; a bigger budget or more memory access than the agent's needs ALTER on the agent; replaying a
+-- run needs VIEW TRACE on it (a stub replay hands its recorded results to the new run).
+DROP FUNCTION IF EXISTS agentsql.check_run_options(text, text, jsonb);
+-- p_principal: whom the run will act for (default: the caller).
+CREATE OR REPLACE FUNCTION agentsql.check_run_options(p_tenant text, p_agent text, p_opts jsonb, p_principal text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE a agentsql.agents; rank_of jsonb := '{"off":0,"read":1,"read_write":2}';
+BEGIN
+  -- options a run can't start with are refused when they are given (a thread's are stored and used later)
+  IF p_opts->>'sandbox' IS NOT NULL AND p_opts->>'sandbox' NOT IN ('live','shadow','stub') THEN
+    PERFORM agentsql.raise('AS100', format('sandbox mode "%s" is not supported (live, shadow, stub)', p_opts->>'sandbox'));
+  END IF;
+  IF p_opts->>'priority' IS NOT NULL AND p_opts->>'priority' NOT IN ('interactive','batch') THEN
+    PERFORM agentsql.raise('AS100', format('priority "%s" is not supported (interactive, batch)', p_opts->>'priority'));
+  END IF;
+  -- a replay reads the recorded results of the run it replays: that run must be in this tenant,
+  -- open or not (an open tenant can't replay an enforced one's runs)
+  IF p_opts->>'replay_of' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = (p_opts->>'replay_of')::uuid AND x.tenant_id = p_tenant) THEN
+    PERFORM agentsql.raise('AS101', 'run to replay not found');
+  END IF;
+  IF NOT agentsql.enforced(p_tenant) THEN RETURN; END IF;
+  IF p_principal IS NOT NULL AND p_principal IS DISTINCT FROM agentsql.principal() AND p_opts ? 'replay_of' THEN
+    PERFORM agentsql.raise('AS100', 'replay_of can''t be set for someone else (a thread''s options can''t replay runs)');
+  END IF;
+  SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = p_tenant AND x.name = p_agent AND x.is_current;
+  IF a.name IS NULL THEN RETURN; END IF;   -- start_run reports a missing agent
+  IF p_opts ? 'agent_version' AND (p_opts->>'agent_version')::int IS DISTINCT FROM a.version THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to run a version that isn''t current (a candidate waiting on its eval, or an old one)');
+  END IF;
+  IF p_opts->>'model' IS NOT NULL AND p_opts->>'model' IS DISTINCT FROM a.model THEN
+    PERFORM agentsql.require('model', p_opts->>'model', 'USE', p_principal, p_tenant, false, 'to run an agent on another model');
+  END IF;
+  IF p_opts ? 'budget_usd' AND (a.budget_usd IS NULL OR (p_opts->>'budget_usd')::numeric > a.budget_usd) THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to raise its budget for a run');
+  END IF;
+  IF p_opts->>'memory' IS NOT NULL AND coalesce((rank_of->>(p_opts->>'memory'))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to give a run more memory access than the agent has');
+  END IF;
+  IF p_opts->>'replay_of' IS NOT NULL THEN
+    PERFORM agentsql.require_run_access((p_opts->>'replay_of')::uuid, 'trace');
+  END IF;
+END $$;
+
+-- The work of starting a run, as p_invoker (the INVOKE check is the runs insert trigger's). Called by
+-- run_agent, send_message, continue_thread, replay_run and exec_spawn_children, which have checked
+-- what they let callers choose.
+CREATE OR REPLACE FUNCTION agentsql.start_run(agent text, input jsonb, p_opts jsonb, p_invoker text)
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE
   a agentsql.agents; parent agentsql.runs; r agentsql.runs; rid uuid; d jsonb; b record; spent numeric;
 BEGIN
+  p_opts := coalesce(p_opts, '{}');
+  -- start_run trusts its options (thread, version, budget, replay...): callers start runs with run_agent,
+  -- send_message or replay_run, which check them first
+  PERFORM agentsql.require_trusted('start_run');
   IF p_opts ? 'idempotency_key' THEN
-    SELECT x.run_id INTO rid FROM agentsql.runs x WHERE x.tenant_id = agentsql.tenant() AND x.idempotency_key = p_opts->>'idempotency_key';
+    -- the same key from the same person is the same run; nobody else's run is found this way
+    SELECT x.run_id INTO rid FROM agentsql.runs x WHERE x.tenant_id = agentsql.tenant() AND x.idempotency_key = p_opts->>'idempotency_key'
+      AND x.invoker IS NOT DISTINCT FROM p_invoker;
     IF rid IS NOT NULL THEN RETURN rid; END IF;
   END IF;
   IF p_opts ? 'parent_run_id' THEN
@@ -46,7 +121,7 @@ BEGIN
       model_name, invoker, input, priority, memory_mode, replay_of, sandbox_mode, mocks, idempotency_key, tags, budget_usd, deadline_at, thread_id)
   VALUES (rid, a.tenant_id, coalesce(parent.root_run_id, rid), parent.run_id, (p_opts->>'parent_step_id')::uuid,
       coalesce(parent.depth + 1, 0), a.name, a.version, coalesce(p_opts->>'model', a.model),
-      coalesce(parent.invoker, agentsql.principal()), input,
+      coalesce(parent.invoker, p_invoker), input,
       coalesce(p_opts->>'priority', parent.priority, 'interactive'),
       coalesce(p_opts->>'memory', a.memory_mode), (p_opts->>'replay_of')::uuid,
       coalesce(p_opts->>'sandbox', parent.sandbox_mode, 'live'), coalesce(p_opts->'mocks', parent.mocks),
@@ -83,6 +158,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.fence(p_run uuid, executor text) RETURNS agentsql.runs LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs;
 BEGIN
+  PERFORM agentsql.require_unasserted('fence');   -- executor-only
   SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
   IF r.run_id IS NULL OR r.status <> 'running' OR r.lease_owner IS DISTINCT FROM executor OR r.lease_expires_at < now() THEN
     PERFORM agentsql.raise('AS500', format('executor %s does not hold the lease on run %s', executor, p_run));
@@ -93,6 +169,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_claim_runs(executor text, lim int DEFAULT 10, lease_seconds int DEFAULT 60)
 RETURNS SETOF agentsql.runs LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_claim_runs');   -- executor-only
   INSERT INTO agentsql.executors (executor_id) VALUES (executor)
   ON CONFLICT (executor_id) DO UPDATE SET last_heartbeat = now();
   RETURN QUERY
@@ -113,6 +190,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_claim_run(executor text, p_run uuid, lease_seconds int DEFAULT 60)
 RETURNS SETOF agentsql.runs LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_claim_run');   -- executor-only
   INSERT INTO agentsql.executors (executor_id) VALUES (executor)
   ON CONFLICT (executor_id) DO UPDATE SET last_heartbeat = now();
   RETURN QUERY
@@ -128,6 +206,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_heartbeat(executor text, run_ids uuid[]
 RETURNS uuid[] LANGUAGE plpgsql AS $$
 DECLARE kept uuid[];
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_heartbeat');   -- executor-only
   UPDATE agentsql.executors SET last_heartbeat = now() WHERE executor_id = executor;
   WITH u AS (
     UPDATE agentsql.runs SET lease_expires_at = now() + make_interval(secs => lease_seconds)
@@ -139,6 +218,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_context(p_run uuid, executor text) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; a agentsql.agents; tools jsonb; steps jsonb; plan jsonb;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_context');   -- executor-only
   r := agentsql.fence(p_run, executor);
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
   SELECT coalesce(jsonb_agg(jsonb_build_object('name', t.name, 'version', t.version, 'kind', t.kind, 'description', t.description,
@@ -166,6 +246,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_set_plan(p_run uuid, executor text, p_plan uuid, source text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_set_plan');   -- executor-only
   PERFORM agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET plan_id = p_plan, plan_source = source WHERE run_id = p_run;
   IF p_plan IS NOT NULL THEN UPDATE memory.plans SET last_used_at = now() WHERE plan_id = p_plan; END IF;
@@ -177,6 +258,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_propose_steps(p_run uuid, executor text
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; el jsonb; i int := 0; k text; t agentsql.tools; ids uuid[] := '{}'; sid uuid; nseq int;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_propose_steps');   -- executor-only
   r := agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;   -- atomic: steps may be noted concurrently
   IF jsonb_array_length(coalesce(p_steps, '[]')) = 0 THEN
@@ -198,6 +280,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_start_step(p_step uuid, executor text) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_start_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   PERFORM agentsql.fence(s.run_id, executor);
   UPDATE agentsql.steps SET status = 'running', attempt = attempt + 1, started_at = clock_timestamp(),
@@ -210,6 +293,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_complete_step(p_step uuid, executor tex
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_complete_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   PERFORM agentsql.fence(s.run_id, executor);
   UPDATE agentsql.steps SET status = 'committed', result = p_result, error = NULL, cost_usd = cost_usd + coalesce(p_cost, 0),
@@ -220,6 +304,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_fail_step(p_step uuid, executor text, p_error jsonb) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_fail_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   PERFORM agentsql.fence(s.run_id, executor);
   UPDATE agentsql.steps SET status = 'failed', error = p_error, ended_at = clock_timestamp() WHERE step_id = p_step;
@@ -227,6 +312,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_record_model_call(p_run uuid, executor text, usage jsonb) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_record_model_call');   -- executor-only
   PERFORM agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET model_calls = model_calls + 1, model_errors = 0, not_before = NULL,
          cost_usd = cost_usd + coalesce((usage->>'usd')::numeric, 0),
@@ -240,6 +326,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_note(p_run uuid, executor text, p_kind 
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; sid uuid; nseq int;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_note');   -- executor-only
   r := agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;   -- atomic: notes can be written in parallel
   INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, args)
@@ -253,6 +340,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_output_check(p_run uuid, executor text,
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; ok boolean; q text;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_output_check');   -- executor-only
   r := agentsql.fence(p_run, executor);
   q := regexp_replace(regexp_replace(p_check, '(?<!:):output\M', '$1', 'g'), '(?<!:):input\M', '$2', 'g');
   BEGIN
@@ -270,6 +358,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_compact(p_run uuid, executor text, p_su
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE sid uuid;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_compact');   -- executor-only
   sid := agentsql.exec_note(p_run, executor, 'compaction', p_summary, jsonb_build_object('upto_seq', p_upto_seq));
   UPDATE agentsql.runs SET summary = p_summary, summary_upto_seq = p_upto_seq WHERE run_id = p_run;
   RETURN sid;
@@ -280,6 +369,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_spawn_children(p_step uuid, executor te
 RETURNS uuid[] LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps; r agentsql.runs; a agentsql.agents; c jsonb; ids uuid[] := '{}'; cid uuid;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_spawn_children');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
@@ -287,8 +377,8 @@ BEGIN
     PERFORM agentsql.raise('AS403', format('fan-out of %s exceeds max_fanout %s', jsonb_array_length(children), a.max_fanout));
   END IF;
   FOR c IN SELECT * FROM jsonb_array_elements(children) LOOP
-    cid := agentsql.run_agent(c->>'agent', c->'input', jsonb_build_object('parent_run_id', r.run_id, 'parent_step_id', p_step)
-                                                        || coalesce(c->'options', '{}'));
+    cid := agentsql.start_run(c->>'agent', c->'input', coalesce(c->'options', '{}')
+                                || jsonb_build_object('parent_run_id', r.run_id, 'parent_step_id', p_step), r.invoker);
     ids := ids || cid;
   END LOOP;
   INSERT INTO agentsql.waits (tenant_id, run_id, step_id, kind, spec)
@@ -301,6 +391,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_yield_children(p_run uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE w record;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_yield_children');   -- executor-only
   PERFORM agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET status = 'waiting', lease_owner = NULL, lease_expires_at = NULL WHERE run_id = p_run;
   -- children may already be terminal (e.g. blocked at run start)
@@ -313,6 +404,8 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.resolve_child_wait(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE w agentsql.waits; ids uuid[]; open_n int; ok_n int; outs jsonb; errs jsonb; pr agentsql.runs;
 BEGIN
+  IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.steps x JOIN agentsql.runs r ON r.run_id = x.run_id
+                                            WHERE x.step_id = p_step AND r.tenant_id = agentsql.tenant()) THEN RETURN; END IF;
   -- lock the parent run before its wait row, the same order the parent's executor uses (avoids deadlocks)
   PERFORM 1 FROM agentsql.runs WHERE run_id = (SELECT x.run_id FROM agentsql.waits x WHERE x.step_id = p_step AND x.kind = 'child_runs' LIMIT 1) FOR UPDATE;
   SELECT * INTO w FROM agentsql.waits WHERE step_id = p_step AND kind = 'child_runs' AND NOT resolved FOR UPDATE;
@@ -355,6 +448,7 @@ CREATE TRIGGER runs_after AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW E
 CREATE OR REPLACE FUNCTION agentsql.exec_yield_wait(p_run uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; s record;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_yield_wait');   -- executor-only
   PERFORM 1 FROM agentsql.runs WHERE run_id = p_run FOR UPDATE;   -- serializes with regate_step (an approval decided while parking)
   r := agentsql.fence(p_run, executor);
   FOR s IN SELECT * FROM agentsql.steps WHERE run_id = p_run AND status = 'awaiting_approval' LOOP
@@ -374,6 +468,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_sleep(p_run uuid, executor text, seconds numeric) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_sleep');   -- executor-only
   r := agentsql.fence(p_run, executor);
   INSERT INTO agentsql.waits (tenant_id, run_id, kind, spec)
   VALUES (r.tenant_id, p_run, 'timer', jsonb_build_object('fire_at', now() + make_interval(secs => seconds::double precision)));
@@ -385,6 +480,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_defer(p_run uuid, executor text, p_delay_ms int, p_reason text) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE n int;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_defer');   -- executor-only
   PERFORM agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET status = 'runnable', lease_owner = NULL, lease_expires_at = NULL, model_errors = model_errors + 1,
          not_before = clock_timestamp() + make_interval(secs => p_delay_ms / 1000.0), status_reason = p_reason
@@ -394,6 +490,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_yield(p_run uuid, executor text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_yield');   -- executor-only
   PERFORM agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET status = 'runnable', lease_owner = NULL, lease_expires_at = NULL WHERE run_id = p_run;
 END $$;
@@ -402,6 +499,7 @@ CREATE OR REPLACE FUNCTION agentsql.exec_propose_output(p_run uuid, executor tex
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; s agentsql.steps; nseq int;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_propose_output');   -- executor-only
   r := agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;
   INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, tool_name, args)
@@ -416,6 +514,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_commit_output(p_step uuid, executor text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_commit_output');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   PERFORM agentsql.fence(s.run_id, executor);
   UPDATE agentsql.steps SET status = 'committed', ended_at = clock_timestamp() WHERE step_id = p_step;
@@ -425,6 +524,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_finish(p_run uuid, executor text, p_status text, p_reason text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_finish');   -- executor-only
   PERFORM agentsql.fence(p_run, executor);
   UPDATE agentsql.runs SET status = p_status, status_reason = p_reason WHERE run_id = p_run;
 END $$;
@@ -438,6 +538,9 @@ BEGIN
   IF decision NOT IN ('approve','deny') THEN PERFORM agentsql.raise('AS100', 'decision must be approve or deny'); END IF;
   SELECT * INTO pending FROM agentsql.approvals WHERE approval_id = p_approval;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = pending.run_id;
+  IF pending.approval_id IS NOT NULL AND agentsql.enforced(r.tenant_id) AND r.tenant_id <> agentsql.tenant() THEN
+    PERFORM agentsql.raise('AS320', 'approval not found or already decided');   -- another tenant's
+  END IF;
   IF pending.approval_id IS NOT NULL THEN
     me := agentsql.principal();
     IF agentsql.enforced(r.tenant_id) THEN
@@ -446,8 +549,13 @@ BEGIN
         PERFORM agentsql.raise('AS450', format('permission denied: %s can''t decide as %s', me, decide_approval.decided_by));
       END IF;
       IF pending.policy_name = 'plan_approval' THEN
-        PERFORM agentsql.require('agent', (SELECT x.agent_name FROM agentsql.runs x WHERE x.run_id = r.root_run_id), 'APPROVE PLAN', me, r.tenant_id);
+        -- the plan is the agent's whose run it is (a subagent's plan is its own, not its caller's)
+        PERFORM agentsql.require('agent', r.agent_name, 'APPROVE PLAN', me, r.tenant_id);
       ELSE
+        -- an approval asked for by an earlier policy of that name isn't for this one's approvers
+        IF pending.created_at < coalesce(agentsql.policy_since(r.tenant_id, pending.policy_name), '-infinity') AND NOT agentsql.is_admin(r.tenant_id, me) THEN
+          PERFORM agentsql.raise('AS450', format('permission denied: the approval was asked for by an earlier policy %s', pending.policy_name));
+        END IF;
         PERFORM agentsql.require('policy', pending.policy_name, 'APPROVE', me, r.tenant_id);
       END IF;
     END IF;
@@ -462,6 +570,9 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.regate_step(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
+  -- another tenant's steps are not regated from here
+  IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.steps x JOIN agentsql.runs r ON r.run_id = x.run_id
+                                            WHERE x.step_id = p_step AND r.tenant_id = agentsql.tenant()) THEN RETURN; END IF;
   -- re-run the gate only when no approval for this step is still pending
   IF EXISTS (SELECT 1 FROM agentsql.approvals WHERE step_id = p_step AND status = 'pending') THEN RETURN; END IF;
   PERFORM 1 FROM agentsql.runs WHERE run_id = (SELECT run_id FROM agentsql.steps WHERE step_id = p_step) FOR UPDATE;   -- see exec_yield_wait
@@ -477,8 +588,10 @@ END $$;
 -- Cancel a run (and by default its subagents): the person who started it, or OPERATE on its agent.
 CREATE OR REPLACE FUNCTION agentsql.cancel_run(p_run uuid, cascade_children boolean DEFAULT true, reason text DEFAULT NULL)
 RETURNS int LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs;
 BEGIN
-  PERFORM agentsql.require_run_operator(p_run, 'cancel', true);
+  r := agentsql.require_run_operator(p_run, 'cancel', true);
+  IF r.run_id IS NULL THEN RETURN 0; END IF;   -- not here (or another tenant's)
   RETURN agentsql.cancel_run_tree(p_run, cascade_children, reason);
 END $$;
 
@@ -487,6 +600,7 @@ CREATE OR REPLACE FUNCTION agentsql.cancel_run_tree(p_run uuid, cascade_children
 RETURNS int LANGUAGE plpgsql AS $$
 DECLARE n int;
 BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_operator(p_run, 'cancel it'); END IF;
   WITH RECURSIVE tree AS (
     SELECT run_id FROM agentsql.runs WHERE run_id = p_run
     UNION ALL
@@ -505,9 +619,10 @@ END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.record_outcome(p_run uuid, success boolean DEFAULT NULL, score numeric DEFAULT NULL, feedback text DEFAULT NULL)
 RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE oid uuid;
+DECLARE oid uuid; r agentsql.runs;
 BEGIN
-  PERFORM agentsql.require_run_operator(p_run, 'record the outcome of', true);
+  r := agentsql.require_run_operator(p_run, 'record the outcome of', true);
+  IF r.run_id IS NULL THEN RETURN NULL; END IF;
   INSERT INTO agentsql.outcomes (tenant_id, run_id, success, score, feedback)
   SELECT tenant_id, run_id, success, score, feedback FROM agentsql.runs WHERE run_id = p_run RETURNING outcome_id INTO oid;
   IF success IS NOT NULL THEN PERFORM memory.record_feedback(p_run, success); END IF;
@@ -518,6 +633,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_reap() RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE leases int; timers int; expired int := 0; deadlines int := 0; ap record; w record; t record;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_reap');   -- executor-only
   UPDATE agentsql.runs SET status = 'runnable', lease_owner = NULL, lease_expires_at = NULL
   WHERE status = 'running' AND lease_expires_at < now();
   GET DIAGNOSTICS leases = ROW_COUNT;
@@ -550,20 +666,34 @@ END $$;
 
 -- ---------------------------------------------------------------- replay
 CREATE OR REPLACE FUNCTION agentsql.replay_run(p_run uuid, overrides jsonb DEFAULT '{}') RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs;
+DECLARE r agentsql.runs; prev text; rid uuid;
 BEGIN
   r := agentsql.require_run_operator(p_run, 'replay');
-  RETURN agentsql.run_agent(r.agent_name, r.input, jsonb_build_object(
+  PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
+  -- checked like run options, with the version and model the replay will really use (replaying an old
+  -- version or a candidate needs ALTER, as running one does)
+  PERFORM agentsql.check_run_options(r.tenant_id, r.agent_name, coalesce(overrides, '{}')
+    || jsonb_build_object('agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
+                          'model', coalesce(overrides->>'model', r.model_name)));
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);   -- start_run is internal; the replay is checked above
+  rid := agentsql.start_run(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
     'replay_of', p_run,
     'sandbox', coalesce(overrides->>'sandbox', 'stub'),
     'memory', 'off',
     'mocks', r.mocks,
-    'tags', jsonb_build_object('replay_of', p_run)));
+    'tags', jsonb_build_object('replay_of', p_run)), agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
+  RETURN rid;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs; out jsonb;
+BEGIN
+  r := agentsql.require_run_access(p_replay, 'trace');
+  IF r.replay_of IS NOT NULL THEN PERFORM agentsql.require_run_access(r.replay_of, 'trace'); END IF;
   WITH orig AS (
     SELECT row_number() OVER (ORDER BY seq, group_seq) AS i, tool_name, args, result, status FROM agentsql.steps
     WHERE run_id = (SELECT replay_of FROM agentsql.runs WHERE run_id = p_replay) AND kind IN ('tool','subagent','output')
@@ -579,17 +709,42 @@ CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LAN
        'original', CASE WHEN o.i IS NULL THEN NULL ELSE jsonb_build_object('tool', o.tool_name, 'args', o.args, 'status', o.status) END,
        'replay',   CASE WHEN p.i IS NULL THEN NULL ELSE jsonb_build_object('tool', p.tool_name, 'args', p.args, 'status', p.status) END,
        'same', o.tool_name IS NOT DISTINCT FROM p.tool_name AND o.args IS NOT DISTINCT FROM p.args) ORDER BY coalesce(o.i, p.i)))
-  FROM orig o FULL OUTER JOIN rep p ON o.i = p.i
-$$;
+  INTO out
+  FROM orig o FULL OUTER JOIN rep p ON o.i = p.i;
+  RETURN out;
+END $$;
 
 -- ---------------------------------------------------------------- read API and views
-CREATE OR REPLACE FUNCTION agentsql.get_run(p_run uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
-  SELECT to_jsonb(r) || jsonb_build_object(
-    'steps', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') FROM agentsql.steps s WHERE s.run_id = r.run_id),
-    'approvals', (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.created_at), '[]') FROM agentsql.approvals a WHERE a.run_id = r.run_id),
+-- A run with its steps, approvals and children. With VIEW SUMMARY only (see agentsql.run_access), steps
+-- keep what happened and what decided it, without arguments, results, thoughts or errors.
+CREATE OR REPLACE FUNCTION agentsql.get_run(p_run uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs; lvl text; out jsonb;
+BEGIN
+  SELECT * INTO r FROM agentsql.runs x WHERE x.run_id = p_run;
+  IF r.run_id IS NULL THEN RETURN NULL; END IF;
+  IF agentsql.enforced(r.tenant_id) THEN
+    r := agentsql.require_run_access(p_run, 'summary');
+    lvl := agentsql.run_access(p_run);
+  ELSE
+    lvl := 'trace';
+  END IF;
+  SELECT CASE WHEN lvl = 'trace' THEN to_jsonb(r)
+              WHEN r.parent_run_id IS NOT NULL THEN to_jsonb(r) - 'input' - 'mocks' - 'summary' - 'output' - 'status_reason' - 'lease_owner'   -- a subagent's answer is a step result
+              ELSE to_jsonb(r) - 'input' - 'mocks' - 'summary' - 'status_reason' - 'lease_owner' END || jsonb_build_object(
+    'access', lvl,
+    'steps', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(s)
+                                             -- which policy decided and how, not its message (which can quote arguments or errors)
+                                             -- (the idempotency key is a hash of the arguments: guessable ones could be found from it)
+                                             ELSE to_jsonb(s) - 'args' - 'result' - 'thought' - 'error' - 'model_request' - 'model_response' - 'idempotency_key'
+                                                  || jsonb_build_object('policy_result', (SELECT jsonb_agg(jsonb_build_object('policy', e->'policy', 'outcome', e->'outcome'))
+                                                                                          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.policy_result) = 'array' THEN s.policy_result ELSE '[]' END) e)) END
+                                        ORDER BY s.seq, s.group_seq), '[]') FROM agentsql.steps s WHERE s.run_id = r.run_id),
+    'approvals', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(a) ELSE to_jsonb(a) - 'request' - 'decision_reason' END ORDER BY a.created_at), '[]')
+                  FROM agentsql.approvals a WHERE a.run_id = r.run_id),
     'children', (SELECT coalesce(jsonb_agg(c.run_id ORDER BY c.created_at), '[]') FROM agentsql.runs c WHERE c.parent_run_id = r.run_id))
-  FROM agentsql.runs r WHERE r.run_id = p_run
-$$;
+  INTO out;
+  RETURN out;
+END $$;
 
 CREATE OR REPLACE VIEW agentsql.v_runs AS
 SELECT run_id, agent_name, agent_version, status, status_reason, sandbox_mode, plan_source, depth, parent_run_id,

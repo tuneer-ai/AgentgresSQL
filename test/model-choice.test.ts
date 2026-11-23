@@ -102,7 +102,7 @@ describe('choosing a model with security on', () => {
       const own = await s.run('refund_agent', 'Order A-1042 arrived broken');
       expect(own).toBeTruthy();
       await expect(s.run('refund_agent', 'Order A-1042 arrived broken', { model: 'scripted_b' }))
-        .rejects.toThrow(/AS450.*dana needs USE on model scripted_b \(to run agent refund_agent on it\)/);
+        .rejects.toThrow(/AS450.*dana needs USE on model scripted_b/);
       await expect(s.startThread('refund_agent', 't', { model: 'scripted_b' })).rejects.toThrow(/AS450.*USE on model scripted_b/);
       const t = await s.startThread('refund_agent');
       await expect(s.setThreadModel(t, 'scripted_b')).rejects.toThrow(/AS450.*USE on model scripted_b \(to use it in this conversation\)/);

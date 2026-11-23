@@ -7,6 +7,13 @@ export interface Db {
   /** Run one statement in a READ ONLY transaction: any write fails. */
   queryReadOnly<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   exec(sql: string): Promise<void>;
+  /**
+   * Run one statement as the system: in its own transaction, with the asserted principal cleared for
+   * that transaction only. The executor and the memory worker use it, so a connection a caller has
+   * asserted a principal on (the CLI's --principal, say) still works for them, and so executor-only
+   * functions can refuse callers acting as a principal. Custom Db implementations may leave it out.
+   */
+  querySystem?<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   close(): Promise<void>;
   /**
    * LISTEN on a channel; the callback gets each NOTIFY payload. Returns an unsubscribe function.
@@ -44,8 +51,15 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
       const r = await pg.query(sql, params as any[]);
       return { rows: r.rows as any[] };
     },
+    // read-only work ends in ROLLBACK: nothing to keep, and session settings it changed are undone
     queryReadOnly: async (sql, params) => pg.transaction(async (tx) => {
       await tx.exec('SET TRANSACTION READ ONLY');
+      const r = await tx.query(sql, params as any[]);
+      await tx.rollback();
+      return { rows: r.rows as any[] };
+    }),
+    querySystem: async (sql, params) => pg.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('agentsql.principal', '', true)`);
       const r = await tx.query(sql, params as any[]);
       return { rows: r.rows as any[] };
     }),
@@ -135,18 +149,38 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       catch (e) { if (connectionLost(e)) gone = e; throw e; }
       finally { c.release(gone as any); }
     },
+    // One statement (the extended protocol, so "COMMIT; …" can't end the read-only transaction), ended
+    // with ROLLBACK, which also undoes any session setting the statement changed.
     queryReadOnly: async (sql, params) => {
       const c = await pool.connect();
+      let gone: unknown;
       try {
         await c.query('BEGIN READ ONLY');
-        const r = await c.query(sql, params as any[]);
-        await c.query('COMMIT');
+        const r = await c.query({ text: sql, values: (params ?? []) as any[], queryMode: 'extended' } as any);
+        await c.query('ROLLBACK');
         return { rows: r.rows };
       } catch (e) {
-        await c.query('ROLLBACK').catch(() => {});
+        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
         throw e;
       } finally {
-        c.release();
+        c.release(gone as any);
+      }
+    },
+    querySystem: async (sql, params) => {
+      const c = await pool.connect();
+      let gone: unknown;
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT set_config('agentsql.principal', '', true)`);
+        const r = await c.query(sql, params as any[]);
+        await c.query('COMMIT');
+        return { rows: lastRows(r) };
+      } catch (e) {
+        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
+        if (connectionLost(e)) gone = e;
+        throw e;
+      } finally {
+        c.release(gone as any);
       }
     },
     exec: async (sql) => {
@@ -190,4 +224,12 @@ export { sqlDir } from './migrations.js';
  */
 export async function migrate(db: Db, opts: MigrateOptions = {}): Promise<string[]> {
   return runMigrations(db, opts);
+}
+
+/** The same database, with every query run as the system (querySystem), where the Db supports it. */
+export function systemDb(db: Db): Db {
+  if (!db.querySystem || (db as any).__system) return db;
+  const sys: Db = { ...db, query: (sql, params) => db.querySystem!(sql, params) };
+  (sys as any).__system = true;
+  return sys;
 }

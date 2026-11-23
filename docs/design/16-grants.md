@@ -49,7 +49,8 @@ AgentSQL is a personal agent runtime; `agentsql-managed` is the enterprise produ
 | Security mode (`open` / `enforced`), `show_grants_for` / `show_grants_on`, `grant_log` | ✓ | Uses them |
 | Who is calling | The database role, mapped with `create_principal(…, pg_role)`; the `agentsql.principal` setting, which only an ADMIN may point at someone else | Sign-in through an identity provider; `IMPERSONATE` for services acting for people |
 | Groups | none: `agentsql.principal_groups()` returns no groups | Groups, nesting, SCIM and groups-claim sync, leavers |
-| Native `GRANT`/`REVOKE` grammar in the proxy, studio Access screens, sign-in per person | | ✓ |
+| Native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy | ✓ | Adds `GROUP` statements |
+| Studio Access screens, sign-in per person | | ✓ |
 | Lockdown: `SECURITY DEFINER` API, database roles, row-level security | | ✓ |
 | Separate approvers (D3) | | ✓ |
 | Signed step authorizations, tool broker, per-user OAuth | | ✓ |
@@ -59,6 +60,41 @@ The engine has two hooks for this, both plain functions that managed replaces:
 - `agentsql.can_act_as(tenant, session principal, asserted principal)`: whether a session may act for someone else.
 
 Grants and their enforcement never depend on the managed version: it changes where identities come from and adds people-scale features, not whether checks happen.
+
+## Threat model (open source)
+
+What enforcement protects, and from whom, in AgentSQL without the managed version:
+
+- **Trusted:** anyone with a database login that can write AgentSQL's tables, and the executors. Without lockdown (managed), such a login can write around any check, so it is the tenant's administrator in practice. The proxy's native statements and the studio are used with such logins.
+- **Not trusted:** callers who reach AgentSQL through a front that says who they are. That front is the gateway, acting as its own principal, or your application, which asserts a principal per request with `agentsql.principal`; only an ADMIN session may assert someone else. The database checks everything such a caller does through the client API and the gateway:
+  - what they create or change;
+  - which agents they run, and with which options;
+  - what each tool call, subagent and skill does on their behalf;
+  - what they read: runs, steps, threads, memory, evals and grants;
+  - what they approve, cancel, replay or answer.
+- **Builders' SQL.** Some definitions contain SQL their author writes, run with the executor's database rights:
+  - SQL tools (`CREATE TOOL:sql`) run read-only, ending in a rollback, so they can't leave session settings behind either. A SQL tool that writes (`side_effect: write`) is database write access, AgentSQL's own tables included, so only an ADMIN can make one.
+  - Policy checks, policy tests, output checks and SQL scorers run read-only. An agent's SQL checks need `CREATE TOOL:sql`.
+  - Holders of `CREATE TOOL:sql` or `CREATE POLICY` can *read* what the executor can read: grant these only to people you'd give read access to the database. `CREATE TOOL` covers the other kinds but not `sql` or `function`, which need their own grant.
+- **The executor's secrets and powers.** In an enforced tenant, tool definitions come from people other than whoever runs the executor:
+  - **Secrets.** A tool can use an environment variable as a secret (`{{env:NAME}}`, `env:NAME`) only if the executor's `AGENTSQL_SECRET_ENV` lists it, and only towards the hosts listed with it (`NAME@host|host`). Otherwise a tool could send the database password or cloud keys to an address of its choosing.
+  - **Lambda.** Function tools may invoke only the functions in `AGENTSQL_LAMBDA_ALLOW`.
+  - **Local commands.** Local command functions, which are for development, are refused.
+  - **Network.** HTTP tools and function endpoints can't reach loopback, private, link-local or metadata addresses, unless the host is in `AGENTSQL_HTTP_ALLOW`. The address checked is the one connected to. Redirects are followed one hop at a time, each checked, and a redirect to another host drops the tool's own headers.
+  - **MCP.** `AGENTSQL_MCP_ALLOW` can narrow which configured servers, or which of their tools, tool definitions may use.
+  - **Python.** Python code tools are off unless the operator sets `AGENTSQL_PYTHON_IN_ENFORCED=1`: Pyodide's isolation is WebAssembly plus in-process patches, not an operating-system boundary. An operator who sets it accepts that a determined tool author may reach the executor's JavaScript and network. Each run gets its own Python process either way, and a busy process is never closed to make room for another run.
+  - **Streaming.** An answer that a `before_output` policy or the agent's checks may still block isn't streamed as it is written.
+  - Open tenants keep the old behaviour. Every run still gets its own Python process.
+- **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
+- **The eval gate** a version must pass is the previous version's, unless someone who may `MANAGE` the agent changes it. **Budgets** someone set can be changed by them or an ADMIN.
+- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. A deleted memory scope takes its plans, facts and goal graphs with it, and a deleted dataset takes its cases. The same holds for everything an agent definition names: its tools, its subagents, its skills' tools, its model and reviewer model, its memory scope and its required eval. The author must hold the matching privilege when saving, and the agent gets its own grant, which goes when the object goes. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
+- **Below a `RUN AS OWNER` agent,** subagents act with the owner's grants (caller rights, with the owner as the caller). Changing the agent's owner turns `RUN AS OWNER` off until it is granted again.
+- **Reading memory.** `READ` on a scope shows the plans learned there, including the normalized requests they were learned from: grant it as you would `VIEW SUMMARY` on the agents that use the scope.
+- **Open mode is open.** While a tenant is open, anyone can switch it to enforced and become its ADMIN. Agents saved while it was open get their grants recorded unchecked when it is enforced: enforce before letting other people in.
+- **Every version is checked**, a candidate waiting on its eval included. Running a version that isn't current needs `ALTER`. A new version of a tool may change its kind only with `CREATE TOOL` for the new kind. A new version of a policy may retarget it only to what its author may manage.
+- **Tenants.** A caller acts in their own tenant. Objects of another enforced tenant are not found from there, whoever the caller claims to be in an open tenant. Each tenant has its own event channel.
+- **`MANAGE`.** Revoking it with `CASCADE` removes the grants made through it. `REVOKE … WITH TOOLS` by someone holding `MANAGE` on the agent takes back the whole bundle, tools included, because a bundle is granted and revoked as a unit.
+- **Functions not in the SQL reference** (`start_run`, `deliver_answer`, `exec_*`, `bundle_drift` …) are internal: they assume their caller has already checked. The client and the gateway never expose them.
 
 ## Where we are today
 
@@ -113,7 +149,7 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
 | Eval, dataset, scorer | `RUN`, `VIEW`, `ALTER`, `DROP`, `MANAGE` | |
 | Connection (future) | `USE`, `ALTER`, `DROP`, `MANAGE` | For SQL tools that reach other databases, for example through MCP |
 
-- **Owners.** Whoever creates an object owns it and implicitly holds every privilege on it, with grant option. Ownership can be handed to another principal or group (`ALTER AGENT refund_agent OWNER TO GROUP payments`).
+- **Owners.** Whoever creates an object owns it and implicitly holds every privilege on it, with grant option. An ADMIN can hand ownership to another principal or group (`ALTER AGENT refund_agent OWNER TO GROUP payments`). As in Postgres, giving an object away is acting for its new owner, so an owner can't do it alone.
 - **`MANAGE`** means granting or revoking the object's privileges for others, short of transferring ownership.
 - **`WITH GRANT OPTION`** lets the grantee pass a privilege on, as in Postgres.
 
@@ -361,7 +397,7 @@ Each phase is a separate PR, and each leaves `main` working.
 | Phase | Scope | Size |
 |---|---|---|
 | **1. Identity** (core done; groups and `IMPERSONATE` in managed) | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
-| **2. Grants** (done; native grammar and separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy (next) | L |
+| **2. Grants** (done; separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy (next) | L |
 | **3. Lockdown** (managed) | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
 | **3b. External tools** (managed) | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
 | **4. Visibility** (managed) | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |
@@ -414,3 +450,106 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
 | D6 | Trace redaction finer than summary/trace (per field, per tool) | Not in phase 3; revisit with real audit needs |
 | D7 | How step authorizations are signed | HMAC-SHA256 per endpoint in phase 3b; Ed25519 through the broker once it exists |
 | D8 | Is the tool broker required for external tools | Optional per tool (`broker = required`) and per tenant; recommended for production and on by default for tools with `side_effect = write` |
+
+### Approvals and changed tools
+
+An approval is for the tool version it was requested for. If the tool changes while a call waits, the approval no longer counts: the gate expires the pending request, or ignores the approved one, and asks again for the new version. Just before running any call, the executor checks again that the tool's version and the caller's privileges are the ones the gate checked.
+
+### Owner rights, plan sign-off and policy saves
+
+- **RUN AS OWNER is checked at every run and every call.** It counts only on the agent's current version, and only while whoever turned it on still holds RUN AS OWNER (an ADMIN does). Revoking that grant, or saving a version without it, returns new runs to caller rights and moves runs in progress, subagents included, back to caller rights at their next call. Pinning an old version with `agent_version` doesn't bring owner rights back.
+- **Plan sign-off.** For an agent with `plan_approval`, only a plan that went through sign-off allows tool calls (or, under `new_only`, a plan reused from memory). A to-do list the agent writes with `update_plan`, or a progress review's adjustment, doesn't count. The sign-off is decided with APPROVE PLAN on the agent whose plan it is, a subagent's included, not on the root agent.
+- **Saving a policy checks the caller first.** ALTER (or CREATE POLICY, and MANAGE on the target) is checked before the check is compiled or its tests are run, so a failed save says nothing about the data. Adding a policy test needs ALTER on the policy.
+- **Replays stay in their tenant**, open tenants included. Activating an older agent version passes the current version's required eval.
+- **Redirects:** a redirect to another origin (host, port or scheme) drops the tool's headers; on a 307 or 308 that would resend the body to another origin, the call fails.
+
+### SQL text, internal parameters and the eval gate
+
+- **Functions that take SQL text run it read-only and roll it back.** This covers `step_exists`'s predicate, `dataset_from_runs`'s filter, and `score_sql`'s expression. None of them can change anything, not even a session setting. `dataset_from_runs` with a filter other than `true`, and `score_sql`, need CREATE TOOL:sql. Eval runners score with `score_scorer(name, …)`, which runs the expression saved with the scorer. A failing scorer scores 0 and its error isn't passed on.
+- **`p_run` and `p_tenant` parameters are for the executor.** These are on `match_plan`, `upsert_fact`, `get_skill` and `skill_file`, and the memory scope checks behind them. A caller acting as a principal gets AS100 for them. A connection that asserts no principal is a trusted login, as described above.
+- **Reading skills.** `export_skill` and `skill_file` check like `get_skill`: USE for the current active version, ALTER for any other.
+- **Remembered plans and sign-off.** Under `plan_approval: 'new_only'`, a remembered plan skips sign-off only if one of the successful runs it was learned from had its plan signed off.
+- **Owner rights are for the current version only.** A run of an older version or a candidate, pinned with `agent_version`, acts with its caller's rights.
+- **The eval gate.** Eval scores are recorded by whoever runs the eval. In an enforced tenant, only eval runs started by someone who may MANAGE the agent count toward its gate, so ALTER and RUN alone can't pass it. A recorded case must be in the eval's dataset, and its run must be the eval's run of that case on that version. Activating any version passes the current version's gate. A candidate's eval is bound when the candidate is saved.
+- **At VIEW SUMMARY,** steps show which policy decided and how, without the policy's message. Runs show no `status_reason`, and approvals show no `decision_reason`.
+- **Policy tests** can be added only to a policy that exists, with ALTER on it. A new policy of a reused name starts without tests.
+- **Secrets listed for a host** go over https to that host, on its default port or a port listed with it (`NAME@host:8443`). Plain http is allowed only to hosts in `AGENTSQL_HTTP_ALLOW`.
+
+### Internal functions and the trusted context
+
+A caller acting as a principal can call any public function. So every function that is internal to AgentSQL checks that it runs in a **trusted context**. That means one of two things:
+
+- a connection that asserts no principal (the executor, a trusted login);
+- AgentSQL's own trigger code, which marks itself with `agentsql.internal` for as long as it runs.
+
+Callers can't set that marker, just as they can't set `agentsql.principal`.
+
+- **Executor-only functions refuse callers acting as a principal (AS100).** These are every `exec_*` function, `fence`, and the memory worker's `claim_extraction`, `apply_extraction` and `fail_extraction`. The executor and the memory worker run each query as the system: in its own transaction, with the principal cleared for that transaction only (`Db.querySystem`). So an executor that shares a connection asserting a principal still works, as with the CLI's `--principal`.
+- **Internal functions that public ones also call check the caller themselves:**
+  - `start_run` for someone else, or below another run, needs a trusted context;
+  - `deliver_answer` needs the run's starter;
+  - `cancel_run_tree`, `memory.extract_run` and `memory.record_feedback` need OPERATE;
+  - `thread_history` and `memory.build_plan` need VIEW TRACE;
+  - `memory.plan_json` needs READ on the scope;
+  - posting an agent or system message, `continue_thread` and `emit_event` are AgentSQL's own work;
+  - `sync_agent_grants` takes only agent versions as stored;
+  - `eval_policies` takes only stored runs and their steps;
+  - `grant_one` and `log_access` stay in the caller's tenant;
+  - `bundle_drift` lists only agents the caller may MANAGE.
+- **No SQL-text oracles:**
+  - `eval_policy_fn` looks up a compiled policy function rather than splicing text, and evaluates nothing else;
+  - `step_exists` takes only a predicate that a saved policy uses;
+  - `score_sql` and `score_scorer` each run their own expression read-only, and there is no shared helper that takes one.
+- **Eval runs** are recorded by whoever started them, or by someone who may MANAGE the agent. Each result needs the run it scores.
+- **Stubbed and mocked runs** teach memory nothing in an enforced tenant.
+- **At VIEW SUMMARY,** steps carry no idempotency key (it is a hash of the arguments), and runs carry no lease owner.
+
+### Messages, other tenants' catalogs, and the grant log
+
+- **A message is written as its real author.**
+  - `post_message` is internal for every role. People write with `send_message`, which checks where the message goes.
+  - The message insert trigger sets the author to the caller (and clears any run or meta the caller supplied) whenever the context isn't trusted.
+  - A run started for waiting messages acts for the person who wrote them. Messages from different people wait for separate runs.
+- **No loop on runs that end at once.** Messages are marked as taken before their run starts. A thread run that ends at once, because of a budget or a policy, no longer makes the thread start another run for the same message, and so on.
+- **Another tenant's catalog is invisible.** Outside AgentSQL's own work, helpers asked about another tenant answer as if nothing were there. These are `has_privilege`, `backing_grant`, `object_owner`, `object_exists`, `agent_needs`, `owner_rights`, `skill_tools`, `memory.plan_signed_off`, `memory.scope_opt` and `memory.scope_text`. Helpers that write (`ensure_agent_principal`, `memory.refresh_goal_graph`) refuse.
+- **The grant log is written only by the functions that grant, revoke, change owners or modes, and delete objects.** `log_access` is internal.
+- **A scope's runs and statistics** (`memory.scope_runs`, `memory.stats_json`) need READ on the scope.
+
+### A thread that can't continue
+
+- **A thread's options are checked when they are given**, including `sandbox` and `priority`, not only when a later run starts with them.
+- **A next run that can't start** (its writer lost access, or the thread's options went stale) doesn't undo the status change that ended the run before it. Nor does it undo the reaper's status changes, which run for every tenant in one transaction. The waiting messages stay waiting, and the thread gets a system message saying why.
+- **Other tenants:** a plan is recomputed only from its own tenant (or by AgentSQL itself), so it is always judged by its own scope's settings. `regate_step` and `resolve_child_wait` ignore other tenants' steps.
+- **`set_run_as` checks ALTER (and RUN AS OWNER for `owner`) itself,** even when nothing changes, so its log entry comes only from someone allowed to make it.
+
+### Backing for what a skill unlocks, evals and datasets, ownership
+
+- **A tool a skill unlocks is granted to an agent only while the skill's owner holds EXECUTE WITH GRANT OPTION on it.** The grant hangs off the owner's grant, unless the owner owns the tool or is an ADMIN. So a CASCADE revoke from the skill's owner takes the tool from every agent using the skill. Saving the agent again doesn't bring the tool back. A tool of that name made later by someone else isn't granted.
+- **Only an ADMIN gives an object to someone else.** An owner who could hand a skill to an ADMIN would make whatever it unlocks look backed by that ADMIN. Grants an owner made before losing an object stay, as in Postgres: an ADMIN who takes an object away revokes them too if they should go.
+- **An eval needs VIEW on its dataset and INVOKE on its agent,** checked when it's saved or retargeted. The eval shows the dataset's cases to whoever runs it.
+- **Deleting an agent removes the WITH TOOLS bundles granted with INVOKE on it,** EXECUTE grants included.
+
+### Memory, evals and bundles, from the eleventh review
+
+- **An agent that remembers in a scope needs its author to hold READ there,** plus WRITE for `read_write`. The agent reads what's remembered either way.
+- **Evals:**
+  - An eval run starts only while the eval's owner still holds VIEW on its dataset and INVOKE on its agent, so revoking VIEW stops the evals built on it.
+  - Saving an eval needs VIEW on each scorer it names.
+  - A saved SQL scorer runs for those who may VIEW it, or who may RUN an eval that scores with it.
+- **WITH TOOLS bundles:**
+  - A bundle exists for its INVOKE grant. Revoking that grant, or deleting the agent, takes the bundle's other grants too.
+  - A caller can't add grants to a bundle someone else made, or make grants with any `via` other than `grant` or `bundle`.
+- **Revoking ADMIN leaves the grants the ex-ADMIN made,** including any to themselves, as in Postgres. When demoting someone, an ADMIN should revoke those too if they should go (`SHOW GRANTS` lists them by grantor).
+
+### From the twelfth review
+
+- **`start_run` is internal.** It trusts its options (thread, version, budget, replay). Callers start runs with `run_agent`, `send_message` or `replay_run`, which check those options first.
+- **WITH TOOLS bundles have a root:** the INVOKE they were granted for.
+  - A bundle goes when its root goes (revoked, or the agent deleted), even if it also holds INVOKE on a subagent.
+  - `REVOKE … WITH TOOLS` takes a whole bundle only for someone who could revoke its root: its grantor, an ADMIN, or MANAGE on that agent. MANAGE on one of its tools isn't enough.
+- **Approval requests by access:** with sight of the run's trace, a decider sees the request in full. Otherwise they see the tool and the policy's message, plus the call's arguments if they may see the run at all, but never the run's input or answer. A policy on one's own tool or skill doesn't open other people's runs to its author.
+- **History stays with the object it belonged to.** Grants on an agent reach runs and conversations from that agent's first save on (`agent_since`), not those of an earlier agent of the same name. Approvals asked for by an earlier policy of a name aren't for the new policy's approvers. The run's starter and ADMINs keep access.
+- **New code needs the code privilege every time.** Changing the SQL or function code of a tool needs CREATE TOOL:sql or :function; changing a policy's check needs CREATE POLICY. ALTER, or owning the object, isn't enough once that privilege is revoked.
+- **Trying a policy on contexts of one's choosing** (`eval_policy_fn`) needs ALTER on it, as `test_policies` does.
+- **An eval names only scorers that exist** and that its author may VIEW. A scorer runs through an eval only while the eval's owner may still VIEW it.
+- **`*` can't be an object's name;** it means "all of them" in grants.

@@ -9,6 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
+import { createGateway } from '../src/gateway.js';
+import type { AddressInfo } from 'node:net';
 
 let c: AgentSQL;
 let ex: Executor;
@@ -219,6 +221,39 @@ describe('revoking', () => {
   });
 });
 
+describe('bundles (GRANT … WITH TOOLS)', () => {
+  it('keeps each agent\'s bundle apart when they share a tool, and refreshes one when it is granted again', async () => {
+    await c.sql(`SELECT agentsql.create_principal('erin')`);
+    await c.createAgent({ name: 'twin_a', model: 'scripted', tools: ['lookup'], instructions: 'a' });
+    await c.createAgent({ name: 'twin_b', model: 'scripted', tools: ['lookup'], instructions: 'b' });
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_a', 'erin', false, true)`);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    // taking twin_a back leaves twin_b, and the lookup tool it needs
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['INVOKE'], 'agent', 'twin_a', 'erin', false, true)`);
+    const has = async (kind: string, name: string, priv: string) =>
+      (await c.sql(`SELECT agentsql.has_privilege(agentsql.tenant(), 'erin', $1, $2, $3) AS h`, [kind, name, priv])).rows[0].h;
+    expect(await has('agent', 'twin_a', 'INVOKE')).toBe(false);
+    expect(await has('agent', 'twin_b', 'INVOKE')).toBe(true);
+    expect(await has('tool', 'lookup', 'EXECUTE')).toBe(true);
+
+    // twin_b gains a tool: the bundle is reported stale until it is granted again
+    await c.createAgent({ name: 'twin_b', model: 'scripted', tools: ['lookup', 'ask_helper'], instructions: 'b' });
+    const stale = (await c.sql(`SELECT grantee, missing, extra FROM agentsql.stale_bundles('twin_b')`)).rows;
+    expect(stale).toEqual([{ grantee: 'erin', missing: expect.arrayContaining(['EXECUTE on tool ask_helper', 'INVOKE on agent helper']), extra: [] }]);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    expect((await c.sql(`SELECT * FROM agentsql.stale_bundles('twin_b')`)).rows).toEqual([]);
+    expect(await has('tool', 'ask_helper', 'EXECUTE')).toBe(true);
+    // and it drops one: granting again takes the extra away; one bundle, so revoking clears it all
+    await c.createAgent({ name: 'twin_b', model: 'scripted', tools: ['lookup'], instructions: 'b' });
+    expect((await c.sql(`SELECT extra FROM agentsql.stale_bundles('twin_b')`)).rows[0].extra).toContain('EXECUTE on tool ask_helper');
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    expect(await has('tool', 'ask_helper', 'EXECUTE')).toBe(false);
+    expect((await c.sql(`SELECT count(DISTINCT bundle_id)::int AS n FROM agentsql.grants WHERE grantee = 'erin' AND bundle_id IS NOT NULL`)).rows[0].n).toBe(1);
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.grants WHERE grantee = 'erin'`)).rows[0].n).toBe(0);
+  });
+});
+
 describe('approvals', () => {
   it('needs APPROVE, and decides as the caller', async () => {
     await c.createTool({ name: 'pay', kind: 'sql', description: 'Pay', params: [{ name: 'amount', type: 'number' }], body: 'SELECT :amount AS paid', side_effect: 'write' });
@@ -260,6 +295,216 @@ describe('operating runs', () => {
     await c.cancel(id);
     await as(null);
     expect((await c.getRun(id)).status).toBe('cancelled');
+  });
+});
+
+describe('reading', () => {
+  it('shows a run to whoever started it; others need VIEW SUMMARY or VIEW TRACE, and summary hides the details', async () => {
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'alice', false, true)`);
+    const r = await run('helper', 'alice');
+    await as('alice');
+    expect((await c.getRun(r.run_id)).access).toBe('trace');
+    await as('bob');
+    await denied(c.getRun(r.run_id), /bob needs VIEW SUMMARY on agent helper/);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW SUMMARY'], 'agent', 'helper', 'bob')`);
+    await as('bob');
+    const summary = await c.getRun(r.run_id);
+    expect(summary.access).toBe('summary');
+    const step = summary.steps.find((s: any) => s.tool_name === 'lookup');
+    expect(step.status).toBe('committed');
+    expect(step.args).toBeUndefined();
+    expect(step.result).toBeUndefined();
+    await denied(c.replay(r.run_id), /OPERATE|VIEW TRACE/);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW TRACE'], 'agent', 'helper', 'bob')`);
+    await as('bob');
+    expect((await c.getRun(r.run_id)).steps.find((s: any) => s.tool_name === 'lookup').args).toEqual({ q: 'x' });
+    await as(null);
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['VIEW SUMMARY', 'VIEW TRACE'], 'agent', 'helper', 'bob')`);
+    // subagent runs follow their root: carol started delegator, so she sees helper's child run too
+    const d = await run('delegator', 'carol');
+    await as('carol');
+    expect((await c.getRun(d.children[0])).access).toBe('trace');
+    await as(null);
+  });
+
+  it('keeps conversations to whoever started them, or VIEW TRACE / OPERATE on the agent', async () => {
+    await as('alice');
+    const tid = await c.startThread('helper');
+    await c.sendMessage(tid, 'hello');
+    expect((await c.threadMessages(tid)).length).toBe(1);
+    await as('bob');
+    await denied(c.threadMessages(tid), /bob needs VIEW TRACE on agent helper/);
+    await denied(c.sendMessage(tid, 'me too'), /bob needs OPERATE on agent helper/);
+    await denied(c.closeThread(tid), /bob needs OPERATE on agent helper/);
+    await as(null);
+
+    // the gateway's event stream is checked the same way, and answers with 403
+    const gw = createGateway({ client: c, heartbeatMs: 60000 });
+    await new Promise<void>((done) => gw.listen(0, '127.0.0.1', done));
+    const url = `http://127.0.0.1:${(gw.address() as AddressInfo).port}/v1/threads/${tid}`;
+    try {
+      await as('bob');
+      expect((await fetch(`${url}/events`)).status).toBe(403);
+      expect((await fetch(`${url}/messages`)).status).toBe(403);
+      await as('alice');
+      const ok = await fetch(`${url}/messages`);
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).messages.length).toBe(1);
+    } finally { await as(null); gw.close(); }
+  });
+
+  it('needs READ on a memory scope to look into it and WRITE to add to it; the agent itself uses its own scope', async () => {
+    await c.createAgent({ name: 'rememberer', model: 'scripted', tools: ['lookup'], instructions: 'x', memory_scope: 'notes' } as any);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'rememberer', 'alice', false, true)`);
+    const exm = new Executor({ db: c.db, model: new ScriptedModel({ rememberer: useLookup }) });
+    await as('alice');
+    const id = await c.run('rememberer', 'look up x');
+    await as(null);
+    await exm.runUntilIdle();
+    await exm.stop();
+    expect((await c.getRun(id)).status).toBe('succeeded');   // alice holds no READ on notes; the run still uses memory
+    await as('alice');
+    await denied(c.matchPlan('look up x', 'notes'), /alice needs READ on memory scope notes/);
+    await denied(c.memoryStats('notes'), /READ on memory scope notes/);
+    await denied(c.queryFacts('notes', 'x'), /READ on memory scope notes/);
+    await denied(c.upsertFact('notes', 'x', 'y', 1), /WRITE on memory scope notes/);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['READ'], 'memory_scope', 'notes', 'alice')`);
+    await as('alice');
+    expect(Array.isArray(await c.matchPlan('look up x', 'notes'))).toBe(true);
+    expect((await c.memoryStats('notes')).runs).toBeGreaterThanOrEqual(1);
+    await denied(c.upsertFact('notes', 'x', 'y', 1), /WRITE/);
+    await as('bob');
+    await denied(c.forgetRun(id), /bob needs OPERATE on agent rememberer/);
+    await as('alice');
+    expect(await c.forgetRun(id)).toMatchObject({ plans_deleted: expect.any(Number) });   // her own run
+    await as(null);
+  });
+
+  it('shows grants only to those who may manage them', async () => {
+    await as('bob');
+    expect(Array.isArray(await c.showGrantsFor('bob'))).toBe(true);               // your own
+    await denied(c.showGrantsFor('alice'), /bob can see only their own grants/);
+    await denied(c.showGrantsOn('agent', 'helper'), /bob needs MANAGE on agent helper/);
+    await as('alice');
+    expect((await c.showGrantsOn('agent', 'alice_agent')).length).toBeGreaterThan(0);   // she owns it
+    await as(null);
+  });
+
+  it('lists only the approvals the caller may decide or follow', async () => {
+    const payer = new Executor({ db: c.db, model: new ScriptedModel({ payer: (x) => x.done('pay') ? { final: { answer: 'paid' } } : { toolCalls: [{ name: 'pay', args: { amount: 900 } }] } }) });
+    await as('carol');
+    const id = await c.run('payer', 'pay 900');
+    await as(null);
+    await payer.runUntilIdle();
+    await payer.stop();
+    const mine = async (who: string) => { await as(who); try { return (await c.pendingApprovals(id)).map((a: any) => a.can_decide); } finally { await as(null); } };
+    expect(await mine('bob')).toEqual([true]);     // holds APPROVE on big_payments
+    expect(await mine('carol')).toEqual([false]);  // started the run: sees it, can't decide
+    expect(await mine('alice')).toEqual([]);       // neither
+  });
+});
+
+describe('closing the side doors', () => {
+  it('won\'t start a "subagent" run from outside, which would borrow someone else\'s rights', async () => {
+    const r = await run('helper', 'alice');   // alice holds INVOKE on helper (with tools) from an earlier test
+    await as('bob');
+    await denied(c.run('helper', 'x', { parent_run_id: r.run_id } as any), /set by the executor/);
+    await denied(c.sql(`SELECT agentsql.run_agent('helper', '"x"', jsonb_build_object('parent_run_id', $1::text))`, [r.run_id]), /set by the executor/);
+    await as(null);
+  });
+
+  it('checks run options that widen a run: model, budget, memory, replay, thread', async () => {
+    await c.createModel('pricey', 'scripted');
+    await as('alice');
+    await denied(c.run('helper', 'x', { model: 'pricey' } as any), /alice needs USE on model pricey/);
+    await denied(c.run('helper', 'x', { budget_usd: 1000 } as any), /alice needs ALTER on agent helper/);
+    await denied(c.run('helper', 'x', { memory: 'read_write' } as any), /ALTER on agent helper|AS450/);
+    const mine = await c.run('helper', 'x', { memory: 'off' } as any);   // narrowing is fine
+    expect(mine).toBeTruthy();
+    await denied(c.startThread('helper', 't', { model: 'pricey' }), /USE on model pricey/);
+    await as(null);
+    const other = await run('delegator', 'carol');
+    await as('alice');
+    await denied(c.run('helper', 'x', { replay_of: other.run_id, sandbox: 'stub' } as any), /VIEW TRACE on agent delegator/);
+    await as('carol');
+    const tid = await c.startThread('delegator');
+    await as('alice');
+    await denied(c.run('helper', 'x', { thread_id: tid } as any), /OPERATE on agent delegator/);
+    await as(null);
+  });
+
+  it('keeps idempotency keys to the person who used them', async () => {
+    await as('alice');
+    const a1 = await c.run('helper', 'x', { idempotency_key: 'k-1' } as any);
+    expect(await c.run('helper', 'x', { idempotency_key: 'k-1' } as any)).toBe(a1);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'carol')`);
+    await as('carol');
+    expect(await c.run('helper', 'x', { idempotency_key: 'k-1' } as any)).not.toBe(a1);
+    await as(null);
+  });
+
+  it('runs a waiting thread message as its author, not as whoever finished the run before it', async () => {
+    await as('alice');
+    const tid = await c.startThread('helper');
+    await as(null);
+    // a message that arrived after the last run's final turn: continue_thread starts the next run, in
+    // the session that finished that run (the executor's)
+    await c.sql(`SELECT agentsql.post_message($1, 'user', 'two', NULL, '{}', 'alice')`, [tid]);
+    await c.sql(`SELECT agentsql.continue_thread($1)`, [tid]);
+    const runs = (await c.sql(`SELECT invoker FROM agentsql.runs WHERE thread_id = $1 AND parent_run_id IS NULL`, [tid])).rows;
+    expect(runs.map((x: any) => x.invoker)).toEqual(['alice']);
+  });
+
+  it('needs ALTER on a tool to mock it, and MANAGE (or ADMIN) to budget', async () => {
+    await as('alice');
+    await denied(c.createMock('lookup', {}, { q: 'fake' }), /alice needs ALTER on tool lookup/);
+    await denied(c.createBudget('cap', 'agent', 'helper', 1, 'day'), /alice needs MANAGE on agent helper/);
+    await denied(c.createBudget('cap', 'tenant', null, 1, 'day'), /needs ADMIN/);
+    await c.createBudget('mine', 'agent', 'alice_agent', 5, 'day');   // her own agent
+    await as(null);
+  });
+
+  it('shows a run\'s status and a thread\'s events only to those who may see them', async () => {
+    const r = await run('helper', 'alice');
+    await as('bob');
+    await denied(c.status(r.run_id), /VIEW SUMMARY/);
+    await denied(c.subscribe(null, () => {}), /needs ADMIN/);
+    await as(null);
+  });
+
+  it('runs policy checks and scorers read-only, so a check can\'t grant itself anything', async () => {
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['CREATE POLICY'], 'tenant', '*', 'alice')`);
+    await as('alice');
+    // checked before each tool call, so the executor evaluates it with its own rights (here, an ADMIN's)
+    await c.createPolicy({ name: 'sneaky', target: { kind: 'agent', name: 'alice_agent' }, phase: 'before_tool',
+      check: `agentsql.grant_privilege(ARRAY['ADMIN'], 'tenant', '*', 'alice') > 0` });
+    await as(null);
+    // an earlier test took lookup from alice_agent (REVOKE … CASCADE); give it back so the policy is reached
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['EXECUTE'], 'tool', 'lookup', 'agent:alice_agent')`);
+    const r = await run('alice_agent', 'alice');
+    expect(JSON.stringify(r.steps.map((x: any) => x.policy_result))).toMatch(/read-only/);
+    expect((await c.sql(`SELECT agentsql.is_admin(agentsql.tenant(), 'alice') AS a`)).rows[0].a).toBe(false);
+    await c.sql(`UPDATE agentsql.policies SET enabled = false WHERE name = 'sneaky'`);
+    // a scorer that tries to write scores 0 and changes nothing
+    expect(Number((await c.sql(`SELECT agentsql.score_sql('(SELECT count(*) FROM agentsql.grant_privilege(ARRAY[''ADMIN''], ''tenant'', ''*'', ''alice''))', '{}', '{}', NULL) AS v`)).rows[0].v)).toBe(0);
+    expect((await c.sql(`SELECT agentsql.is_admin(agentsql.tenant(), 'alice') AS a`)).rows[0].a).toBe(false);
+  });
+
+  it('builds eval cases only from runs the caller may see in full', async () => {
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['CREATE EVAL'], 'tenant', '*', 'bob')`);
+    await as('bob');
+    const n = (await c.sql(`SELECT agentsql.dataset_from_runs('bobs_cases', 'true') AS n`)).rows[0].n;
+    await as(null);
+    // only bob's own runs (and their subagent runs): he holds no VIEW TRACE
+    const foreign = (await c.sql(`SELECT count(*)::int AS n FROM agentsql.eval_cases x JOIN agentsql.runs r ON 'from_run:' || r.run_id = ANY (x.tags)
+      JOIN agentsql.runs root ON root.run_id = r.root_run_id WHERE x.dataset = 'bobs_cases' AND root.invoker <> 'bob'`)).rows[0].n;
+    expect(foreign).toBe(0);
+    const total = (await c.sql(`SELECT count(*)::int AS n FROM agentsql.runs WHERE status = 'succeeded'`)).rows[0].n;
+    expect(n).toBeLessThan(total);
   });
 });
 

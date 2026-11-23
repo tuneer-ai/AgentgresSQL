@@ -165,3 +165,128 @@ fn function_tools() {
     let s = tr("CREATE TOOL stats KIND code PARAMS (xs numeric[]) AS $$import statistics\nstatistics.mean(args['xs'])$$ WITH (language = python, timeout_ms = 3000)");
     assert!(s.contains(r#""sandbox":{"language":"python","timeout_ms":3000}"#), "{s}");
 }
+
+// ---------------------------------------------------------------- access
+
+#[test]
+fn postgres_grants_pass_through() {
+    unchanged("GRANT SELECT ON accounts TO bob");
+    unchanged("GRANT SELECT ON TABLE agent TO bob");
+    unchanged("GRANT SELECT ON tool TO bob");
+    unchanged("GRANT USAGE ON SCHEMA agent TO bob");
+    unchanged("GRANT SELECT ON agent.accounts TO bob");
+    unchanged("GRANT SELECT ON ALL TABLES IN SCHEMA public TO bob");
+    unchanged("GRANT EXECUTE ON FUNCTION f() TO bob");
+    unchanged("GRANT CREATE ON SCHEMA s TO bob");
+    unchanged("GRANT admin TO bob");
+    unchanged("REVOKE SELECT ON accounts FROM bob");
+    unchanged("CREATE GROUP support");
+    unchanged("ALTER GROUP support ADD USER bob");
+    unchanged("ALTER POLICY p ON accounts USING (true)");
+    unchanged("ALTER TABLE agent OWNER TO bob");
+    unchanged("SET search_path TO public");
+    unchanged("SHOW search_path");
+}
+
+#[test]
+fn grant_on_objects() {
+    assert_eq!(
+        tr("GRANT INVOKE ON AGENT refund_agent TO SERVICE support WITH TOOLS"),
+        "SELECT agentsql.grant_privilege(ARRAY['INVOKE']::text[], 'agent', 'refund_agent', 'support', false, true) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT EXECUTE ON TOOL get_order TO agent_builders WITH GRANT OPTION"),
+        "SELECT agentsql.grant_privilege(ARRAY['EXECUTE']::text[], 'tool', 'get_order', 'agent_builders', true, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT EXECUTE ON TOOL issue_refund TO AGENT refund_agent"),
+        "SELECT agentsql.grant_privilege(ARRAY['EXECUTE']::text[], 'tool', 'issue_refund', 'agent:refund_agent', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT VIEW SUMMARY, VIEW TRACE ON AGENT refund_agent TO \"alice@acme.com\", USER auditors"),
+        "SELECT agentsql.grant_privilege(ARRAY['VIEW SUMMARY', 'VIEW TRACE']::text[], 'agent', 'refund_agent', 'alice@acme.com', false, false) + agentsql.grant_privilege(ARRAY['VIEW SUMMARY', 'VIEW TRACE']::text[], 'agent', 'refund_agent', 'auditors', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT READ ON MEMORY SCOPE refund_memory TO PUBLIC"),
+        "SELECT agentsql.grant_privilege(ARRAY['READ']::text[], 'memory_scope', 'refund_memory', 'PUBLIC', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT APPROVE ON POLICY refund_cap TO finance"),
+        "SELECT agentsql.grant_privilege(ARRAY['APPROVE']::text[], 'policy', 'refund_cap', 'finance', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT RUN AS OWNER ON AGENT bot TO alice"),
+        "SELECT agentsql.grant_privilege(ARRAY['RUN AS OWNER']::text[], 'agent', 'bot', 'alice', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT EXECUTE ON ALL TOOLS TO ops"),
+        "SELECT agentsql.grant_privilege(ARRAY['EXECUTE']::text[], 'tool', '*', 'ops', false, false) AS granted"
+    );
+}
+
+#[test]
+fn grant_on_the_tenant() {
+    assert_eq!(
+        tr("GRANT CREATE AGENT, CREATE TOOL OF KIND mcp, http TO agent_builders"),
+        "SELECT agentsql.grant_privilege(ARRAY['CREATE AGENT', 'CREATE TOOL:mcp', 'CREATE TOOL:http']::text[], 'tenant', '*', 'agent_builders', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT CREATE TOOL OF KIND sql, CREATE MEMORY SCOPE TO bob"),
+        "SELECT agentsql.grant_privilege(ARRAY['CREATE TOOL:sql', 'CREATE MEMORY SCOPE']::text[], 'tenant', '*', 'bob', false, false) AS granted"
+    );
+    assert_eq!(
+        tr("GRANT ADMIN ON TENANT TO carol"),
+        "SELECT agentsql.grant_privilege(ARRAY['ADMIN']::text[], 'tenant', '*', 'carol', false, false) AS granted"
+    );
+}
+
+#[test]
+fn revoke() {
+    assert_eq!(
+        tr("REVOKE EXECUTE ON TOOL get_order FROM agent_builders CASCADE"),
+        "SELECT agentsql.revoke_privilege(ARRAY['EXECUTE']::text[], 'tool', 'get_order', 'agent_builders', true, false) AS revoked"
+    );
+    assert_eq!(
+        tr("REVOKE INVOKE ON AGENT refund_agent FROM support WITH TOOLS"),
+        "SELECT agentsql.revoke_privilege(ARRAY['INVOKE']::text[], 'agent', 'refund_agent', 'support', false, true) AS revoked"
+    );
+    assert_eq!(
+        tr("REVOKE CREATE AGENT FROM bob RESTRICT"),
+        "SELECT agentsql.revoke_privilege(ARRAY['CREATE AGENT']::text[], 'tenant', '*', 'bob', false, false) AS revoked"
+    );
+}
+
+#[test]
+fn principals_and_owners() {
+    assert_eq!(tr("CREATE PRINCIPAL \"alice@acme.com\""), "SELECT agentsql.create_principal('alice@acme.com', 'user', NULL)");
+    assert_eq!(
+        tr("CREATE PRINCIPAL support_portal KIND service FOR ROLE portal_svc"),
+        "SELECT agentsql.create_principal('support_portal', 'service', 'portal_svc')"
+    );
+    assert_eq!(tr("ALTER AGENT refund_agent OWNER TO payments"), "SELECT agentsql.alter_owner('agent', 'refund_agent', 'payments')");
+    assert_eq!(tr("ALTER POLICY refund_cap OWNER TO bob"), "SELECT agentsql.alter_owner('policy', 'refund_cap', 'bob')");
+    assert_eq!(tr("ALTER MEMORY SCOPE m OWNER TO bob"), "SELECT agentsql.alter_owner('memory_scope', 'm', 'bob')");
+    assert_eq!(tr("ALTER AGENT support_bot RUN AS OWNER"), "SELECT agentsql.set_run_as('support_bot', 'owner')");
+    assert_eq!(tr("ALTER AGENT support_bot RUN AS CALLER"), "SELECT agentsql.set_run_as('support_bot', 'caller')");
+    // groups belong to agentsql-managed: these stay Postgres statements
+    unchanged("ALTER GROUP support ADD MEMBER bob");
+    unchanged("GRANT IMPERSONATE ON GROUP customers TO portal");
+    assert!(translate("CREATE PRINCIPAL support KIND group").unwrap_err().contains("user or a service"));
+}
+
+#[test]
+fn show_grants_and_mode() {
+    assert_eq!(tr("SHOW GRANTS FOR \"alice@acme.com\""), "SELECT * FROM agentsql.show_grants_for('alice@acme.com')");
+    assert_eq!(tr("SHOW GRANTS ON TOOL issue_refund"), "SELECT * FROM agentsql.show_grants_on('tool', 'issue_refund')");
+    assert_eq!(tr("SHOW GRANTS"), "SELECT * FROM agentsql.show_grants_for(agentsql.principal())");
+    assert_eq!(tr("SET SECURITY MODE enforced"), "SELECT agentsql.set_security_mode('enforced') AS result");
+    assert_eq!(tr("SHOW SECURITY MODE"), "SELECT agentsql.security_mode() AS security_mode");
+    assert_eq!(tr("SHOW CURRENT PRINCIPAL"), "SELECT agentsql.principal() AS principal");
+}
+
+#[test]
+fn access_errors() {
+    assert!(translate("GRANT FLY ON AGENT x TO bob").unwrap_err().contains("unknown privilege FLY"));
+    assert!(translate("GRANT INVOKE ON TOOL x TO bob WITH TOOLS").unwrap_err().contains("WITH TOOLS applies to an agent"));
+    assert!(translate("SET SECURITY MODE strict").unwrap_err().contains("open or enforced"));
+}

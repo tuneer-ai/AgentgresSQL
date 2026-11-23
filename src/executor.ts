@@ -1,5 +1,5 @@
 import os from 'node:os';
-import type { Db } from './db.js';
+import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
@@ -103,7 +103,7 @@ export class Executor {
   private memory: MemoryWorker;
 
   constructor(private opts: ExecutorOptions) {
-    this.db = opts.db;
+    this.db = systemDb(opts.db);   // the executor acts as the system, whatever principal the connection carries
     this.id = opts.id ?? `ex-${os.hostname()}-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
     this.mcp = opts.mcpServers ? new McpToolAdapter(opts.mcpServers) : undefined;
     this.adapters = {
@@ -189,6 +189,7 @@ export class Executor {
     const r = await this.db.query('SELECT agentsql.exec_context($1, $2) AS c', [runId, this.id]);
     const ctx = r.rows[0].c as RunContext;
     ctx.skills = ctx.skills ?? [];
+    ctx.enforced = !!(await this.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
@@ -395,6 +396,9 @@ export class Executor {
     const m = this.model(ctx);
     const thread = ctx.run.thread_id;
     if (!thread || this.opts.streaming === false) return m.call(ctx);
+    // an answer that a policy or check may still block isn't streamed: only the accepted answer is shown
+    ctx.outputChecked ??= !!(await this.db.query('SELECT agentsql.output_is_checked($1) AS c', [ctx.run.run_id])).rows[0]?.c;
+    if (ctx.outputChecked) return m.call(ctx);
     const runId = ctx.run.run_id;
     const channel = `agentsql_thread_${thread.replace(/-/g, '')}`;
     const batcher = new DeltaBatcher(async (d) => {
@@ -474,13 +478,16 @@ export class Executor {
     const o = ctx.agent.options ?? {};
     if (!(o.plan_first || o.plan_approval)) return 'ok';
     const plans = ctx.steps.filter((s) => s.kind === 'plan');
-    if (plans.some((s) => s.status === 'committed' || s.status === 'awaiting_approval')) return 'ok';
+    // with sign-off, only a plan that went through it (or a remembered one, under 'new_only') counts;
+    // a to-do list written with update_plan doesn't stand in for it
+    const counts = (s: any) => !o.plan_approval || s.args?.approval === 'required' || (o.plan_approval === 'new_only' && s.args?.source === 'memory');
+    if (plans.some((s) => (s.status === 'committed' || s.status === 'awaiting_approval') && counts(s))) return 'ok';
     // A request that needs no tools (a greeting, say) gets no plan. If the agent then reaches for a
     // tool anyway, the gate blocks it and it plans now, without the no-plan option.
     const skipped = [...ctx.steps].reverse().find((s) => s.kind === 'note' && s.args?.plan === 'none');
     const blockedSinceSkip = !!skipped && ctx.steps.some((s) => s.seq > skipped.seq && (s.kind === 'tool' || s.kind === 'subagent') && s.status === 'blocked');
     if (skipped && !blockedSinceSkip) return 'ok';
-    if (ctx.steps.some((s) => ACTION_KINDS.includes(s.kind) && s.status !== 'blocked')) return 'ok';
+    if (!o.plan_approval && ctx.steps.some((s) => ACTION_KINDS.includes(s.kind) && s.status !== 'blocked')) return 'ok';
     const rejected = plans.filter((s) => s.status === 'blocked');
     const maxRev = Number(o.max_plan_revisions ?? 3);
     if (rejected.length >= maxRev) {
@@ -488,7 +495,9 @@ export class Executor {
       return 'stop';
     }
     const feedback = rejected.length ? (rejected.at(-1)!.policy_result ?? []).map((p: any) => p.message).join('; ') : '';
-    const fromMemory = ctx.plan?.source === 'identical' && !feedback;
+    // a remembered plan stands in for sign-off only if a person once signed it off
+    const fromMemory = ctx.plan?.source === 'identical' && !feedback && (o.plan_approval !== 'new_only'
+      || !!(await this.db.query('SELECT memory.plan_signed_off($1, $2) AS ok', [ctx.plan!.plan_id, ctx.run.tenant_id])).rows[0]?.ok);
     const needsSignoff = o.plan_approval === true || (o.plan_approval === 'new_only' && !fromMemory);
     let text: string | null;
     let source: string;
@@ -667,6 +676,16 @@ export class Executor {
     if (!tool) {
       await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify({ class: 'config', message: `tool ${s.tool_name} not found` })]);
       return 'done';
+    }
+    if (tool.kind !== 'builtin') {
+      // still allowed, and still the version the gate checked? (a revoke, or a new version, since)
+      const why = (await this.db.query('SELECT agentsql.exec_recheck_step($1, $2) AS e', [s.step_id, this.id])).rows[0]?.e;
+      const stale = s.tool_version != null && tool.version !== s.tool_version;
+      if (why || stale) {
+        await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id,
+          JSON.stringify({ class: 'denied', message: why ?? `tool ${tool.name} changed since this call was checked`, retryable: false })]);
+        return 'done';
+      }
     }
     if (recovering && tool.kind === 'agent') {
       // a subagent step left running: children already exist if a wait was recorded

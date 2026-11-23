@@ -149,6 +149,33 @@ describe.skipIf(!pgUrl || !bin)('native SQL through agentsql-proxy', () => {
     await expect(client.db.exec(`CREATE TOOL misplaced KIND http TARGET HTTP GET 'https://x' WITH (language = python)`)).rejects.toThrow(/code tools only/);
   });
 
+  it('grants and revokes in native SQL', async () => {
+    await client.db.exec(`
+      CREATE TABLE tool (id int);                                   -- a Postgres table called tool
+      GRANT SELECT ON tool TO PUBLIC;                               -- Postgres's GRANT, passed through
+      SET SECURITY MODE enforced;
+      CREATE PRINCIPAL "alice@acme.com";
+      CREATE PRINCIPAL bob;
+      GRANT INVOKE ON AGENT refund_agent TO "alice@acme.com" WITH TOOLS;
+      GRANT CREATE AGENT, CREATE TOOL OF KIND sql TO bob;
+      GRANT APPROVE ON POLICY refund_limit TO bob WITH GRANT OPTION;
+    `);
+    expect((await client.sql('SHOW SECURITY MODE')).rows[0].security_mode).toBe('enforced');
+    const alice = (await client.sql(`SHOW GRANTS FOR "alice@acme.com"`)).rows.map((r: any) => `${r.object_kind}:${r.object_name}:${r.privilege}`);
+    expect(alice).toEqual(expect.arrayContaining(['agent:refund_agent:INVOKE', 'tool:get_order:EXECUTE', 'tool:refund_calc:EXECUTE']));
+    const onPolicy = (await client.sql('SHOW GRANTS ON POLICY refund_limit')).rows.find((r: any) => r.grantee === 'bob');
+    expect(onPolicy).toMatchObject({ privilege: 'APPROVE', grant_option: true });
+    expect((await client.sql(`SELECT has_table_privilege('public', 'tool', 'SELECT') AS ok`)).rows[0].ok).toBe(true);
+
+    await client.db.exec(`REVOKE INVOKE ON AGENT refund_agent FROM "alice@acme.com" WITH TOOLS`);
+    expect((await client.sql(`SHOW GRANTS FOR "alice@acme.com"`)).rows.filter((r: any) => r.object_name === 'refund_agent')).toEqual([]);
+
+    await client.db.exec(`ALTER AGENT refund_agent OWNER TO bob`);
+    expect((await client.sql(`SELECT owner FROM agentsql.agents WHERE name = 'refund_agent' AND is_current`)).rows[0].owner).toBe('bob');
+    await expect(client.db.exec(`GRANT FLY ON AGENT refund_agent TO bob`)).rejects.toThrow(/unknown privilege FLY/);
+    await client.db.exec(`SET SECURITY MODE open`);
+  });
+
   it('connects over TLS when the proxy requires it', async () => {
     // a self-signed certificate for localhost (openssl ships with macOS and the CI runners)
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-tls-'));

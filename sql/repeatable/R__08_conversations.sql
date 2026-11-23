@@ -7,7 +7,7 @@
 --   new_run — nothing is running: a new run starts with the message as input and the thread so far as history.
 -- When a top-level run on a thread finishes, its answer is posted to the thread as an agent message.
 --
--- Events (pg_notify, JSON, at commit): channel agentsql_events gets every event; channel
+-- Events (pg_notify, JSON, at commit): channel agentsql.events_channel(tenant) gets every event of a tenant; channel
 -- agentsql_thread_<thread id without dashes> gets the events of one thread. Event types:
 --   message {thread_id, message_id, seq, role, content, meta}
 --   step    {run_id, thread_id, step_id, seq, kind, tool, status, args, error}
@@ -18,14 +18,24 @@ CREATE OR REPLACE FUNCTION agentsql.thread_channel(p_thread uuid) RETURNS text L
   SELECT 'agentsql_thread_' || replace(p_thread::text, '-', '')
 $$;
 
+-- Every event of a tenant goes to that tenant's own channel (not one shared by all tenants).
+CREATE OR REPLACE FUNCTION agentsql.events_channel(p_tenant text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT 'agentsql_events_' || substr(md5(p_tenant), 1, 24)
+$$;
+
 -- Send one event; payloads stay under NOTIFY's 8000-byte limit.
 CREATE OR REPLACE FUNCTION agentsql.emit_event(p_thread uuid, payload jsonb) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE t text := payload::text;
+DECLARE t text := payload::text; tn text;
 BEGIN
+  -- events are AgentSQL's own (published by its triggers): a caller can't put words in an agent's mouth
+  -- on someone's live stream
+  PERFORM agentsql.require_trusted('emit_event');
+  tn := coalesce((SELECT x.tenant_id FROM agentsql.threads x WHERE x.thread_id = p_thread),
+                 (SELECT x.tenant_id FROM agentsql.runs x WHERE x.run_id = (payload->>'run_id')::uuid));
   IF octet_length(t) > 7900 THEN
     t := (payload - 'content' - 'args' - 'error' || jsonb_build_object('truncated', true))::text;
   END IF;
-  PERFORM pg_notify('agentsql_events', t);
+  IF tn IS NOT NULL THEN PERFORM pg_notify(agentsql.events_channel(tn), t); END IF;
   IF p_thread IS NOT NULL THEN PERFORM pg_notify(agentsql.thread_channel(p_thread), t); END IF;
 END $$;
 
@@ -39,6 +49,9 @@ CREATE OR REPLACE FUNCTION agentsql.post_message(p_thread uuid, p_role text, p_c
                                                  p_meta jsonb DEFAULT '{}', p_author text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE t agentsql.threads; n int; mid uuid;
 BEGIN
+  -- AgentSQL's own: people write with send_message (which checks who is writing, and where it goes),
+  -- the agent's and the system's messages come from the runtime
+  PERFORM agentsql.require_trusted(format('posting a %s message', p_role));
   SELECT * INTO t FROM agentsql.threads WHERE thread_id = p_thread FOR UPDATE;   -- serializes seq per thread
   IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('thread %s not found', p_thread)); END IF;
   SELECT coalesce(max(seq), 0) + 1 INTO n FROM agentsql.messages WHERE thread_id = p_thread;
@@ -55,7 +68,12 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = agent AND a.is_current) THEN
     PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent));
   END IF;
+  -- the thread's options apply to every run on it: check them now, as for run_agent
+  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' THEN
+    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id or replay_of');
+  END IF;
   IF options ? 'model' THEN PERFORM agentsql.check_model_choice(options->>'model', 'to use it in this conversation'); END IF;
+  PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(options, '{}'));
   INSERT INTO agentsql.threads (agent_name, title, options) VALUES (agent, title, coalesce(options, '{}')) RETURNING thread_id INTO tid;
   RETURN tid;
 END $$;
@@ -72,11 +90,13 @@ BEGIN
   PERFORM agentsql.require('model', p_model, 'USE', p_principal, t, false, p_why);
 END $$;
 
--- The model a conversation's next runs use. NULL goes back to the agent's own model.
+-- The model a conversation's next runs use. NULL goes back to the agent's own model. Changing it is
+-- steering the conversation: OPERATE, as for closing it (its starter holds that).
 CREATE OR REPLACE FUNCTION agentsql.set_thread_model(p_thread uuid, p_model text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM 1 FROM agentsql.threads WHERE thread_id = p_thread AND tenant_id = agentsql.tenant() FOR UPDATE;
   IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('thread %s not found', p_thread)); END IF;
+  PERFORM agentsql.require_thread_access(p_thread, 'OPERATE');
   IF p_model IS NOT NULL THEN PERFORM agentsql.check_model_choice(p_model, 'to use it in this conversation'); END IF;
   UPDATE agentsql.threads
   SET options = CASE WHEN p_model IS NULL THEN options - 'model' ELSE options || jsonb_build_object('model', p_model) END,
@@ -84,15 +104,26 @@ BEGIN
   WHERE thread_id = p_thread;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.close_thread(p_thread uuid) RETURNS void LANGUAGE sql AS $$
-  UPDATE agentsql.threads SET status = 'closed', updated_at = clock_timestamp() WHERE thread_id = p_thread AND tenant_id = agentsql.tenant()
-$$;
+CREATE OR REPLACE FUNCTION agentsql.close_thread(p_thread uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require_thread_access(p_thread, 'OPERATE');
+  UPDATE agentsql.threads SET status = 'closed', updated_at = clock_timestamp() WHERE thread_id = p_thread AND tenant_id = agentsql.tenant();
+END $$;
 
 -- Answer an ask_user question on a run: completes the question step and resumes the run when
 -- nothing else holds it. Returns false when the run has no open question.
 CREATE OR REPLACE FUNCTION agentsql.answer_question(p_run uuid, content text, p_message uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  -- only the person who started the run (or an ADMIN): the answer steers a run that acts with their rights
+  PERFORM agentsql.require_run_starter(p_run, 'answer its questions');
+  RETURN agentsql.deliver_answer(p_run, content, p_message);
+END $$;
+
+-- The answer itself, for callers already allowed to give it (send_message: the thread's own messages).
+CREATE OR REPLACE FUNCTION agentsql.deliver_answer(p_run uuid, content text, p_message uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE w agentsql.waits;
 BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_starter(p_run, 'answer its questions'); END IF;
   -- lock the run first: the executor parks it (exec_yield_user) under the same lock, so an answer
   -- that races the parking either sees the run waiting or is seen by it
   PERFORM 1 FROM agentsql.runs WHERE run_id = p_run FOR UPDATE;
@@ -113,20 +144,25 @@ END $$;
 
 -- Send a user message to a thread. Returns {message_id, delivered: answer|queued|new_run, run_id}.
 CREATE OR REPLACE FUNCTION agentsql.send_message(p_thread uuid, content text, p_opts jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE t agentsql.threads; mid uuid; q record; act agentsql.runs; rid uuid;
+DECLARE t agentsql.threads; mid uuid; q record; act agentsql.runs; rid uuid; prev text;
 BEGIN
   SELECT * INTO t FROM agentsql.threads WHERE thread_id = p_thread AND tenant_id = agentsql.tenant();
   IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('thread %s not found', p_thread)); END IF;
   IF t.status <> 'open' THEN PERFORM agentsql.raise('AS100', 'thread is closed'); END IF;
   IF coalesce(btrim(content), '') = '' THEN PERFORM agentsql.raise('AS100', 'message is empty'); END IF;
+  -- posted as AgentSQL's own work, by the caller, as themselves (the message trigger checks they may write here)
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);
   mid := agentsql.post_message(p_thread, 'user', content, NULL, '{}', agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
 
   -- 1. an open question on any run of this thread (a subagent may be the one asking)
   SELECT w.run_id INTO q FROM agentsql.waits w JOIN agentsql.runs r ON r.run_id = w.run_id
    WHERE r.thread_id = p_thread AND w.kind = 'user_reply' AND NOT w.resolved AND NOT agentsql.is_terminal(r.status)
    ORDER BY w.created_at LIMIT 1;
   IF q.run_id IS NOT NULL THEN
-    PERFORM agentsql.answer_question(q.run_id, content, mid);
+    PERFORM agentsql.require_run_starter(q.run_id, 'answer its questions');
+    PERFORM agentsql.deliver_answer(q.run_id, content, mid);   -- the message trigger checked who may write here
     UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = q.run_id, meta = meta || '{"answers":true}' WHERE message_id = mid;
     RETURN jsonb_build_object('message_id', mid, 'delivered', 'answer', 'run_id', q.run_id);
   END IF;
@@ -134,23 +170,41 @@ BEGIN
   -- 2. a run in progress takes it at its next turn
   SELECT * INTO act FROM agentsql.runs WHERE run_id = t.active_run_id;
   IF act.run_id IS NOT NULL AND NOT agentsql.is_terminal(act.status) THEN
+    PERFORM agentsql.require_run_starter(act.run_id, 'add to it while it runs');
     RETURN jsonb_build_object('message_id', mid, 'delivered', 'queued', 'run_id', act.run_id);
   END IF;
 
   -- 3. start a run; the thread so far is its history
-  rid := agentsql.run_agent(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread));
-  UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = rid WHERE message_id = mid;
-  UPDATE agentsql.threads SET active_run_id = rid WHERE thread_id = p_thread;
+  IF p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id' THEN
+    PERFORM agentsql.raise('AS100', 'parent_run_id and parent_step_id are set by the executor for subagent runs');
+  END IF;
+  -- the thread's options and this message's, as they'll apply to a run acting for the sender, now
+  PERFORM agentsql.check_run_options(t.tenant_id, t.agent_name, coalesce(t.options, '{}') || coalesce(p_opts, '{}'));
+  -- taken before the run starts: a run that ends at once (a budget, a policy) must not find it waiting
+  -- and start another for it, and so on
+  UPDATE agentsql.messages SET consumed_at = clock_timestamp() WHERE message_id = mid;
+  PERFORM set_config('agentsql.internal', '1', true);   -- start_run is internal; checked above
+  rid := agentsql.start_run(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread),
+                            agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
+  UPDATE agentsql.messages SET run_id = rid WHERE message_id = mid;
+  -- (a run that already ended doesn't replace a live one a nested trigger made active meanwhile)
+  UPDATE agentsql.threads th SET active_run_id = rid WHERE th.thread_id = p_thread
+    AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = th.active_run_id AND x.run_id <> rid AND NOT agentsql.is_terminal(x.status));
   RETURN jsonb_build_object('message_id', mid, 'delivered', 'new_run', 'run_id', rid);
 END $$;
 
+DROP FUNCTION IF EXISTS agentsql.thread_messages(uuid, int);
 CREATE OR REPLACE FUNCTION agentsql.thread_messages(p_thread uuid, after_seq int DEFAULT 0)
 RETURNS TABLE (seq int, role text, content text, run_id uuid, meta jsonb, created_at timestamptz, message_id uuid)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM agentsql.require_thread_access(p_thread, 'VIEW TRACE');
+  RETURN QUERY
   SELECT m.seq, m.role, m.content, m.run_id, m.meta, m.created_at, m.message_id FROM agentsql.messages m
   JOIN agentsql.threads t ON t.thread_id = m.thread_id
-  WHERE m.thread_id = p_thread AND t.tenant_id = agentsql.tenant() AND m.seq > after_seq ORDER BY m.seq
-$$;
+  WHERE m.thread_id = p_thread AND t.tenant_id = agentsql.tenant() AND m.seq > after_seq ORDER BY m.seq;
+END $$;
 
 -- ---------------------------------------------------------------- executor side
 
@@ -158,6 +212,7 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_take_messages(p_run uuid, executor text) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; m record; n int := 0; nseq int;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_take_messages');   -- executor-only
   r := agentsql.fence(p_run, executor);
   IF r.thread_id IS NULL OR r.parent_run_id IS NOT NULL THEN RETURN 0; END IF;
   FOR m IN SELECT * FROM agentsql.messages WHERE thread_id = r.thread_id AND role = 'user' AND consumed_at IS NULL ORDER BY seq FOR UPDATE LOOP
@@ -175,6 +230,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_ask_user(p_step uuid, executor text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps; r agentsql.runs;
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_ask_user');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
   IF EXISTS (SELECT 1 FROM agentsql.waits WHERE step_id = p_step AND kind = 'user_reply') THEN RETURN; END IF;
@@ -188,6 +244,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_yield_user(p_run uuid, executor text) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM agentsql.require_unasserted('exec_yield_user');   -- executor-only
   PERFORM 1 FROM agentsql.runs WHERE run_id = p_run FOR UPDATE;   -- see answer_question
   PERFORM agentsql.fence(p_run, executor);
   IF EXISTS (SELECT 1 FROM agentsql.waits WHERE run_id = p_run AND kind = 'user_reply' AND NOT resolved) THEN
@@ -199,20 +256,30 @@ BEGIN
 END $$;
 
 -- Thread history for a run: messages before the run's first message, most recent last.
-CREATE OR REPLACE FUNCTION agentsql.thread_history(p_run uuid, max_messages int DEFAULT 30) RETURNS jsonb LANGUAGE sql STABLE AS $$
+-- The executor's: the conversation so far, for a run's model. Anyone else needs sight of the run's trace.
+CREATE OR REPLACE FUNCTION agentsql.thread_history(p_run uuid, max_messages int DEFAULT 30) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE out jsonb;
+BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_access(p_run, 'trace'); END IF;
   WITH r AS (SELECT run_id, thread_id FROM agentsql.runs WHERE run_id = p_run AND thread_id IS NOT NULL AND parent_run_id IS NULL),
   first AS (SELECT min(m.seq) AS s FROM agentsql.messages m, r WHERE m.thread_id = r.thread_id AND m.run_id = r.run_id)
-  SELECT coalesce(jsonb_agg(jsonb_build_object('role', x.role, 'content', left(x.content, 2000)) ORDER BY x.seq), '[]') FROM (
+  SELECT coalesce(jsonb_agg(jsonb_build_object('role', x.role, 'content', left(x.content, 2000)) ORDER BY x.seq), '[]') INTO out FROM (
     SELECT m.seq, m.role, m.content FROM agentsql.messages m, r, first
     WHERE m.thread_id = r.thread_id AND m.seq < coalesce(first.s, 2147483647) AND m.role IN ('user','agent')
-    ORDER BY m.seq DESC LIMIT max_messages) x
-$$;
+    ORDER BY m.seq DESC LIMIT max_messages) x;
+  RETURN out;
+END $$;
 
 -- ---------------------------------------------------------------- triggers: replies and events
 
 CREATE OR REPLACE FUNCTION agentsql.runs_thread() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE prev text;
 BEGIN
   IF NEW.thread_id IS NULL OR NEW.status = OLD.status THEN RETURN NULL; END IF;
+  -- what follows is AgentSQL's own work (the agent's reply, the next run for waiting messages), done
+  -- whoever changed the run's status: marked internal for its duration
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);
   PERFORM agentsql.emit_event(NEW.thread_id, jsonb_build_object('type', 'run', 'run_id', NEW.run_id, 'thread_id', NEW.thread_id,
             'status', NEW.status, 'reason', NEW.status_reason, 'agent', NEW.agent_name, 'depth', NEW.depth));
   IF NEW.parent_run_id IS NULL AND agentsql.is_terminal(NEW.status) AND NOT agentsql.is_terminal(OLD.status) THEN
@@ -225,9 +292,18 @@ BEGIN
     UPDATE agentsql.threads SET active_run_id = NULL WHERE thread_id = NEW.thread_id AND active_run_id = NEW.run_id;
     -- messages that arrived too late for this run start the next one
     IF EXISTS (SELECT 1 FROM agentsql.messages WHERE thread_id = NEW.thread_id AND role = 'user' AND consumed_at IS NULL) THEN
-      PERFORM agentsql.continue_thread(NEW.thread_id);
+      -- a next run that can't start (its writer lost access, the thread's options went stale) must not
+      -- undo this run's status change, or the reaper's for every tenant: the messages stay waiting and
+      -- the thread says why
+      BEGIN
+        PERFORM agentsql.continue_thread(NEW.thread_id);
+      EXCEPTION WHEN OTHERS THEN
+        PERFORM agentsql.post_message(NEW.thread_id, 'system', format('Could not start the next run: %s', SQLERRM), NULL,
+                                      jsonb_build_object('kind', 'error'));
+      END;
     END IF;
   END IF;
+  PERFORM set_config('agentsql.internal', prev, true);
   RETURN NULL;
 END $$;
 DROP TRIGGER IF EXISTS runs_thread ON agentsql.runs;
@@ -235,39 +311,58 @@ CREATE TRIGGER runs_thread AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW 
 
 -- Start a run for user messages nobody has taken yet (joined into one input).
 CREATE OR REPLACE FUNCTION agentsql.continue_thread(p_thread uuid) RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE t agentsql.threads; txt text; ids uuid[]; rid uuid;
+DECLARE t agentsql.threads; txt text; ids uuid[]; rid uuid; who text;
 BEGIN
+  PERFORM agentsql.require_trusted('continue_thread');   -- the run trigger and the executor start the next run
   SELECT * INTO t FROM agentsql.threads WHERE thread_id = p_thread FOR UPDATE;
+  -- the waiting messages of whoever wrote first: a run acts for one person, so messages from someone
+  -- else wait for the next run, which acts for them
+  SELECT m.author INTO who FROM agentsql.messages m
+  WHERE m.thread_id = p_thread AND m.role = 'user' AND m.consumed_at IS NULL ORDER BY m.seq LIMIT 1;
   SELECT string_agg(content, E'\n\n' ORDER BY seq), array_agg(message_id) INTO txt, ids
-    FROM agentsql.messages WHERE thread_id = p_thread AND role = 'user' AND consumed_at IS NULL;
+    FROM agentsql.messages WHERE thread_id = p_thread AND role = 'user' AND consumed_at IS NULL AND author IS NOT DISTINCT FROM who;
   IF txt IS NULL OR t.status <> 'open' THEN RETURN NULL; END IF;
   PERFORM set_config('agentsql.tenant_id', t.tenant_id, true);
-  rid := agentsql.run_agent(t.agent_name, to_jsonb(txt), coalesce(t.options, '{}') || jsonb_build_object('thread_id', p_thread));
-  UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = rid WHERE message_id = ANY (ids);
-  UPDATE agentsql.threads SET active_run_id = rid WHERE thread_id = p_thread;
+  -- the run acts as whoever wrote the waiting messages, not whoever finished the run before it; the
+  -- thread's options are checked for them, now
+  PERFORM agentsql.check_run_options(t.tenant_id, t.agent_name, coalesce(t.options, '{}'), coalesce(who, t.created_by));
+  -- taken before the run starts, so a run that ends at once doesn't find them waiting and loop
+  UPDATE agentsql.messages SET consumed_at = clock_timestamp() WHERE message_id = ANY (ids);
+  rid := agentsql.start_run(t.agent_name, to_jsonb(txt), coalesce(t.options, '{}') || jsonb_build_object('thread_id', p_thread),
+                            coalesce(who, t.created_by));
+  UPDATE agentsql.messages SET run_id = rid WHERE message_id = ANY (ids);
+  -- (a run that already ended doesn't replace a live one a nested trigger made active meanwhile)
+  UPDATE agentsql.threads th SET active_run_id = rid WHERE th.thread_id = p_thread
+    AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = th.active_run_id AND x.run_id <> rid AND NOT agentsql.is_terminal(x.status));
   RETURN rid;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.steps_event() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE th uuid; dep int;
+DECLARE th uuid; dep int; prev text;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.status = OLD.status THEN RETURN NULL; END IF;
   SELECT thread_id, depth INTO th, dep FROM agentsql.runs WHERE run_id = NEW.run_id;
   IF th IS NULL THEN RETURN NULL; END IF;   -- only conversation runs publish step events
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);
   PERFORM agentsql.emit_event(th, jsonb_build_object('type', 'step', 'run_id', NEW.run_id, 'thread_id', th, 'step_id', NEW.step_id,
             'seq', NEW.seq, 'depth', dep, 'kind', NEW.kind, 'tool', NEW.tool_name, 'status', NEW.status,
             'args', CASE WHEN octet_length(coalesce(NEW.args::text, '')) <= 2000 THEN NEW.args END,
             'message', (SELECT string_agg(p->>'message', '; ') FROM jsonb_array_elements(NEW.policy_result) p WHERE p->>'outcome' NOT IN ('pass','warn')),
             'error', CASE WHEN NEW.error IS NOT NULL THEN left(coalesce(NEW.error->>'message', NEW.error::text), 500) END));
+  PERFORM set_config('agentsql.internal', prev, true);
   RETURN NULL;
 END $$;
 DROP TRIGGER IF EXISTS steps_event ON agentsql.steps;
 CREATE TRIGGER steps_event AFTER INSERT OR UPDATE OF status ON agentsql.steps FOR EACH ROW EXECUTE FUNCTION agentsql.steps_event();
 
 CREATE OR REPLACE FUNCTION agentsql.messages_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE prev text := coalesce(current_setting('agentsql.internal', true), '');
 BEGIN
+  PERFORM set_config('agentsql.internal', '1', true);
   PERFORM agentsql.emit_event(NEW.thread_id, jsonb_build_object('type', 'message', 'thread_id', NEW.thread_id, 'message_id', NEW.message_id,
             'seq', NEW.seq, 'role', NEW.role, 'content', left(NEW.content, 4000), 'run_id', NEW.run_id, 'meta', NEW.meta - 'output'));
+  PERFORM set_config('agentsql.internal', prev, true);
   RETURN NULL;
 END $$;
 DROP TRIGGER IF EXISTS messages_event ON agentsql.messages;
@@ -275,15 +370,17 @@ CREATE TRIGGER messages_event AFTER INSERT ON agentsql.messages FOR EACH ROW EXE
 
 -- An approval request on a conversation run is announced in the thread.
 CREATE OR REPLACE FUNCTION agentsql.approvals_thread() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE th uuid;
+DECLARE th uuid; prev text := coalesce(current_setting('agentsql.internal', true), '');
 BEGIN
   SELECT thread_id INTO th FROM agentsql.runs WHERE run_id = NEW.run_id;
   IF th IS NULL THEN RETURN NULL; END IF;
+  PERFORM set_config('agentsql.internal', '1', true);   -- AgentSQL's own message, whoever caused the approval
   PERFORM agentsql.post_message(th, 'system',
     format('Waiting for approval%s: %s', coalesce(' (' || NEW.approver_role || ')', ''),
            coalesce((SELECT po.message FROM agentsql.policies po WHERE po.tenant_id = NEW.tenant_id AND po.name = NEW.policy_name AND po.is_current),
                     CASE WHEN NEW.policy_name = 'plan_approval' THEN 'the plan needs sign-off before the agent acts' END, NEW.policy_name)),
     NEW.run_id, jsonb_build_object('kind', 'approval', 'approval_id', NEW.approval_id, 'policy', NEW.policy_name));
+  PERFORM set_config('agentsql.internal', prev, true);
   RETURN NULL;
 END $$;
 DROP TRIGGER IF EXISTS approvals_thread ON agentsql.approvals;

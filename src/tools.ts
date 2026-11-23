@@ -1,3 +1,4 @@
+import { EgressError, toolFetch } from './egress.js';
 import type { Db } from './db.js';
 import type { RunRow, StepRow, ToolDef } from './types.js';
 
@@ -87,11 +88,51 @@ export function secretValue(ref: string | undefined): string | undefined {
 }
 
 /**
+ * Which of the executor's environment variables tool definitions may use as secrets, and where they may
+ * be sent. AGENTSQL_SECRET_ENV is a comma-separated list of NAME or NAME@host|host:
+ *   AGENTSQL_SECRET_ENV="GITHUB_TOKEN@api.github.com,SLACK_TOKEN@slack.com|hooks.slack.com,INTERNAL_KEY"
+ * In an enforced tenant, where tools are defined by people other than whoever runs the executor, only
+ * listed variables can be used, and only towards their hosts when hosts are given: a tool can't send the
+ * executor's database password or cloud keys to an address of its choosing. In an open tenant, with no
+ * list set, any variable can be used, as before.
+ */
+export function secretAllowed(name: string, destination: string | undefined, enforced: boolean, spec = process.env.AGENTSQL_SECRET_ENV): boolean {
+  if (!spec?.trim()) return !enforced;
+  for (const entry of spec.split(',').map((e) => e.trim()).filter(Boolean)) {
+    const [n, hosts] = entry.split('@');
+    if (n !== name) continue;
+    if (!hosts) return true;
+    let u: URL;
+    try { if (!destination) return false; u = new URL(destination); } catch { return false; }
+    const host = u.hostname.toLowerCase();
+    const listed = hosts.split('|').map((h) => h.trim().toLowerCase());
+    // https to a listed host, on its default port or one listed with it (host:port); plain http only to
+    // a host the operator allows it for (AGENTSQL_HTTP_ALLOW), so the secret can't leave unencrypted
+    if (u.protocol === 'https:') return listed.includes(u.port ? `${host}:${u.port}` : host);
+    const httpOk = (process.env.AGENTSQL_HTTP_ALLOW ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    return u.protocol === 'http:' && httpOk.includes(host) && listed.some((h) => h === host || h.startsWith(host + ':'));
+  }
+  return false;
+}
+
+/** Whether the run's tenant enforces grants (cached per run). */
+const enforcedCache = new Map<string, boolean>();
+export async function runEnforced(ctx: { db?: Db; run?: { run_id: string; tenant_id: string } }): Promise<boolean> {
+  if (!ctx.db || !ctx.run?.tenant_id) return false;   // a tool tried outside a run (agentsql tool test)
+  const hit = enforcedCache.get(ctx.run.run_id);
+  if (hit !== undefined) return hit;
+  const v = !!(await ctx.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
+  if (enforcedCache.size > 5000) enforcedCache.clear();
+  enforcedCache.set(ctx.run.run_id, v);
+  return v;
+}
+
+/**
  * An environment for a child process: the few variables a program needs to start (PATH, HOME, …) plus
  * the ones the configuration lists. Values may be secret references (`env:VAR`). Nothing else from
  * the executor's environment (model keys, cloud credentials) is passed on unless inherit is true.
  */
-export function childEnv(extra: Record<string, string> | undefined, inherit = false): { env: Record<string, string>; missing: string[] } {
+export function childEnv(extra: Record<string, string> | undefined, inherit = false, enforced = false): { env: Record<string, string>; missing: string[] } {
   const base: Record<string, string> = {};
   const keep = process.platform === 'win32'
     ? ['APPDATA', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'PATH', 'PROCESSOR_ARCHITECTURE', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'USERNAME', 'USERPROFILE', 'PROGRAMFILES']
@@ -102,7 +143,7 @@ export function childEnv(extra: Record<string, string> | undefined, inherit = fa
   const missing: string[] = [];
   for (const [k, v] of Object.entries(extra ?? {})) {
     if (SECRET_REF.test(String(v))) {
-      const val = secretValue(String(v));
+      const val = secretAllowed(String(v).slice(4), undefined, enforced) ? secretValue(String(v)) : undefined;
       if (val === undefined) missing.push(String(v)); else base[k] = val;
     } else base[k] = String(v);
   }
@@ -174,13 +215,19 @@ export function limitResult(value: unknown, maxBytes: number | undefined): unkno
 }
 
 // ---------------------------------------------------------------- HTTP tools
+export class BadArgs extends Error {}
 const PLACEHOLDER = /\{\{(env:[A-Za-z_][A-Za-z0-9_]*|\w+)\}\}/g;
 
 function fill(template: any, args: Record<string, any>): any {
   if (typeof template === 'string') {
     const whole = template.match(/^\{\{(\w+)\}\}$/);
     if (whole) return args[whole[1]];
-    return template.replace(/\{\{(\w+)\}\}/g, (_m, k) => encodeURIComponent(String(args[k] ?? '')));
+    return template.replace(/\{\{(\w+)\}\}/g, (_m, k) => {
+      const v = String(args[k] ?? '');
+      // "." and ".." are path steps, not values: they would move the request to another endpoint
+      if (v === '.' || v === '..') throw new BadArgs(`argument ${k} may not be "${v}"`);
+      return encodeURIComponent(v);
+    });
   }
   if (Array.isArray(template)) return template.map((t) => fill(t, args));
   if (template && typeof template === 'object') return Object.fromEntries(Object.entries(template).map(([k, v]) => [k, fill(v, args)]));
@@ -191,16 +238,23 @@ function fill(template: any, args: Record<string, any>): any {
  * Header values may hold arguments ({{name}}) and secrets ({{env:VAR}}), in one pass so an argument
  * can never be read as a secret reference. Secrets are allowed in headers only, not the URL or body.
  */
-export function fillHeaders(template: Record<string, string>, args: Record<string, any>): { headers: Record<string, string>; missing: string[] } {
+export function fillHeaders(template: Record<string, string>, args: Record<string, any>, opts: { url?: string; enforced?: boolean } = {}):
+    { headers: Record<string, string>; missing: string[]; refused: string[] } {
   const missing: string[] = [];
+  const refused: string[] = [];
   const headers = Object.fromEntries(Object.entries(template ?? {}).map(([k, v]) => [k, String(v).replace(PLACEHOLDER, (_m, ref: string) => {
     if (!ref.startsWith('env:')) return String(args[ref] ?? '');
+    if (!secretAllowed(ref.slice(4), opts.url, !!opts.enforced)) { refused.push(ref); return ''; }
     const val = secretValue(ref);
     if (val === undefined) { missing.push(ref); return ''; }
     return val;
   })]));
-  return { headers, missing };
+  return { headers, missing, refused };
 }
+
+const refusedError = (refs: string[], url?: string) => ({ ok: false as const, error: { class: 'config', retryable: false,
+  message: `secret ${refs.join(', ')} may not be used${url ? ` towards ${(() => { try { return new URL(url).hostname; } catch { return url; } })()}` : ''}: list it in the executor's AGENTSQL_SECRET_ENV (NAME@host)` } });
+export { refusedError };
 
 /**
  * target: {"method":"POST","url":"https://api/x/{{id}}","headers":{"authorization":"Bearer {{env:API_TOKEN}}"},
@@ -210,17 +264,22 @@ export class HttpToolAdapter implements ToolAdapter {
   constructor(private fetchImpl: typeof fetch = fetch) {}
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
-    const filled = fillHeaders(t.headers ?? {}, args);
+    let url0: string | undefined;
+    try { url0 = typeof t.url === 'string' ? fill(t.url, args) : undefined; }
+    catch (e) { if (e instanceof BadArgs) return { ok: false, error: { class: 'bad_args', message: e.message, retryable: false } }; throw e; }
+    const enforced = await runEnforced(ctx);
+    const filled = fillHeaders(t.headers ?? {}, args, { url: url0, enforced });
+    if (filled.refused.length) return refusedError(filled.refused, url0);
     if (filled.missing.length) return { ok: false, error: { class: 'config', message: `secret ${filled.missing.join(', ')} is not set`, retryable: false } };
     const headers: Record<string, string> = { 'content-type': 'application/json', ...filled.headers };
     if (tool.idempotency === 'key') headers['Idempotency-Key'] = ctx.idempotencyKey;
     const method = (t.method ?? 'GET').toUpperCase();
     try {
-      const res = await this.fetchImpl(fill(t.url, args), {
+      const res = await toolFetch(fill(t.url, args), {
         method, headers,
         body: method === 'GET' ? undefined : JSON.stringify(t.body ? fill(t.body, args) : args),
         signal: AbortSignal.timeout(tool.timeout_ms),
-      });
+      }, { enforced, toolHeaders: Object.keys(t.headers ?? {}), fetchImpl: this.fetchImpl === fetch ? undefined : this.fetchImpl });
       const text = await res.text();
       let body: unknown = text;
       try { body = JSON.parse(text); } catch { /* keep text */ }
@@ -234,6 +293,10 @@ export class HttpToolAdapter implements ToolAdapter {
       }
       return { ok: true, result: body };
     } catch (e) {
+      if (e instanceof BadArgs) return { ok: false, error: { class: 'bad_args', message: e.message, retryable: false } };
+      if (e instanceof EgressError || (e as any)?.cause instanceof EgressError) {
+        return { ok: false, error: { class: 'config', message: errMessage((e as any)?.cause instanceof EgressError ? (e as any).cause : e), retryable: false } };
+      }
       return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
     }
   }
@@ -285,6 +348,14 @@ export class McpToolAdapter implements ToolAdapter {
 
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
+    // In an enforced tenant the operator can narrow which configured servers, and which of their tools,
+    // tool definitions may reach: AGENTSQL_MCP_ALLOW="payments,github/list_issues" (server or server/tool).
+    const allow = process.env.AGENTSQL_MCP_ALLOW?.trim();
+    if (allow && await runEnforced(ctx)) {
+      const name = String(t.tool ?? tool.name);
+      const ok = allow.split(',').map((x) => x.trim()).some((x) => x === String(t.server) || x === `${t.server}/${name}`);
+      if (!ok) return { ok: false, error: { class: 'config', retryable: false, message: `MCP ${t.server}/${name} is not in the executor's AGENTSQL_MCP_ALLOW` } };
+    }
     try {
       const client = await this.client(t.server);
       const callArgs = { ...args };
@@ -319,8 +390,9 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
   }
   if (run.replay_of) {
     const r = await db.query(
-      `SELECT result FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND args = $3::jsonb AND status = 'committed'
-       ORDER BY seq LIMIT 1`, [run.replay_of, tool, JSON.stringify(args ?? {})]);
+      `SELECT s.result FROM agentsql.steps s JOIN agentsql.runs r ON r.run_id = s.run_id
+       WHERE s.run_id = $1 AND r.tenant_id = $4 AND s.tool_name = $2 AND s.args = $3::jsonb AND s.status = 'committed'
+       ORDER BY s.seq LIMIT 1`, [run.replay_of, tool, JSON.stringify(args ?? {}), run.tenant_id]);
     if (r.rows.length) return { ok: true, result: r.rows[0].result };
   }
   const m = await db.query(
@@ -335,7 +407,7 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
 
 // ---------------------------------------------------------------- code tools (sandboxed)
 export interface CodeSandboxProvider {
-  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number }): Promise<ToolResult>;
+  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string }): Promise<ToolResult>;
 }
 
 /**
@@ -388,20 +460,41 @@ export class QuickJsSandbox implements CodeSandboxProvider {
  * Limits come from tool.sandbox: {language, timeout_ms, memory_mb}.
  */
 /** Python in Pyodide, in a locked-down child process (see python.ts). Started on first use. */
+/**
+ * One Python process per run: state a call leaves behind (a profiler hook, a patched module) can reach
+ * only later calls of the same run, never another run, principal or tenant. A few processes are kept;
+ * the least recently used is closed.
+ */
 export class PyodideSandbox implements CodeSandboxProvider {
-  private sb?: import('./python.js').PythonSandbox;
-  async run(req: { language: string; code: string; input: unknown; timeoutMs: number }): Promise<ToolResult> {
+  private procs = new Map<string, import('./python.js').PythonSandbox>();
+  private busy = new Map<string, number>();
+  constructor(private max = 4) {}
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
-    this.sb ??= new PythonSandbox();
+    const key = req.key ?? 'default';
+    let sb = this.procs.get(key);
+    if (sb) this.procs.delete(key);   // re-insert: most recently used last
+    sb ??= new PythonSandbox();
+    this.procs.set(key, sb);
+    // close the least recently used idle processes beyond the limit (a busy one is never killed for
+    // another run's sake)
+    for (const [k, old] of [...this.procs]) {
+      if (this.procs.size <= this.max) break;
+      if (k !== key && !this.busy.has(k)) { this.procs.delete(k); old.close(); }
+    }
+    this.busy.set(key, (this.busy.get(key) ?? 0) + 1);
     try {
-      const r = await this.sb.run(req.code, req.input, req.timeoutMs);
+      const r = await sb.run(req.code, req.input, req.timeoutMs);
       return { ok: true, result: { value: r.value, logs: r.logs } };
     } catch (e: any) {
       return { ok: false, error: { class: e.kind === 'timeout' ? 'timeout' : e.kind === 'sandbox_error' ? 'sandbox_error' : 'code_error', message: e.message, ...(e.detail ? { detail: e.detail } : {}) },
         ...(e.logs?.length ? { result: { logs: e.logs } } : {}) };
+    } finally {
+      const n = (this.busy.get(key) ?? 1) - 1;
+      if (n > 0) this.busy.set(key, n); else this.busy.delete(key);
     }
   }
-  close() { this.sb?.close(); }
+  close() { for (const sb of this.procs.values()) sb.close(); this.procs.clear(); }
 }
 
 const LANGUAGES: Record<string, 'javascript' | 'python'> = { javascript: 'javascript', js: 'javascript', python: 'python', py: 'python' };
@@ -416,7 +509,7 @@ export class CodeToolAdapter implements ToolAdapter {
   constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox(), python?: CodeSandboxProvider) {
     this.python = python ?? new PyodideSandbox();
   }
-  async execute(tool: ToolDef, args: Record<string, any>): Promise<ToolResult> {
+  async execute(tool: ToolDef, args: Record<string, any>, ctx?: ToolContext): Promise<ToolResult> {
     const sb = tool.sandbox ?? {};
     const code = tool.body ?? args.code;
     if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: 'no code to run' } };
@@ -426,7 +519,17 @@ export class CodeToolAdapter implements ToolAdapter {
       language, code, input: tool.body ? args : (args.input ?? null),
       timeoutMs: Number(sb.timeout_ms ?? (language === 'python' ? 5000 : 2000)), memoryMb: Number(sb.memory_mb ?? 32),
     };
-    return language === 'python' ? this.python.run(req) : this.sandbox.run(req);
+    if (language === 'python') {
+      // Pyodide isolates Python inside WebAssembly and patches the network out of its process, but that
+      // is not an operating-system boundary. In an enforced tenant, where code tools are written by
+      // other people (or by a model they prompt), it is off unless the operator accepts that.
+      if (ctx && await runEnforced(ctx) && process.env.AGENTSQL_PYTHON_IN_ENFORCED !== '1') {
+        return { ok: false, error: { class: 'config', retryable: false,
+          message: 'Python code tools are off in an enforced tenant (set AGENTSQL_PYTHON_IN_ENFORCED=1 on the executor to allow them); use JavaScript or a function tool' } };
+      }
+      return this.python.run({ ...req, key: ctx?.run?.run_id });
+    }
+    return this.sandbox.run(req);
   }
   close() { this.python.close?.(); }
 }

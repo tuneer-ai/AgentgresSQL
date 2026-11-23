@@ -82,6 +82,9 @@ fn words(tokens: &[TokenWithSpan], n: usize) -> Vec<String> {
 /// (`CREATE POLICY … ON table`, `SHOW search_path`) are left alone.
 fn is_native(tokens: &[TokenWithSpan]) -> bool {
     let w = words(tokens, 8);
+    if grants::is_access(&words(tokens, 64)) {
+        return true;
+    }
     let s = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
     match s(0) {
         "CREATE" => {
@@ -470,6 +473,10 @@ impl<'a> P<'a> {
     fn statement(&mut self) -> R<String> {
         let first = self.peek_word().unwrap_or_default();
         let sql = match first.as_str() {
+            "CREATE" if matches!(self.p.peek_nth_token(1).token, Token::Word(ref w) if w.value.eq_ignore_ascii_case("PRINCIPAL")) => {
+                self.p.next_token();
+                self.create_principal()?
+            }
             "CREATE" => {
                 self.p.next_token();
                 if self.eat("OR") {
@@ -483,6 +490,9 @@ impl<'a> P<'a> {
                     _ => return self.err("MODEL, TOOL, AGENT or POLICY"),
                 }
             }
+            "GRANT" | "REVOKE" => self.grant_or_revoke()?,
+            "ALTER" => self.alter_access()?,
+            "SET" => self.set_security_mode()?,
             "RUN" => self.run_agent()?,
             "APPROVE" | "DENY" => self.decide()?,
             "CANCEL" => {
@@ -867,6 +877,12 @@ impl<'a> P<'a> {
 
     fn show(&mut self) -> R<String> {
         self.expect("SHOW")?;
+        if self.eat("GRANTS") {
+            return self.show_grants();
+        }
+        if self.is("SECURITY") || self.is("CURRENT") {
+            return Ok(self.show_access());
+        }
         Ok(if self.eat("RUNS") {
             let limit = if self.eat("LIMIT") { self.number("a limit")? } else { json!(20) };
             format!("SELECT * FROM agentsql.v_runs ORDER BY created_at DESC LIMIT {limit}")
@@ -900,6 +916,8 @@ fn translate_statement(tokens: Vec<TokenWithSpan>, src: &str, index: &LineIndex)
     let mut p = P { p: df.parser, src, index };
     p.statement()
 }
+
+mod grants;
 
 #[cfg(test)]
 mod tests;

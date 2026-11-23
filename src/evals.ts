@@ -85,7 +85,7 @@ export async function runEval(client: AgentSQL, executor: Executor, evalName: st
         const def = scorerDefs.find((s: any) => s.name === ref.scorer);
         if (!def) throw new Error(`scorer ${ref.scorer} not found`);
         const v = def.kind === 'sql'
-          ? n((await client.sql('SELECT agentsql.score_sql($1, $2, $3, $4) AS v', [def.spec.expr, JSON.stringify(run.output ?? null), JSON.stringify(c.expected ?? null), runId])).rows[0].v)
+          ? n((await client.sql('SELECT agentsql.score_scorer($1, $2, $3, $4) AS v', [def.name, JSON.stringify(run.output ?? null), JSON.stringify(c.expected ?? null), runId])).rows[0].v)
           : scoreCase(def.kind, def.spec, c, run, run.steps);
         scores[ref.scorer] = v;
         total += v * (ref.weight ?? 1); wsum += ref.weight ?? 1;

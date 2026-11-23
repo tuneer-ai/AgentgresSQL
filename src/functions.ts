@@ -15,7 +15,8 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { ToolDef } from './types.js';
-import { childEnv, fillHeaders, rateLimit, secretValue, type ToolAdapter, type ToolContext, type ToolResult } from './tools.js';
+import { childEnv, fillHeaders, rateLimit, refusedError, runEnforced, secretAllowed, secretValue, type ToolAdapter, type ToolContext, type ToolResult } from './tools.js';
+import { EgressError, toolFetch } from './egress.js';
 
 export interface FunctionRequest {
   tool: string;
@@ -77,9 +78,20 @@ export class FunctionToolAdapter implements ToolAdapter {
       idempotency_key: ctx.idempotencyKey, sandbox: ctx.run.sandbox_mode,
     };
     const timeoutMs = tool.timeout_ms ?? 60000;
-    if (t.lambda) return this.lambda(String(t.lambda), req, timeoutMs);
-    if (t.http) return this.http(t.http, req, timeoutMs);
-    if (t.command) return this.command(String(t.command), t, req, timeoutMs);
+    const enforced = await runEnforced(ctx);
+    if (t.lambda) {
+      // in an enforced tenant a tool's author is not whoever runs the executor: only functions the
+      // operator lists (AGENTSQL_LAMBDA_ALLOW: names or ARNs, a trailing * for a prefix) may be invoked
+      if (enforced && !lambdaAllowed(String(t.lambda))) {
+        return { ok: false, error: { class: 'config', retryable: false, message: `Lambda ${t.lambda} is not in the executor's AGENTSQL_LAMBDA_ALLOW` } };
+      }
+      return this.lambda(String(t.lambda), req, timeoutMs);
+    }
+    if (t.http) return this.http(t.http, req, timeoutMs, enforced);
+    if (t.command) {
+      if (enforced) return { ok: false, error: { class: 'config', retryable: false, message: 'local command functions run on the executor host: not available in an enforced tenant' } };
+      return this.command(String(t.command), t, req, timeoutMs);
+    }
     return { ok: false, error: { class: 'config', message: `function tool ${tool.name} has no target` } };
   }
 
@@ -110,9 +122,10 @@ export class FunctionToolAdapter implements ToolAdapter {
     return interpret(payload);
   }
 
-  private async http(h: Record<string, any>, req: FunctionRequest, timeoutMs: number): Promise<ToolResult> {
+  private async http(h: Record<string, any>, req: FunctionRequest, timeoutMs: number, enforced = false): Promise<ToolResult> {
     const body = JSON.stringify(req);
-    const extra = fillHeaders(h.headers ?? {}, {});   // values may hold secrets as {{env:VAR}}
+    const extra = fillHeaders(h.headers ?? {}, {}, { url: h.url, enforced });   // values may hold secrets as {{env:VAR}}
+    if (extra.refused.length) return refusedError(extra.refused, h.url);
     if (extra.missing.length) return { ok: false, error: { class: 'config', message: `secret ${extra.missing.join(', ')} is not set` } };
     const headers: Record<string, string> = {
       'content-type': 'application/json',
@@ -121,13 +134,17 @@ export class FunctionToolAdapter implements ToolAdapter {
       'idempotency-key': req.idempotency_key,
       ...extra.headers,
     };
+    if (h.signing_secret && !secretAllowed(String(h.signing_secret).replace(/^env:/, ''), h.url, enforced)) return refusedError([String(h.signing_secret)], h.url);
     const key = secretValue(h.signing_secret);
     if (h.signing_secret && !key) return { ok: false, error: { class: 'config', message: `signing secret ${h.signing_secret} is not set` } };
     if (key) headers['x-agentsql-signature'] = sign(body, key);
     let res: Response;
     try {
-      res = await (this.opts.fetchImpl ?? fetch)(h.url, { method: h.method ?? 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) });
+      res = await toolFetch(h.url, { method: h.method ?? 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) },
+        { enforced, toolHeaders: [...Object.keys(h.headers ?? {}), 'x-agentsql-signature'], fetchImpl: this.opts.fetchImpl });
     } catch (e: any) {
+      const eg = e instanceof EgressError ? e : e?.cause instanceof EgressError ? e.cause : undefined;
+      if (eg) return { ok: false, error: { class: 'config', message: eg.message, retryable: false } };
       return { ok: false, error: { class: e?.name === 'TimeoutError' ? 'timeout' : 'network', message: String(e?.message ?? e), retryable: true } };
     }
     const text = await res.text();
@@ -172,4 +189,11 @@ export class FunctionToolAdapter implements ToolAdapter {
       p.stdin.end(JSON.stringify(req));
     });
   }
+}
+
+/** Is this Lambda function on the operator's list (AGENTSQL_LAMBDA_ALLOW)? */
+export function lambdaAllowed(fn: string, spec = process.env.AGENTSQL_LAMBDA_ALLOW): boolean {
+  if (!spec?.trim()) return false;
+  return spec.split(',').map((x) => x.trim()).filter(Boolean)
+    .some((p) => (p.endsWith('*') ? fn.startsWith(p.slice(0, -1)) : fn === p));
 }
