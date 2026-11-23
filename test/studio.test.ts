@@ -122,7 +122,7 @@ describe('studio API', () => {
   }, 60000);
 
   it('imports a template onto a chosen registered model', async () => {
-    const b = await q('template', { file: 'super.json' });
+    const b = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8'));
     await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'picker', false)`);
     try {
       await env.client.createModel('my_model', 'scripted');
