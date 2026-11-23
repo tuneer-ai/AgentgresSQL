@@ -185,7 +185,6 @@
       "check": "step_exists('fraud_check', $$ (result->>'risk')::numeric < 0.3 $$)",
       "on_fail": "deny",
       "message": "Run fraud_check first; risk must be below 0.3",
-      "approval_ttl": "24:00:00",
       "priority": 100,
       "inherit": true
     },
@@ -198,7 +197,6 @@
       "check": "NOT contains_pii(:output::text)",
       "on_fail": "deny",
       "message": "Output must not contain personal data",
-      "approval_ttl": "24:00:00",
       "priority": 100,
       "inherit": true
     },
@@ -214,7 +212,6 @@
       "on_fail": "require_approval",
       "message": "Refunds over $500 need finance approval",
       "approver_role": "finance",
-      "approval_ttl": "24:00:00",
       "priority": 100,
       "inherit": true
     },
@@ -229,7 +226,6 @@
       "check": ":amount <= 800",
       "on_fail": "deny",
       "message": "The refund-procedure skill limits refunds to $800; escalate larger ones",
-      "approval_ttl": "24:00:00",
       "priority": 100,
       "inherit": true
     }

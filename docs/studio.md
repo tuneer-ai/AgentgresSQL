@@ -108,7 +108,9 @@ A **bundle** is a portable agent definition. It contains the agents and their su
 - **Import:** use *Import from a .zip file* in the sidebar.
   - It accepts a bundle zip, a bare `agentsql.json`, or a skill folder zipped on its own.
   - It previews what will be created, then runs the optional setup.
-  - With *overwrite* on, existing definitions get a new version; otherwise they are skipped.
+  - With *overwrite* on, existing models and memory scopes are replaced; otherwise they are kept. Tools, agents, policies and skills always get a new version.
+  - Importing the same bundle again is safe. If its setup SQL already ran (its tables exist), the setup is skipped and your data is left alone.
+  - If something in the bundle is refused (a policy check that doesn't compile, say), the error names it and lists what was already imported. Fix it and import again.
 - **Templates** are bundles shipped in `studio/public/templates/`. Add your own bundle JSON file there and it is listed on the next page load.
 
 From code, `exportBundle(client, ['refund_agent'], { name })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.

@@ -1,0 +1,43 @@
+/**
+ * An executor keeps running when the database goes away for a while (a restart, a failover): its
+ * loop backs off and retries instead of crashing the process, and finishes the run once queries work.
+ */
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import type { AgentSQL } from '../src/client.js';
+import type { Db } from '../src/db.js';
+import { Executor } from '../src/executor.js';
+import { ScriptedModel } from '../src/models.js';
+import { openTestDb } from './helpers.js';
+
+let client: AgentSQL;
+beforeAll(async () => {
+  client = await openTestDb();
+  await client.createModel('scripted', 'scripted');
+  await client.createAgent({ name: 'steady', model: 'scripted', tools: [], instructions: 'x',
+    output_schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } });
+}, 60000);
+afterAll(async () => { await client.close(); });
+
+it('survives a database outage and carries on', async () => {
+  let down = true;
+  const outage = new Error('connect ECONNREFUSED 127.0.0.1:5432');
+  const flaky: Db = {
+    ...client.db,
+    query: (sql, p) => (down ? Promise.reject(outage) : client.db.query(sql, p)),
+    queryReadOnly: (sql, p) => (down ? Promise.reject(outage) : client.db.queryReadOnly(sql, p)),
+    exec: (sql) => (down ? Promise.reject(outage) : client.db.exec(sql)),
+  };
+  const events: any[] = [];
+  const ex = new Executor({ db: flaky, model: new ScriptedModel({ steady: () => ({ final: { answer: 'ok' } }) }), pollMs: 20,
+    onEvent: (e) => events.push(e) });
+  const id = await client.run('steady', 'hello');
+  ex.start();
+  await new Promise((r) => setTimeout(r, 600));
+  expect(events.filter((e) => e.type === 'db_error').length).toBeGreaterThan(0);
+  down = false;
+  const t0 = Date.now();
+  while ((await client.getRun(id)).status !== 'succeeded' && Date.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 100));
+  await ex.stop();
+  expect((await client.getRun(id)).status).toBe('succeeded');
+  expect(events.some((e) => e.type === 'db_recovered')).toBe(true);
+}, 30000);

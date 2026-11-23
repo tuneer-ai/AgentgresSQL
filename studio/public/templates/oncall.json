@@ -417,7 +417,6 @@
       "check": "step_exists('open_incident', format($$args->>'service' = %L$$, :service))",
       "on_fail": "deny",
       "message": "Open an incident for this service before restarting it",
-      "approval_ttl": "[object Object]",
       "priority": 100,
       "inherit": true
     },
@@ -429,7 +428,6 @@
       "phase": "before_output",
       "check": "NOT contains_secret(:output::text)",
       "on_fail": "deny",
-      "approval_ttl": "[object Object]",
       "priority": 100,
       "inherit": true
     },
@@ -444,7 +442,6 @@
       "check": "step_count('restart_service') = 0",
       "on_fail": "deny",
       "message": "Only one restart per run; escalate if it did not help",
-      "approval_ttl": "[object Object]",
       "priority": 100,
       "inherit": true
     },
@@ -459,7 +456,6 @@
       "check": "step_exists('recent_deploys', 'true') AND step_exists('open_incident', 'true')",
       "on_fail": "deny",
       "message": "Check recent_deploys and open an incident before rolling back",
-      "approval_ttl": "[object Object]",
       "priority": 100,
       "inherit": true
     },
@@ -473,8 +469,7 @@
       "phase_tool": "notify_team",
       "check": ":channel LIKE '#team-%'",
       "on_fail": "deny",
-      "message": "Post only to team channels (#team-…)",
-      "approval_ttl": "[object Object]",
+      "message": "Post only to team channels (#team-\u2026)",
       "priority": 100,
       "inherit": true
     },
@@ -490,9 +485,9 @@
       "on_fail": "require_approval",
       "message": "Restarting a tier-1 service needs SRE approval",
       "approver_role": "sre",
-      "approval_ttl": "[object Object]",
       "priority": 100,
-      "inherit": true
+      "inherit": true,
+      "approval_ttl": "02:00:00"
     }
   ],
   "policy_tests": [

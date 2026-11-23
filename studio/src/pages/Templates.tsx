@@ -39,7 +39,8 @@ export function BundleImport({ source, onClose }: { source: { template?: string;
     ? <><Btn onClick={onClose}>Close</Btn>{main && <Btn kind="primary" onClick={() => { onClose(); go(`agents/${main}`); }}>Open {main}</Btn>}</>
     : <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !b} onClick={() => void go2()}>Import</Btn></>}>
     {!b ? <Spinner /> : result ? <div className="stack">
-      <div className="ok-box">Created {result.created.filter((c: any) => c.kind !== 'setup').length} objects{result.skipped.length ? `; kept ${result.skipped.length} that already existed` : ''}.</div>
+      <div className="ok-box">Created {result.created.filter((c: any) => c.kind !== 'setup').length} objects{result.skipped.filter((c: any) => c.kind !== 'setup').length ? `; kept ${result.skipped.filter((c: any) => c.kind !== 'setup').length} that already existed` : ''}.</div>
+      {result.skipped.some((c: any) => c.kind === 'setup') && <div className="info-box">The setup SQL was skipped: its tables are already in this database (from an earlier import). Your existing data was left as it is.</div>}
       {result.notes && <div className="info-box"><b>Before you run it:</b> {result.notes}</div>}
       <table className="t"><tbody>{result.created.map((c: any, i: number) => <tr key={i}><td className="muted">{c.kind}</td><td className="mono">{c.name}</td><td className="muted">{c.version ? `v${c.version}` : ''}</td></tr>)}
         {result.skipped.map((c: any, i: number) => <tr key={`s${i}`}><td className="muted">{c.kind}</td><td className="mono">{c.name}</td><td className="muted">kept ({c.reason})</td></tr>)}</tbody></table>

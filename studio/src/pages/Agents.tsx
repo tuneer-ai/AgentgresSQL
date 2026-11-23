@@ -3,7 +3,7 @@ import { Bot, Download, MessageSquare, Pencil, Play, Plus, Sparkles } from 'luci
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
 import { Badge, Btn, Check2, Code, Empty, ErrorBox, Field, FieldsEditor, Json, KindBox, KIND_LABEL, Modal, PageHead, Spinner, Status, Tabs, ago, emptyField,
-  fromSchema, go, href, money, pct, toSchema, useAction, useQuery, type FieldRow } from '../ui';
+  fromSchema, go, href, money, pct, toSchema, useAction, useQuery, useToast, type FieldRow } from '../ui';
 import { bundleZip, download } from '../bundle';
 import { RunsTable } from './Runs';
 
@@ -24,6 +24,7 @@ export function Agents() {
 }
 
 export function AgentDetail({ name }: { name: string }) {
+  const toast = useToast();
   const agents = useQuery<any[]>('agents');
   const a = agents.data?.find((x) => x.name === name);
   const tools = useQuery<any[]>('tools').data ?? [];
@@ -36,7 +37,12 @@ export function AgentDetail({ name }: { name: string }) {
   if (agents.loading && !agents.data) return <Spinner />;
   if (!a) return <div className="page"><Empty title={`No agent called ${name}`} /></div>;
   const chat = async () => { const r = await run(() => api.a('start_thread', { agent: name })); if (r) go(`chat/${r.thread_id}`); };
-  const exportIt = async () => { const b = await run(() => api.a('export_bundle', { agent: name })); if (b) download(bundleZip(b), `${name}.agentsql.zip`); };
+  const exportIt = async () => {
+    const b = await run(() => api.a('export_bundle', { agent: name }));
+    if (!b) return;   // the error is shown as a toast
+    download(bundleZip(b), `${name}.agentsql.zip`);
+    toast(`Downloaded ${name}.agentsql.zip: ${b.agents.length} agent${b.agents.length === 1 ? '' : 's'}, ${b.tools.length} tools, ${b.policies.length} policies, ${b.skills.length} skills`, 'good');
+  };
   const myTools = tools.filter((t) => a.tools?.includes(t.name));
   const opts = a.options ?? {};
   const flags = ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'ask_user'].filter((k) => opts[k]);

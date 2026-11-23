@@ -77,7 +77,12 @@ function executor(client: AgentSQL, flags: Record<string, string>) {
     mcpServers: mcpConfig(flags),
     functions: { allowLocalCommands: !!flags['allow-local-functions'] || process.env.AGENTSQL_ALLOW_LOCAL_FUNCTIONS === '1' },
     concurrency: flags.concurrency ? Number(flags.concurrency) : 10,
-    onEvent: flags.quiet ? undefined : (e) => console.log(JSON.stringify({ t: new Date().toISOString(), ...e })),
+    onEvent: (e) => {
+      if (!flags.quiet) { console.log(JSON.stringify({ t: new Date().toISOString(), ...e })); return; }
+      // even when quiet, say when the database is unreachable (first failure) and when it is back
+      if (e.type === 'db_error' && e.failures === 1) console.error(`executor: database unavailable, retrying: ${e.error}`);
+      if (e.type === 'db_recovered') console.error('executor: database reachable again');
+    },
   });
 }
 

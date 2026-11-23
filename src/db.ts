@@ -83,8 +83,13 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
     ...(o.ssl !== undefined ? { ssl: o.ssl } : {}),
     ...(o.idleTimeoutMs !== undefined ? { idleTimeoutMillis: o.idleTimeoutMs } : {}),
   });
+  // An idle connection that breaks (the server restarted, say) is dropped by the pool; without a
+  // listener its 'error' event would crash the process.
+  pool.on('error', () => {});
   const s = settingsSql(settings);
-  if (s) pool.on('connect', (c: any) => c.query(s));
+  // if the session settings (tenant, principal) can't be applied, close the connection rather than
+  // let a query run under the wrong tenant
+  if (s) pool.on('connect', (c: any) => { c.query(s).catch(() => c.end().catch(() => {})); });
   // One dedicated connection (outside the pool) carries every LISTEN of this Db.
   const subs = new Map<string, Set<(p: string) => void>>();
   let listener: Promise<any> | undefined;

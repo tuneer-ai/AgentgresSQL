@@ -125,11 +125,22 @@ export class Executor {
     this.stopped = false;
     this.loop = (async () => {
       let n = 0;
+      let failures = 0;
       while (!this.stopped) {
-        if (n++ % 10 === 0) await this.reap();
-        const did = await this.tick();
-        const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
-        if (!did && !extracted) await sleep(this.opts.pollMs ?? 200);
+        try {
+          if (n++ % 10 === 0) await this.reap();
+          const did = await this.tick();
+          const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
+          if (failures) this.emit('db_recovered', '', { after_failures: failures });
+          failures = 0;
+          if (!did && !extracted) await sleep(this.opts.pollMs ?? 200);
+        } catch (e) {
+          // The database went away (restart, failover, network). Keep polling with backoff instead of
+          // dying: runs are durable, and leases let this or another executor pick them up again.
+          failures++;
+          this.emit('db_error', '', { error: (e as Error).message, failures });
+          await sleep(Math.min(5000, 250 * 2 ** Math.min(failures, 5)));
+        }
       }
     })();
   }
