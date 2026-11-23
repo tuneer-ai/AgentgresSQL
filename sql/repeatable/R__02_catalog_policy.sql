@@ -133,6 +133,10 @@ BEGIN
   SELECT * INTO prev FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name AND a.is_current;
   SELECT coalesce(max(a.version), 0) + 1 INTO v FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name;
   gated := prev.name IS NOT NULL AND coalesce(options->'require_eval', prev.required_eval) IS NOT NULL;
+  -- a new memory scope first: saving the agent checks the saver may write to it
+  IF create_agent.options ? 'memory_scope' AND NOT EXISTS (SELECT 1 FROM memory.scopes s WHERE s.tenant_id = agentsql.tenant() AND s.name = create_agent.options->>'memory_scope') THEN
+    INSERT INTO memory.scopes (name) VALUES (create_agent.options->>'memory_scope');
+  END IF;
   IF NOT gated THEN
     UPDATE agentsql.agents a SET is_current = false WHERE a.tenant_id = agentsql.tenant() AND a.name = create_agent.name;
   END IF;
@@ -146,9 +150,6 @@ BEGIN
           coalesce((options->>'timeout')::interval, '1 hour'), options,
           coalesce(options->'require_eval', prev.required_eval),
           CASE WHEN gated THEN 'candidate' ELSE 'active' END, NOT gated);
-  IF options ? 'memory_scope' THEN
-    INSERT INTO memory.scopes (name) VALUES (options->>'memory_scope') ON CONFLICT DO NOTHING;
-  END IF;
   RETURN v;
 END $$;
 
@@ -534,6 +535,15 @@ BEGIN
        AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file')
        AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed') THEN
       err := format('agent %s needs a signed-off plan before it uses tools; %s cannot run yet', a.name, NEW.tool_name);
+    END IF;
+    -- grants: the agent's, and the caller's (runs act with the caller's rights)
+    IF err IS NULL AND agentsql.enforced(r.tenant_id) THEN
+      err := agentsql.gate_privilege_error(r, NEW);
+      IF err IS NOT NULL THEN
+        NEW.status := 'blocked';
+        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'privilege', 'outcome', 'deny', 'message', err));
+        RETURN NEW;
+      END IF;
     END IF;
     IF err IS NOT NULL THEN
       NEW.status := 'blocked';

@@ -54,6 +54,13 @@ Usage:
                                                         and memory scope, as a SQL script (default) or a JSON bundle
   agentsql import <file.sql|file.json> --db <spec> [--proxy <url>] [--overwrite]
                                                         Recreate exported agents on this database (native SQL needs --proxy)
+  agentsql grant <privs> <kind> <name> <grantee> --db <spec> [--grant-option] [--with-tools]
+                                                        Grant privileges (comma-separated, e.g. INVOKE or "EXECUTE,USE")
+  agentsql revoke <privs> <kind> <name> <grantee> --db <spec> [--cascade] [--with-tools]
+  agentsql access mode [open|enforced] --db <spec>      Show or set the security mode
+  agentsql access show <principal> | <kind> <name>      What a principal holds, or who holds what on an object
+  agentsql access whoami | principal <name> [--kind user|service] [--pg-role r]
+                  | owner <kind> <name> <new owner> | run-as <agent> caller|owner
   agentsql memory stats <scope> --db <spec> [--batch n]  Reuse rate and cost per success, overall and per batch of runs
   agentsql memory extract --db <spec>                   Run pending extraction jobs (cheap-model Gherkin) and exit
   agentsql memory eval-extraction --provider anthropic|bedrock|scripted --model <id> [--cases f.json]
@@ -284,12 +291,56 @@ async function main() {
       } else throw new Error('usage: agentsql memory stats|extract|eval-extraction');
       await c.close(); return;
     }
+    case 'grant':
+    case 'revoke': {
+      const [, privs, kind, name, who] = pos;
+      if (!privs || !kind || !name || !who) throw new Error(`usage: agentsql ${cmd} <privs> <kind> <name> <grantee> --db <spec>`);
+      const list = privs.split(',').map((x) => x.trim()).filter(Boolean);
+      const c = await open(flags);
+      try {
+        const n = cmd === 'grant'
+          ? await c.grant(list, { kind, name }, who, { grantOption: !!flags['grant-option'], withTools: !!flags['with-tools'] })
+          : await c.revoke(list, { kind, name }, who, { cascade: !!flags.cascade, withTools: !!flags['with-tools'] });
+        console.log(`${cmd === 'grant' ? 'granted' : 'revoked'} ${n}`);
+      } finally { await c.close(); }
+      return;
+    }
+    case 'access': {
+      const c = await open(flags);
+      try { await accessCommand(c, pos.slice(1), flags); } finally { await c.close(); }
+      return;
+    }
     case 'tool': {
       await toolCommand(pos, flags);
       return;
     }
     default:
       console.log(HELP);
+  }
+}
+
+async function accessCommand(c: AgentSQL, a: string[], flags: Record<string, string>) {
+  const usage = () => { throw new Error('usage: agentsql access mode|show|whoami|principal|owner|run-as … (see agentsql --help)'); };
+  switch (a[0]) {
+    case 'mode':
+      if (a[1] === 'open' || a[1] === 'enforced') console.log(JSON.stringify(await c.setSecurityMode(a[1]), null, 2));
+      else console.log(await c.securityMode());
+      return;
+    case 'whoami': console.log(await c.whoami()); return;
+    case 'show':
+      if (a[2]) console.table(await c.showGrantsOn(a[1], a[2]));
+      else if (a[1]) console.table(await c.showGrantsFor(a[1]));
+      else usage();
+      return;
+    case 'principal':
+      if (!a[1]) usage();
+      await c.createPrincipal(a[1], { kind: (flags.kind as any) ?? 'user', pgRole: flags['pg-role'] });
+      console.log(`principal ${a[1]}`); return;
+    case 'owner': if (!a[3]) usage(); await c.alterOwner(a[1], a[2], a[3]); console.log(`${a[1]} ${a[2]} is owned by ${a[3]}`); return;
+    case 'run-as':
+      if (!a[1] || (a[2] !== 'caller' && a[2] !== 'owner')) usage();
+      await c.setRunAs(a[1], a[2] as 'caller' | 'owner'); console.log(`${a[1]} runs with the ${a[2]}'s rights`); return;
+    default: usage();
   }
 }
 

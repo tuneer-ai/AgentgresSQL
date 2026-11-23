@@ -24,6 +24,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Policies and the gate](#policies-and-the-gate)
   - [Approvals](#approvals)
   - [Budgets](#budgets)
+  - [Access: grants and revokes](#access-grants-and-revokes)
   - [Subagents](#subagents)
   - [Planning, self-check and compaction](#planning-self-check-and-compaction)
   - [To-do lists, plan sign-off and checking as it works](#to-do-lists-plan-sign-off-and-checking-as-it-works)
@@ -349,6 +350,26 @@ Each step records the policies that decided it, with versions and messages, in `
 
 - **Per run:** `budget_usd` on the agent or in `run_agent` options. Spend is summed across the run and its subagents; when reached, further steps are blocked and the run ends `budget_exceeded`.
 - **Per period:** `agentsql.create_budget(name, 'agent' | 'tenant', scope, limit_usd, 'day' | 'week' | 'month', 'deny' | 'warn')`, checked when a run starts.
+
+### Access: grants and revokes
+
+Every object has an owner, and what an agent may use, and who may run it, is granted in SQL. That matters even for one person: an agent exposed through the gateway (a support bot, say) can be run by callers who may not use every tool behind it. The full design is in [docs/design/16-grants.md](docs/design/16-grants.md).
+
+```sql
+SELECT agentsql.set_security_mode('enforced');          -- you become ADMIN; nothing is refused until you do this
+SELECT agentsql.create_principal('portal', 'service', pg_role => 'portal_svc');
+SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'support_bot', 'portal', with_tools => true);
+SELECT agentsql.grant_privilege(ARRAY['APPROVE'], 'policy', 'refund_cap', 'alice');
+SELECT * FROM agentsql.show_grants_for('portal');
+```
+
+- **Who is calling.** The connection's database role (mapped to a principal with `create_principal(…, pg_role => …)`), or the `agentsql.principal` setting. When enforced, only an ADMIN may set it to someone else.
+- **Runs use the caller's rights.** A tool call needs `EXECUTE` for both the agent and whoever started the run, so an agent can't be used to do what its caller couldn't. `GRANT … WITH TOOLS` grants an agent with its tools, skills and subagents in one go. `set_run_as(agent, 'owner')` is the explicit exception and needs an ADMIN.
+- **No building around what you can't grant.** Creating an agent with a tool needs `EXECUTE WITH GRANT OPTION` on that tool; a policy on an agent needs `MANAGE` on it.
+- **Approvals.** Deciding needs `APPROVE` on the policy, and `decided_by` is the caller.
+- **Revokes take effect at the next step.** Revoking a grant others were given through it fails (`AS451`) unless `cascade => true`. A failed check raises `AS450`; in the gate it blocks the step and the agent sees why.
+- **Open by default.** A new or upgraded database is in `open` mode: owners and grants are recorded but nothing is refused.
+- **Teams and companies** (groups, directory sync, sign-in per person, Access screens, lockdown) are in the managed version.
 
 ### Subagents
 
@@ -747,6 +768,10 @@ agentsql studio --db <spec> [--executor] [--proxy url]  The web console (docs/st
 agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]  An agent and all it needs, as a SQL script
 agentsql import <file.sql|file.json> --db <spec> [--proxy url]  Recreate exported agents on another database
 agentsql memory stats|extract|eval-extraction     Memory reuse stats, extraction jobs, extractor eval
+agentsql grant <privs> <kind> <name> <grantee> --db <spec> [--grant-option] [--with-tools]
+agentsql revoke <privs> <kind> <name> <grantee> --db <spec> [--cascade] [--with-tools]
+agentsql access mode [open|enforced] | show <principal> | show <kind> <name> | whoami
+agentsql access principal|group|member add|remove|disable|enable|owner|run-as …
 
 Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
 ```
@@ -940,7 +965,7 @@ npm run demo
 
 This is an alpha. The important gaps:
 
-- **No role separation yet.** Executors cannot get around the gate through the executor functions, but a database user with table privileges could change policies or disable triggers. Least-privilege roles and row-level security are planned.
+- **Grants are enforced in the functions and triggers, not by table privileges.** With `enforced` mode, every API path and the gate check grants, but a database user with direct table privileges could write around them, and an executor is trusted to run only allowed steps. Lockdown and signed tool authorizations are part of the managed version.
 - **Single tenant by default.** `tenant_id` is on every table and taken from the session, but row-level security is not yet enforced.
 - **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
 - **Native SQL needs the proxy.** `CREATE AGENT …` statements work through agentsql-proxy (TLS supported on both sides). PGlite and direct Postgres connections use the SQL functions.
@@ -970,7 +995,8 @@ This is an alpha. The important gaps:
 | Later | DataFusion queries over archived runs (Parquet/Iceberg); WebAssembly parser for PGlite | Planned |
 | 3. Learning memory | Plan graphs with branches, cheap-model Gherkin extraction, structural matching, facts, extraction eval set, benchmark | ✅ |
 | 3.1 Conversations | Threads, `ask_user`, live events over LISTEN/NOTIFY, streamed replies (Anthropic, Bedrock), `agentsql chat`, HTTP/SSE gateway | ✅ |
-| 4. Production beta | Roles and RLS, multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, monitors, judge scorers | Planned |
+| 3.2 Access | Owners, `GRANT`/`REVOKE` on every object, caller rights, `RUN AS OWNER`, approvals by grant, security mode | ✅ |
+| 4. Production beta | multi-tenancy, model gateway, payload store, Iceberg export, fork sandboxes, monitors, judge scorers | Planned |
 | 5. Enterprise | SSO, audit exports, hybrid packaging | Planned |
 
 Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).

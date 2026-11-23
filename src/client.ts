@@ -186,4 +186,31 @@ export class AgentSQL {
   async forgetRun(runId: string) { return (await this.sql('SELECT memory.forget_run($1) AS r', [runId])).rows[0].r; }
   promotePlan(planId: string) { return this.sql('SELECT memory.promote_plan($1)', [planId]); }
   retirePlan(planId: string) { return this.sql('SELECT memory.retire_plan($1)', [planId]); }
+
+  // ---- access: owners and grants (docs/design/16-grants.md)
+  /** 'open' records owners and grants but refuses nothing; 'enforced' checks every call. Switching to enforced makes the caller ADMIN. */
+  async setSecurityMode(mode: 'open' | 'enforced') { return (await this.sql('SELECT agentsql.set_security_mode($1) AS r', [mode])).rows[0].r; }
+  async securityMode() { return (await this.sql('SELECT agentsql.security_mode() AS m')).rows[0].m as 'open' | 'enforced'; }
+  /** Who calls run as: the mapped principal of the connection's role, or the one this session asserts (only an ADMIN may, when enforced). */
+  async whoami() { return (await this.sql('SELECT agentsql.principal() AS p')).rows[0].p as string; }
+  actAs(principal: string | null) { return this.sql(`SELECT set_config('agentsql.principal', $1, false)`, [principal ?? '']); }
+  /** A user or service; `pgRole` makes connections with that database role act as it. */
+  createPrincipal(name: string, opts: { kind?: 'user' | 'service'; pgRole?: string } = {}) {
+    return this.sql('SELECT agentsql.create_principal($1, $2, $3)', [name, opts.kind ?? 'user', opts.pgRole ?? null]);
+  }
+  /** GRANT privileges ON kind name TO grantee [WITH GRANT OPTION] [WITH TOOLS]. Returns the number of grants made. */
+  async grant(privileges: string | string[], on: { kind: string; name: string }, to: string, opts: { grantOption?: boolean; withTools?: boolean } = {}) {
+    const p = Array.isArray(privileges) ? privileges : [privileges];
+    return (await this.sql('SELECT agentsql.grant_privilege($1, $2, $3, $4, $5, $6) AS n', [p, on.kind, on.name, to, opts.grantOption ?? false, opts.withTools ?? false])).rows[0].n as number;
+  }
+  /** REVOKE privileges ON kind name FROM grantee [CASCADE] [WITH TOOLS]. Without cascade, a grant others depend on is refused (AS451). */
+  async revoke(privileges: string | string[], on: { kind: string; name: string }, from: string, opts: { cascade?: boolean; withTools?: boolean } = {}) {
+    const p = Array.isArray(privileges) ? privileges : [privileges];
+    return (await this.sql('SELECT agentsql.revoke_privilege($1, $2, $3, $4, $5, $6) AS n', [p, on.kind, on.name, from, opts.cascade ?? false, opts.withTools ?? false])).rows[0].n as number;
+  }
+  alterOwner(kind: string, name: string, newOwner: string) { return this.sql('SELECT agentsql.alter_owner($1, $2, $3)', [kind, name, newOwner]); }
+  /** 'caller' (default): runs check the caller's grants too. 'owner': only the agent's own (needs RUN AS OWNER). */
+  setRunAs(agent: string, mode: 'caller' | 'owner') { return this.sql('SELECT agentsql.set_run_as($1, $2)', [agent, mode]); }
+  async showGrantsFor(principal: string) { return (await this.sql('SELECT * FROM agentsql.show_grants_for($1)', [principal])).rows; }
+  async showGrantsOn(kind: string, name: string) { return (await this.sql('SELECT * FROM agentsql.show_grants_on($1, $2)', [kind, name])).rows; }
 }

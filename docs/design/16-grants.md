@@ -40,29 +40,25 @@ The claim must stay honest. SQL tools run inside Postgres, so grants on them are
 
 ## Open source and managed
 
-The authorization model is open source: principals, groups, grants, enforcement, lockdown and signed tool authorizations. Without it, nothing else can be trusted. Enterprise identity and hosted credentials belong to the managed version (`agentsql-managed`, see its `docs/identity-and-access.md`):
-- sign-in through an external identity provider;
-- group sync;
-- per-user OAuth for tools;
-- a hosted broker and vault.
-
-The open-source side defines the hooks the managed side, or a self-hoster, plugs into.
+AgentSQL is a personal agent runtime; `agentsql-managed` is the enterprise product. So the open-source engine keeps the core that matters even with one person, and that managed builds on; everything that only makes sense with many people lives in managed (see its `docs/identity-and-access.md`).
 
 | | Open source (`agentsql`) | Managed (`agentsql-managed`) |
 |---|---|---|
-| Principals, groups, grants, `REVOKE`, caller rights and `RUN AS OWNER` | ✓ | Uses them |
-| Enforcement in the gate, lockdown, row-level security | ✓ | Uses them |
-| `SHOW GRANTS`, who-can-cause, studio Access screens | ✓ | Uses them |
-| Who is calling | Database role; `IMPERSONATE` for trusted services; an `IdentityVerifier` hook in the gateway and studio | OIDC sign-in (SAML through a bridge), verified tokens from the identity provider for apps, identity-provider sign-in for psql through the proxy |
-| Groups | Managed in AgentSQL; `agentsql.sync_group()` API for external sources | SCIM and groups-claim sync from Okta, Entra ID, Ping, Google, Keycloak, Cognito |
-| Leavers | `agentsql.disable_principal()` | Driven by SCIM deactivation and failed token refresh |
-| Signed step authorizations, verification libraries | ✓ | Uses them |
-| Tool broker | Basic: credentials from environment references, authorization checks, single use, egress allow-list | Hosted broker with a vault, rotation and audit |
-| Tool credentials | `app` (static secrets); a `CredentialProvider` hook; the `credential_required` pause | Per-user OAuth (`invoker`), token exchange (`exchange`), consent flows, MCP OAuth client, client ID metadata document |
+| Owners, `GRANT`/`REVOKE` with grant option and `CASCADE`, `WITH TOOLS` bundles | ✓ | Uses them |
+| Caller rights in the gate, `RUN AS OWNER`, `APPROVE` / `APPROVE PLAN`, `OPERATE` | ✓ | Uses them |
+| Security mode (`open` / `enforced`), `show_grants_for` / `show_grants_on`, `grant_log` | ✓ | Uses them |
+| Who is calling | The database role, mapped with `create_principal(…, pg_role)`; the `agentsql.principal` setting, which only an ADMIN may point at someone else | Sign-in through an identity provider; `IMPERSONATE` for services acting for people |
+| Groups | none: `agentsql.principal_groups()` returns no groups | Groups, nesting, SCIM and groups-claim sync, leavers |
+| Native `GRANT`/`REVOKE` grammar in the proxy, studio Access screens, sign-in per person | | ✓ |
+| Lockdown: `SECURITY DEFINER` API, database roles, row-level security | | ✓ |
+| Separate approvers (D3) | | ✓ |
+| Signed step authorizations, tool broker, per-user OAuth | | ✓ |
 
-Two rules keep the split honest:
-- **Self-hosters lose nothing in enforcement.** Everything the managed version does goes through the same open hooks, so a self-hoster can write their own identity verifier or credential provider.
-- **Grants and enforcement never depend on the managed version.** The managed version adds where identities and credentials come from, not whether they're checked.
+The engine has two hooks for this, both plain functions that managed replaces:
+- `agentsql.principal_groups(tenant, principal)`: the groups whose grants a principal also holds;
+- `agentsql.can_act_as(tenant, session principal, asserted principal)`: whether a session may act for someone else.
+
+Grants and their enforcement never depend on the managed version: it changes where identities come from and adds people-scale features, not whether checks happen.
 
 ## Where we are today
 
@@ -163,7 +159,7 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
 | Run an eval | `run_eval` | `RUN` on the eval, plus `INVOKE` on its agent |
 | Grant or revoke | `agentsql.grant`, `agentsql.revoke` | Owner, `MANAGE`, or grant option |
 
-In the gate, a failed check blocks the step the same way a policy does. It's recorded in `policy_result` as `{"policy": "privilege", "outcome": "deny", "message": "refund_agent lacks EXECUTE on issue_refund"}`, so the agent's recovery handles it and the trace shows it. Outside the gate, a failed check raises `AS403 permission denied`, followed by what was missing.
+In the gate, a failed check blocks the step the same way a policy does. It's recorded in `policy_result` as `{"policy": "privilege", "outcome": "deny", "message": "refund_agent lacks EXECUTE on issue_refund"}`, so the agent's recovery handles it and the trace shows it. Outside the gate, a failed check raises `AS450 permission denied`, followed by what was missing (`AS403` was already taken by fan-out limits). Revoking a grant that others depend on, without `CASCADE`, raises `AS451`.
 
 ## Tools that run outside Postgres
 
@@ -303,7 +299,7 @@ SHOW GRANTS ON TOOL issue_refund;            -- who holds it
 SHOW WHO CAN CAUSE TOOL issue_refund;        -- including through agents they can invoke
 ```
 
-Each statement has a function form for plain SQL and the SDK: `agentsql.grant(privileges text[], object_kind, object_name, grantee, grant_option)`, `agentsql.revoke(…, cascade boolean)`, `agentsql.show_grants(…)`, `agentsql.who_can_cause(…)`.
+Each statement has a function form for plain SQL and the SDK: `agentsql.grant_privilege(privileges text[], object_kind, object_name, grantee, grant_option, with_tools)`, `agentsql.revoke_privilege(…, cascade, with_tools)`, `agentsql.show_grants_for(principal)`, `agentsql.show_grants_on(kind, name)`, and later `agentsql.who_can_cause(…)`.
 
 ## Data model
 
@@ -328,8 +324,8 @@ agentsql.tool_authorizations (step_id, key_id, payload jsonb, issued_at, expires
 
 Functions, all `SECURITY DEFINER` and owned by `agentsql_owner`:
 
-- `agentsql.has_privilege(principal, object_kind, object_name, privilege)`: membership resolved recursively; includes `PUBLIC`, ownership and `ADMIN`.
-- `agentsql.check(…)`: raises `AS403` with what was missing.
+- `agentsql.has_privilege(tenant, principal, object_kind, object_name, privilege, grant_option)`: membership resolved recursively; includes `PUBLIC`, ownership and `ADMIN`. Owners hold every privilege on their objects except `RUN AS OWNER`.
+- `agentsql.require(…)`: raises `AS450` with what was missing.
 - `agentsql.effective_grants(principal)` and `agentsql.who_can_cause(object_kind, object_name, privilege)`, which follow `INVOKE` chains through `RUN AS OWNER` agents.
 
 **Speed.** With caller rights, the gate checks the agent's and the caller's privileges at each step, which is still a handful of lookups. Indexes on `(tenant_id, object_kind, object_name, privilege)` and `(tenant_id, member)`, plus a per-transaction cache of each principal's groups, should keep this to well under a millisecond. A benchmark goes in the test suite.
@@ -351,8 +347,9 @@ Functions, all `SECURITY DEFINER` and owned by `agentsql_owner`:
 
 ## Compatibility
 
-- **Existing databases keep working.** The migration creates a principal for every existing invoker and creator, makes the tenant's current database role the owner of existing objects, and grants every privilege on every object to `PUBLIC`. Nothing changes until someone revokes from `PUBLIC`. `agentsql.settings.enforce_grants` stays on throughout; the `PUBLIC` grants are what keep the behaviour the same.
-- **New databases start locked down.** `agentsql migrate --fresh` sets a secure default: creators own what they create, and `PUBLIC` gets nothing.
+- **A security mode per tenant.** `agentsql.security` holds `open` (the default) or `enforced`. In `open` mode owners are recorded and grants can be made, but nothing is refused and an asserted `agentsql.principal` is believed, so existing databases and code behave exactly as before. This replaces the earlier idea of granting everything to `PUBLIC`: no grants have to be cleaned up later, and the switch is one statement.
+- **Switching on.** `agentsql.set_security_mode('enforced')` makes the caller `ADMIN` of the tenant, makes the caller the owner of every object that has none yet, and records every agent's grants from its definition. Only an `ADMIN` can switch back to `open`.
+- **New databases** start in `open` mode too, so the quickstart and demos need no setup; the getting-started guide shows switching to `enforced` before going to production.
 - **PGlite.** Embedded databases have one user, so principals come only from `agentsql.principal` and every caller may impersonate. That keeps tests and demos simple, and the grant logic is tested the same way.
 - **Function tools.** The `v1` signature keeps being sent alongside the `v2` authorization, so existing functions work until they switch to the new check.
 - **Upgrading.** The TypeScript client and CLI gain `--principal`. The gateway and studio impersonate the user they serve. The executor needs the `agentsql_executor` role, which the upgrade guide sets up.
@@ -363,11 +360,11 @@ Each phase is a separate PR, and each leaves `main` working.
 
 | Phase | Scope | Size |
 |---|---|---|
-| **1. Identity** | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
-| **2. Grants** | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; `PUBLIC` default for existing databases; native grammar in the proxy; `SHOW GRANTS` | L |
-| **3. Lockdown** | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
-| **3b. External tools** | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
-| **4. Visibility** | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |
+| **1. Identity** (core done; groups and `IMPERSONATE` in managed) | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
+| **2. Grants** (done; native grammar and separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy (next) | L |
+| **3. Lockdown** (managed) | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
+| **3b. External tools** (managed) | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
+| **4. Visibility** (managed) | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |
 | **5. Further** | Workspaces; connection grants (SQL tools through MCP); the `CredentialProvider` hook and the `credential_required` pause, which the managed version's per-user OAuth needs | later |
 
 Managed-only work (identity providers, SCIM, verified tokens, per-user OAuth, the hosted broker and vault) is planned in `agentsql-managed/docs/identity-and-access.md`. It depends on phases 1 and 3b here.
@@ -402,7 +399,7 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
   - an executor role can't read the signing keys;
   - the broker refuses calls without a valid authorization and never returns credentials;
   - after a crash, a retry is deduplicated by the idempotency key.
-- **Compatibility:** the whole existing suite passes unchanged on a migrated database (all granted to `PUBLIC`), on both PGlite and Postgres.
+- **Compatibility:** the whole existing suite passes unchanged in `open` mode, on both PGlite and Postgres.
 - **Speed:** gate overhead measured with and without grants, at 1,000 principals and 10,000 grants.
 
 ## Decisions
@@ -411,7 +408,7 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
 |---|---|---|
 | D1 | Where end-user identity comes from | Settled: database roles, `IMPERSONATE` and the `IdentityVerifier` hook in open source; external identity providers in the managed version |
 | D2 | Default rights of a run | **Settled: the caller's.** The agent's and the caller's grants are both required, with `GRANT … WITH TOOLS` to keep that practical; `RUN AS OWNER` is an explicit exception that needs a grant |
-| D3 | May an invoker approve their own request | No, as a policy option on by default for new policies |
+| D3 | May an invoker approve their own request | Managed version: a `separate_approver` policy option, on by default for new policies there |
 | D4 | Workspaces now or later | Later; tenant-level `CREATE` grants first |
 | D5 | Should `ADMIN` bypass policies | No: `ADMIN` manages grants and objects, but policies still apply to the runs it starts |
 | D6 | Trace redaction finer than summary/trace (per field, per tool) | Not in phase 3; revisit with real audit needs |

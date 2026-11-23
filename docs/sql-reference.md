@@ -99,5 +99,22 @@ Built-in tools offered to agents with skills: `load_skill(name)`, `read_skill_fi
 ## Evals
 `agentsql.create_dataset`, `agentsql.add_case(dataset, input, expected, options{expected_trajectory, expected_policy, mocks, tags, weight})`, `agentsql.dataset_from_runs(dataset, filter_sql)`, `agentsql.create_scorer(name, kind, spec)` (kinds `exact`, `numeric`, `schema`, `sql`, `trajectory`, `policy`, `cost`), `agentsql.create_eval(name, agent, dataset, scorers, threshold, aggregate, settings)`, `agentsql.eval_start` / `eval_record_case` / `eval_finish` (used by the runner), `agentsql.score_sql(expr, output, expected, run_id)`, `agentsql.eval_report(eval_run_id)`.
 
+## Access (principals and grants)
+See [design/16-grants.md](design/16-grants.md) and the README's *Access* section.
+
+| Function | Purpose |
+|---|---|
+| `agentsql.security_mode()` / `agentsql.set_security_mode('open' \| 'enforced')` | `open` (default) records owners and grants and refuses nothing; switching to `enforced` makes the caller ADMIN, gives unowned objects to the caller and records each agent's grants. Only an ADMIN can switch back |
+| `agentsql.principal()` | Who is calling: the asserted `agentsql.principal` setting if allowed (`open` mode, or an ADMIN session), else the mapped role, else `current_user` |
+| `agentsql.create_principal(name, kind 'user'\|'service', pg_role)` | Add a principal; `pg_role` maps a database role to it (ADMIN only) |
+| `agentsql.grant_privilege(privileges[], object_kind, object_name, grantee, grant_option, with_tools)` → int | Grant; needs ownership, `MANAGE`, or the privilege `WITH GRANT OPTION`. `with_tools` on an agent also grants what it uses, as one bundle |
+| `agentsql.revoke_privilege(privileges[], object_kind, object_name, grantee, cascade, with_tools)` → int | Revoke; `AS451` if others hold grants through it, unless `cascade` |
+| `agentsql.alter_owner(object_kind, object_name, new_owner)` | Hand an object to someone else |
+| `agentsql.set_run_as(agent, 'caller' \| 'owner')` | `owner` checks only the agent's grants; needs `RUN AS OWNER` (granted by an ADMIN) |
+| `agentsql.has_privilege(tenant, principal, kind, name, privilege, grant_option)` → boolean | The check every entry point uses |
+| `agentsql.show_grants_for(principal)`, `agentsql.show_grants_on(kind, name)` | What a principal holds and through what; who holds what on an object |
+
+Object kinds and privileges: `tenant` (`ADMIN`, `CREATE AGENT`, `CREATE TOOL` or `CREATE TOOL:<kind>`, `CREATE SKILL`, `CREATE POLICY`, `CREATE MODEL`, `CREATE MEMORY SCOPE`, `CREATE EVAL`), `agent` (`INVOKE`, `VIEW SUMMARY`, `VIEW TRACE`, `OPERATE`, `APPROVE PLAN`, `RUN AS OWNER`), `tool` (`EXECUTE`), `skill` and `model` (`USE`), `memory_scope` (`READ`, `WRITE`), `policy` (`APPROVE`), `eval` (`RUN`, `VIEW`), `dataset` and `scorer` (`VIEW`); every kind except `tenant` also has `ALTER`, `DROP`, `MANAGE` and `ALL`. Grant on a name, or on `*` for every object of that kind (ADMIN only). Grantees are principals, `agent:<name>` and `PUBLIC`. Groups, directory sync and `IMPERSONATE` come with agentsql-managed, through the `agentsql.principal_groups()` and `agentsql.can_act_as()` hooks.
+
 ## Error codes
-AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs exactly one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss · MEM101 extraction job not held by this worker · MEM102 memory scope has no extractor_model · MEM201 fact contains personal data or a secret
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs exactly one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS450 permission denied · AS451 revoke has dependent grants (use CASCADE) · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss · MEM101 extraction job not held by this worker · MEM102 memory scope has no extractor_model · MEM201 fact contains personal data or a secret

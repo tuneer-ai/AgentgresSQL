@@ -78,6 +78,15 @@ export interface PoolOptions {
 /** Several statements in one query give one result each: return the last one's rows. */
 const lastRows = (r: any) => ((Array.isArray(r) ? r[r.length - 1] : r)?.rows ?? []);
 
+/**
+ * Whether an error means the connection can't be reused: no SQLSTATE (a socket error), a connection
+ * exception (08), an operator intervention such as a server shutdown (57), or a system error (58).
+ */
+function connectionLost(e: any): boolean {
+  const code: unknown = e?.code;
+  return typeof code !== 'string' || code.length !== 5 || /^(08|57|58|XX)/.test(code);
+}
+
 /** Open a PostgreSQL connection pool. */
 export async function openPostgres(url: string, settings: SessionSettings = {}, pool_: number | PoolOptions = 10): Promise<Db> {
   const pgmod = await import('pg');
@@ -118,7 +127,13 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
         catch (e) { await c.query('ROLLBACK').catch(() => { broken = true; }); throw e; }
         finally { c.release(broken); }
       }
-      return { rows: lastRows(await pool.query(sql, params as any[])) };
+      // pool.query would drop the connection on any error, and the session's settings (the principal
+      // a caller asserted, say) with it: keep it unless the error says the connection itself is gone
+      const c = await pool.connect();
+      let gone: unknown;
+      try { return { rows: lastRows(await c.query(sql, params as any[])) }; }
+      catch (e) { if (connectionLost(e)) gone = e; throw e; }
+      finally { c.release(gone as any); }
     },
     queryReadOnly: async (sql, params) => {
       const c = await pool.connect();

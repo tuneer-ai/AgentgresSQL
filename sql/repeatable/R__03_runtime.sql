@@ -433,9 +433,25 @@ END $$;
 DROP FUNCTION IF EXISTS agentsql.decide_approval(uuid, text, text);
 CREATE OR REPLACE FUNCTION agentsql.decide_approval(p_approval uuid, decision text, reason text DEFAULT NULL, decided_by text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$
-DECLARE ap agentsql.approvals;
+DECLARE ap agentsql.approvals; pending agentsql.approvals; r agentsql.runs; me text;
 BEGIN
   IF decision NOT IN ('approve','deny') THEN PERFORM agentsql.raise('AS100', 'decision must be approve or deny'); END IF;
+  SELECT * INTO pending FROM agentsql.approvals WHERE approval_id = p_approval;
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = pending.run_id;
+  IF pending.approval_id IS NOT NULL THEN
+    me := agentsql.principal();
+    IF agentsql.enforced(r.tenant_id) THEN
+      -- in an enforced tenant the decider is whoever is calling, never a name passed in
+      IF decide_approval.decided_by IS NOT NULL AND decide_approval.decided_by <> me THEN
+        PERFORM agentsql.raise('AS450', format('permission denied: %s can''t decide as %s', me, decide_approval.decided_by));
+      END IF;
+      IF pending.policy_name = 'plan_approval' THEN
+        PERFORM agentsql.require('agent', (SELECT x.agent_name FROM agentsql.runs x WHERE x.run_id = r.root_run_id), 'APPROVE PLAN', me, r.tenant_id);
+      ELSE
+        PERFORM agentsql.require('policy', pending.policy_name, 'APPROVE', me, r.tenant_id);
+      END IF;
+    END IF;
+  END IF;
   UPDATE agentsql.approvals a SET status = CASE decision WHEN 'approve' THEN 'approved' ELSE 'denied' END,
          decided_by = coalesce(decide_approval.decided_by, agentsql.principal()), decision_reason = reason, decided_at = clock_timestamp()
   WHERE approval_id = p_approval AND status = 'pending' RETURNING * INTO ap;
@@ -458,7 +474,16 @@ BEGIN
   END IF;
 END $$;
 
+-- Cancel a run (and by default its subagents): the person who started it, or OPERATE on its agent.
 CREATE OR REPLACE FUNCTION agentsql.cancel_run(p_run uuid, cascade_children boolean DEFAULT true, reason text DEFAULT NULL)
+RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require_run_operator(p_run, 'cancel', true);
+  RETURN agentsql.cancel_run_tree(p_run, cascade_children, reason);
+END $$;
+
+-- The same without the check, for the system (deadlines, timeouts).
+CREATE OR REPLACE FUNCTION agentsql.cancel_run_tree(p_run uuid, cascade_children boolean DEFAULT true, reason text DEFAULT NULL)
 RETURNS int LANGUAGE plpgsql AS $$
 DECLARE n int;
 BEGIN
@@ -482,6 +507,7 @@ CREATE OR REPLACE FUNCTION agentsql.record_outcome(p_run uuid, success boolean D
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE oid uuid;
 BEGIN
+  PERFORM agentsql.require_run_operator(p_run, 'record the outcome of', true);
   INSERT INTO agentsql.outcomes (tenant_id, run_id, success, score, feedback)
   SELECT tenant_id, run_id, success, score, feedback FROM agentsql.runs WHERE run_id = p_run RETURNING outcome_id INTO oid;
   IF success IS NOT NULL THEN PERFORM memory.record_feedback(p_run, success); END IF;
@@ -516,7 +542,7 @@ BEGIN
     UPDATE agentsql.steps SET status = 'cancelled' WHERE run_id = t.run_id AND status IN ('proposed','allowed','running','awaiting_approval');
     UPDATE agentsql.approvals SET status = 'expired', decision_reason = 'run timed out', decided_at = clock_timestamp()
     WHERE run_id = t.run_id AND status = 'pending';
-    PERFORM agentsql.cancel_run(c.run_id, true, 'parent run timed out') FROM agentsql.runs c
+    PERFORM agentsql.cancel_run_tree(c.run_id, true, 'parent run timed out') FROM agentsql.runs c
     WHERE c.parent_run_id = t.run_id AND NOT agentsql.is_terminal(c.status);
   END LOOP;
   RETURN jsonb_build_object('leases', leases, 'timers', timers, 'approvals_expired', expired, 'deadlines', deadlines);
@@ -526,8 +552,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.replay_run(p_run uuid, overrides jsonb DEFAULT '{}') RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs;
 BEGIN
-  SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
-  IF r.run_id IS NULL THEN PERFORM agentsql.raise('AS101', 'run not found'); END IF;
+  r := agentsql.require_run_operator(p_run, 'replay');
   RETURN agentsql.run_agent(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
