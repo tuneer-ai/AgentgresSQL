@@ -41,6 +41,8 @@ Putting agents in a database isn't the point. What matters is what the database 
 - This covers all kinds of tools: database queries, web APIs, MCP servers, cloud functions, code run in a sandbox, and other agents. It isn't limited to queries against the database.
 - Each decision is stored with the action, along with the version of every rule that decided it.
 - If a rule fails to evaluate, the action is blocked.
+- **Agents and the people who run them hold grants**, like users of a database. With security turned on, an action needs both: the agent's grant on the tool, and a grant held by the person who started the run. So an agent can never do more than its caller is allowed to, and revoking a grant takes effect on the next action. Security is off by default for existing databases.
+- **Approvers need the right to approve** for that rule. Recording an outcome or cancelling a run needs the right to operate the agent.
 - Compared with others:
   - **EDB's public docs** describe controls on what an agent's database queries can do. They don't mention approvals, spending limits, or controls on calls to outside services.
   - **pg_agent_policy** decides on tool calls only when the calling application asks it to. It doesn't run agents.
@@ -119,9 +121,11 @@ The least-matched difference. Other systems keep experience as text: routines (M
 ## 6. Proof gaps (close before external use)
 
 - **Learning is measured only with a scripted test model.** With it, 96% of runs reused a plan and model calls fell 19%. A run with a real model is the first proof point.
-- **Anyone with full admin rights on the database can turn the checks off.** Separate least-privilege roles aren't built yet.
+- **Someone with direct access to the database tables can still get around the checks.** Grants are enforced for everything that goes through AgentSQL, but locking the tables down so the checks are the only way in isn't built yet (planned for the managed version).
+- **For tools outside the database, the check happens in AgentSQL, not at the tool.** A compromised executor could call an outside service directly. Signed authorizations that the tool side verifies are planned for the managed version.
+- **One person can approve their own run's action.** Requiring a different approver is planned for the managed version.
 - **Actions are checked only if they go through a declared tool.** A tool that does more than its inputs show, or an executor holding broad credentials, can act outside the checks.
-- **Agents don't yet see data as the person who started them would.** Passing the user's identity to the data the agent reads isn't built.
+- **Agents don't yet see data as the person who started them would.** Grants decide which tools a run may use, but the data a tool returns isn't filtered by who asked, and connectors run with one shared credential.
 - **Goal matching is by shared words, not meaning,** so synonyms don't match.
 - **The paper and doc 10 overclaim** that runs can be joined with business data in one transaction. Reword both.
 - **No license has been chosen,** so "open source" isn't a claim yet.
