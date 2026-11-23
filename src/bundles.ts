@@ -81,7 +81,8 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
     agents: order.map((n) => { const a = agents.get(n); return clean({ name: a.name, model: a.model, instructions: a.instructions, tools: a.tools, output_schema: a.output_schema, ...(a.options ?? {}) }); }),
     policies: policies.map((p) => clean({ name: p.name, target: { kind: p.target_kind, ...(p.target_name ? { name: p.target_name } : {}) }, phase: p.phase,
       phase_tool: p.phase_tool && p.phase_tool !== '*' ? p.phase_tool : undefined, check: p.check_sql, on_fail: p.on_fail, message: p.message,
-      approver_role: p.approver_role, approval_ttl: p.approval_ttl ? String(p.approval_ttl) : undefined, priority: p.priority, inherit: p.inherit })),
+      approver_role: p.approver_role, approval_ttl: p.on_fail === 'require_approval' && p.approval_ttl && p.approval_ttl !== '24:00:00' ? p.approval_ttl : undefined,
+      priority: p.priority, inherit: p.inherit })),
     policy_tests: tests.map((t) => ({ policy: t.policy_name, context: t.context, expected: t.expected })),
     skills: skills.map((s) => ({ name: s.name, description: s.description, body: s.body, frontmatter: s.frontmatter ?? {}, files: s.files ?? {}, tools: s.tools ?? [], status: s.status })),
     memory_scopes: scopes.map((s) => ({ name: s.name, options: s.options ?? {} })),
@@ -103,26 +104,43 @@ export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrit
   if (b?.format !== 'agentsql-bundle') throw new Error('not an AgentSQL bundle (format must be "agentsql-bundle")');
   const out: ImportResult = { created: [], skipped: [], notes: b.notes };
   const exists = async (sql: string, p: unknown[]) => (await client.sql(sql, p)).rows.length > 0;
-  if (b.setup_sql && opts.runSetup !== false) { await client.db.exec(b.setup_sql); out.created.push({ kind: 'setup', name: 'setup_sql' }); }
+  // Bundles exported before intervals were read as text carry approval_ttl "[object Object]": drop it.
+  for (const p of b.policies ?? []) if (typeof p.approval_ttl !== 'string' || /object/i.test(p.approval_ttl)) delete p.approval_ttl;
+  if (b.setup_sql && opts.runSetup !== false) {
+    // The setup script runs as one implicit transaction: it applies whole or not at all. If its tables
+    // or rows are already there (the bundle was imported before), skip it and import the rest.
+    try { await client.db.exec(b.setup_sql); out.created.push({ kind: 'setup', name: 'setup_sql' }); }
+    catch (e: any) {
+      if (!['42P07', '42710', '23505'].includes(e?.code)) throw new Error(`setup SQL failed, nothing was imported: ${e.message}`);
+      out.skipped.push({ kind: 'setup', name: 'setup_sql', reason: `already applied (${e.message})` });
+    }
+  }
+  const step = async <T>(kind: string, name: string, f: () => Promise<T>) => {
+    try { return await f(); }
+    catch (e: any) {
+      const done = out.created.map((c) => `${c.kind} ${c.name}`).join(', ') || 'nothing';
+      throw new Error(`import stopped at ${kind} ${name}: ${e.message}. Already imported: ${done}. Fix it and import again; existing definitions get new versions.`);
+    }
+  };
   for (const m of b.models ?? []) {
     if (!opts.overwrite && await exists(`SELECT 1 FROM agentsql.models WHERE ${T} AND name = $1`, [m.name])) { out.skipped.push({ kind: 'model', name: m.name, reason: 'exists' }); continue; }
-    await client.createModel(m.name, m.provider, m.options ?? {}, m.secret_ref ?? undefined);
+    await step('model', m.name, () => client.createModel(m.name, m.provider, m.options ?? {}, m.secret_ref ?? undefined));
     out.created.push({ kind: 'model', name: m.name });
   }
   for (const s of b.memory_scopes ?? []) {
     if (!opts.overwrite && await exists(`SELECT 1 FROM memory.scopes WHERE ${T} AND name = $1`, [s.name])) { out.skipped.push({ kind: 'memory_scope', name: s.name, reason: 'exists' }); continue; }
-    await client.createMemoryScope(s.name, s.options ?? {});
+    await step('memory scope', s.name, () => client.createMemoryScope(s.name, s.options ?? {}));
     out.created.push({ kind: 'memory_scope', name: s.name });
   }
   for (const s of b.skills ?? []) {
-    const v = await client.createSkill({ name: s.name, description: s.description, body: s.body, frontmatter: s.frontmatter, files: s.files, tools: s.tools,
-      status: s.status === 'draft' ? 'draft' : 'active', source: 'imported' });
+    const v = await step('skill', s.name, () => client.createSkill({ name: s.name, description: s.description, body: s.body, frontmatter: s.frontmatter, files: s.files, tools: s.tools,
+      status: s.status === 'draft' ? 'draft' : 'active', source: 'imported' }));
     out.created.push({ kind: 'skill', name: s.name, version: v });
   }
-  for (const t of (b.tools ?? []).filter((t) => t.kind !== 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await client.createTool(t as any) });
-  for (const t of (b.tools ?? []).filter((t) => t.kind === 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await client.createTool(t as any) });
-  for (const a of b.agents ?? []) out.created.push({ kind: 'agent', name: a.name, version: await client.createAgent(a as any) });
-  for (const p of b.policies ?? []) out.created.push({ kind: 'policy', name: p.name, version: await client.createPolicy(p as any) });
+  for (const t of (b.tools ?? []).filter((t) => t.kind !== 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await step('tool', t.name, () => client.createTool(t as any)) });
+  for (const t of (b.tools ?? []).filter((t) => t.kind === 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await step('tool', t.name, () => client.createTool(t as any)) });
+  for (const a of b.agents ?? []) out.created.push({ kind: 'agent', name: a.name, version: await step('agent', a.name, () => client.createAgent(a as any)) });
+  for (const p of b.policies ?? []) out.created.push({ kind: 'policy', name: p.name, version: await step('policy', p.name, () => client.createPolicy(p as any)) });
   const have = new Set((await client.sql(`SELECT policy_name || ':' || md5(context::text) || ':' || expected AS k FROM agentsql.policy_tests WHERE ${T}`)).rows.map((r: any) => r.k));
   const md5 = async (v: unknown) => (await client.sql('SELECT md5($1::jsonb::text) AS h', [JSON.stringify(v)])).rows[0].h;
   for (const t of b.policy_tests ?? []) {

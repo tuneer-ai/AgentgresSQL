@@ -328,7 +328,10 @@ export const ACTIONS: Record<string, Handler> = {
     return { ok: true };
   },
   export_bundle: async (a, c) => exportBundle(c.client, Array.isArray(a.agents) ? a.agents : [req(a, 'agent')], { name: a.name, description: a.description, setup_sql: a.setup_sql, notes: a.notes }),
-  import_bundle: async (a, c) => importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false }),
+  import_bundle: async (a, c) => {
+    try { return await importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false }); }
+    catch (e: any) { throw new HttpError(400, e.message); }   // a bad bundle or a definition the database refused
+  },
   run_eval: async (a, c) => {
     const ex = c.opts.executor ?? c.opts.makeExecutor?.();
     if (!ex) throw new HttpError(409, 'no executor: start studio with --executor to run evals here, or use agentsql eval');

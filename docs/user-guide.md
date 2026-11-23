@@ -539,7 +539,7 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 | `timeout` | `1 hour` | Wall-clock limit, including time spent waiting |
 | `todo` | off | The agent keeps a to-do list with a built-in `update_plan` tool; the list is pinned to every prompt |
 | `plan_first` | off | Write a plan before acting (also turns on the to-do list); a remembered plan can replace it |
-| `plan_approval` | off | The plan goes to a person for sign-off before any action (`'new_only'`: only for plans not from memory) |
+| `plan_approval` | off | The plan goes to a person for sign-off before any action (`'new_only'`: only for plans not from memory). Requests that need no tools, like greetings, are answered without a plan |
 | `self_check` | off | A review of the final answer against the task and the tool results before it's proposed |
 | `checks` | none | Test-like checks on every final answer: SQL expressions, or JavaScript in the sandbox |
 | `review_on_error`, `review_every` | off | A progress review after a failed or blocked step, or every N turns |

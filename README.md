@@ -384,6 +384,8 @@ An agent that plans keeps its plan as a **to-do list**, and checking happens thr
 
 **Plan sign-off** (`plan_approval`). The plan becomes an approval request (policy name `plan_approval`, optional `plan_approver_role`, `plan_approval_ttl`) and the run waits, holding no lease, before taking any action. Approve it and the run proceeds; deny it with a reason and the agent writes a new plan using that reason, which goes back for sign-off. After `max_plan_revisions` (default 3) rejections the run fails. With `plan_approval: 'new_only'`, a plan reused from memory needs no sign-off.
 
+A request that needs no tools, such as a greeting, a general question or something outside the agent's job, gets no plan and no sign-off: the planner replies `NO_PLAN` (or writes a plan that names none of the agent's tools or skills), and the agent answers or declines, as its instructions say. The step gate enforces the rest. An agent with `plan_approval` cannot call a tool until a plan is committed, so if it skips planning and then reaches for a tool, the call is blocked, and it writes a plan that goes for sign-off.
+
 ```sql
 SELECT approval_id, request->>'plan' FROM agentsql.approvals WHERE policy_name = 'plan_approval' AND status = 'pending';
 SELECT agentsql.decide_approval('<approval_id>', 'deny', 'Use the staging database, not production', 'lead@acme');

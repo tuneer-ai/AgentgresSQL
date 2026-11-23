@@ -13,11 +13,14 @@ export function bundleZip(bundle: any): Blob {
 }
 
 export function download(blob: Blob, name: string) {
+  // the link must be in the document for Firefox, and the URL must outlive the click for Safari
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
 }
 
 export type ZipContent = { kind: 'bundle'; bundle: any } | { kind: 'skill'; skillMd: string; files: Record<string, string>; folder: string };

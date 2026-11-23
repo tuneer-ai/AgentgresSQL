@@ -3,6 +3,7 @@
  * refund example with the scripted model. The executor is driven by hand (runUntilIdle) so the test
  * decides when runs make progress.
  */
+import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -152,6 +153,50 @@ describe('studio API', () => {
     } finally {
       await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`);
     }
+  });
+
+  it('imports the shipped templates, twice: the second time skips the setup that already ran', async () => {
+    const dir = new URL('../studio/public/templates/', import.meta.url);
+    for (const f of ['oncall.json', 'refund.json']) {
+      const bundle = JSON.parse(fs.readFileSync(new URL(f, dir), 'utf8'));
+      await env.client.sql(`SELECT set_config('agentsql.tenant_id', $1, false)`, [`tpl_${f.replace('.json', '')}`]);
+      try {
+        const first = await a('import_bundle', { bundle, run_setup: true });
+        const second = await a('import_bundle', { bundle, run_setup: true });
+        if (bundle.setup_sql) {
+          expect(first.created[0]).toMatchObject({ kind: 'setup' });
+          // refund's setup is re-runnable (IF NOT EXISTS, ON CONFLICT); oncall's is not, so it is skipped
+          const again = [...second.created, ...second.skipped].find((x: any) => x.kind === 'setup');
+          if (f === 'oncall.json') expect(again).toMatchObject({ reason: expect.stringMatching(/already applied/) });
+          else expect(again).toBeDefined();
+        }
+        expect(second.created.filter((x: any) => x.kind === 'agent').map((x: any) => x.name).sort()).toEqual(bundle.agents.map((x: any) => x.name).sort());
+        expect((await a('test_policies', {})).failed).toBe(0);
+      } finally {
+        await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`);
+      }
+    }
+  }, 60000);
+
+  it('repairs bundles exported with a broken approval_ttl, and says where a bad import stopped', async () => {
+    const b = await a('export_bundle', { agent: 'refund_agent', name: 'refund' });
+    for (const p of b.policies) p.approval_ttl = '[object Object]';
+    await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'repaired', false)`);
+    try {
+      const r = await a('import_bundle', { bundle: b, run_setup: false });
+      expect(r.created.filter((x: any) => x.kind === 'policy').length).toBe(b.policies.length);
+      const broken = { ...b, policies: [{ ...b.policies[0], check: 'this is not sql' }] };
+      const bad = await call('POST', '/api/a/import_bundle', { bundle: broken, run_setup: false });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toMatch(new RegExp(`import stopped at policy ${b.policies[0].name}`));
+    } finally {
+      await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`);
+    }
+  }, 60000);
+
+  it('exports only meaningful approval windows', async () => {
+    const b = await a('export_bundle', { agent: 'refund_agent', name: 'refund' });
+    for (const p of b.policies) expect(p.approval_ttl === undefined || (p.on_fail === 'require_approval' && typeof p.approval_ttl === 'string')).toBe(true);
   });
 
   it('runs SQL from the console', async () => {
