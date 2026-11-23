@@ -50,7 +50,7 @@ The open-source side defines the hooks the managed side, or a self-hoster, plugs
 
 | | Open source (`agentsql`) | Managed (`agentsql-managed`) |
 |---|---|---|
-| Principals, groups, grants, `REVOKE`, owner/invoker rights | ✓ | Uses them |
+| Principals, groups, grants, `REVOKE`, caller rights and `RUN AS OWNER` | ✓ | Uses them |
 | Enforcement in the gate, lockdown, row-level security | ✓ | Uses them |
 | `SHOW GRANTS`, who-can-cause, studio Access screens | ✓ | Uses them |
 | Who is calling | Database role; `IMPERSONATE` for trusted services; an `IdentityVerifier` hook in the gateway and studio | OIDC sign-in (SAML through a bridge), verified tokens from the identity provider for apps, identity-provider sign-in for psql through the proxy |
@@ -133,10 +133,15 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
    - the right privilege on its memory scope.
 
    Saving the agent turns those into grants to the agent's principal, made by you. If one of your own grants is later revoked with `CASCADE`, the grants it backed go too, and the agent loses that tool. With `RESTRICT`, the revoke fails while something depends on it.
-2. **Rights of a run. [decide] D2.** By default an agent runs with *owner rights*: someone with `INVOKE` can use it as designed, and its tools are its own grants, like a Postgres view or `SECURITY DEFINER` function. An agent marked `RUN AS INVOKER` also needs the invoker to hold `EXECUTE` on each tool, checked down the subagent chain. That's for agents that act on the user's own data and must never do more than the user could.
-   - *Why owner rights by default:* if every end user had to hold every tool, agents couldn't be offered as products. The deliberate step is granting `INVOKE`, and policies add the conditions (amount ≤ 500, business hours).
-   - *What it costs:* the confused-deputy risk is real, so `SHOW GRANTS` and "who can cause" must make owner-rights agents easy to see.
-3. **Subagents.** An agent tool works only if the calling agent holds `INVOKE` on the target. Under `RUN AS INVOKER`, the original invoker needs `INVOKE` too.
+2. **Rights of a run: the caller's (D2, settled).** A run acts with the intersection of the agent's rights and its caller's. A tool call needs **both**:
+   - **the agent's grant** (`EXECUTE` on the tool), which says what the agent is built to use;
+   - **the caller's grant** (`EXECUTE` too), which says what the person, or the service, may cause.
+
+   An agent can never be used to do something its caller couldn't. That holds down the whole subagent chain (rule 3), and for skills: loading one needs `USE` for both. The run's caller is fixed when the run starts: the invoker, or for scheduled runs whoever scheduled them. Their grants are checked at **every** step, so a revoke takes effect on the next call, even mid-run.
+   - **Granting an agent "with its tools".** Handing every tool to every user separately would make caller rights impractical. So `GRANT INVOKE ON AGENT refund_agent TO GROUP support WITH TOOLS` grants `INVOKE` on the agent, plus `EXECUTE` on every tool it and its subagents use, plus `USE` on its skills, plus `INVOKE` on its subagents. These are recorded as ordinary grants with a shared bundle ID. `REVOKE … WITH TOOLS` removes the bundle. When a new agent version adds a tool, the bundle doesn't grow by itself: `SHOW GRANTS` flags it, and the next `GRANT … WITH TOOLS` picks it up. The grantor needs grant option on everything in the bundle (rule 1). If a tool is missing, the error names the grant that would fix it.
+   - **`RUN AS OWNER`, the explicit exception.** It suits service agents whose callers must not hold the tools themselves, such as a public support bot that files tickets. Such an agent checks only its own grants, like a `SECURITY DEFINER` function. Setting it needs `ADMIN`, or a specific `GRANT RUN AS OWNER ON AGENT x` from an admin. It's recorded in `grant_log`, shown on the agent, and every owner-rights agent appears in `SHOW WHO CAN CAUSE`, because that's where the confused-deputy risk lives.
+   - *Why the caller's rights:* an agent then can't become a way around access control. The downstream picture lines up too: with `credential = invoker` (managed version), the external system also checks the caller.
+3. **Subagents.** An agent tool works only if the calling agent holds `INVOKE` on the target **and** the caller does too. Inside a `RUN AS OWNER` agent, the owner's grants stand in for the caller's from that point down the chain.
 4. **Approvals.** Deciding an approval requires `APPROVE` on the policy (or `APPROVE PLAN ON AGENT x` for plan sign-off). `decided_by` is `principal()`, never a parameter. **[decide] D3:** should the invoker be allowed to approve their own request? Recommendation: no, as an option on the policy (`SEPARATE APPROVER`), on for new policies.
 5. **Seeing runs.** You can see a run if you invoked it, or if you hold `VIEW SUMMARY` / `VIEW TRACE` on its agent. A summary shows status, cost, timings, the final answer and the decisions. A trace adds arguments, results, thoughts and messages. Subagent runs follow their root run. Memory plans are readable with `READ` on the scope.
 6. **Policies restrict, so creating one is also guarded.** A policy on an agent, tool or skill needs `MANAGE` on that target. A policy on all agents needs `ADMIN`. Only its owner, or `ADMIN`, can change or drop it. An agent's owner can't remove a policy someone else put on their agent.
@@ -148,9 +153,9 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
 |---|---|---|
 | Create or alter an object | `create_*`, `attach_skill`, `create_policy` … | `CREATE` on the tenant, or `ALTER` on the object; dependency rule 1 |
 | Start a run | `run_agent`, `start_thread`, `send_message` | `INVOKE` on the agent |
-| Tool call | Step gate (`steps` insert trigger) | Agent holds `EXECUTE`; under invoker rights, the invoker holds `EXECUTE` too |
-| Subagent | Step gate, `exec_spawn_children` | Calling agent holds `INVOKE` on the child; under invoker rights, the invoker too |
-| Load a skill | Step gate | Agent holds `USE` |
+| Tool call | Step gate (`steps` insert trigger) | The agent and the run's caller both hold `EXECUTE` (only the agent for `RUN AS OWNER`) |
+| Subagent | Step gate, `exec_spawn_children` | The calling agent and the run's caller both hold `INVOKE` on the child |
+| Load a skill | Step gate | The agent and the run's caller both hold `USE` |
 | Approve | `decide_approval` | `APPROVE` on the policy or plan; separation-of-duty option |
 | Cancel, replay, outcome | `cancel_run`, `replay_run`, `record_outcome` | `OPERATE` on the agent (replay also needs `VIEW TRACE`) |
 | Read runs, steps, messages | Row-level security on tables or views (phase 3) | Rule 5 |
@@ -273,7 +278,8 @@ GRANT IMPERSONATE ON GROUP customers TO SERVICE support_portal;
 GRANT CREATE AGENT, CREATE TOOL OF KIND mcp, http TO GROUP agent_builders;
 
 -- using
-GRANT INVOKE ON AGENT refund_agent TO GROUP support;
+GRANT INVOKE ON AGENT refund_agent TO GROUP support WITH TOOLS;   -- the agent, its tools, skills and subagents
+GRANT INVOKE ON AGENT refund_agent TO GROUP auditors;               -- the agent only: their runs can't use tools they lack
 GRANT EXECUTE ON TOOL issue_refund TO AGENT refund_agent;          -- usually done by CREATE AGENT
 GRANT INVOKE ON AGENT fraud_agent TO AGENT refund_agent;
 GRANT USE ON MODEL opus TO GROUP senior_builders;
@@ -289,7 +295,7 @@ GRANT EXECUTE ON TOOL get_order TO GROUP agent_builders WITH GRANT OPTION;
 REVOKE EXECUTE ON TOOL issue_refund FROM AGENT hasty_agent;
 REVOKE EXECUTE ON TOOL get_order FROM GROUP agent_builders CASCADE;
 ALTER AGENT refund_agent OWNER TO GROUP payments;
-ALTER AGENT reports_agent RUN AS INVOKER;
+ALTER AGENT support_bot RUN AS OWNER;               -- needs ADMIN or GRANT RUN AS OWNER; shown in WHO CAN CAUSE
 
 -- looking
 SHOW GRANTS FOR "alice@acme.com";            -- what she can do, directly and through groups
@@ -316,21 +322,22 @@ agentsql.signing_keys        (key_id, tenant_id NULL, scope tool|endpoint|global
 agentsql.tool_authorizations (step_id, key_id, payload jsonb, issued_at, expires_at, used_at NULL, used_by NULL)
 -- owner column (text, default principal()) on agents, tools, skills, policies, models, memory.scopes,
 -- eval_datasets, evals, scorers
--- runs: invoked_via (the service that impersonated), rights ('owner' | 'invoker')
+-- runs: invoked_via (the service that impersonated), rights ('caller' default | 'owner')
+-- grants: bundle_id (set by GRANT … WITH TOOLS, so REVOKE … WITH TOOLS removes the set)
 ```
 
 Functions, all `SECURITY DEFINER` and owned by `agentsql_owner`:
 
 - `agentsql.has_privilege(principal, object_kind, object_name, privilege)`: membership resolved recursively; includes `PUBLIC`, ownership and `ADMIN`.
 - `agentsql.check(…)`: raises `AS403` with what was missing.
-- `agentsql.effective_grants(principal)` and `agentsql.who_can_cause(object_kind, object_name, privilege)`, which follow `INVOKE` chains through owner-rights agents.
+- `agentsql.effective_grants(principal)` and `agentsql.who_can_cause(object_kind, object_name, privilege)`, which follow `INVOKE` chains through `RUN AS OWNER` agents.
 
-**Speed.** The gate checks at most two or three privileges per step. Indexes on `(tenant_id, object_kind, object_name, privilege)` and `(tenant_id, member)`, plus a per-transaction cache of each principal's groups, should keep this to well under a millisecond. A benchmark goes in the test suite.
+**Speed.** With caller rights, the gate checks the agent's and the caller's privileges at each step, which is still a handful of lookups. Indexes on `(tenant_id, object_kind, object_name, privilege)` and `(tenant_id, member)`, plus a per-transaction cache of each principal's groups, should keep this to well under a millisecond. A benchmark goes in the test suite.
 
 ## Seeing who can do what
 
 - `SHOW GRANTS` for a principal or an object, with the route to each privilege ("through group support, granted by bob on 2026-12-01").
-- `SHOW WHO CAN CAUSE TOOL issue_refund`: every principal that holds `EXECUTE`, plus everyone who can `INVOKE` an owner-rights agent that can reach the tool directly or through subagents, with the chain.
+- `SHOW WHO CAN CAUSE TOOL issue_refund`: every principal that holds `EXECUTE`. Because runs use the caller's rights, no agent widens that set, except `RUN AS OWNER` agents: everyone who can `INVOKE` one that can reach the tool, directly or through subagents, is listed with the chain.
 - **Records of every check.** Each gate check is already in `policy_result`. `grant_log` records every change to who-can-what.
 
 ## Studio
@@ -357,7 +364,7 @@ Each phase is a separate PR, and each leaves `main` working.
 | Phase | Scope | Size |
 |---|---|---|
 | **1. Identity** | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
-| **2. Grants** | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; owner and invoker rights; `APPROVE` with separation of duties; `PUBLIC` default for existing databases; native grammar in the proxy; `SHOW GRANTS` | L |
+| **2. Grants** | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; `PUBLIC` default for existing databases; native grammar in the proxy; `SHOW GRANTS` | L |
 | **3. Lockdown** | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
 | **3b. External tools** | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
 | **4. Visibility** | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |
@@ -376,6 +383,13 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
   - building a subagent chain that reaches a tool you couldn't reach yourself;
   - writing directly to tables after phase 3;
   - setting `agentsql.principal` or `agentsql.tenant_id` without `IMPERSONATE` or membership.
+- **Caller rights:**
+  - a caller with `INVOKE` but without `EXECUTE` on a tool gets the tool call denied, and the trace names the missing grant;
+  - the same holds through a subagent;
+  - revoking a caller's grant mid-run denies the next call;
+  - a scheduled run uses the grants of whoever scheduled it;
+  - `GRANT … WITH TOOLS` makes the agent usable end to end, and `REVOKE … WITH TOOLS` removes exactly that bundle;
+  - setting `RUN AS OWNER` without the grant fails, and with it only the agent's grants are checked.
 - **Cascade:** revoking a grant removes the agent grants it backed; with `RESTRICT`, the revoke fails while something depends on it.
 - **Who-can-cause:** randomly generated graphs of agents and grants, compared with a brute-force search.
 - **External tools (phase 3b):**
@@ -396,7 +410,7 @@ Phases 1 and 2 already make the model real for anyone who goes through the API. 
 | | Question | Recommendation |
 |---|---|---|
 | D1 | Where end-user identity comes from | Settled: database roles, `IMPERSONATE` and the `IdentityVerifier` hook in open source; external identity providers in the managed version |
-| D2 | Default rights of a run | Owner rights, with `RUN AS INVOKER` available per agent |
+| D2 | Default rights of a run | **Settled: the caller's.** The agent's and the caller's grants are both required, with `GRANT … WITH TOOLS` to keep that practical; `RUN AS OWNER` is an explicit exception that needs a grant |
 | D3 | May an invoker approve their own request | No, as a policy option on by default for new policies |
 | D4 | Workspaces now or later | Later; tenant-level `CREATE` grants first |
 | D5 | Should `ADMIN` bypass policies | No: `ADMIN` manages grants and objects, but policies still apply to the runs it starts |
