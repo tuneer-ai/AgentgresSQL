@@ -75,7 +75,7 @@ describe('plan sign-off', () => {
     await client.createAgent({ name: 'signoff_agent', model: 'scripted', tools: ['lookup'], instructions: 'Do the task.',
       plan_approval: true, plan_approver_role: 'ops', output_schema: answer });
     const script: ScriptSet = {
-      plan: (_c, feedback) => feedback ? '1. Look up the staging value\n2. Answer' : '1. Look up the production value\n2. Answer',
+      plan: (_c, feedback) => feedback ? '1. Use lookup for the staging value\n2. Answer' : '1. Use lookup for the production value\n2. Answer',
       act: (c) => c.done('lookup') ? { final: { answer: `used ${c.done('lookup')!.args.q}` } } : { toolCalls: [{ name: 'lookup', args: { q: c.ownPlan!.includes('staging') ? 'staging' : 'production' } }] },
     };
     const ex = new Executor({ db: client.db, model: new ScriptedModel({ signoff_agent: script }) });
@@ -109,7 +109,7 @@ describe('plan sign-off', () => {
 
   it('fails the run after too many rejected plans', async () => {
     await client.createAgent({ name: 'rejected_agent', model: 'scripted', tools: ['lookup'], instructions: 'x', plan_approval: true, max_plan_revisions: 2 });
-    const ex = new Executor({ db: client.db, model: new ScriptedModel({ rejected_agent: { plan: () => '1. Do it', act: () => ({ final: { answer: 'x' } }) } }) });
+    const ex = new Executor({ db: client.db, model: new ScriptedModel({ rejected_agent: { plan: () => '1. Do it with lookup', act: () => ({ final: { answer: 'x' } }) } }) });
     const id = await client.run('rejected_agent', 'go');
     for (let i = 0; i < 2; i++) {
       await ex.runUntilIdle();
@@ -138,6 +138,20 @@ describe('plan sign-off for requests that need no tools', () => {
     expect(plansOf(run)).toHaveLength(0);
     expect(run.steps.find((s: any) => s.kind === 'note')?.args.plan).toBe('none');
     expect(await pendingApproval(id)).toBeUndefined();
+  });
+
+  it('treats a sign-off plan that uses no tools as no plan, and answers', async () => {
+    await client.createAgent({ name: 'offtopic_signoff', model: 'scripted', tools: ['lookup'], instructions: 'Help with lookups.', plan_approval: true, output_schema: answer });
+    const ex = new Executor({ db: client.db, model: new ScriptedModel({ offtopic_signoff: {
+      plan: () => '1. Recognize this is a general knowledge question\n2. Answer it directly',
+      act: () => ({ final: { answer: 'I only help with lookups.' } }),
+    } }) });
+    const id = await client.run('offtopic_signoff', 'Who is the president of the United States?');
+    await ex.runUntilIdle();
+    const run = await client.getRun(id);
+    expect(run.status).toBe('succeeded');
+    expect(await pendingApproval(id)).toBeUndefined();
+    expect(run.steps.find((s: any) => s.kind === 'note')?.args).toMatchObject({ plan: 'none', planner: expect.stringContaining('general knowledge') });
   });
 
   it('makes an agent that skipped planning write a plan and wait for sign-off before it uses a tool', async () => {

@@ -74,6 +74,11 @@ export const keepsPlan = (o: Record<string, any> = {}) => !!(o.plan_first || o.t
 const ACTION_KINDS = ['tool', 'subagent', 'output'];
 /** The planner's reply for a request that needs no tools (see the plan prompt in models.ts). */
 const NO_PLAN = /^\W*NO_PLAN\W*$/;
+/** Whether text names any of these tools or skills (as a whole word; get_order also matches "get order"). */
+const mentionsAny = (text: string, names: string[]) => names.some((n) => {
+  const words = n.split(/[_\-\s]+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return words.length > 0 && new RegExp(`\\b${words.join('[_\\-\\s]+')}\\b`, 'i').test(text);
+});
 
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -497,8 +502,12 @@ export class Executor {
         ? `Your previous plan was rejected at sign-off. Reviewer feedback: ${feedback}\nWrite a new plan that addresses it.`
         : skipped ? 'You started to act without a plan, but this request needs tools. Write the plan; NO_PLAN is not an option now.' : '');
       source = 'model';
-      if (mayPass && text && NO_PLAN.test(text)) {
-        await this.note(ctx, 'note', 'No plan: this request needs no tools, so the agent answers directly.', { plan: 'none' });
+      // No plan is needed when the planner says so, or (for plans that need sign-off) writes a "plan"
+      // that names none of the agent's tools or skills ("answer from general knowledge"). Safe either way: the gate blocks any tool
+      // call until a plan is committed, so an agent that then needs a tool plans and waits for sign-off.
+      if (mayPass && text && (NO_PLAN.test(text) || (needsSignoff && !mentionsAny(text, [
+        ...ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => t.name), ...(ctx.agent.skills ?? [])])))) {
+        await this.note(ctx, 'note', 'No plan: this request needs no tools, so the agent answers directly.', { plan: 'none', planner: text.slice(0, 500) });
         return 'ok';
       }
     }
