@@ -78,7 +78,9 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
     tools: toolRows.map((t) => clean({ name: t.name, kind: t.kind, description: t.description, params: t.params, body: t.body, target: t.target,
       side_effect: t.side_effect, idempotency: t.idempotency, timeout_ms: t.timeout_ms, retry: t.retry,
       sandbox: Object.keys(t.sandbox ?? {}).length ? t.sandbox : undefined, max_result_bytes: t.max_result_bytes })),
-    agents: order.map((n) => { const a = agents.get(n); return clean({ name: a.name, model: a.model, instructions: a.instructions, tools: a.tools, output_schema: a.output_schema, ...(a.options ?? {}) }); }),
+    agents: order.map((n) => { const a = agents.get(n); return clean({ name: a.name, model: a.model, instructions: a.instructions, tools: a.tools, output_schema: a.output_schema, ...(a.options ?? {}),
+      // skills attached after creation (attach_skill) are in the column, not in the options
+      skills: a.skills?.length ? a.skills : undefined }); }),
     policies: policies.map((p) => clean({ name: p.name, target: { kind: p.target_kind, ...(p.target_name ? { name: p.target_name } : {}) }, phase: p.phase,
       phase_tool: p.phase_tool && p.phase_tool !== '*' ? p.phase_tool : undefined, check: p.check_sql, on_fail: p.on_fail, message: p.message,
       approver_role: p.approver_role, approval_ttl: p.on_fail === 'require_approval' && p.approval_ttl && p.approval_ttl !== '24:00:00' ? p.approval_ttl : undefined,

@@ -12,6 +12,8 @@ import { runEval } from './evals.js';
 import { runChat } from './chat.js';
 import { createGateway } from './gateway.js';
 import { createStudio } from './studio.js';
+import { exportBundle, importBundle } from './bundles.js';
+import { bundleToSql, usesNativeSql, type SqlFormat } from './sql-export.js';
 import crypto from 'node:crypto';
 import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js';
 import { exportSkill, importSkill } from './skills.js';
@@ -44,9 +46,14 @@ Usage:
                                                         Talk to an agent in the terminal, with live replies
   agentsql chat --demo                                  The same with a built-in support agent (no setup, no keys)
   agentsql serve --db <spec> [--port 8080] [--host 127.0.0.1] [--token t] [--executor] [--cors <origin>]
+                                                        HTTP gateway for conversations with Server-Sent Events
   agentsql studio --db <spec> [--port 7700] [--token t] [--executor] [--mcp f.json] [--proxy <postgres url via agentsql-proxy>]
                                                         Web console: build, run, chat, approve, memory, evals, SQL
-                                                        HTTP gateway for conversations with Server-Sent Events
+  agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]
+                                                        An agent with its subagents, tools, skills, policies, tests, models
+                                                        and memory scope, as a SQL script (default) or a JSON bundle
+  agentsql import <file.sql|file.json> --db <spec> [--proxy <url>] [--overwrite]
+                                                        Recreate exported agents on this database (native SQL needs --proxy)
   agentsql memory stats <scope> --db <spec> [--batch n]  Reuse rate and cost per success, overall and per batch of runs
   agentsql memory extract --db <spec>                   Run pending extraction jobs (cheap-model Gherkin) and exit
   agentsql memory eval-extraction --provider anthropic|bedrock|scripted --model <id> [--cases f.json]
@@ -152,6 +159,39 @@ async function main() {
       const r = await c.sql(pos[1]);
       console.log(JSON.stringify(r.rows, null, 2));
       await c.close(); return;
+    }
+    case 'export': {
+      const agents = pos.slice(1);
+      if (!agents.length) throw new Error('usage: agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]');
+      const c = await open(flags);
+      const b = await exportBundle(c, agents, { name: flags.name ?? agents.join('+') });
+      const fmt = flags.format ?? 'sql';
+      if (!['sql', 'native', 'json'].includes(fmt)) throw new Error('--format must be sql, native or json');
+      const text = fmt === 'json' ? JSON.stringify(b, null, 2) + '\n' : bundleToSql(b, { format: fmt as SqlFormat });
+      if (flags.out) { fs.writeFileSync(flags.out, text); console.error(`wrote ${flags.out}: ${b.agents.length} agents, ${b.tools.length} tools, ${b.policies.length} policies, ${b.skills.length} skills`); }
+      else process.stdout.write(text);
+      await c.close(); return;
+    }
+    case 'import': {
+      const file = pos[1];
+      if (!file) throw new Error('usage: agentsql import <file.sql|file.json> --db <spec> [--proxy <url>] [--overwrite]');
+      const text = fs.readFileSync(file, 'utf8');
+      const c = await open(flags);
+      try {
+        if (file.endsWith('.json')) {
+          const r = await importBundle(c, JSON.parse(text), { overwrite: !!flags.overwrite });
+          console.log(JSON.stringify({ created: r.created.length, skipped: r.skipped }, null, 2));
+        } else if (usesNativeSql(text)) {
+          if (!flags.proxy) throw new Error(`${file} uses native statements (CREATE AGENT …): pass --proxy <postgres url through agentsql-proxy>`);
+          const db = await openDb(flags.proxy, { tenant: flags.tenant, principal: flags.principal });
+          try { await db.exec(text); } finally { await db.close(); }
+          console.log(`imported ${file} through the proxy`);
+        } else {
+          await c.db.exec(text);
+          console.log(`imported ${file}`);
+        }
+      } finally { await c.close(); }
+      return;
     }
     case 'skill': {
       const c = await open(flags);

@@ -218,6 +218,32 @@ describe('studio API', () => {
     for (const p of b.policies) expect(p.approval_ttl === undefined || (p.on_fail === 'require_approval' && typeof p.approval_ttl === 'string')).toBe(true);
   });
 
+  it('exports an agent as a SQL script and imports it into another tenant', async () => {
+    const plain = await a('export_sql', { agent: 'refund_agent' });
+    expect(plain).toMatchObject({ format: 'sql', agents: 2 });
+    expect(plain.sql).toMatch(/SELECT agentsql\.create_agent\('refund_agent'/);
+    const native = await a('export_sql', { agent: 'refund_agent', format: 'native' });
+    expect(native.sql).toMatch(/^CREATE AGENT refund_agent/m);
+    // native statements need the proxy, which this studio has not got
+    const refused = await call('POST', '/api/a/import_sql', { sql: native.sql });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(/--proxy/);
+    await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'sql_import', false)`);
+    try {
+      expect(await a('import_sql', { sql: plain.sql })).toMatchObject({ ok: true, native: false, agents: ['fraud_agent', 'refund_agent'] });
+      const r = await env.client.sql(`SELECT name FROM agentsql.agents WHERE tenant_id = 'sql_import' ORDER BY name`);
+      expect(r.rows.map((x: any) => x.name)).toEqual(['fraud_agent', 'refund_agent']);
+      // a script that fails changes nothing
+      const bad = await call('POST', '/api/a/import_sql', { sql: plain.sql.replace("SELECT agentsql.create_agent('refund_agent'", "SELECT agentsql.create_agent('refund_agent', 'no_such_model'") });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toMatch(/rolled back/);
+      const v = await env.client.sql(`SELECT max(version) AS v FROM agentsql.agents WHERE tenant_id = 'sql_import' AND name = 'fraud_agent'`);
+      expect(v.rows[0].v).toBe(1);
+    } finally {
+      await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`);
+    }
+  }, 60000);
+
   it('runs SQL from the console', async () => {
     const r = await call('POST', '/api/sql', { sql: 'SELECT 1 + 1 AS two' });
     expect(r.body).toMatchObject({ rows: [{ two: 2 }], native: false });

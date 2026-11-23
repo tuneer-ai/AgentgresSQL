@@ -23,11 +23,13 @@ export function download(blob: Blob, name: string) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
 }
 
-export type ZipContent = { kind: 'bundle'; bundle: any } | { kind: 'skill'; skillMd: string; files: Record<string, string>; folder: string };
+export type ZipContent = { kind: 'bundle'; bundle: any } | { kind: 'skill'; skillMd: string; files: Record<string, string>; folder: string }
+  | { kind: 'sql'; sql: string; file: string };
 
-/** Read a .zip or .json: an AgentSQL bundle (agentsql.json), or an Agent Skills folder (SKILL.md and its files). */
+/** Read an upload: an exported SQL script (.sql), an AgentSQL bundle (.json, or a .zip with agentsql.json), or an Agent Skills folder (SKILL.md and its files). */
 export async function readUpload(file: File): Promise<ZipContent> {
   const buf = new Uint8Array(await file.arrayBuffer());
+  if (file.name.endsWith('.sql')) return { kind: 'sql', sql: strFromU8(buf), file: file.name };
   if (file.name.endsWith('.json')) return { kind: 'bundle', bundle: JSON.parse(strFromU8(buf)) };
   const entries = unzipSync(buf);
   const names = Object.keys(entries).filter((n) => !n.endsWith('/') && !n.includes('__MACOSX'));

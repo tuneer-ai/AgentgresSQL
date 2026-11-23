@@ -744,6 +744,8 @@ agentsql skill list --db <spec>                   List skills
 agentsql chat <agent> --db <spec>                 Talk to an agent in the terminal (chat --demo: no setup)
 agentsql serve --db <spec> [--port] [--token]     HTTP gateway for conversations (Server-Sent Events)
 agentsql studio --db <spec> [--executor] [--proxy url]  The web console (docs/studio.md)
+agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]  An agent and all it needs, as a SQL script
+agentsql import <file.sql|file.json> --db <spec> [--proxy url]  Recreate exported agents on another database
 agentsql memory stats|extract|eval-extraction     Memory reuse stats, extraction jobs, extractor eval
 
 Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
@@ -893,6 +895,7 @@ src/
   studio.ts                the studio's HTTP API (named reads and actions, SQL console, gateway, static files)
   bundles.ts               export and import agents as portable bundles
   native-sql.ts            native SQL generator for the studio's previews
+  sql-export.ts            an exported agent as a SQL script (plain or native)
 studio/                    AgentSQL Studio: React + Vite web console (docs/studio.md)
 examples/
   refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset

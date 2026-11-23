@@ -69,7 +69,7 @@ export function SkillImport({ onClose, onDone, initial }: { onClose: () => void;
   const { busy, run } = useAction();
   const upload = async (file?: File) => {
     if (!file) return;
-    try { const c = await readUpload(file); if (c.kind !== 'skill') throw new Error('That .zip is an agent bundle; use Import from a .zip file instead.'); setMd(c.skillMd); setFiles(c.files); setErr(undefined); }
+    try { const c = await readUpload(file); if (c.kind !== 'skill') throw new Error('That file is an agent export; use Import an agent instead.'); setMd(c.skillMd); setFiles(c.files); setErr(undefined); }
     catch (e: any) { setErr(e.message); }
   };
   const save = async () => { const r = await run(() => api.a('import_skill', { skill_md: md, files, draft }), 'Skill saved'); if (r) onDone(r.name); };

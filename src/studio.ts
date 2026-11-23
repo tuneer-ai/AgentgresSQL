@@ -23,6 +23,7 @@ import { gatewayHandler } from './gateway.js';
 import { parseSkillMd } from './skills.js';
 import { runEval } from './evals.js';
 import { exportBundle, importBundle } from './bundles.js';
+import { bundleToSql, usesNativeSql } from './sql-export.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -332,6 +333,22 @@ export const ACTIONS: Record<string, Handler> = {
     return { ok: true };
   },
   export_bundle: async (a, c) => exportBundle(c.client, Array.isArray(a.agents) ? a.agents : [req(a, 'agent')], { name: a.name, description: a.description, setup_sql: a.setup_sql, notes: a.notes }),
+  export_sql: async (a, c) => {
+    const agents: string[] = Array.isArray(a.agents) ? a.agents : [req(a, 'agent')];
+    const b = await exportBundle(c.client, agents, { name: a.name ?? agents.join('+') });
+    const format = a.format === 'native' ? 'native' : 'sql';
+    return { name: b.name, format, sql: bundleToSql(b, { format }), agents: b.agents.length, tools: b.tools.length, policies: b.policies.length, skills: b.skills.length };
+  },
+  import_sql: async (a, c) => {
+    const sql = String(req(a, 'sql'));
+    const native = usesNativeSql(sql);
+    if (native && !c.opts.consoleDb) throw new HttpError(400, 'this script uses native statements (CREATE AGENT …): start the studio with --proxy, or export it as plain SQL');
+    const db = native ? c.opts.consoleDb! : c.client.db;
+    try { await db.exec(sql); }
+    catch (e: any) { throw new HttpError(400, `the script failed and was rolled back: ${String(e.message).replace(/^error: /, '')}`); }
+    const agents = /^-- Agents: (.*?)\. Exported/m.exec(sql)?.[1]?.split(', ').filter(Boolean) ?? [];
+    return { ok: true, native, agents };
+  },
   import_bundle: async (a, c) => {
     try { return await importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false }); }
     catch (e: any) { throw new HttpError(400, e.message); }   // a bad bundle or a definition the database refused

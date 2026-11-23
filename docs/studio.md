@@ -12,7 +12,7 @@ The studio is a thin layer over the database. It shows only what the tables hold
 - [Options](#options)
 - [A first session](#a-first-session)
 - [Pages](#pages)
-- [Templates and bundles](#templates-and-bundles)
+- [Moving agents between databases](#moving-agents-between-databases)
 - [Security](#security)
 - [HTTP API](#http-api)
 - [Developing the studio](#developing-the-studio)
@@ -83,7 +83,7 @@ Model keys stay on the machine that runs the executor. A model stores a referenc
 | **General agent** (home) | Ask an agent anything. The **+** menu runs the request in shadow mode instead: reads are real, writes are recorded but not performed. Below the box you see the agent's model, tools, skills and memory scope. |
 | **Chat** | A thread with one agent. Live streaming, steps per answer, approval cards, questions the agent asks (with its suggested answers as buttons), and a box for follow-ups. Messages sent while the agent works are queued for it. |
 | **Inbox** | Everything waiting on a person: approvals (approve or deny, with a reason the agent sees), open questions, recent failures, and past decisions. |
-| **Workspace Agents** | Every agent with its model, tools, runs, success rate and cost. An agent's page has its instructions, answer schema, limits, policies, versions (switch the active one), runs and SQL, plus Run, Chat, Edit and Export. |
+| **Workspace Agents** | Every agent with its model, tools, runs, success rate and cost, and Export for several agents at once. An agent's page has its instructions, answer schema, limits, policies, versions (switch the active one), runs and SQL, plus Run, Chat, Edit and Export. |
 | **New agent / Edit** | Name, model, instructions, tools grouped by kind, skills, the answer fields, behaviour (plan first, self-review, to-do list, plan sign-off), limits, budget and memory scope. The SQL preview updates as you type. Saving an existing agent makes a new version. |
 | **Tools & integrations** | Every tool by kind. New tool has a form per kind: SQL query, sandboxed code, your function (HTTP, Lambda or local command), HTTP API, MCP tool, and another agent. It also sets what the tool changes (read or write), the idempotency key, timeout, retries and result size cap. |
 | **Skills** | Import a skill from a SKILL.md folder (zip or paste), read its files, attach it to agents, publish or retire it. |
@@ -97,23 +97,37 @@ Model keys stay on the machine that runs the executor. A model stores a referenc
 
 Press **⌘K** (Ctrl+K) anywhere to jump to an agent, tool, skill, policy, run or page.
 
-## Templates and bundles
+## Moving agents between databases
 
-A **bundle** is a portable agent definition. It contains the agents and their subagents, every tool they use or that their skills unlock, the skills with their files, the policies that apply to them with their tests, the models they name, the memory scopes, and optional setup SQL and notes.
+Export an agent from one AgentSQL database and import it into another, such as from development to production. An export takes everything the agent needs:
+- the agents it calls (subagents);
+- every tool it or its skills use;
+- its skills with their files;
+- the policies that apply, with their tests;
+- the models it names, by reference (`env:VAR`, never a key);
+- its memory scope's settings.
 
-- **Export:** on an agent's page, click Export. You get a `.zip` containing:
-  - `agentsql.json` (the bundle);
-  - `setup.sql`, if the bundle has setup SQL;
-  - each skill as a folder with its `SKILL.md`.
-- **Import:** use *Import from a .zip file* in the sidebar.
-  - It accepts a bundle zip, a bare `agentsql.json`, or a skill folder zipped on its own.
-  - It previews what will be created, then runs the optional setup.
-  - With *overwrite* on, existing models and memory scopes are replaced; otherwise they are kept. Tools, agents, policies and skills always get a new version.
-  - Importing the same bundle again is safe. If its setup SQL already ran (its tables exist), the setup is skipped and your data is left alone.
-  - If something in the bundle is refused (a policy check that doesn't compile, say), the error names it and lists what was already imported. Fix it and import again.
-- **Templates** are bundles shipped in `studio/public/templates/`. Add your own bundle JSON file there and it is listed on the next page load.
+It doesn't take your data tables or past runs. The target needs its own tables for the agent's SQL tools.
 
-From code, `exportBundle(client, ['refund_agent'], { name })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
+**Export.** Click **Export** on an agent's page, or on Workspace Agents to pick several. Choose a format, look at the preview, and click Download.
+
+| Format | What it is | How to import it |
+|---|---|---|
+| **SQL script** (`.sql`) | Calls to the AgentSQL functions | Import an agent here, `agentsql import file.sql --db …`, `psql -v ON_ERROR_STOP=1 -o /dev/null -f file.sql`, or paste it in the SQL console |
+| **Native SQL** (`.native.sql`) | `CREATE AGENT`, `CREATE TOOL`, `CREATE POLICY`: easiest to read, review and keep in git | Through agentsql-proxy: Import an agent here when the studio runs with `--proxy`, or `agentsql import file.native.sql --db … --proxy …` |
+| **Bundle** (`.zip`) | `agentsql.json` plus each skill as a SKILL.md folder | Import an agent here, or `agentsql import agentsql.json --db …` |
+
+From the command line: `agentsql export refund_agent --db … [--format sql|native|json] --out refund_agent.sql`.
+
+**Import.** Click **Import an agent** in the sidebar (or on Templates) and choose the file. A SQL script is shown before it runs. It runs as one transaction, so if anything fails, nothing changes.
+- Importing again is safe. Tools, agents, policies and skills get a new version, and running agents keep the version they started with.
+- Models and memory scopes that already exist on the target are kept, so the target can point a model at its own key.
+- Policy tests are added only if they're missing.
+- A bundle's setup SQL is skipped if its tables are already there.
+
+**Templates** are bundles shipped in `studio/public/templates/`. Add your own bundle JSON file there and it is listed on the next page load.
+
+From code, `exportBundle(client, ['refund_agent'], { name })`, `bundleToSql(bundle, { format })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
 
 ## Security
 
@@ -130,7 +144,7 @@ The page uses a small JSON API. It is also usable from scripts. Send the token a
 |---|---|
 | `GET /api/info` | Tenant, principal, schema version, and whether an executor and native SQL are available. |
 | `GET /api/q/<name>?…` | A named read, for example `agents`, `runs?agent=refund_agent`, `run?id=…`, `approvals`, `memory_plans?scope=…` or `eval_results?id=…`. The full list is `QUERIES` in [src/studio.ts](../src/studio.ts). |
-| `POST /api/a/<name>` | A named action with a JSON body, for example `create_agent`, `run_agent`, `decide_approval`, `send_message`, `create_policy`, `run_eval`, `export_bundle` or `import_bundle`. The full list is `ACTIONS` in the same file. |
+| `POST /api/a/<name>` | A named action with a JSON body, for example `create_agent`, `run_agent`, `decide_approval`, `send_message`, `create_policy`, `run_eval`, `export_bundle`, `export_sql`, `import_bundle` or `import_sql`. The full list is `ACTIONS` in the same file. |
 | `POST /api/sql` | `{"sql": "…"}` returns `{"rows": [...], "ms": 3, "native": true}`. |
 | `/v1/*` | The [conversation gateway](conversations.md): threads, live server-sent events, answers and approvals. |
 

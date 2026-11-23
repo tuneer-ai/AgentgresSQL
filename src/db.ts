@@ -50,7 +50,9 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
       return { rows: r.rows as any[] };
     }),
     exec: async (sql) => {
-      await pg.exec(sql);
+      // A script with its own BEGIN that fails leaves the session in an aborted transaction: roll back
+      // so the next query works. (Outside a transaction ROLLBACK is a no-op with a warning.)
+      try { await pg.exec(sql); } catch (e) { await pg.exec('ROLLBACK').catch(() => {}); throw e; }
     },
     close: async () => {
       await pg.close();
@@ -72,6 +74,9 @@ export interface PoolOptions {
   /** Idle connections are closed after this long (ms). Short values suit Lambda. */
   idleTimeoutMs?: number;
 }
+
+/** Several statements in one query give one result each: return the last one's rows. */
+const lastRows = (r: any) => ((Array.isArray(r) ? r[r.length - 1] : r)?.rows ?? []);
 
 /** Open a PostgreSQL connection pool. */
 export async function openPostgres(url: string, settings: SessionSettings = {}, pool_: number | PoolOptions = 10): Promise<Db> {
@@ -104,8 +109,16 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
   return {
     kind: 'postgres',
     query: async (sql, params) => {
-      const r = await pool.query(sql, params as any[]);
-      return { rows: r.rows };
+      if (!params?.length && /\b(BEGIN|START\s+TRANSACTION)\b/i.test(sql)) {
+        // a script that opens its own transaction (the SQL console, say): roll back on the same
+        // connection if it fails, so the pool never gets it back mid-transaction
+        const c = await pool.connect();
+        let broken = false;
+        try { return { rows: lastRows(await c.query(sql)) }; }
+        catch (e) { await c.query('ROLLBACK').catch(() => { broken = true; }); throw e; }
+        finally { c.release(broken); }
+      }
+      return { rows: lastRows(await pool.query(sql, params as any[])) };
     },
     queryReadOnly: async (sql, params) => {
       const c = await pool.connect();
@@ -122,7 +135,13 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       }
     },
     exec: async (sql) => {
-      await pool.query(sql);
+      // Same connection for the rollback: a script with its own BEGIN that fails must not go back to
+      // the pool in an aborted transaction.
+      const c = await pool.connect();
+      let broken = false;
+      try { await c.query(sql); }
+      catch (e) { await c.query('ROLLBACK').catch(() => { broken = true; }); throw e; }
+      finally { c.release(broken); }
     },
     close: async () => {
       if (listener) await (await listener).end().catch(() => {});
