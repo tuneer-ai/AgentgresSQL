@@ -24,6 +24,7 @@ CREATE TRIGGER runs_guard BEFORE UPDATE OF status ON agentsql.runs FOR EACH ROW 
 -- the executor, through exec_spawn_children.
 CREATE OR REPLACE FUNCTION agentsql.run_agent(agent text, input jsonb, p_opts jsonb DEFAULT '{}')
 RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE prev text; rid uuid;
 BEGIN
   IF p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id' THEN
     PERFORM agentsql.raise('AS100', 'parent_run_id and parent_step_id are set by the executor for subagent runs');
@@ -33,7 +34,12 @@ BEGIN
     PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'OPERATE');
     PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'VIEW TRACE');   -- the run reads the conversation
   END IF;
-  RETURN agentsql.start_run(agent, input, p_opts, agentsql.principal());
+  -- start_run is internal (it trusts its options): called, once checked, as AgentSQL's own work
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);
+  rid := agentsql.start_run(agent, input, p_opts, agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
+  RETURN rid;
 END $$;
 
 -- Options that could widen what a run may do or see need more than INVOKE: another model needs USE
@@ -88,11 +94,9 @@ DECLARE
   a agentsql.agents; parent agentsql.runs; r agentsql.runs; rid uuid; d jsonb; b record; spent numeric;
 BEGIN
   p_opts := coalesce(p_opts, '{}');
-  -- starting a run for someone else, or below another run, is for AgentSQL itself (a thread continuing
-  -- for its writer, the executor's subagents); a caller starts runs as themselves (run_agent)
-  IF (p_invoker IS DISTINCT FROM agentsql.principal() OR p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id') THEN
-    PERFORM agentsql.require_trusted('starting a run for someone else');
-  END IF;
+  -- start_run trusts its options (thread, version, budget, replay...): callers start runs with run_agent,
+  -- send_message or replay_run, which check them first
+  PERFORM agentsql.require_trusted('start_run');
   IF p_opts ? 'idempotency_key' THEN
     -- the same key from the same person is the same run; nobody else's run is found this way
     SELECT x.run_id INTO rid FROM agentsql.runs x WHERE x.tenant_id = agentsql.tenant() AND x.idempotency_key = p_opts->>'idempotency_key'
@@ -548,6 +552,10 @@ BEGIN
         -- the plan is the agent's whose run it is (a subagent's plan is its own, not its caller's)
         PERFORM agentsql.require('agent', r.agent_name, 'APPROVE PLAN', me, r.tenant_id);
       ELSE
+        -- an approval asked for by an earlier policy of that name isn't for this one's approvers
+        IF pending.created_at < coalesce(agentsql.policy_since(r.tenant_id, pending.policy_name), '-infinity') AND NOT agentsql.is_admin(r.tenant_id, me) THEN
+          PERFORM agentsql.raise('AS450', format('permission denied: the approval was asked for by an earlier policy %s', pending.policy_name));
+        END IF;
         PERFORM agentsql.require('policy', pending.policy_name, 'APPROVE', me, r.tenant_id);
       END IF;
     END IF;
@@ -658,7 +666,7 @@ END $$;
 
 -- ---------------------------------------------------------------- replay
 CREATE OR REPLACE FUNCTION agentsql.replay_run(p_run uuid, overrides jsonb DEFAULT '{}') RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs;
+DECLARE r agentsql.runs; prev text; rid uuid;
 BEGIN
   r := agentsql.require_run_operator(p_run, 'replay');
   PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
@@ -667,7 +675,9 @@ BEGIN
   PERFORM agentsql.check_run_options(r.tenant_id, r.agent_name, coalesce(overrides, '{}')
     || jsonb_build_object('agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
                           'model', coalesce(overrides->>'model', r.model_name)));
-  RETURN agentsql.start_run(r.agent_name, r.input, jsonb_build_object(
+  prev := coalesce(current_setting('agentsql.internal', true), '');
+  PERFORM set_config('agentsql.internal', '1', true);   -- start_run is internal; the replay is checked above
+  rid := agentsql.start_run(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
     'replay_of', p_run,
@@ -675,6 +685,8 @@ BEGIN
     'memory', 'off',
     'mocks', r.mocks,
     'tags', jsonb_build_object('replay_of', p_run)), agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
+  RETURN rid;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$

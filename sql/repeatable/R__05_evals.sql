@@ -177,7 +177,8 @@ BEGIN
   -- a saved scorer is run by those who may see it, or who run an eval that scores with it
   IF agentsql.enforced() AND NOT agentsql.trusted() AND NOT agentsql.has_privilege(agentsql.tenant(), agentsql.principal(), 'scorer', p_scorer, 'VIEW')
      AND NOT EXISTS (SELECT 1 FROM agentsql.evals e WHERE e.tenant_id = agentsql.tenant() AND e.scorers @> jsonb_build_array(jsonb_build_object('scorer', p_scorer))
-                       AND agentsql.has_privilege(e.tenant_id, agentsql.principal(), 'eval', e.name, 'RUN')) THEN
+                       AND agentsql.has_privilege(e.tenant_id, agentsql.principal(), 'eval', e.name, 'RUN')
+                       AND agentsql.has_privilege(e.tenant_id, coalesce(e.owner, agentsql.principal()), 'scorer', p_scorer, 'VIEW')) THEN
     PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on scorer %s', agentsql.principal(), p_scorer));
   END IF;
   IF score_scorer.run_id IS NOT NULL AND agentsql.enforced() THEN PERFORM agentsql.require_run_access(score_scorer.run_id, 'trace'); END IF;

@@ -540,3 +540,16 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
   - A bundle exists for its INVOKE grant. Revoking that grant, or deleting the agent, takes the bundle's other grants too.
   - A caller can't add grants to a bundle someone else made, or make grants with any `via` other than `grant` or `bundle`.
 - **Revoking ADMIN leaves the grants the ex-ADMIN made,** including any to themselves, as in Postgres. When demoting someone, an ADMIN should revoke those too if they should go (`SHOW GRANTS` lists them by grantor).
+
+### From the twelfth review
+
+- **`start_run` is internal.** It trusts its options (thread, version, budget, replay). Callers start runs with `run_agent`, `send_message` or `replay_run`, which check those options first.
+- **WITH TOOLS bundles have a root:** the INVOKE they were granted for.
+  - A bundle goes when its root goes (revoked, or the agent deleted), even if it also holds INVOKE on a subagent.
+  - `REVOKE … WITH TOOLS` takes a whole bundle only for someone who could revoke its root: its grantor, an ADMIN, or MANAGE on that agent. MANAGE on one of its tools isn't enough.
+- **Approval requests by access:** with sight of the run's trace, a decider sees the request in full. Otherwise they see the tool and the policy's message, plus the call's arguments if they may see the run at all, but never the run's input or answer. A policy on one's own tool or skill doesn't open other people's runs to its author.
+- **History stays with the object it belonged to.** Grants on an agent reach runs and conversations from that agent's first save on (`agent_since`), not those of an earlier agent of the same name. Approvals asked for by an earlier policy of a name aren't for the new policy's approvers. The run's starter and ADMINs keep access.
+- **New code needs the code privilege every time.** Changing the SQL or function code of a tool needs CREATE TOOL:sql or :function; changing a policy's check needs CREATE POLICY. ALTER, or owning the object, isn't enough once that privilege is revoked.
+- **Trying a policy on contexts of one's choosing** (`eval_policy_fn`) needs ALTER on it, as `test_policies` does.
+- **An eval names only scorers that exist** and that its author may VIEW. A scorer runs through an eval only while the eval's owner may still VIEW it.
+- **`*` can't be an object's name;** it means "all of them" in grants.

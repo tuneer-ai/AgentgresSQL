@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS agentsql.grants (
   via          text NOT NULL DEFAULT 'grant' CHECK (via IN ('grant', 'definition', 'bundle')),
   parent_grant uuid REFERENCES agentsql.grants ON DELETE CASCADE,
   bundle_id    uuid,
+  bundle_root  boolean NOT NULL DEFAULT false,   -- the INVOKE a WITH TOOLS bundle was granted for
   created_at   timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 -- one row per grant; a bundle has its own rows, so two agents' bundles can share a tool and each be

@@ -374,6 +374,11 @@ BEGIN
   SELECT * INTO cur FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name AND p.is_current;
   IF cur.name IS NOT NULL THEN
     PERFORM agentsql.require('policy', create_policy.name, 'ALTER');
+    -- a check is SQL its author writes: new SQL needs CREATE POLICY, every time (ALTER, or owning the
+    -- policy, doesn't let someone whose CREATE POLICY was revoked write new SQL into it)
+    IF create_policy.check_sql IS DISTINCT FROM cur.check_sql THEN
+      PERFORM agentsql.require('tenant', '*', 'CREATE POLICY', NULL, NULL, false, format('policy %s runs SQL you write', create_policy.name));
+    END IF;
   ELSE
     PERFORM agentsql.require('tenant', '*', 'CREATE POLICY');
     -- a new policy starts without tests: any left from an earlier policy of that name aren't its author's
@@ -436,8 +441,12 @@ BEGIN
   IF f IS NULL OR (SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.oid = f) <> 'agentsql_pol' THEN
     PERFORM agentsql.raise('AS100', 'not a policy function');
   END IF;
-  IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND to_regproc(p.fn_name) = f) THEN
-    PERFORM agentsql.raise('AS100', 'not a policy function of this tenant');
+  IF NOT agentsql.trusted() THEN
+    IF NOT EXISTS (SELECT 1 FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND to_regproc(p.fn_name) = f) THEN
+      PERFORM agentsql.raise('AS100', 'not a policy function of this tenant');
+    END IF;
+    -- trying a policy on contexts of one's choosing is testing it: ALTER on it, as for test_policies
+    PERFORM agentsql.require('policy', (SELECT p.name FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND to_regproc(p.fn_name) = f LIMIT 1), 'ALTER');
   END IF;
   fn := f::text;
   PERFORM set_config('agentsql.test_mode', transaction_timestamp()::text, true);

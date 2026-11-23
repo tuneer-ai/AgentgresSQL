@@ -244,7 +244,11 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.ensure_agent_principal(p_tenant text, p_agent text) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
   IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('ensure_agent_principal in another tenant'); END IF;
-  INSERT INTO agentsql.principals (tenant_id, name, kind, created_by) VALUES (p_tenant, 'agent:' || p_agent, 'agent', 'system')
+  -- dated from the agent's oldest version (agent_since): an agent saved before it had a principal keeps
+  -- its history reachable by those granted access to it
+  INSERT INTO agentsql.principals (tenant_id, name, kind, created_by, created_at)
+  VALUES (p_tenant, 'agent:' || p_agent, 'agent', 'system',
+          coalesce((SELECT min(x.created_at) FROM agentsql.agents x WHERE x.tenant_id = p_tenant AND x.name = p_agent), clock_timestamp()))
   ON CONFLICT DO NOTHING;
   RETURN 'agent:' || p_agent;
 END $$;
@@ -315,7 +319,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.grant_privilege(privileges text[], object_kind text, object_name text, grantee text,
                                                     grant_option boolean DEFAULT false, with_tools boolean DEFAULT false)
 RETURNS int LANGUAGE plpgsql AS $$
-DECLARE t text := agentsql.tenant(); p text; n int := 0; bundle uuid; need record; privs text[];
+DECLARE t text := agentsql.tenant(); p text; n int := 0; bundle uuid; need record; privs text[]; gid uuid;
 BEGIN
   IF agentsql.valid_privileges(object_kind) IS NULL THEN
     PERFORM agentsql.raise('AS100', format('unknown object kind "%s" (agent, tool, skill, policy, model, memory_scope, eval, dataset, scorer, tenant)', object_kind));
@@ -348,8 +352,10 @@ BEGIN
     bundle := coalesce(bundle, gen_random_uuid());
   END IF;
   FOREACH p IN ARRAY privs LOOP
-    PERFORM agentsql.grant_one(t, object_kind, object_name, p, grantee, grant_option,
-                               CASE WHEN with_tools THEN 'bundle' ELSE 'grant' END, CASE WHEN p = 'INVOKE' THEN bundle END);
+    -- the INVOKE is the bundle's root (other privileges granted alongside are plain grants)
+    gid := agentsql.grant_one(t, object_kind, object_name, p, grantee, grant_option,
+                              CASE WHEN with_tools AND p = 'INVOKE' THEN 'bundle' ELSE 'grant' END, CASE WHEN with_tools AND p = 'INVOKE' THEN bundle END);
+    IF with_tools AND p = 'INVOKE' THEN UPDATE agentsql.grants SET bundle_root = true WHERE grant_id = gid; END IF;
     n := n + 1;
   END LOOP;
   IF with_tools THEN
@@ -387,7 +393,13 @@ BEGIN
       replace(object_kind, '_', ' '), object_name, CASE WHEN everyone THEN 'anyone' ELSE me END));
   END IF;
   IF with_tools AND bundles IS NOT NULL THEN
-    ids := ids || ARRAY(SELECT g.grant_id FROM agentsql.grants g WHERE g.tenant_id = t AND g.bundle_id = ANY (bundles) AND NOT (g.grant_id = ANY (ids)));
+    -- a whole bundle goes only with a revoke its root could be revoked by: its grantor, an ADMIN, or
+    -- MANAGE on the agent it was granted for (MANAGE on one of its tools isn't enough)
+    ids := ids || ARRAY(SELECT g.grant_id FROM agentsql.grants g
+                        WHERE g.tenant_id = t AND g.bundle_id = ANY (bundles) AND NOT (g.grant_id = ANY (ids))
+                          AND EXISTS (SELECT 1 FROM agentsql.grants rt WHERE rt.tenant_id = t AND rt.bundle_id = g.bundle_id AND rt.bundle_root
+                                        AND (rt.granted_by = me OR NOT agentsql.enforced(t) OR agentsql.is_admin(t, me)
+                                             OR agentsql.has_privilege(t, me, 'agent', rt.object_name, 'MANAGE'))));
   END IF;
   SELECT string_agg(DISTINCT format('%s on %s %s to %s', d.privilege, replace(d.object_kind, '_', ' '), d.object_name, d.grantee), '; ') INTO deps
   FROM agentsql.grants d WHERE d.parent_grant = ANY (ids) AND NOT (d.grant_id = ANY (ids));
@@ -601,9 +613,10 @@ BEGIN
   IF p_kind = 'eval' AND (p_prev IS NULL OR p_row->'scorers' IS DISTINCT FROM p_prev->'scorers') AND jsonb_typeof(p_row->'scorers') = 'array' THEN
     -- its scorers run on its cases for whoever runs it
     FOR x IN SELECT DISTINCT k->>'scorer' FROM jsonb_array_elements(p_row->'scorers') k WHERE k->>'scorer' IS NOT NULL LOOP
-      IF agentsql.object_exists(t, 'scorer', x) THEN
-        PERFORM agentsql.require('scorer', x, 'VIEW', NULL, t, false, format('eval %s scores with it', nm));
+      IF NOT agentsql.object_exists(t, 'scorer', x) THEN   -- named in advance, it would be someone else's to make
+        PERFORM agentsql.raise('AS101', format('eval %s: no scorer "%s"', nm, x));
       END IF;
+      PERFORM agentsql.require('scorer', x, 'VIEW', NULL, t, false, format('eval %s scores with it', nm));
     END LOOP;
   END IF;
   IF false THEN NULL;
@@ -621,6 +634,12 @@ BEGIN
     END IF;
     IF p_prev IS NOT NULL AND p_row->>'kind' IS DISTINCT FROM p_prev->>'kind' THEN
       PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:' || (p_row->>'kind'), NULL, t, false, format('to make tool %s a %s tool', nm, p_row->>'kind'));
+    END IF;
+    -- the code of a SQL or function tool is written with CREATE TOOL:sql / :function, every time: ALTER,
+    -- or owning the tool, doesn't let someone whose CREATE TOOL:sql was revoked write new SQL into it
+    IF p_prev IS NOT NULL AND p_row->>'kind' IN ('sql', 'function')
+       AND (p_row->>'body' IS DISTINCT FROM p_prev->>'body' OR p_row->'target' IS DISTINCT FROM p_prev->'target') THEN
+      PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:' || (p_row->>'kind'), NULL, t, false, format('tool %s runs code you write', nm));
     END IF;
     IF p_row->>'kind' = 'agent' AND p_row->'target' ? 'agent'
        AND (p_prev IS NULL OR p_row->'target' IS DISTINCT FROM p_prev->'target' OR p_prev->>'kind' <> 'agent') THEN
@@ -646,6 +665,9 @@ BEGIN
     RETURN OLD;
   END IF;
   t := NEW.tenant_id; nm := NEW.name;
+  IF TG_OP = 'INSERT' AND (nm = '*' OR nm = '' OR nm IS NULL) THEN   -- '*' means "all of them" in grants
+    PERFORM agentsql.raise('AS100', format('"%s" is not a name an object can have', coalesce(nm, '')));
+  END IF;
   -- RUN AS OWNER remembers who turned it on (that grant is checked at every run, so revoking it turns
   -- owner rights off); a value written in by the definition itself is ignored
   IF kind = 'agent' THEN
@@ -736,8 +758,8 @@ END $$;
 -- deleted), the bundle's other grants go too.
 CREATE OR REPLACE FUNCTION agentsql.drop_orphan_bundles(p_tenant text) RETURNS void LANGUAGE sql AS $$
   DELETE FROM agentsql.grants g WHERE g.tenant_id = p_tenant AND g.bundle_id IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM agentsql.grants i WHERE i.tenant_id = p_tenant AND i.bundle_id = g.bundle_id
-                      AND i.object_kind = 'agent' AND i.privilege = 'INVOKE')
+    AND (p_tenant = agentsql.tenant() OR agentsql.trusted())
+    AND NOT EXISTS (SELECT 1 FROM agentsql.grants i WHERE i.tenant_id = p_tenant AND i.bundle_id = g.bundle_id AND i.bundle_root)
 $$;
 
 CREATE OR REPLACE FUNCTION agentsql.catalog_after_delete() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -932,6 +954,17 @@ END $$;
 -- How much of a run the caller may see: 'trace' (every step, arguments and results), 'summary' (status,
 -- cost, timings, the answer and the decisions) or NULL. Subagent runs follow their root run: whoever
 -- started the root sees it all; otherwise VIEW TRACE, or VIEW SUMMARY / OPERATE, on the root's agent.
+-- Since when an agent (as it now exists) has existed: its principal is made at its first save and
+-- removed with its last version. Grants on the agent reach runs and conversations from then on only,
+-- not those of an earlier agent of the same name, deleted since (NULL: no record, no limit).
+CREATE OR REPLACE FUNCTION agentsql.agent_since(p_tenant text, p_agent text) RETURNS timestamptz LANGUAGE sql STABLE AS $$
+  SELECT p.created_at FROM agentsql.principals p WHERE p.tenant_id = p_tenant AND p.name = 'agent:' || p_agent
+$$;
+-- The same for a policy's approvals (a policy has no principal: its oldest version).
+CREATE OR REPLACE FUNCTION agentsql.policy_since(p_tenant text, p_policy text) RETURNS timestamptz LANGUAGE sql STABLE AS $$
+  SELECT min(p.created_at) FROM agentsql.policies p WHERE p.tenant_id = p_tenant AND p.name = p_policy
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.run_access(p_run uuid, p_principal text DEFAULT NULL) RETURNS text LANGUAGE plpgsql STABLE AS $$
 DECLARE r agentsql.runs; root agentsql.runs; me text;
 BEGIN
@@ -944,7 +977,9 @@ BEGIN
     me := p_principal;
   END IF;
   SELECT * INTO root FROM agentsql.runs WHERE run_id = coalesce(r.root_run_id, r.run_id);
-  IF me = root.invoker OR agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW TRACE') THEN RETURN 'trace'; END IF;
+  IF me = root.invoker OR agentsql.is_admin(r.tenant_id, me) THEN RETURN 'trace'; END IF;
+  IF root.created_at < coalesce(agentsql.agent_since(r.tenant_id, root.agent_name), '-infinity') THEN RETURN NULL; END IF;   -- an earlier agent's
+  IF agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW TRACE') THEN RETURN 'trace'; END IF;
   IF agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW SUMMARY')
      OR agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'OPERATE') THEN RETURN 'summary'; END IF;
   RETURN NULL;
@@ -977,6 +1012,10 @@ BEGIN
   IF NOT agentsql.enforced(th.tenant_id) THEN RETURN th; END IF;
   me := agentsql.principal();
   IF me IS DISTINCT FROM th.created_by THEN
+    -- grants on the agent don't reach a conversation an earlier agent of that name had
+    IF th.created_at < coalesce(agentsql.agent_since(th.tenant_id, th.agent_name), '-infinity') AND NOT agentsql.is_admin(th.tenant_id, me) THEN
+      PERFORM agentsql.raise('AS450', format('permission denied: the conversation was started by %s, with an earlier agent %s', th.created_by, th.agent_name));
+    END IF;
     PERFORM agentsql.require('agent', th.agent_name, p_priv, me, th.tenant_id, false, format('the conversation was started by %s', th.created_by));
   END IF;
   RETURN th;
@@ -1044,11 +1083,18 @@ DECLARE me text := agentsql.principal(); t text := agentsql.tenant();
 BEGIN
   RETURN QUERY
   SELECT a.approval_id, a.run_id, a.step_id, a.policy_name, a.approver_role,
-         CASE WHEN x.decide OR agentsql.run_access(a.run_id, me) = 'trace' THEN a.request END, a.expires_at, a.created_at, x.decide
+         -- the request in full with sight of the run's trace; otherwise what a decider needs (the tool,
+         -- the policy's message), plus the call's arguments to someone who may see the run at all. A
+         -- policy on one's own tool or skill doesn't open other people's runs to its author.
+         CASE WHEN agentsql.run_access(a.run_id, me) = 'trace' THEN a.request
+              WHEN x.decide AND agentsql.run_access(a.run_id, me) IS NOT NULL THEN a.request - 'input' - 'output' - 'answer'
+              WHEN x.decide THEN a.request - 'input' - 'output' - 'answer' - 'args' END,
+         a.expires_at, a.created_at, x.decide
   FROM agentsql.approvals a JOIN agentsql.runs r ON r.run_id = a.run_id
   CROSS JOIN LATERAL (SELECT CASE WHEN a.policy_name = 'plan_approval'
                                   THEN agentsql.has_privilege(t, me, 'agent', r.agent_name, 'APPROVE PLAN')
-                                  ELSE agentsql.has_privilege(t, me, 'policy', a.policy_name, 'APPROVE') END AS decide) x
+                                  ELSE agentsql.has_privilege(t, me, 'policy', a.policy_name, 'APPROVE')
+                                       AND a.created_at >= coalesce(agentsql.policy_since(t, a.policy_name), '-infinity') END AS decide) x
   WHERE a.status = 'pending' AND r.tenant_id = t AND (p_run IS NULL OR a.run_id = p_run)
     AND (x.decide OR agentsql.run_access(a.run_id, me) IS NOT NULL)
   ORDER BY a.created_at;

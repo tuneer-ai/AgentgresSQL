@@ -156,8 +156,10 @@ BEGIN
   -- taken before the run starts: a run that ends at once (a budget, a policy) must not find it waiting
   -- and start another for it, and so on
   UPDATE agentsql.messages SET consumed_at = clock_timestamp() WHERE message_id = mid;
+  PERFORM set_config('agentsql.internal', '1', true);   -- start_run is internal; checked above
   rid := agentsql.start_run(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread),
                             agentsql.principal());
+  PERFORM set_config('agentsql.internal', prev, true);
   UPDATE agentsql.messages SET run_id = rid WHERE message_id = mid;
   -- (a run that already ended doesn't replace a live one a nested trigger made active meanwhile)
   UPDATE agentsql.threads th SET active_run_id = rid WHERE th.thread_id = p_thread
