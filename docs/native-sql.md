@@ -282,7 +282,7 @@ GRANT ADMIN ON TENANT TO carol;
 REVOKE EXECUTE ON TOOL get_order FROM bob CASCADE;
 REVOKE INVOKE ON AGENT support_bot FROM portal WITH TOOLS;
 
-ALTER AGENT support_bot OWNER TO bob;            -- any kind: ALTER TOOL|SKILL|POLICY|MODEL|MEMORY SCOPE … OWNER TO
+ALTER AGENT support_bot OWNER TO bob;            -- an ADMIN's, when checks are on; any kind: ALTER TOOL|SKILL|POLICY|MODEL|MEMORY SCOPE … OWNER TO
 ALTER AGENT support_bot RUN AS OWNER;            -- or RUN AS CALLER
 
 SHOW GRANTS;                                     -- your own

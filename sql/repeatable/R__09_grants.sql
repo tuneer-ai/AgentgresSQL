@@ -394,8 +394,11 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.alter_owner(object_kind text, object_name text, new_owner text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE t text := agentsql.tenant(); me text := agentsql.principal(); tbl text;
 BEGIN
-  IF agentsql.enforced(t) AND NOT agentsql.is_admin(t, me) AND agentsql.object_owner(t, object_kind, object_name) IS DISTINCT FROM me THEN
-    PERFORM agentsql.raise('AS450', format('permission denied: only the owner of %s %s or an ADMIN can change its owner', replace(object_kind, '_', ' '), object_name));
+  -- as in Postgres, giving an object to someone else is acting for them: an ADMIN's (in agentsql-managed,
+  -- whoever may act as the new owner). An owner who could give an object to an ADMIN would make whatever
+  -- it is built on look backed by them, which nobody asked them to do.
+  IF agentsql.enforced(t) AND NOT agentsql.can_act_as(t, me, new_owner) THEN
+    PERFORM agentsql.raise('AS450', format('permission denied: only an ADMIN can give %s %s to %s', replace(object_kind, '_', ' '), object_name, new_owner));
   END IF;
   IF new_owner IS NULL OR new_owner = 'PUBLIC' OR new_owner LIKE 'agent:%' THEN
     PERFORM agentsql.raise('AS100', format('"%s" can''t own objects', new_owner));
@@ -528,9 +531,13 @@ BEGIN
   END LOOP;
   -- the tools its skills unlock: granted to the agent like its own, backed by the skill owner's grant (so
   -- a revoke from them, or the tool's deletion, takes them away)
+  -- Only while the skill's owner holds EXECUTE WITH GRANT OPTION on the tool: a NULL backing grant
+  -- would otherwise stand for "needs none" when it means "holds nothing", and the agent would keep the
+  -- tool after a revoke from them (or get a tool of that name someone else made later).
   FOR x, tgt IN SELECT DISTINCT st, sk.owner FROM agentsql.skills sk, unnest(sk.tools) st
                 WHERE sk.tenant_id = t AND sk.name = ANY (a.skills) AND sk.is_current LOOP
-    IF NOT ('tool:' || x) = ANY (keep) AND EXISTS (SELECT 1 FROM agentsql.tools tt WHERE tt.tenant_id = t AND tt.name = x) THEN
+    IF NOT ('tool:' || x) = ANY (keep) AND EXISTS (SELECT 1 FROM agentsql.tools tt WHERE tt.tenant_id = t AND tt.name = x)
+       AND (NOT agentsql.enforced(t) OR agentsql.has_privilege(t, coalesce(tgt, me), 'tool', x, 'EXECUTE', true)) THEN
       keep := keep || ('tool:' || x);
       INSERT INTO agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via, parent_grant)
       VALUES (t, 'tool', x, 'EXECUTE', ap, coalesce(tgt, a.owner, me), 'definition', agentsql.backing_grant(t, coalesce(tgt, me), 'tool', x, 'EXECUTE'))
@@ -572,6 +579,10 @@ BEGIN
     ELSE
       PERFORM agentsql.require(p_row->>'target_kind', p_row->>'target_name', 'MANAGE', NULL, t, false, 'a policy restricts what it applies to');
     END IF;
+  ELSIF p_kind = 'eval' AND (p_prev IS NULL OR p_row->>'dataset' IS DISTINCT FROM p_prev->>'dataset' OR p_row->>'agent_name' IS DISTINCT FROM p_prev->>'agent_name') THEN
+    -- an eval shows its dataset's cases to whoever runs it, and runs its agent
+    PERFORM agentsql.require('dataset', p_row->>'dataset', 'VIEW', NULL, t, false, format('eval %s runs its cases', nm));
+    PERFORM agentsql.require('agent', p_row->>'agent_name', 'INVOKE', NULL, t, false, format('eval %s runs it', nm));
   ELSIF p_kind = 'memory_scope' AND p_row->'options'->>'extractor_model' IS NOT NULL
         AND p_row->'options'->>'extractor_model' IS DISTINCT FROM p_prev->'options'->>'extractor_model' THEN
     -- the scope's extractor runs on that model, at the model's cost
@@ -703,6 +714,10 @@ BEGIN
   EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2)', TG_TABLE_SCHEMA, TG_TABLE_NAME)
     INTO still USING OLD.tenant_id, OLD.name;
   IF NOT still THEN
+    IF kind = 'agent' THEN   -- WITH TOOLS bundles of INVOKE on it go with it (they were granted for it)
+      DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.bundle_id IN (
+        SELECT b.bundle_id FROM agentsql.grants b WHERE b.tenant_id = OLD.tenant_id AND b.object_kind = 'agent' AND b.object_name = OLD.name AND b.bundle_id IS NOT NULL);
+    END IF;
     DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.object_kind = kind AND g.object_name = OLD.name;
     IF kind = 'agent' THEN
       DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.grantee = 'agent:' || OLD.name;

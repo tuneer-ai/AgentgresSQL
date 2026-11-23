@@ -149,7 +149,7 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
 | Eval, dataset, scorer | `RUN`, `VIEW`, `ALTER`, `DROP`, `MANAGE` | |
 | Connection (future) | `USE`, `ALTER`, `DROP`, `MANAGE` | For SQL tools that reach other databases, for example through MCP |
 
-- **Owners.** Whoever creates an object owns it and implicitly holds every privilege on it, with grant option. Ownership can be handed to another principal or group (`ALTER AGENT refund_agent OWNER TO GROUP payments`).
+- **Owners.** Whoever creates an object owns it and implicitly holds every privilege on it, with grant option. An ADMIN can hand ownership to another principal or group (`ALTER AGENT refund_agent OWNER TO GROUP payments`). As in Postgres, giving an object away is acting for its new owner, so an owner can't do it alone.
 - **`MANAGE`** means granting or revoking the object's privileges for others, short of transferring ownership.
 - **`WITH GRANT OPTION`** lets the grantee pass a privilege on, as in Postgres.
 
@@ -521,3 +521,10 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **A next run that can't start** (its writer lost access, or the thread's options went stale) doesn't undo the status change that ended the run before it. Nor does it undo the reaper's status changes, which run for every tenant in one transaction. The waiting messages stay waiting, and the thread gets a system message saying why.
 - **Other tenants:** a plan is recomputed only from its own tenant (or by AgentSQL itself), so it is always judged by its own scope's settings. `regate_step` and `resolve_child_wait` ignore other tenants' steps.
 - **`set_run_as` checks ALTER (and RUN AS OWNER for `owner`) itself,** even when nothing changes, so its log entry comes only from someone allowed to make it.
+
+### Backing for what a skill unlocks, evals and datasets, ownership
+
+- **A tool a skill unlocks is granted to an agent only while the skill's owner holds EXECUTE WITH GRANT OPTION on it.** The grant hangs off the owner's grant, unless the owner owns the tool or is an ADMIN. So a CASCADE revoke from the skill's owner takes the tool from every agent using the skill. Saving the agent again doesn't bring the tool back. A tool of that name made later by someone else isn't granted.
+- **Only an ADMIN gives an object to someone else.** An owner who could hand a skill to an ADMIN would make whatever it unlocks look backed by that ADMIN. Grants an owner made before losing an object stay, as in Postgres: an ADMIN who takes an object away revokes them too if they should go.
+- **An eval needs VIEW on its dataset and INVOKE on its agent,** checked when it's saved or retargeted. The eval shows the dataset's cases to whoever runs it.
+- **Deleting an agent removes the WITH TOOLS bundles granted with INVOKE on it,** EXECUTE grants included.
