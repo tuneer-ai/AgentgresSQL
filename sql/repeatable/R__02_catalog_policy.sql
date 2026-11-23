@@ -408,6 +408,25 @@ BEGIN
   RETURN jsonb_build_object('tests', total, 'failed', jsonb_array_length(failures), 'passed', jsonb_array_length(failures) = 0, 'failures', failures);
 END $$;
 
+-- Is a run's answer checked before it is accepted (a before_output policy, or the agent's own checks)?
+-- Then, in an enforced tenant, the executor doesn't stream it as it is written: a blocked answer must
+-- not reach anyone. (An open tenant streams the draft; whoever reads it also writes the policies.)
+CREATE OR REPLACE FUNCTION agentsql.output_is_checked(p_run uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DECLARE out boolean;
+BEGIN
+  WITH RECURSIVE chain AS (
+    SELECT r.run_id, r.parent_run_id, r.agent_name, r.agent_version, r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run
+    UNION ALL
+    SELECT r.run_id, r.parent_run_id, r.agent_name, r.agent_version, r.tenant_id FROM agentsql.runs r JOIN chain c ON r.run_id = c.parent_run_id)
+SELECT agentsql.enforced((SELECT r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run)) AND (
+         EXISTS (SELECT 1 FROM agentsql.agents a JOIN chain c ON a.tenant_id = c.tenant_id AND a.name = c.agent_name AND a.version = c.agent_version
+                 WHERE c.run_id = p_run AND (jsonb_array_length(coalesce(a.options->'checks', '[]')) > 0 OR coalesce((a.options->>'self_check')::boolean, false)))
+      OR EXISTS (SELECT 1 FROM agentsql.policies pol, chain c
+                 WHERE pol.tenant_id = c.tenant_id AND pol.is_current AND pol.enabled AND pol.phase = 'before_output'
+                   AND (pol.target_kind IN ('all_agents', 'skill') OR (pol.target_kind = 'agent' AND pol.target_name = c.agent_name)))) INTO out;
+  RETURN coalesce(out, false);
+END $$;
+
 -- ---------------------------------------------------------------- policy evaluation
 -- Runs every applicable policy for a phase. Returns {"decision": allow|deny|approval, "results": [...]}.
 -- Policies of ancestor runs' agents apply too when inherit = true.

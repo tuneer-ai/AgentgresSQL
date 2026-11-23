@@ -1,3 +1,4 @@
+import { EgressError, toolFetch } from './egress.js';
 import type { Db } from './db.js';
 import type { RunRow, StepRow, ToolDef } from './types.js';
 
@@ -237,18 +238,19 @@ export class HttpToolAdapter implements ToolAdapter {
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
     const url0 = typeof t.url === 'string' ? fill(t.url, args) : undefined;
-    const filled = fillHeaders(t.headers ?? {}, args, { url: url0, enforced: await runEnforced(ctx) });
+    const enforced = await runEnforced(ctx);
+    const filled = fillHeaders(t.headers ?? {}, args, { url: url0, enforced });
     if (filled.refused.length) return refusedError(filled.refused, url0);
     if (filled.missing.length) return { ok: false, error: { class: 'config', message: `secret ${filled.missing.join(', ')} is not set`, retryable: false } };
     const headers: Record<string, string> = { 'content-type': 'application/json', ...filled.headers };
     if (tool.idempotency === 'key') headers['Idempotency-Key'] = ctx.idempotencyKey;
     const method = (t.method ?? 'GET').toUpperCase();
     try {
-      const res = await this.fetchImpl(fill(t.url, args), {
+      const res = await toolFetch(fill(t.url, args), {
         method, headers,
         body: method === 'GET' ? undefined : JSON.stringify(t.body ? fill(t.body, args) : args),
         signal: AbortSignal.timeout(tool.timeout_ms),
-      });
+      }, { enforced, toolHeaders: Object.keys(t.headers ?? {}), fetchImpl: this.fetchImpl === fetch ? undefined : this.fetchImpl });
       const text = await res.text();
       let body: unknown = text;
       try { body = JSON.parse(text); } catch { /* keep text */ }
@@ -262,6 +264,9 @@ export class HttpToolAdapter implements ToolAdapter {
       }
       return { ok: true, result: body };
     } catch (e) {
+      if (e instanceof EgressError || (e as any)?.cause instanceof EgressError) {
+        return { ok: false, error: { class: 'config', message: errMessage((e as any)?.cause instanceof EgressError ? (e as any).cause : e), retryable: false } };
+      }
       return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
     }
   }
@@ -313,6 +318,14 @@ export class McpToolAdapter implements ToolAdapter {
 
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
+    // In an enforced tenant the operator can narrow which configured servers, and which of their tools,
+    // tool definitions may reach: AGENTSQL_MCP_ALLOW="payments,github/list_issues" (server or server/tool).
+    const allow = process.env.AGENTSQL_MCP_ALLOW?.trim();
+    if (allow && await runEnforced(ctx)) {
+      const name = String(t.tool ?? tool.name);
+      const ok = allow.split(',').map((x) => x.trim()).some((x) => x === String(t.server) || x === `${t.server}/${name}`);
+      if (!ok) return { ok: false, error: { class: 'config', retryable: false, message: `MCP ${t.server}/${name} is not in the executor's AGENTSQL_MCP_ALLOW` } };
+    }
     try {
       const client = await this.client(t.server);
       const callArgs = { ...args };
@@ -363,7 +376,7 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
 
 // ---------------------------------------------------------------- code tools (sandboxed)
 export interface CodeSandboxProvider {
-  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number }): Promise<ToolResult>;
+  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string }): Promise<ToolResult>;
 }
 
 /**
@@ -416,20 +429,35 @@ export class QuickJsSandbox implements CodeSandboxProvider {
  * Limits come from tool.sandbox: {language, timeout_ms, memory_mb}.
  */
 /** Python in Pyodide, in a locked-down child process (see python.ts). Started on first use. */
+/**
+ * One Python process per run: state a call leaves behind (a profiler hook, a patched module) can reach
+ * only later calls of the same run, never another run, principal or tenant. A few processes are kept;
+ * the least recently used is closed.
+ */
 export class PyodideSandbox implements CodeSandboxProvider {
-  private sb?: import('./python.js').PythonSandbox;
-  async run(req: { language: string; code: string; input: unknown; timeoutMs: number }): Promise<ToolResult> {
+  private procs = new Map<string, import('./python.js').PythonSandbox>();
+  constructor(private max = 4) {}
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
-    this.sb ??= new PythonSandbox();
+    const key = req.key ?? 'default';
+    let sb = this.procs.get(key);
+    if (sb) this.procs.delete(key);   // re-insert: most recently used last
+    sb ??= new PythonSandbox();
+    this.procs.set(key, sb);
+    while (this.procs.size > this.max) {
+      const [k, old] = this.procs.entries().next().value!;
+      this.procs.delete(k);
+      old.close();
+    }
     try {
-      const r = await this.sb.run(req.code, req.input, req.timeoutMs);
+      const r = await sb.run(req.code, req.input, req.timeoutMs);
       return { ok: true, result: { value: r.value, logs: r.logs } };
     } catch (e: any) {
       return { ok: false, error: { class: e.kind === 'timeout' ? 'timeout' : e.kind === 'sandbox_error' ? 'sandbox_error' : 'code_error', message: e.message, ...(e.detail ? { detail: e.detail } : {}) },
         ...(e.logs?.length ? { result: { logs: e.logs } } : {}) };
     }
   }
-  close() { this.sb?.close(); }
+  close() { for (const sb of this.procs.values()) sb.close(); this.procs.clear(); }
 }
 
 const LANGUAGES: Record<string, 'javascript' | 'python'> = { javascript: 'javascript', js: 'javascript', python: 'python', py: 'python' };
@@ -444,7 +472,7 @@ export class CodeToolAdapter implements ToolAdapter {
   constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox(), python?: CodeSandboxProvider) {
     this.python = python ?? new PyodideSandbox();
   }
-  async execute(tool: ToolDef, args: Record<string, any>): Promise<ToolResult> {
+  async execute(tool: ToolDef, args: Record<string, any>, ctx?: ToolContext): Promise<ToolResult> {
     const sb = tool.sandbox ?? {};
     const code = tool.body ?? args.code;
     if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: 'no code to run' } };
@@ -454,7 +482,17 @@ export class CodeToolAdapter implements ToolAdapter {
       language, code, input: tool.body ? args : (args.input ?? null),
       timeoutMs: Number(sb.timeout_ms ?? (language === 'python' ? 5000 : 2000)), memoryMb: Number(sb.memory_mb ?? 32),
     };
-    return language === 'python' ? this.python.run(req) : this.sandbox.run(req);
+    if (language === 'python') {
+      // Pyodide isolates Python inside WebAssembly and patches the network out of its process, but that
+      // is not an operating-system boundary. In an enforced tenant, where code tools are written by
+      // other people (or by a model they prompt), it is off unless the operator accepts that.
+      if (ctx && await runEnforced(ctx) && process.env.AGENTSQL_PYTHON_IN_ENFORCED !== '1') {
+        return { ok: false, error: { class: 'config', retryable: false,
+          message: 'Python code tools are off in an enforced tenant (set AGENTSQL_PYTHON_IN_ENFORCED=1 on the executor to allow them); use JavaScript or a function tool' } };
+      }
+      return this.python.run({ ...req, key: ctx?.run?.run_id });
+    }
+    return this.sandbox.run(req);
   }
   close() { this.python.close?.(); }
 }

@@ -91,6 +91,8 @@ export interface PlanHint {
 }
 
 export interface RunContext {
+  /** Whether the run's answer is checked before it is accepted (then it isn't streamed); cached per run. */
+  outputChecked?: boolean;
   run: RunRow;
   agent: AgentRow;
   tools: ToolDef[];

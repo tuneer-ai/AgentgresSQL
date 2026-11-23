@@ -367,6 +367,12 @@ BEGIN
            WHEN 'policy' THEN 'agentsql.policies' WHEN 'model' THEN 'agentsql.models' WHEN 'memory_scope' THEN 'memory.scopes'
            WHEN 'eval' THEN 'agentsql.evals' WHEN 'dataset' THEN 'agentsql.eval_datasets' WHEN 'scorer' THEN 'agentsql.scorers' END;
   IF tbl IS NULL THEN PERFORM agentsql.raise('AS100', format('unknown object kind "%s"', object_kind)); END IF;
+  -- a RUN AS OWNER agent would act with the new owner's rights, which nobody granted it: back to caller
+  -- rights until an ADMIN (or a holder of RUN AS OWNER) sets it again
+  IF object_kind = 'agent' THEN
+    UPDATE agentsql.agents a SET options = a.options - 'run_as'
+    WHERE a.tenant_id = t AND a.name = alter_owner.object_name AND a.options->>'run_as' = 'owner';
+  END IF;
   PERFORM set_config('agentsql.owner_change', 'on', true);
   EXECUTE format('UPDATE %s SET owner = $1 WHERE tenant_id = $2 AND name = $3', tbl) USING new_owner, t, object_name;
   PERFORM set_config('agentsql.owner_change', '', true);
@@ -509,6 +515,11 @@ BEGIN
     RETURN OLD;
   END IF;
   t := NEW.tenant_id; nm := NEW.name;
+  -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
+  -- by the gate (no grant checks) while the executor ran the tool
+  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'final_answer') THEN
+    PERFORM agentsql.raise('AS103', format('"%s" is the name of a built-in tool', nm));
+  END IF;
   IF TG_OP = 'UPDATE' THEN
     IF coalesce(current_setting('agentsql.owner_change', true), '') <> 'on' THEN NEW.owner := OLD.owner; END IF;
     IF to_jsonb(NEW) - 'owner' IS DISTINCT FROM to_jsonb(OLD) - 'owner' THEN
@@ -576,6 +587,34 @@ BEGIN
   RETURN QUERY SELECT * FROM agentsql.bundle_drift(p_agent);
 END $$;
 
+-- When the last version of an object is deleted, so are the grants on it (and an agent's own grants):
+-- otherwise whoever creates something of the same name later would inherit them.
+CREATE OR REPLACE FUNCTION agentsql.catalog_after_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE kind text := TG_ARGV[0]; still boolean;
+BEGIN
+  EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2)', TG_TABLE_SCHEMA, TG_TABLE_NAME)
+    INTO still USING OLD.tenant_id, OLD.name;
+  IF NOT still THEN
+    DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.object_kind = kind AND g.object_name = OLD.name;
+    IF kind = 'agent' THEN
+      DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.grantee = 'agent:' || OLD.name;
+      DELETE FROM agentsql.principals p WHERE p.tenant_id = OLD.tenant_id AND p.name = 'agent:' || OLD.name;
+    END IF;
+    PERFORM agentsql.log_access(OLD.tenant_id, 'drop', jsonb_build_object('object_kind', kind, 'object_name', OLD.name));
+  END IF;
+  RETURN NULL;
+END $$;
+DO $$
+DECLARE x record;
+BEGIN
+  FOR x IN SELECT * FROM (VALUES ('agentsql', 'agents', 'agent'), ('agentsql', 'tools', 'tool'), ('agentsql', 'skills', 'skill'),
+                                 ('agentsql', 'policies', 'policy'), ('agentsql', 'models', 'model'), ('memory', 'scopes', 'memory_scope'),
+                                 ('agentsql', 'evals', 'eval'), ('agentsql', 'eval_datasets', 'dataset'), ('agentsql', 'scorers', 'scorer')) v(s, tb, k) LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS catalog_after_delete ON %I.%I', x.s, x.tb);
+    EXECUTE format('CREATE TRIGGER catalog_after_delete AFTER DELETE ON %I.%I FOR EACH ROW EXECUTE FUNCTION agentsql.catalog_after_delete(%L)', x.s, x.tb, x.k);
+  END LOOP;
+END $$;
+
 -- an agent's own grants follow its current definition; grants made WITH TOOLS that it outgrew are reported
 CREATE OR REPLACE FUNCTION agentsql.agents_after_save() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE st record;
@@ -635,7 +674,9 @@ BEGIN
     IF opts->>'run_as' = 'owner' THEN
       NEW.rights := 'owner'; NEW.acting_as := agentsql.object_owner(NEW.tenant_id, 'agent', NEW.agent_name);
     ELSE
-      NEW.rights := parent.rights; NEW.acting_as := coalesce(parent.acting_as, parent.invoker);
+      -- below a RUN AS OWNER agent, its owner's grants stand in for the caller's: the subagent's tool
+      -- calls need the owner's grants (caller rights, acting as the owner), not just its own
+      NEW.rights := 'caller'; NEW.acting_as := coalesce(parent.acting_as, parent.invoker);
     END IF;
   END IF;
   RETURN NEW;

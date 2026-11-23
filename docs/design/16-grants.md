@@ -80,9 +80,17 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
   - **Secrets.** A tool can use an environment variable as a secret (`{{env:NAME}}`, `env:NAME`) only if the executor's `AGENTSQL_SECRET_ENV` lists it, and only towards the hosts listed with it (`NAME@host|host`). Otherwise a tool could send the database password or cloud keys to an address of its choosing.
   - **Lambda.** Function tools may invoke only the functions in `AGENTSQL_LAMBDA_ALLOW`.
   - **Local commands.** Local command functions, which are for development, are refused.
-  - Open tenants keep the old behaviour.
+  - **Network.** HTTP tools and function endpoints can't reach loopback, private, link-local or metadata addresses, unless the host is in `AGENTSQL_HTTP_ALLOW`. The address checked is the one connected to. Redirects are followed one hop at a time, each checked, and a redirect to another host drops the tool's own headers.
+  - **MCP.** `AGENTSQL_MCP_ALLOW` can narrow which configured servers, or which of their tools, tool definitions may use.
+  - **Python.** Python code tools are off unless the operator sets `AGENTSQL_PYTHON_IN_ENFORCED=1`: Pyodide's isolation is WebAssembly plus in-process patches, not an operating-system boundary. Each run gets its own Python process either way.
+  - **Streaming.** An answer that a `before_output` policy or the agent's checks may still block isn't streamed as it is written.
+  - Open tenants keep the old behaviour. Every run still gets its own Python process.
 - **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
 - **The eval gate** a version must pass is the previous version's, unless someone who may `MANAGE` the agent changes it. **Budgets** someone set can be changed by them or an ADMIN.
+- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
+- **Below a `RUN AS OWNER` agent,** subagents act with the owner's grants (caller rights, with the owner as the caller). Changing the agent's owner turns `RUN AS OWNER` off until it is granted again.
+- **Reading memory.** `READ` on a scope shows the plans learned there, including the normalized requests they were learned from: grant it as you would `VIEW SUMMARY` on the agents that use the scope.
+- **Open mode is open.** While a tenant is open, anyone can switch it to enforced and become its ADMIN. Agents saved while it was open get their grants recorded unchecked when it is enforced: enforce before letting other people in.
 - **Every version is checked**, a candidate waiting on its eval included. Running a version that isn't current needs `ALTER`. A new version of a tool may change its kind only with `CREATE TOOL` for the new kind. A new version of a policy may retarget it only to what its author may manage.
 - **Tenants.** A caller acts in their own tenant. Objects of another enforced tenant are not found from there, whoever the caller claims to be in an open tenant. Each tenant has its own event channel.
 - **`MANAGE`.** Revoking it with `CASCADE` removes the grants made through it. `REVOKE … WITH TOOLS` by someone holding `MANAGE` on the agent takes back the whole bundle, tools included, because a bundle is granted and revoked as a unit.

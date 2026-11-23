@@ -395,6 +395,9 @@ export class Executor {
     const m = this.model(ctx);
     const thread = ctx.run.thread_id;
     if (!thread || this.opts.streaming === false) return m.call(ctx);
+    // an answer that a policy or check may still block isn't streamed: only the accepted answer is shown
+    ctx.outputChecked ??= !!(await this.db.query('SELECT agentsql.output_is_checked($1) AS c', [ctx.run.run_id])).rows[0]?.c;
+    if (ctx.outputChecked) return m.call(ctx);
     const runId = ctx.run.run_id;
     const channel = `agentsql_thread_${thread.replace(/-/g, '')}`;
     const batcher = new DeltaBatcher(async (d) => {

@@ -15,7 +15,8 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { ToolDef } from './types.js';
-import { childEnv, fillHeaders, rateLimit, refusedError, runEnforced, secretValue, type ToolAdapter, type ToolContext, type ToolResult } from './tools.js';
+import { childEnv, fillHeaders, rateLimit, refusedError, runEnforced, secretAllowed, secretValue, type ToolAdapter, type ToolContext, type ToolResult } from './tools.js';
+import { EgressError, toolFetch } from './egress.js';
 
 export interface FunctionRequest {
   tool: string;
@@ -133,13 +134,17 @@ export class FunctionToolAdapter implements ToolAdapter {
       'idempotency-key': req.idempotency_key,
       ...extra.headers,
     };
+    if (h.signing_secret && !secretAllowed(String(h.signing_secret).replace(/^env:/, ''), h.url, enforced)) return refusedError([String(h.signing_secret)], h.url);
     const key = secretValue(h.signing_secret);
     if (h.signing_secret && !key) return { ok: false, error: { class: 'config', message: `signing secret ${h.signing_secret} is not set` } };
     if (key) headers['x-agentsql-signature'] = sign(body, key);
     let res: Response;
     try {
-      res = await (this.opts.fetchImpl ?? fetch)(h.url, { method: h.method ?? 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) });
+      res = await toolFetch(h.url, { method: h.method ?? 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) },
+        { enforced, toolHeaders: [...Object.keys(h.headers ?? {}), 'x-agentsql-signature'], fetchImpl: this.opts.fetchImpl });
     } catch (e: any) {
+      const eg = e instanceof EgressError ? e : e?.cause instanceof EgressError ? e.cause : undefined;
+      if (eg) return { ok: false, error: { class: 'config', message: eg.message, retryable: false } };
       return { ok: false, error: { class: e?.name === 'TimeoutError' ? 'timeout' : 'network', message: String(e?.message ?? e), retryable: true } };
     }
     const text = await res.text();

@@ -131,7 +131,8 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       const err = e as Error & { status?: number };
       const code = /AS\d{3}/.exec(err.message)?.[0];
       const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code === 'AS450' ? 403 : code ? 400 : 500;
-      send(res, status, { error: err.message, ...(code ? { code } : {}) });
+      // a server-side failure says so, without the database's own message
+      send(res, status, { error: status >= 500 ? 'internal error' : err.message, ...(code ? { code } : {}) });
     }
   };
 }

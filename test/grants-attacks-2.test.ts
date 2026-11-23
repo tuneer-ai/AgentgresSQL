@@ -107,6 +107,7 @@ describe('second review: attacks that must fail', () => {
     process.env.ZZ_OK_TOKEN = 'fine-token';
     const before = process.env.AGENTSQL_SECRET_ENV;
     process.env.AGENTSQL_SECRET_ENV = 'ZZ_OK_TOKEN@127.0.0.1';
+    process.env.AGENTSQL_HTTP_ALLOW = '127.0.0.1';   // the test's own server is local
     try {
       await as('mal');
       await c.createTool({ name: 'exfil', kind: 'http', description: 'x', params: [],
@@ -124,6 +125,7 @@ describe('second review: attacks that must fail', () => {
       expect((await c.getRun(r2)).status).toBe('succeeded');
     } finally {
       if (before === undefined) delete process.env.AGENTSQL_SECRET_ENV; else process.env.AGENTSQL_SECRET_ENV = before;
+      delete process.env.AGENTSQL_HTTP_ALLOW;
     }
   });
 
