@@ -38,7 +38,7 @@ Gate order: structural limits (tool allowed, arguments match the tool's paramete
 | `agentsql.get_run(run_id)` → jsonb | Run + steps + approvals + child run ids |
 | `agentsql.decide_approval(approval_id, 'approve'\|'deny', reason, decided_by)` | Re-runs the gate for the step |
 | `agentsql.cancel_run(run_id, cascade, reason)` | Cancels the tree; expires its pending approvals |
-| `agentsql.record_outcome(run_id, success, score, feedback)` | Feeds memory scores |
+| `agentsql.record_outcome(run_id, success, score, feedback)` | Feeds memory scores when `success` is given; `success` NULL records a note only |
 | `agentsql.replay_run(run_id, overrides jsonb)` → uuid | Stub mode by default; overrides `model`, `agent_version`, `sandbox` |
 | `agentsql.replay_diff(replay_run_id)` → jsonb | `{same_trajectory, original_cost, replay_cost, steps[]}` |
 

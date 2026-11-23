@@ -309,3 +309,51 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .composer.small { border-width: 1px; }
 .overlay { background: rgba(0, 0, 0, .75); }
 .topbar { background: #000; }
+
+/* ---------------------------------------------------------------- feed */
+.feed { max-width: 660px; margin: 0 auto; }
+.feed-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.feed-agent { width: auto; min-width: 150px; padding: 6px 10px; }
+.feed-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 13px; cursor: pointer; }
+.feed-check input { accent-color: var(--accent-strong); }
+.feed-list { border-top: 1px solid var(--border); }
+.feed-end { text-align: center; padding: 24px 0; }
+.new-pill { position: sticky; top: 8px; z-index: 5; display: flex; align-items: center; gap: 6px; margin: 0 auto 10px; padding: 7px 14px; border-radius: 999px;
+  background: var(--accent-strong); color: #fff; border: none; font-weight: 600; font-size: 13px; cursor: pointer; box-shadow: 0 4px 16px rgba(0, 0, 0, .5); }
+.new-pill:hover { background: #2f74e6; }
+.post { display: flex; gap: 12px; padding: 14px 14px 10px; border-bottom: 1px solid var(--border); }
+.post:hover { background: #0a0a0a; }
+.post-avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 17px; flex: none; }
+.post-main { min-width: 0; flex: 1; }
+.post-head { display: flex; align-items: center; gap: 6px; font-size: 14px; flex-wrap: wrap; }
+.post-head .grow { flex: 1; }
+.post-name { color: var(--text); font-weight: 700; }
+.post-ask { margin-top: 3px; color: var(--text-2); font-size: 13.5px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.post-body { margin-top: 8px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.post-body.json { font-family: var(--mono); font-size: 12.5px; background: var(--panel-2); border: 1px solid var(--border); padding: 8px 10px; border-radius: 8px; }
+.post-body.clamp { max-height: 10.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.link-btn { background: none; border: none; color: var(--accent); padding: 2px 0; cursor: pointer; font-size: 13px; }
+.post-reason { margin-top: 6px; color: var(--bad); font-size: 13px; }
+.post-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); }
+.chip.mono { font-family: var(--mono); font-size: 11.5px; }
+.chip.good { color: var(--good); border-color: #1d5a43; background: var(--good-bg); }
+.chip.warn { color: var(--warn); border-color: #5e4a1b; background: var(--warn-bg); }
+.chip.bad { color: var(--bad); border-color: #66272f; background: var(--bad-bg); }
+.post-meta { margin-top: 8px; font-size: 12.5px; }
+.post-actions { display: flex; justify-content: space-between; max-width: 400px; margin-top: 6px; margin-left: -8px; }
+.act { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; color: var(--muted); padding: 6px 8px; border-radius: 999px; cursor: pointer; font-size: 13px; min-width: 44px; }
+.act:hover { color: var(--accent); background: var(--accent-bg); text-decoration: none; }
+.act.up:hover, .act.up.on { color: var(--good); }
+.act.up:hover { background: var(--good-bg); }
+.act.down:hover, .act.down.on { color: var(--bad); }
+.act.down:hover { background: var(--bad-bg); }
+.act.on { color: var(--accent); }
+.act:disabled { opacity: .5; cursor: default; }
+.post-replies { margin-top: 6px; border-left: 2px solid var(--border); padding-left: 12px; display: grid; gap: 8px; }
+.reply { display: flex; gap: 8px; }
+.reply-avatar { width: 24px; height: 24px; border-radius: 50%; background: var(--raise); color: var(--text-2); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
+.reply-text { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.reply-box { margin-top: 8px; }
+.reply-box .textarea { min-height: 60px; }
+.post-fields { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
