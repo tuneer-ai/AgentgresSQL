@@ -41,6 +41,8 @@ export class AgentSQL {
   async createAgent(def: { name: string; model: string; instructions: string; tools: string[]; output_schema?: unknown; skills?: string[];
                            memory_scope?: string; memory_mode?: 'off' | 'read' | 'read_write'; max_steps?: number; max_depth?: number;
                            max_fanout?: number; budget_usd?: number; timeout?: string;
+                           /** Stop calling a tool after this many identical failures in a row (default 3, 0 = off). */
+                           max_repeated_failures?: number;
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
                            todo?: boolean; plan_approval?: boolean | 'new_only'; plan_approver_role?: string; plan_approval_ttl?: string; max_plan_revisions?: number;
                            review_every?: number; review_on_error?: boolean; max_progress_reviews?: number; reviewer_model?: string;

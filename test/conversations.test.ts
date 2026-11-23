@@ -258,9 +258,15 @@ describe('streaming providers', () => {
     const c = ctx(); c.model!.options = { stream_betas: ['x-1', 'x-2'] };
     await new AnthropicModel({ apiKey: 'k', fetchImpl: fetchWith('{"answer":"a"}') }).call(c, () => {});
     expect(seen).toEqual([undefined, 'x-1,x-2']);
-    // fine-grained streaming does not validate the JSON: a truncated turn gives a clear error
-    await expect(new AnthropicModel({ apiKey: 'k', fetchImpl: fetchWith('{"answer":"cut o') }).call(ctx(), () => {}))
-      .rejects.toThrow(/incomplete input for tool final_answer/);
+    // fine-grained streaming does not validate the JSON: a cut-off turn is retried with more room, then reported
+    const budgets: number[] = [];
+    const cut = (async (_u: any, init: any) => { budgets.push(JSON.parse(init.body).max_tokens); return new Response(sse('{"answer":"cut o'), { status: 200 }); }) as any;
+    const deltas: any[] = [];
+    const turn = await new AnthropicModel({ apiKey: 'k', fetchImpl: cut }).call(ctx(), (d) => deltas.push(d));
+    expect(budgets).toEqual([4096, 16384, 32000]);
+    expect(turn).toMatchObject({ truncated: true, toolCalls: [] });
+    expect(turn.final).toBeUndefined();
+    expect(deltas.filter((d) => d.kind === 'reset')).toHaveLength(2);
   });
 
   it('Bedrock: ConverseStream rebuilds tool calls and streams the reply', async () => {

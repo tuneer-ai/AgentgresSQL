@@ -430,6 +430,7 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.steps_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   r agentsql.runs; a agentsql.agents; d jsonb; err text; phase text; spent numeric; b record;
+  lim int; n_fail int; n_msgs int; last_msg text;
 BEGIN
   IF TG_OP = 'UPDATE' AND NOT (OLD.status = 'awaiting_approval' AND NEW.status = 'proposed') THEN
     IF NEW.status = OLD.status THEN RETURN NEW; END IF;
@@ -533,6 +534,24 @@ BEGIN
       IF err IS NOT NULL THEN
         NEW.status := 'blocked';
         NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'tool_args', 'outcome', 'deny', 'message', 'invalid arguments: ' || err));
+        RETURN NEW;
+      END IF;
+    END IF;
+    -- A tool that keeps failing the same way (an outage, say) is not called again: without this a model
+    -- can call it until max_steps. Failures count since the run's last successful tool call, so taking
+    -- a fixing step (refreshing a session, looking something up) starts the count again.
+    lim := coalesce((a.options->>'max_repeated_failures')::int, 3);
+    IF lim > 0 THEN
+      SELECT count(*), count(DISTINCT x.error->>'message'), max(x.error->>'message') INTO n_fail, n_msgs, last_msg
+      FROM agentsql.steps x
+      WHERE x.run_id = NEW.run_id AND x.tool_name = NEW.tool_name AND x.status = 'failed'
+        AND x.seq > coalesce((SELECT max(y.seq) FROM agentsql.steps y
+                              WHERE y.run_id = NEW.run_id AND y.kind IN ('tool', 'subagent') AND y.status = 'committed'), 0);
+      IF n_fail >= lim AND n_msgs = 1 THEN
+        NEW.status := 'blocked';
+        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'repeated_failure', 'outcome', 'deny', 'message',
+          format('%s failed %s times in a row with the same error (%s). Do not call it again in this run: finish with what you have and say that %s is failing.',
+                 NEW.tool_name, n_fail, left(last_msg, 200), NEW.tool_name)));
         RETURN NEW;
       END IF;
     END IF;

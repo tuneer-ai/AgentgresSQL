@@ -97,7 +97,7 @@ BEGIN
   ON CONFLICT (executor_id) DO UPDATE SET last_heartbeat = now();
   RETURN QUERY
   WITH c AS (
-    SELECT x.run_id FROM agentsql.runs x WHERE x.status = 'runnable'
+    SELECT x.run_id FROM agentsql.runs x WHERE x.status = 'runnable' AND (x.not_before IS NULL OR x.not_before <= now())
     ORDER BY (x.priority = 'interactive') DESC, x.created_at
     FOR UPDATE SKIP LOCKED LIMIT lim
   )
@@ -119,7 +119,8 @@ BEGIN
   UPDATE agentsql.runs r SET status = 'running', lease_owner = executor,
          lease_expires_at = now() + make_interval(secs => lease_seconds), attempt = r.attempt + 1,
          started_at = coalesce(r.started_at, clock_timestamp())
-  WHERE r.run_id = (SELECT x.run_id FROM agentsql.runs x WHERE x.run_id = p_run AND x.status = 'runnable' FOR UPDATE SKIP LOCKED)
+  WHERE r.run_id = (SELECT x.run_id FROM agentsql.runs x WHERE x.run_id = p_run AND x.status = 'runnable'
+                       AND (x.not_before IS NULL OR x.not_before <= now()) FOR UPDATE SKIP LOCKED)
   RETURNING r.*;
 END $$;
 
@@ -227,7 +228,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.exec_record_model_call(p_run uuid, executor text, usage jsonb) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM agentsql.fence(p_run, executor);
-  UPDATE agentsql.runs SET model_calls = model_calls + 1,
+  UPDATE agentsql.runs SET model_calls = model_calls + 1, model_errors = 0, not_before = NULL,
          cost_usd = cost_usd + coalesce((usage->>'usd')::numeric, 0),
          tokens_in = tokens_in + coalesce((usage->>'tokens_in')::bigint, 0),
          tokens_out = tokens_out + coalesce((usage->>'tokens_out')::bigint, 0)
@@ -377,6 +378,18 @@ BEGIN
   INSERT INTO agentsql.waits (tenant_id, run_id, kind, spec)
   VALUES (r.tenant_id, p_run, 'timer', jsonb_build_object('fire_at', now() + make_interval(secs => seconds::double precision)));
   UPDATE agentsql.runs SET status = 'waiting', lease_owner = NULL, lease_expires_at = NULL WHERE run_id = p_run;
+END $$;
+
+-- Hand a run back after a passing model error, to be picked up again after p_delay_ms. Returns how many
+-- model errors in a row the run has had; the executor fails the run past its limit.
+CREATE OR REPLACE FUNCTION agentsql.exec_defer(p_run uuid, executor text, p_delay_ms int, p_reason text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE n int;
+BEGIN
+  PERFORM agentsql.fence(p_run, executor);
+  UPDATE agentsql.runs SET status = 'runnable', lease_owner = NULL, lease_expires_at = NULL, model_errors = model_errors + 1,
+         not_before = clock_timestamp() + make_interval(secs => p_delay_ms / 1000.0), status_reason = p_reason
+  WHERE run_id = p_run RETURNING model_errors INTO n;
+  RETURN n;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_yield(p_run uuid, executor text) RETURNS void LANGUAGE plpgsql AS $$

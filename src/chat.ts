@@ -62,6 +62,10 @@ export async function runChat(o: ChatOptions): Promise<{ threadId: string }> {
     if (e.type === 'delta') {
       if (e.depth > 0) return;
       if (e.kind === 'text') { if (o.verbose) line(dim(`  … ${e.text.trim()}`)); return; }
+      if (e.kind === 'reset') {   // the reply was cut off and is being written again
+        if (streaming === e.run_id) { write(`\n${dim('  (cut off; writing it again)')}\n`); streaming = null; }
+        return;
+      }
       if (streaming !== e.run_id) {
         if (streaming) write('\n');
         write(`\r${color ? '\x1b[K' : ''}${cyan(`${agent}> `)}`);

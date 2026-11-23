@@ -100,13 +100,15 @@ export interface RunContext {
   model: { name: string; provider: string; options: any; secret_ref: string | null } | null;
   /** For runs on a conversation thread: the messages before this run (oldest first). */
   thread?: { thread_id: string; history: { role: 'user' | 'agent'; content: string }[] } | null;
+  /** The run's last allowed turn: the model must answer now (providers force final_answer). */
+  finalOnly?: boolean;
 }
 
 /**
  * Text the model produces while it writes, for live display: 'reply' is the user-facing answer
  * (the reply/answer/message field of final_answer) as it is generated; 'text' is any other prose.
  */
-export interface Delta { kind: 'reply' | 'text'; text: string }
+export interface Delta { kind: 'reply' | 'text' | 'reset'; text: string }
 export type DeltaHandler = (d: Delta) => void;
 
 export interface ToolCall {
@@ -119,6 +121,8 @@ export interface ModelTurn {
   toolCalls?: ToolCall[];
   final?: Record<string, unknown>;
   usage: { tokens_in: number; tokens_out: number; usd: number };
+  /** The response was cut off by the output limit even after retrying with more room; nothing in it is acted on. */
+  truncated?: boolean;
 }
 
 /** Side calls the executor makes besides acting: planning, self-review and summarizing history. */

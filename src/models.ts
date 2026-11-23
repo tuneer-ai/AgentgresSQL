@@ -23,6 +23,8 @@ export interface ScriptContext {
   revision: string | null;
   /** On a conversation thread: earlier messages (oldest first). */
   history: { role: 'user' | 'agent'; content: string }[];
+  /** The run's last allowed turn: answer now (real providers force final_answer). */
+  finalOnly: boolean;
   /** Everything the user has said in this run, in order: the input, messages sent during the run, answers to ask_user. */
   userSaid: string[];
   done(tool: string): { args: any; result: any } | undefined;
@@ -87,6 +89,7 @@ export function scriptContext(ctx: RunContext): ScriptContext {
     todo: planStep?.args?.items ?? [],
     revision,
     history: ctx.thread?.history ?? [],
+    finalOnly: !!ctx.finalOnly,
     userSaid: [
       typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input),
       ...ctx.steps.flatMap((s) => (s.kind === 'message' && s.thought ? [s.thought]
@@ -257,6 +260,13 @@ export function graphChecklist(graph: any): string {
  * Turn the run into a Messages-style conversation. Steps up to run.summary_upto_seq are replaced
  * by the compaction summary; the agent's plan and any remembered plan are pinned in the first message.
  */
+/** Add text to the last user message (or a new one), as Messages-API content. */
+export function appendUserText(msgs: any[], text: string) {
+  const last = msgs[msgs.length - 1];
+  if (last?.role === 'user') last.content.push({ type: 'text', text });
+  else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
+}
+
 export function buildMessages(ctx: RunContext): any[] {
   const input = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const upto = ctx.run.summary_upto_seq ?? 0;
@@ -288,14 +298,14 @@ export function buildMessages(ctx: RunContext): any[] {
     if (s.kind === 'plan' || s.kind === 'compaction') continue;
     (bySeq.get(s.seq) ?? bySeq.set(s.seq, []).get(s.seq)!).push(s);
   }
-  const addUserText = (text: string) => {
-    const last = msgs[msgs.length - 1];
-    if (last.role === 'user') last.content.push({ type: 'text', text });
-    else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
-  };
+  const addUserText = (text: string) => appendUserText(msgs, text);
   for (const [, group] of [...bySeq.entries()].sort((a, b) => a[0] - b[0])) {
     if (group[0].kind === 'message') {   // the user wrote while the agent was working
       addUserText(`New message from the user: ${group[0].thought ?? ''}`);
+      continue;
+    }
+    if (group[0].kind === 'note' && group[0].args?.source === 'system') {   // the executor speaking, not the model
+      addUserText(group[0].thought ?? '');
       continue;
     }
     if (group[0].kind === 'check') {
@@ -374,6 +384,50 @@ function priced(ctx: RunContext, tokens_in: number, tokens_out: number) {
   return { tokens_in, tokens_out, usd: (tokens_in * (o.price_in_per_mtok ?? 3) + tokens_out * (o.price_out_per_mtok ?? 15)) / 1e6 };
 }
 
+// ---------------------------------------------------------------- shared turn handling
+
+/** A failed model call. transient: worth trying again later (overloaded, rate limited, network). */
+export class ModelCallError extends Error {
+  constructor(message: string, readonly transient: boolean) { super(message); this.name = 'ModelCallError'; }
+}
+
+/** Is this model-call failure likely to pass if the call is made again later? */
+export function isTransientModelError(e: unknown): boolean {
+  if (e instanceof ModelCallError) return e.transient;
+  const m = String((e as any)?.message ?? e);
+  if (/\b(400|401|403|404|413|422)\b|invalid_request|authentication|permission|not found|ValidationException|AccessDenied/i.test(m)) return false;
+  return /\b(408|409|429|5\d\d)\b|overloaded|rate.?limit|throttl|ServiceUnavailable|InternalServer|ModelNotReady|ModelTimeout|ModelStreamError|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|fetch failed|socket hang up|network error|other side closed/i.test(m);
+}
+
+const TRANSIENT_STREAM_ERRORS = new Set(['overloaded_error', 'api_error', 'rate_limit_error', 'timeout_error']);
+
+/** Output budgets to try when a turn is cut off by max_tokens: the configured one, then 4x, then 16x (capped). */
+function outputBudgets(o: any): number[] {
+  const first = Number(o.max_tokens ?? 4096);
+  const cap = Number(o.max_tokens_cap ?? 32000);
+  return [...new Set([first, Math.min(cap, first * 4), Math.min(cap, first * 16)])].filter((n) => n >= first);
+}
+
+const addUsage = (a: ModelTurn['usage'], b: ModelTurn['usage']) =>
+  ({ tokens_in: a.tokens_in + b.tokens_in, tokens_out: a.tokens_out + b.tokens_out, usd: a.usd + b.usd });
+
+/**
+ * Turn the tool calls of one model response into a ModelTurn.
+ * - A response cut off by max_tokens is not acted on: its last tool call may be incomplete.
+ * - final_answer sent together with other tool calls is set aside: the tools run first, and the
+ *   model answers again once it has seen their results (otherwise it could claim results it never got).
+ */
+function toTurn(uses: { name: string; input: any }[], text: string | undefined, usage: ModelTurn['usage'], truncated: boolean): ModelTurn {
+  if (truncated) return { thought: text, toolCalls: [], usage, truncated: true };
+  const final = uses.find((u) => u.name === FINAL_TOOL);
+  const others = uses.filter((u) => u.name !== FINAL_TOOL);
+  if (final && !others.length) return { thought: text, final: final.input ?? {}, toolCalls: [], usage };
+  return { thought: text, toolCalls: others.map((u) => ({ name: u.name, args: u.input ?? {} })), usage };
+}
+
+/** Said to the model on its last allowed turn. */
+export const LAST_TURN_NOTE = 'You have reached the step limit for this task. Answer now with final_answer, using what you have; say what is unfinished or failed.';
+
 // ---------------------------------------------------------------- Anthropic
 
 /** Anthropic Messages API provider. Reads the API key from the model's secret_ref (`env:VAR`) or ANTHROPIC_API_KEY. */
@@ -407,7 +461,7 @@ export class AnthropicModel implements ModelProvider {
       });
       if (res.ok) return res.json();
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
-      if (!retryable || attempt >= max) throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
+      if (!retryable || attempt >= max) throw new ModelCallError(`Anthropic API ${res.status}: ${await res.text()}`, retryable);
       const after = Number(res.headers.get('retry-after'));
       await new Promise((r) => setTimeout(r, Number.isFinite(after) && after > 0 ? after * 1000 : 500 * 2 ** attempt));
     }
@@ -437,7 +491,7 @@ export class AnthropicModel implements ModelProvider {
       });
       if (res.ok) break;
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
-      if (!retryable || attempt >= max) throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
+      if (!retryable || attempt >= max) throw new ModelCallError(`Anthropic API ${res.status}: ${await res.text()}`, retryable);
       const after = Number(res.headers.get('retry-after'));
       await new Promise((r) => setTimeout(r, Number.isFinite(after) && after > 0 ? after * 1000 : 500 * 2 ** attempt));
     }
@@ -445,11 +499,14 @@ export class AnthropicModel implements ModelProvider {
     const json: string[] = [];
     const replies = new Map<number, ReplyStreamer>();
     const usage = { input_tokens: 0, output_tokens: 0 };
+    let stop_reason: string | undefined;
+    let incomplete = false;
     for await (const ev of sseEvents(res!.body!)) {
       const d = JSON.parse(ev.data);
       if (d.type === 'message_start') Object.assign(usage, d.message?.usage ?? {});
       else if (d.type === 'content_block_start') {
         blocks[d.index] = { ...d.content_block };
+        if (blocks[d.index].type === 'tool_use') blocks[d.index].input = undefined;
         json[d.index] = '';
         if (d.content_block?.type === 'tool_use' && d.content_block.name === FINAL_TOOL) {
           replies.set(d.index, new ReplyStreamer((t) => onDelta({ kind: 'reply', text: t })));
@@ -466,40 +523,45 @@ export class AnthropicModel implements ModelProvider {
         if (blocks[d.index]?.type === 'tool_use') {
           // With fine-grained tool streaming the API does not validate the JSON; a turn cut off by
           // max_tokens can leave it incomplete.
-          try { blocks[d.index].input = json[d.index] ? JSON.parse(json[d.index]) : {}; } catch {
-            throw new Error(`Anthropic API returned incomplete input for tool ${blocks[d.index].name} (raise max_tokens?)`);
-          }
+          try { blocks[d.index].input = json[d.index] ? JSON.parse(json[d.index]) : {}; } catch { incomplete = true; }
         }
       } else if (d.type === 'message_delta') {
         if (d.usage?.output_tokens !== undefined) usage.output_tokens = d.usage.output_tokens;
+        if (d.delta?.stop_reason) stop_reason = d.delta.stop_reason;
       } else if (d.type === 'error') {
-        throw new Error(`Anthropic API stream error: ${d.error?.message ?? ev.data}`);
+        throw new ModelCallError(`Anthropic API stream error: ${d.error?.message ?? ev.data}`, TRANSIENT_STREAM_ERRORS.has(d.error?.type));
       }
     }
-    return { content: blocks.filter(Boolean), usage };
+    // a tool block that never closed (or did not parse) means the response was cut off
+    if (blocks.some((b) => b?.type === 'tool_use' && b.input === undefined)) incomplete = true;
+    return { content: blocks.filter(Boolean), usage, stop_reason: incomplete ? 'max_tokens' : stop_reason };
   }
 
   async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const o = ctx.model?.options ?? {};
     const send = (body: any) => (onDelta ? this.postStream(ctx, body, onDelta) : this.post(ctx, body));
-    const data = await send({
-      model: o.name ?? 'claude-sonnet-5-5',
-      max_tokens: o.max_tokens ?? 4096,
-      ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
-      system: systemPrompt(ctx),
-      tools: toolSchemas(ctx),
-      tool_choice: { type: 'any' },
-      messages: buildMessages(ctx),
-    });
-    const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') || undefined;
-    const uses = (data.content ?? []).filter((c: any) => c.type === 'tool_use');
-    const final = uses.find((u: any) => u.name === FINAL_TOOL);
-    return {
-      thought: text,
-      final: final ? final.input : undefined,
-      toolCalls: final ? [] : uses.map((u: any) => ({ name: u.name, args: u.input ?? {} })),
-      usage: this.usage(ctx, data),
-    };
+    const messages = buildMessages(ctx);
+    if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
+    let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
+    const budgets = outputBudgets(o);
+    for (let i = 0; ; i++) {
+      if (i > 0) onDelta?.({ kind: 'reset', text: '' });   // what was streamed is replaced by the retry
+      const data = await send({
+        model: o.name ?? 'claude-sonnet-5-5',
+        max_tokens: budgets[i],
+        ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
+        system: systemPrompt(ctx),
+        tools: toolSchemas(ctx),
+        tool_choice: ctx.finalOnly ? { type: 'tool', name: FINAL_TOOL } : { type: 'any' },
+        messages,
+      });
+      usage = addUsage(usage, this.usage(ctx, data));
+      const truncated = data.stop_reason === 'max_tokens';
+      if (truncated && i + 1 < budgets.length) continue;   // cut off: try again with more room
+      const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') || undefined;
+      const uses = (data.content ?? []).filter((c: any) => c.type === 'tool_use').map((u: any) => ({ name: u.name, input: u.input }));
+      return toTurn(uses, text, usage, truncated);
+    }
   }
 
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
@@ -568,7 +630,7 @@ export class BedrockModel implements ModelProvider {
     try {
       return await client.send(new ConverseCommand(input));
     } catch (e: any) {
-      throw new Error(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`);
+      throw new ModelCallError(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`, isTransientModelError(`${e?.name} ${e?.message} ${e?.$metadata?.httpStatusCode ?? ''}`));
     }
   }
 
@@ -593,7 +655,7 @@ export class BedrockModel implements ModelProvider {
     try {
       res = await client.send(new ConverseStreamCommand(input));
     } catch (e: any) {
-      throw new Error(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`);
+      throw new ModelCallError(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`, isTransientModelError(`${e?.name} ${e?.message} ${e?.$metadata?.httpStatusCode ?? ''}`));
     }
     const blocks: any[] = [];
     const json: string[] = [];
@@ -622,12 +684,12 @@ export class BedrockModel implements ModelProvider {
         }
       } else if (ev.contentBlockStop) {
         const i = ev.contentBlockStop.contentBlockIndex;
-        if (blocks[i]?.toolUse) blocks[i].toolUse.input = json[i] ? JSON.parse(json[i]) : {};
+        if (blocks[i]?.toolUse) { try { blocks[i].toolUse.input = json[i] ? JSON.parse(json[i]) : {}; } catch { stopReason = 'max_tokens'; } }
       } else if (ev.messageStop) stopReason = ev.messageStop.stopReason;
       else if (ev.metadata) usage = ev.metadata.usage ?? usage;
       else {
         const err = ev.internalServerException ?? ev.modelStreamErrorException ?? ev.validationException ?? ev.throttlingException ?? ev.serviceUnavailableException;
-        if (err) throw new Error(`Bedrock stream error: ${err.message ?? JSON.stringify(err)}`);
+        if (err) throw new ModelCallError(`Bedrock stream error: ${err.message ?? JSON.stringify(err)}`, !ev.validationException);
       }
     }
     return { output: { message: { content: blocks.filter(Boolean) } }, usage, stopReason };
@@ -635,33 +697,37 @@ export class BedrockModel implements ModelProvider {
 
   async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const o = ctx.model?.options ?? {};
-    const choice = o.tool_choice === 'auto' ? { auto: {} } : { any: {} };
-    const data = await (onDelta ? (i: any) => this.converseStream(ctx, i, onDelta) : (i: any) => this.converse(ctx, i))({
-      modelId: this.modelId(ctx),
-      system: [{ text: systemPrompt(ctx) }],
-      messages: toConverseMessages(buildMessages(ctx)),
-      toolConfig: {
-        tools: toolSchemas(ctx).map((t) => ({ toolSpec: { name: t.name, description: t.description || t.name, inputSchema: { json: t.input_schema } } })),
-        toolChoice: choice,
-      },
-      inferenceConfig: this.inference(ctx),
-    });
-    const content: any[] = data.output?.message?.content ?? [];
-    const text = content.filter((c) => typeof c.text === 'string').map((c) => c.text).join('\n') || undefined;
-    const uses = content.filter((c) => c.toolUse).map((c) => c.toolUse);
-    const final = uses.find((u) => u.name === FINAL_TOOL);
-    const usage = priced(ctx, data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0);
-    // With tool_choice 'auto' a model may answer in plain text; accept that as the answer when the
-    // agent has no output schema (otherwise the text is kept as a thought and the loop continues).
-    if (!final && !uses.length && text && !ctx.agent.output_schema && data.stopReason === 'end_turn') {
-      return { final: { answer: text }, toolCalls: [], usage };
+    const choice = ctx.finalOnly ? { tool: { name: FINAL_TOOL } } : o.tool_choice === 'auto' ? { auto: {} } : { any: {} };
+    const messages = buildMessages(ctx);
+    if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
+    let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
+    const budgets = outputBudgets(o);
+    for (let i = 0; ; i++) {
+      if (i > 0) onDelta?.({ kind: 'reset', text: '' });
+      const input = {
+        modelId: this.modelId(ctx),
+        system: [{ text: systemPrompt(ctx) }],
+        messages: toConverseMessages(messages),
+        toolConfig: {
+          tools: toolSchemas(ctx).map((t) => ({ toolSpec: { name: t.name, description: t.description || t.name, inputSchema: { json: t.input_schema } } })),
+          toolChoice: choice,
+        },
+        inferenceConfig: this.inference(ctx, budgets[i]),
+      };
+      const data = await (onDelta ? this.converseStream(ctx, input, onDelta) : this.converse(ctx, input));
+      usage = addUsage(usage, priced(ctx, data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0));
+      const truncated = data.stopReason === 'max_tokens';
+      if (truncated && i + 1 < budgets.length) continue;
+      const content: any[] = data.output?.message?.content ?? [];
+      const text = content.filter((c) => typeof c.text === 'string').map((c) => c.text).join('\n') || undefined;
+      const uses = content.filter((c) => c.toolUse).map((c) => c.toolUse);
+      // With tool_choice 'auto' a model may answer in plain text; accept that as the answer when the
+      // agent has no output schema (otherwise the text is kept as a thought and the loop continues).
+      if (!uses.length && text && !ctx.agent.output_schema && data.stopReason === 'end_turn') {
+        return { final: { answer: text }, toolCalls: [], usage };
+      }
+      return toTurn(uses.map((u) => ({ name: u.name, input: u.input })), text, usage, truncated);
     }
-    return {
-      thought: text,
-      final: final ? (final.input ?? {}) : undefined,
-      toolCalls: final ? [] : uses.map((u) => ({ name: u.name, args: u.input ?? {} })),
-      usage,
-    };
   }
 
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {

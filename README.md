@@ -971,12 +971,15 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
 | [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse |
 | [docs/conversations.md](docs/conversations.md) | Threads, ask_user, live events, streaming, `agentsql chat` and the HTTP gateway |
+| [docs/recovery.md](docs/recovery.md) | How runs recover from bad tool calls, failing services, cut-off answers and model outages |
+| [docs/tools.md](docs/tools.md) | Writing tools: HTTP, code, function and MCP tools, secrets, rate limits, result size |
+| [docs/migrations.md](docs/migrations.md) | Schema migrations: versioned and repeatable SQL files |
 | [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation, skills |
 | [docs/positioning/](docs/positioning/AgentSQL-positioning-deck.md) | Positioning deck |
 | [docs/research/](docs/research/agentsql-market-survey.md) | Market survey and earlier drafts |
 
 **Error codes** (raised as `AS###: message`):
-AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found or decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome · AS700 stub miss
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found or decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome · AS700 stub miss
 
 ---
 

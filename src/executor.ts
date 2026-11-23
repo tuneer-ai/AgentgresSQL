@@ -1,7 +1,7 @@
 import os from 'node:os';
 import type { Db } from './db.js';
-import type { CompletionPurpose, ModelProvider, RunContext, RunRow, StepRow, ToolDef } from './types.js';
-import { currentPlan, estimateContextTokens, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
+import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
+import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
@@ -12,6 +12,11 @@ export interface ExecutorOptions {
   /** One provider for every model, or a function choosing one per run. */
   model: ModelProvider | ((ctx: RunContext) => ModelProvider);
   id?: string;
+  /** Model errors in a row (overloaded, rate limited, network) before a run fails. Default 6. */
+  modelErrorLimit?: number;
+  /** First delay before a run is tried again after a model error; doubles each time. Default 2000 ms, at most modelRetryMaxMs (300000). */
+  modelRetryBaseMs?: number;
+  modelRetryMaxMs?: number;
   concurrency?: number;
   leaseSeconds?: number;
   pollMs?: number;
@@ -282,6 +287,8 @@ export class Executor {
         await this.finish(runId, 'failed', `max_steps (${ctx.agent.max_steps}) reached`);
         return;
       }
+      // the last allowed step is kept for an answer, so a run that ran out of steps still says what it found
+      if (ctx.agent.max_steps > 1 && ctx.run.step_count >= ctx.agent.max_steps - 1) ctx.finalOnly = true;
       if (await this.overBudget(ctx)) {
         await this.finish(runId, 'budget_exceeded', `run budget of $${ctx.run.budget_usd} reached`);
         return;
@@ -297,9 +304,22 @@ export class Executor {
       if (await this.compactIfNeeded(ctx)) ctx = await this.context(runId);
       if (await this.progressReview(ctx)) ctx = await this.context(runId);
 
-      const t = await this.callModel(ctx);
+      let t: ModelTurn;
+      try {
+        t = await this.callModel(ctx);
+      } catch (e) {
+        if (e instanceof ExecutorCrash || !isTransientModelError(e)) throw e;
+        await this.deferAfterModelError(ctx, e);   // overloaded, rate limited, network: try again later
+        return;
+      }
       await this.recordUsage(runId, t.usage);
-      this.emit('model_call', runId, { usage: t.usage, tools: (t.toolCalls ?? []).map((c) => c.name), final: !!t.final });
+      this.emit('model_call', runId, { usage: t.usage, tools: (t.toolCalls ?? []).map((c) => c.name), final: !!t.final, truncated: !!t.truncated });
+
+      if (t.truncated) {
+        await this.note(ctx, 'note', 'Your last response was cut off by the output limit before it was complete, so none of it was used. '
+          + 'Give a shorter answer, or split the work into smaller steps.', { source: 'system', reason: 'max_tokens' });
+        continue;
+      }
 
       if (t.final) {
         const checks = await this.runChecks(ctx, t.final);
@@ -330,6 +350,26 @@ export class Executor {
       // allowed steps run at the top of the next iteration (in parallel); awaiting ones park the run after that
     }
     await this.db.query('SELECT agentsql.exec_yield($1, $2)', [runId, this.id]);
+  }
+
+  /**
+   * A model call failed for a passing reason. Try again in this process a couple of times, briefly;
+   * the provider has already retried at the HTTP level. Then hand the run back with a growing delay,
+   * so any executor picks it up later. Past modelErrorLimit errors in a row the run fails.
+   */
+  private async deferAfterModelError(ctx: RunContext, e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const runId = ctx.run.run_id;
+    const prior = Number((ctx.run as any).model_errors ?? 0);
+    const limit = this.opts.modelErrorLimit ?? 6;
+    if (prior + 1 >= limit) {
+      await this.finish(runId, 'failed', `model unavailable after ${prior + 1} attempts: ${msg}`);
+      return;
+    }
+    const base = this.opts.modelRetryBaseMs ?? 2000;
+    const delay = Math.min(this.opts.modelRetryMaxMs ?? 300000, base * 2 ** prior);
+    await this.db.query('SELECT agentsql.exec_defer($1, $2, $3, $4)', [runId, this.id, delay, `model error, retrying: ${msg.slice(0, 300)}`]);
+    this.emit('deferred', runId, { delay_ms: delay, attempt: prior + 1, message: msg });
   }
 
   /** One model turn; on a conversation thread the text is streamed to the thread as it is written. */
@@ -694,7 +734,13 @@ export class Executor {
     const maxWait = tool.retry?.max_wait_ms ?? 30000;
     let last: ToolResult = { ok: false, error: { class: 'unknown', message: 'not executed' } };
     for (let attempt = 1; attempt <= max; attempt++) {
-      last = await adapter.execute(tool, s.args ?? {}, { db: this.db, run, step: s, idempotencyKey: key });
+      try {
+        last = await adapter.execute(tool, s.args ?? {}, { db: this.db, run, step: s, idempotencyKey: key });
+      } catch (e) {
+        if (e instanceof ExecutorCrash) throw e;
+        // an adapter that throws (a crashed sandbox host, an SDK bug) fails the step, not the run
+        last = { ok: false, error: { class: 'adapter_error', message: e instanceof Error ? e.message : String(e), retryable: true } };
+      }
       if (last.ok || !last.error?.retryable || attempt === max) break;
       if (tool.side_effect === 'write' && tool.idempotency === 'none') break;   // never blindly retry unsafe writes
       const after = Number(last.error.retry_after_ms);
