@@ -19,8 +19,10 @@ CREATE OR REPLACE FUNCTION agentsql.dataset_from_runs(dataset text, filter_sql t
 DECLARE n int;
 BEGIN
   PERFORM agentsql.create_dataset(dataset);
+  -- only this tenant's runs, and only runs the caller may see in full
   EXECUTE format('INSERT INTO agentsql.eval_cases (dataset, input, expected, tags)
-                  SELECT $1, input, output, ARRAY[''from_run:'' || run_id] FROM agentsql.runs WHERE status = ''succeeded'' AND (%s)', filter_sql)
+                  SELECT $1, input, output, ARRAY[''from_run:'' || run_id] FROM agentsql.runs
+                  WHERE tenant_id = agentsql.tenant() AND status = ''succeeded'' AND agentsql.run_access(run_id) = ''trace'' AND (%s)', filter_sql)
   USING dataset;
   GET DIAGNOSTICS n = ROW_COUNT;
   RETURN n;
@@ -87,9 +89,15 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.score_sql(expr text, output jsonb, expected jsonb, run_id uuid) RETURNS numeric LANGUAGE plpgsql AS $$
 DECLARE v numeric;
 BEGIN
-  EXECUTE format('SELECT (%s)::numeric FROM (SELECT $1::jsonb AS output, $2::jsonb AS expected, $3::uuid AS run_id) x', expr)
-    INTO v USING output, expected, run_id;
-  RETURN coalesce(v, 0);
+  -- a scorer is read-only: it scores, it doesn't change anything
+  BEGIN
+    SET LOCAL transaction_read_only = on;
+    EXECUTE format('SELECT (%s)::numeric FROM (SELECT $1::jsonb AS output, $2::jsonb AS expected, $3::uuid AS run_id) x', expr)
+      INTO v USING output, expected, run_id;
+    RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(v, 0)::text;
+  EXCEPTION WHEN SQLSTATE 'AS998' THEN v := SQLERRM::numeric;
+  END;
+  RETURN v;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.eval_report(p_eval_run uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$

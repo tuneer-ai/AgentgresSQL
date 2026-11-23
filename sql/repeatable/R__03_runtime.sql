@@ -19,13 +19,58 @@ DROP TRIGGER IF EXISTS runs_guard ON agentsql.runs;
 CREATE TRIGGER runs_guard BEFORE UPDATE OF status ON agentsql.runs FOR EACH ROW EXECUTE FUNCTION agentsql.runs_guard();
 
 -- ---------------------------------------------------------------- starting runs
+-- Start a run. This is the public entry point: it checks every option a caller can set, then
+-- agentsql.start_run does the work as the caller. Subagent runs (parent_run_id) are started only by
+-- the executor, through exec_spawn_children.
 CREATE OR REPLACE FUNCTION agentsql.run_agent(agent text, input jsonb, p_opts jsonb DEFAULT '{}')
+RETURNS uuid LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id' THEN
+    PERFORM agentsql.raise('AS100', 'parent_run_id and parent_step_id are set by the executor for subagent runs');
+  END IF;
+  PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(p_opts, '{}'));
+  IF p_opts ? 'thread_id' THEN
+    PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'OPERATE');
+  END IF;
+  RETURN agentsql.start_run(agent, input, p_opts, agentsql.principal());
+END $$;
+
+-- Options that could widen what a run may do or see need more than INVOKE: another model needs USE
+-- on it; a bigger budget or more memory access than the agent's needs ALTER on the agent; replaying a
+-- run needs VIEW TRACE on it (a stub replay hands its recorded results to the new run).
+CREATE OR REPLACE FUNCTION agentsql.check_run_options(p_tenant text, p_agent text, p_opts jsonb) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE a agentsql.agents; rank_of jsonb := '{"off":0,"read":1,"read_write":2}';
+BEGIN
+  IF NOT agentsql.enforced(p_tenant) THEN RETURN; END IF;
+  SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = p_tenant AND x.name = p_agent AND x.is_current;
+  IF a.name IS NULL THEN RETURN; END IF;   -- start_run reports a missing agent
+  IF p_opts->>'model' IS NOT NULL AND p_opts->>'model' IS DISTINCT FROM a.model THEN
+    PERFORM agentsql.require('model', p_opts->>'model', 'USE', NULL, p_tenant, false, 'to run an agent on another model');
+  END IF;
+  IF p_opts ? 'budget_usd' AND (a.budget_usd IS NULL OR (p_opts->>'budget_usd')::numeric > a.budget_usd) THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', NULL, p_tenant, false, 'to raise its budget for a run');
+  END IF;
+  IF p_opts->>'memory' IS NOT NULL AND coalesce((rank_of->>(p_opts->>'memory'))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', NULL, p_tenant, false, 'to give a run more memory access than the agent has');
+  END IF;
+  IF p_opts->>'replay_of' IS NOT NULL THEN
+    PERFORM agentsql.require_run_access((p_opts->>'replay_of')::uuid, 'trace');
+  END IF;
+END $$;
+
+-- The work of starting a run, as p_invoker (the INVOKE check is the runs insert trigger's). Called by
+-- run_agent, send_message, continue_thread, replay_run and exec_spawn_children, which have checked
+-- what they let callers choose.
+CREATE OR REPLACE FUNCTION agentsql.start_run(agent text, input jsonb, p_opts jsonb, p_invoker text)
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE
   a agentsql.agents; parent agentsql.runs; r agentsql.runs; rid uuid; d jsonb; b record; spent numeric;
 BEGIN
+  p_opts := coalesce(p_opts, '{}');
   IF p_opts ? 'idempotency_key' THEN
-    SELECT x.run_id INTO rid FROM agentsql.runs x WHERE x.tenant_id = agentsql.tenant() AND x.idempotency_key = p_opts->>'idempotency_key';
+    -- the same key from the same person is the same run; nobody else's run is found this way
+    SELECT x.run_id INTO rid FROM agentsql.runs x WHERE x.tenant_id = agentsql.tenant() AND x.idempotency_key = p_opts->>'idempotency_key'
+      AND x.invoker IS NOT DISTINCT FROM p_invoker;
     IF rid IS NOT NULL THEN RETURN rid; END IF;
   END IF;
   IF p_opts ? 'parent_run_id' THEN
@@ -46,7 +91,7 @@ BEGIN
       model_name, invoker, input, priority, memory_mode, replay_of, sandbox_mode, mocks, idempotency_key, tags, budget_usd, deadline_at, thread_id)
   VALUES (rid, a.tenant_id, coalesce(parent.root_run_id, rid), parent.run_id, (p_opts->>'parent_step_id')::uuid,
       coalesce(parent.depth + 1, 0), a.name, a.version, coalesce(p_opts->>'model', a.model),
-      coalesce(parent.invoker, agentsql.principal()), input,
+      coalesce(parent.invoker, p_invoker), input,
       coalesce(p_opts->>'priority', parent.priority, 'interactive'),
       coalesce(p_opts->>'memory', a.memory_mode), (p_opts->>'replay_of')::uuid,
       coalesce(p_opts->>'sandbox', parent.sandbox_mode, 'live'), coalesce(p_opts->'mocks', parent.mocks),
@@ -287,8 +332,8 @@ BEGIN
     PERFORM agentsql.raise('AS403', format('fan-out of %s exceeds max_fanout %s', jsonb_array_length(children), a.max_fanout));
   END IF;
   FOR c IN SELECT * FROM jsonb_array_elements(children) LOOP
-    cid := agentsql.run_agent(c->>'agent', c->'input', jsonb_build_object('parent_run_id', r.run_id, 'parent_step_id', p_step)
-                                                        || coalesce(c->'options', '{}'));
+    cid := agentsql.start_run(c->>'agent', c->'input', coalesce(c->'options', '{}')
+                                || jsonb_build_object('parent_run_id', r.run_id, 'parent_step_id', p_step), r.invoker);
     ids := ids || cid;
   END LOOP;
   INSERT INTO agentsql.waits (tenant_id, run_id, step_id, kind, spec)
@@ -554,14 +599,14 @@ DECLARE r agentsql.runs;
 BEGIN
   r := agentsql.require_run_operator(p_run, 'replay');
   PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
-  RETURN agentsql.run_agent(r.agent_name, r.input, jsonb_build_object(
+  RETURN agentsql.start_run(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
     'replay_of', p_run,
     'sandbox', coalesce(overrides->>'sandbox', 'stub'),
     'memory', 'off',
     'mocks', r.mocks,
-    'tags', jsonb_build_object('replay_of', p_run)));
+    'tags', jsonb_build_object('replay_of', p_run)), agentsql.principal());
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$

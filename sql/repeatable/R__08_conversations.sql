@@ -55,6 +55,11 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = agent AND a.is_current) THEN
     PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent));
   END IF;
+  -- the thread's options apply to every run on it: check them now, as for run_agent
+  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' THEN
+    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id or thread_id');
+  END IF;
+  PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(options, '{}'));
   INSERT INTO agentsql.threads (agent_name, title, options) VALUES (agent, title, coalesce(options, '{}')) RETURNING thread_id INTO tid;
   RETURN tid;
 END $$;
@@ -123,7 +128,12 @@ BEGIN
   END IF;
 
   -- 3. start a run; the thread so far is its history
-  rid := agentsql.run_agent(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread));
+  IF p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id' THEN
+    PERFORM agentsql.raise('AS100', 'parent_run_id and parent_step_id are set by the executor for subagent runs');
+  END IF;
+  PERFORM agentsql.check_run_options(t.tenant_id, t.agent_name, coalesce(p_opts, '{}'));
+  rid := agentsql.start_run(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread),
+                            agentsql.principal());
   UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = rid WHERE message_id = mid;
   UPDATE agentsql.threads SET active_run_id = rid WHERE thread_id = p_thread;
   RETURN jsonb_build_object('message_id', mid, 'delivered', 'new_run', 'run_id', rid);
@@ -224,14 +234,16 @@ CREATE TRIGGER runs_thread AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW 
 
 -- Start a run for user messages nobody has taken yet (joined into one input).
 CREATE OR REPLACE FUNCTION agentsql.continue_thread(p_thread uuid) RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE t agentsql.threads; txt text; ids uuid[]; rid uuid;
+DECLARE t agentsql.threads; txt text; ids uuid[]; rid uuid; who text;
 BEGIN
   SELECT * INTO t FROM agentsql.threads WHERE thread_id = p_thread FOR UPDATE;
-  SELECT string_agg(content, E'\n\n' ORDER BY seq), array_agg(message_id) INTO txt, ids
+  SELECT string_agg(content, E'\n\n' ORDER BY seq), array_agg(message_id), (array_agg(author ORDER BY seq))[1] INTO txt, ids, who
     FROM agentsql.messages WHERE thread_id = p_thread AND role = 'user' AND consumed_at IS NULL;
   IF txt IS NULL OR t.status <> 'open' THEN RETURN NULL; END IF;
   PERFORM set_config('agentsql.tenant_id', t.tenant_id, true);
-  rid := agentsql.run_agent(t.agent_name, to_jsonb(txt), coalesce(t.options, '{}') || jsonb_build_object('thread_id', p_thread));
+  -- the run acts as whoever wrote the waiting messages, not whoever finished the run before it
+  rid := agentsql.start_run(t.agent_name, to_jsonb(txt), coalesce(t.options, '{}') || jsonb_build_object('thread_id', p_thread),
+                            coalesce(who, t.created_by));
   UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = rid WHERE message_id = ANY (ids);
   UPDATE agentsql.threads SET active_run_id = rid WHERE thread_id = p_thread;
   RETURN rid;

@@ -472,7 +472,7 @@ END $$;
 
 -- Grants made WITH TOOLS that no longer match what their agent uses: a new version added a tool, skill
 -- or subagent (missing) or dropped one (extra). GRANT … WITH TOOLS again, by the same grantor, refreshes.
-CREATE OR REPLACE FUNCTION agentsql.stale_bundles(p_agent text DEFAULT NULL)
+CREATE OR REPLACE FUNCTION agentsql.bundle_drift(p_agent text DEFAULT NULL)
 RETURNS TABLE (agent text, grantee text, granted_by text, bundle_id uuid, missing text[], extra text[]) LANGUAGE sql STABLE AS $$
   WITH b AS (
     SELECT DISTINCT g.object_name AS agent, g.grantee, g.granted_by, g.bundle_id FROM agentsql.grants g
@@ -492,6 +492,14 @@ RETURNS TABLE (agent text, grantee text, granted_by text, bundle_id uuid, missin
   ORDER BY agent, grantee
 $$;
 
+-- The same, for those who may see the grants: MANAGE on the agent, or ADMIN for every agent.
+CREATE OR REPLACE FUNCTION agentsql.stale_bundles(p_agent text DEFAULT NULL)
+RETURNS TABLE (agent text, grantee text, granted_by text, bundle_id uuid, missing text[], extra text[]) LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM agentsql.require_grants_view(CASE WHEN p_agent IS NULL THEN 'tenant' ELSE 'agent' END, coalesce(p_agent, '*'), NULL);
+  RETURN QUERY SELECT * FROM agentsql.bundle_drift(p_agent);
+END $$;
+
 -- an agent's own grants follow its current definition; grants made WITH TOOLS that it outgrew are reported
 CREATE OR REPLACE FUNCTION agentsql.agents_after_save() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE st record;
@@ -499,7 +507,7 @@ BEGIN
   IF NEW.is_current AND (TG_OP = 'INSERT' OR NOT OLD.is_current OR OLD.tools IS DISTINCT FROM NEW.tools
                          OR OLD.skills IS DISTINCT FROM NEW.skills OR OLD.options IS DISTINCT FROM NEW.options) THEN
     PERFORM agentsql.sync_agent_grants(NEW, true);
-    FOR st IN SELECT * FROM agentsql.stale_bundles(NEW.name) LOOP
+    FOR st IN SELECT * FROM agentsql.bundle_drift(NEW.name) LOOP
       RAISE NOTICE 'grant WITH TOOLS of agent % to % no longer matches it (missing: %; extra: %). Run GRANT INVOKE ON AGENT % TO % WITH TOOLS again to refresh it.',
         NEW.name, st.grantee, coalesce(nullif(array_to_string(st.missing, ', '), ''), 'none'), coalesce(nullif(array_to_string(st.extra, ', '), ''), 'none'),
         NEW.name, st.grantee;
@@ -606,7 +614,11 @@ BEGIN
   SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
   IF r.run_id IS NULL THEN RETURN NULL; END IF;
   IF NOT agentsql.enforced(r.tenant_id) THEN RETURN 'trace'; END IF;
-  me := coalesce(p_principal, agentsql.principal());
+  me := agentsql.principal();
+  IF p_principal IS NOT NULL AND p_principal IS DISTINCT FROM me THEN
+    PERFORM agentsql.require_admin('ask what someone else may see');
+    me := p_principal;
+  END IF;
   SELECT * INTO root FROM agentsql.runs WHERE run_id = coalesce(r.root_run_id, r.run_id);
   IF me = root.invoker OR agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW TRACE') THEN RETURN 'trace'; END IF;
   IF agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW SUMMARY')
@@ -644,6 +656,23 @@ BEGIN
     PERFORM agentsql.require('agent', th.agent_name, p_priv, me, th.tenant_id, false, format('the conversation was started by %s', th.created_by));
   END IF;
   RETURN th;
+END $$;
+
+-- A run's status, for whoever may see it (summary level).
+CREATE OR REPLACE FUNCTION agentsql.run_status(p_run uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs;
+BEGIN
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
+  IF r.run_id IS NULL THEN RETURN NULL; END IF;
+  IF agentsql.enforced(r.tenant_id) THEN r := agentsql.require_run_access(p_run, 'summary'); END IF;
+  RETURN r.status;
+END $$;
+
+-- Listening for events: one thread's (as for reading it), or every event in the tenant (ADMIN).
+CREATE OR REPLACE FUNCTION agentsql.require_events_access(p_thread uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_thread IS NULL THEN PERFORM agentsql.require_admin('watch every event');
+  ELSE PERFORM agentsql.require_thread_access(p_thread, 'VIEW TRACE'); END IF;
 END $$;
 
 -- Memory: READ or WRITE on the scope; a run's own agent may use its scope (checked when it was saved).

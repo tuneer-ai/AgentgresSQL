@@ -178,18 +178,30 @@ BEGIN
   UPDATE agentsql.agents x SET is_current = true, status = 'active' WHERE x.tenant_id = a.tenant_id AND x.name = a.name AND x.version = a.version;
 END $$;
 
+-- A budget limits an agent (MANAGE on it) or the whole tenant (ADMIN), like a policy.
 CREATE OR REPLACE FUNCTION agentsql.create_budget(name text, scope_kind text, scope_value text, limit_usd numeric, period text, on_exceed text DEFAULT 'deny')
-RETURNS void LANGUAGE sql AS $$
-  INSERT INTO agentsql.budgets (name, scope_kind, scope_value, limit_usd, period, on_exceed)
-  VALUES (name, scope_kind, scope_value, limit_usd, period, on_exceed)
-  ON CONFLICT (tenant_id, name) DO UPDATE SET scope_kind = EXCLUDED.scope_kind, scope_value = EXCLUDED.scope_value,
-    limit_usd = EXCLUDED.limit_usd, period = EXCLUDED.period, on_exceed = EXCLUDED.on_exceed
-$$;
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF scope_kind = 'agent' THEN
+    PERFORM agentsql.require('agent', scope_value, 'MANAGE', NULL, NULL, false, 'a budget limits what it applies to');
+  ELSE
+    PERFORM agentsql.require_admin('set a budget for the whole tenant');
+  END IF;
+  INSERT INTO agentsql.budgets AS x (name, scope_kind, scope_value, limit_usd, period, on_exceed)
+  VALUES (create_budget.name, create_budget.scope_kind, create_budget.scope_value, create_budget.limit_usd, create_budget.period, create_budget.on_exceed)
+  ON CONFLICT ON CONSTRAINT budgets_pkey DO UPDATE SET scope_kind = EXCLUDED.scope_kind, scope_value = EXCLUDED.scope_value,
+    limit_usd = EXCLUDED.limit_usd, period = EXCLUDED.period, on_exceed = EXCLUDED.on_exceed;
+END $$;
 
+-- A mock answers for a tool in every stub run (evals included), so it needs ALTER on the tool.
 CREATE OR REPLACE FUNCTION agentsql.create_mock(tool text, args_match jsonb, result jsonb DEFAULT NULL, error jsonb DEFAULT NULL, priority int DEFAULT 100)
-RETURNS uuid LANGUAGE sql AS $$
-  INSERT INTO agentsql.tool_mocks (tool_name, args_match, result, error, priority) VALUES (tool, args_match, result, error, priority) RETURNING mock_id
-$$;
+RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE id uuid;
+BEGIN
+  PERFORM agentsql.require('tool', tool, 'ALTER', NULL, NULL, false, 'a mock answers for it in stub runs and evals');
+  INSERT INTO agentsql.tool_mocks (tool_name, args_match, result, error, priority) VALUES (tool, args_match, result, error, priority) RETURNING mock_id INTO id;
+  RETURN id;
+END $$;
 
 -- ---------------------------------------------------------------- skills helpers
 CREATE OR REPLACE FUNCTION agentsql.loaded_skills(p_run uuid) RETURNS text[] LANGUAGE sql STABLE AS $$
@@ -344,9 +356,14 @@ BEGIN
   PERFORM set_config('agentsql.test_mode', 'on', true);
   PERFORM set_config('agentsql.test_approval', coalesce(ctx->>'approval_granted', 'false'), true);
   PERFORM set_config('agentsql.test_steps', coalesce(ctx->'steps', '[]')::text, true);
-  EXECUTE format('SELECT %s($1)', fn) INTO ok USING ctx;
+  BEGIN
+    SET LOCAL transaction_read_only = on;   -- as in eval_policies: a check changes nothing
+    EXECUTE format('SELECT %s($1)', fn) INTO ok USING ctx;
+    RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(ok, false)::text;
+  EXCEPTION WHEN SQLSTATE 'AS998' THEN ok := SQLERRM = 'true';
+  END;
   PERFORM set_config('agentsql.test_mode', 'off', true);
-  RETURN coalesce(ok, false);
+  RETURN ok;
 EXCEPTION WHEN OTHERS THEN
   PERFORM set_config('agentsql.test_mode', 'off', true);
   RETURN false;
@@ -402,11 +419,16 @@ BEGIN
   LOOP
     PERFORM set_config('agentsql.cur_policy', p.name, true);
     msg := p.message;
+    -- A check is the policy author's SQL, run here with whoever's rights are evaluating it (often the
+    -- executor's): read-only, so a check can't change anything, and in a subtransaction that the
+    -- result is raised out of, which also undoes the read-only setting.
     BEGIN
+      SET LOCAL transaction_read_only = on;
       EXECUTE format('SELECT %s($1)', p.fn_name) INTO ok USING p_ctx;
-      ok := coalesce(ok, false);
-    EXCEPTION WHEN OTHERS THEN
-      ok := false; p.on_fail := 'deny'; msg := 'policy_error: ' || SQLERRM;   -- fail closed
+      RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(ok, false)::text;
+    EXCEPTION
+      WHEN SQLSTATE 'AS998' THEN ok := SQLERRM = 'true';
+      WHEN OTHERS THEN ok := false; p.on_fail := 'deny'; msg := 'policy_error: ' || SQLERRM;   -- fail closed
     END;
     IF ok THEN
       results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'pass');

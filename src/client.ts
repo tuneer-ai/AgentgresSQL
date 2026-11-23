@@ -107,7 +107,7 @@ export class AgentSQL {
     return r.rows[0].id as string;
   }
   async getRun(runId: string) { return (await this.sql('SELECT agentsql.get_run($1) AS r', [runId])).rows[0].r; }
-  async status(runId: string) { return (await this.sql('SELECT status FROM agentsql.runs WHERE run_id = $1', [runId])).rows[0]?.status as string; }
+  async status(runId: string) { return (await this.sql('SELECT agentsql.run_status($1) AS status', [runId])).rows[0]?.status as string; }
 
   /** Poll until the run is terminal (or waiting, if stopOnWaiting). Something else must be executing runs. */
   async waitFor(runId: string, opts: { timeoutMs?: number; stopOnWaiting?: boolean } = {}) {
@@ -159,6 +159,9 @@ export class AgentSQL {
    */
   async subscribe(threadId: string | null, onEvent: (e: any) => void) {
     if (!this.db.listen) throw new Error('this database connection cannot LISTEN');
+    // a thread's events go to whoever may read it; all events, to an ADMIN (checked once, here: the
+    // gateway also rechecks at each heartbeat)
+    await this.sql('SELECT agentsql.require_events_access($1::uuid)', [threadId]);
     const channel = threadId ? `agentsql_thread_${threadId.replace(/-/g, '')}` : 'agentsql_events';
     return this.db.listen(channel, (p) => { try { onEvent(JSON.parse(p)); } catch { /* ignore malformed */ } });
   }
