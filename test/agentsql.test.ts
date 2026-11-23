@@ -5,7 +5,7 @@ import { ScriptedModel } from '../src/models.js';
 import { runEval, deployAgentVersion } from '../src/evals.js';
 import { refundScripts } from '../examples/refund.js';
 import { triageScripts } from '../examples/triage.js';
-import { makeEnv, paymentsServer } from './helpers.js';
+import { makeEnv, openTestDb, paymentsServer } from './helpers.js';
 
 type Env = Awaited<ReturnType<typeof makeEnv>>;
 let env: Env;
@@ -245,5 +245,20 @@ describe('independent executors', () => {
     expect(run.status).toBe('succeeded');
     expect(run.output.risk).toBeLessThan(0.3);
     await ex.stop();
+  });
+});
+
+describe('policies that read business tables', () => {
+  it('compile and evaluate against tables on the author\'s search_path', async () => {
+    const c = await openTestDb();
+    await c.db.exec(`CREATE TABLE services (name text PRIMARY KEY, tier int); INSERT INTO services VALUES ('a', 1), ('b', 2);`);
+    await c.createModel('scripted', 'scripted');
+    await c.createTool({ name: 'restart', kind: 'code', description: 'x', params: [{ name: 'service', type: 'string' }], body: '"ok"' });
+    await c.createPolicy({ name: 'tier1', target: { kind: 'tool', name: 'restart' }, phase: 'before_tool', phase_tool: 'restart',
+      check: '(SELECT tier FROM services WHERE name = :service) > 1', message: 'tier 1 needs approval' });
+    await c.createPolicyTest('tier1', { args: { service: 'a' } }, 'fail');
+    await c.createPolicyTest('tier1', { args: { service: 'b' } }, 'pass');
+    expect((await c.testPolicies('tier1')).failed).toBe(0);
+    await c.close();
   });
 });

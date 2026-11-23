@@ -298,14 +298,22 @@ CREATE OR REPLACE FUNCTION agentsql.create_policy(
   on_fail text DEFAULT 'deny', options jsonb DEFAULT '{}')
 RETURNS int LANGUAGE plpgsql AS $$
 DECLARE
-  v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]';
+  v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]'; path text;
   tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN '*' END);
 BEGIN
   SELECT coalesce(max(p.version), 0) + 1 INTO v FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
   fn := format('agentsql_pol.%I', regexp_replace(lower(agentsql.tenant() || '__' || name), '[^a-z0-9_]', '_', 'g') || '_v' || v);
   expr := agentsql.compile_check(check_sql, phase, ptool, tk, tn);
+  -- A check may read the author's tables (a service's tier, a customer's limit): the schemas on the
+  -- author's search_path when the policy is created are fixed into the function, after agentsql and
+  -- pg_catalog so built-in functions can't be shadowed. Later changes to anyone's search_path don't
+  -- change what a policy reads.
+  SELECT string_agg(quote_ident(s), ', ' ORDER BY ord) INTO path
+  FROM unnest(current_schemas(false)) WITH ORDINALITY AS x(s, ord)
+  WHERE s NOT IN ('agentsql', 'agentsql_pol', 'memory', 'pg_catalog') AND s NOT LIKE 'pg_temp%';
   BEGIN
-    EXECUTE format('CREATE FUNCTION %s(ctx jsonb) RETURNS boolean LANGUAGE sql STABLE SET search_path = agentsql, pg_catalog AS $f$ SELECT (%s)::boolean $f$', fn, expr);
+    EXECUTE format('CREATE FUNCTION %s(ctx jsonb) RETURNS boolean LANGUAGE sql STABLE SET search_path = %s AS $f$ SELECT (%s)::boolean $f$',
+                   fn, 'agentsql, pg_catalog' || coalesce(', ' || path, ''), expr);
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.raise('AS300', format('policy "%s" does not compile: %s', name, SQLERRM));
   END;

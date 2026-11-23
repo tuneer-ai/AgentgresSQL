@@ -1,0 +1,7 @@
+{
+  "notify": {
+    "command": "npx",
+    "args": ["tsx", "examples/oncall/notify-mcp-server.ts"],
+    "env": { "NOTIFY_LOG": "/tmp/agentsql-notify.json" }
+  }
+}
