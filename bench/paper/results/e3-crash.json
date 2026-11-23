@@ -1,0 +1,50 @@
+{
+  "env": {
+    "cpus": 2,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "mem_gb": 8,
+    "node": "v22.23.5",
+    "at": "2026-11-22T00:58:50.036Z"
+  },
+  "n_per_agent": 200,
+  "crash_probability": 0.3,
+  "lease_seconds": 2,
+  "seconds": 12.044,
+  "crashes": 153,
+  "pay_agent": {
+    "succeeded": 200,
+    "paid_answers": 200,
+    "uncertain_outcome": 0,
+    "external_calls": 289,
+    "runs_with_calls": 200,
+    "runs_called_more_than_once": 64,
+    "runs_with_more_than_one_key": 0,
+    "runs_taken_over": 64,
+    "completion_secs": {
+      "n": 200,
+      "mean": 2.611,
+      "p50": 2.283,
+      "p90": 4.614,
+      "p99": 9.072,
+      "max": 12.09
+    }
+  },
+  "unsafe_agent": {
+    "succeeded": 200,
+    "paid_answers": 136,
+    "uncertain_outcome": 64,
+    "external_calls": 200,
+    "runs_with_calls": 200,
+    "runs_called_more_than_once": 0,
+    "runs_with_more_than_one_key": 0,
+    "runs_taken_over": 64,
+    "completion_secs": {
+      "n": 200,
+      "mean": 2.355,
+      "p50": 2.189,
+      "p90": 4.19,
+      "p99": 4.608,
+      "max": 4.809
+    }
+  }
+}

@@ -22,14 +22,16 @@ Every action governed. Every run queryable. Every success reusable.
 
 ---
 
-## 3. The problem — Five gaps keep agents out of production
+## 3. The problem — Agents act, but nothing beneath them guarantees how
 | Gap | What it looks like today |
 |---|---|
-| Ungoverned at the moment of action | Tool calls go straight to APIs; guardrails live in ad-hoc framework code |
-| Opaque | State is split across framework memory, logs, vector stores and tracing tools |
-| Not durable | Long runs lose their place on a crash, or repeat side effects on retry |
-| No memory of what worked | Every run re-plans from scratch; nothing learns which plans succeeded |
+| Ungoverned at the moment of action | Rules live in prompts and harness code; another client or a bug can skip them, and decisions aren't recorded with the action |
+| Opaque | State is split across framework checkpoints, memory stores and tracing tools, none joinable with the business data |
+| Not durable | A crash after a side effect can repeat it; recovery tools replay fixed code, not a model's choices |
+| No memory of what worked | Plans learned from past runs aren't tied to the outcomes of the runs that produced them |
 | Platform-locked | The governed options only work inside one vendor's cloud |
+
+> Notes: Today these guarantees rest on the model's judgment and on harness code every team rewrites, so they are probabilistic and rebuilt in every application, the way data integrity and recovery were before database systems. Each gap has point solutions (Temporal or DBOS for durability, Mem0 for memory, LangSmith or Langfuse for traces, Cedar or OPA for policy); nobody closes all five in one open layer.
 
 ---
 
@@ -65,15 +67,15 @@ A stateless worker runs the loop. The database holds all state and enforces ever
 ```sql
 CREATE AGENT refund_agent
   MODEL claude
+  INSTRUCTIONS 'Verify the order, check fraud, then refund or escalate.'
   TOOLS (get_order, fraud_check, issue_refund)
-  BUDGET 0.50 USD PER RUN;
+  WITH (budget_usd = 0.50);
 
-CREATE POLICY refund_cap ON AGENT refund_agent
-  BEFORE TOOL issue_refund
+CREATE POLICY refund_cap ON TOOL issue_refund BEFORE CALL
   CHECK (:amount <= 500 OR approval_granted())
-  ON FAIL REQUIRE APPROVAL;
+  ELSE REQUIRE APPROVAL FROM finance;
 
-SELECT * FROM RUN refund_agent('Order A-1042 is broken');
+RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 ```
 - **Defined in SQL:** model, tools and spend cap in one statement.
 - **Checked before it acts:** refunds over $500 wait for a person to approve.

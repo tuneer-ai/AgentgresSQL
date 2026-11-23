@@ -1,0 +1,21 @@
+{
+  "env": {
+    "cpus": 2,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "mem_gb": 8,
+    "node": "v22.23.5",
+    "at": "2026-11-22T01:07:59.305Z"
+  },
+  "n": 300,
+  "succeeded": 300,
+  "seconds": 5.017,
+  "runs_per_sec": 59.8,
+  "run_latency_ms": {
+    "n": 300,
+    "mean": 127.54,
+    "p50": 124,
+    "p90": 151,
+    "p99": 211,
+    "max": 215
+  }
+}

@@ -1,0 +1,454 @@
+\documentclass[sigconf, nonacm]{acmart}
+
+%%% do not modify the following VLDB block %%
+%%% VLDB block start %%%
+\usepackage{pvldb}% VLDB/PVLDB formatting overrides, see pvldb.sty for details.
+                      % Do not remove -- required for consistent proceedings
+                      % formatting across all VLDB submissions.
+%%% VLDB block end %%%
+
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{listings}
+\usepackage{pgfplots}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\pgfplotsset{compat=1.17}
+
+\lstdefinestyle{sql}{language=SQL, basicstyle=\ttfamily\footnotesize, keywordstyle=\bfseries, columns=fullflexible,
+  keepspaces=true, showstringspaces=false, morekeywords={RETURNS,LANGUAGE,TRIGGER,BEFORE,EACH,ROW,EXECUTE,FUNCTION,LISTEN,NOTIFY},
+  frame=none, xleftmargin=2pt, aboveskip=4pt, belowskip=4pt}
+\lstset{style=sql}
+\newcommand{\sys}{\textsc{AgentSQL}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\renewcommand\vldbdoi{XX.XX/XXX.XX}
+\renewcommand\vldbpages{XXX-XXX}
+\renewcommand\vldbavailabilityurl{https://github.com/mrmaheshdattamishra-crypto/AgentSQL}
+
+\begin{document}
+\title{AgentSQL: The Database as the Runtime for Governed, Durable, and Self-Improving AI Agents}
+
+\author{Maheshdatta Mishra}
+\affiliation{%
+  \institution{Independent Researcher}
+  \city{Chicago}
+  \state{Illinois}
+  \country{USA}
+}
+
+\begin{abstract}
+LLM agents now act on enterprise data: they issue refunds, update records and change configurations, so a mistake is no longer just a wrong answer. Yet the guarantees around these actions come from places that cannot provide them reliably. Whether an agent follows a policy depends on the model's judgment. Whether it recovers from a crash without repeating a side effect, and whether its actions can be audited later, depends on harness code that each team writes for itself. We present \sys{}, a system that moves these guarantees into the database. Each action an agent proposes is inserted as a row, and a trigger checks it against declared policies, budgets and approval rules before the action runs, in the same transaction that records it. Executors are stateless and hold leases that the database fences; after a crash, a side effect is retried only with its original idempotency key. Completed runs are stored as plan graphs that record where each argument came from and under which observed conditions runs took different branches, and later runs reuse the plans that succeeded. On PostgreSQL, the policy check adds 0.5--0.75\,ms per action plus 35--67\,$\mu$s per policy. With realistic model latency, throughput grows 6.3$\times$ from one to eight executors. In 153 crashes injected after a payment call, no payment was applied twice, and plan reuse cut model calls by 19\% on a fixed workload.
+\end{abstract}
+
+\maketitle
+
+%%% do not modify the following VLDB block %%
+%%% VLDB block start %%%
+\vldbtopmatter
+%%% VLDB block end %%%
+
+\section{Introduction}
+
+LLM agents increasingly act on the data they read. An agent is a loop: a model reads a task and the history so far, proposes an action such as a tool call, a runtime executes it, and the result is added to what the model sees next, until the model answers~\cite{react}. Once the tools issue refunds or update records, a mistake has a cost, and the agent becomes a workload with side effects on the data systems beneath it~\cite{agentfirst}.
+
+Today the guarantees around those side effects come from two places. The first is the model. A rule such as ``refunds over \$500 need finance approval'' is an instruction in the prompt, and models follow such instructions most of the time; work on agent safety enforces rules at run time for this reason~\cite{agentspec,nemoguardrails}. The second is the \emph{harness}, the application code that runs the loop. Policy checks live in that code, so a different client or a bug can skip them, and the decision is usually logged apart from the action. State is spread over a framework's checkpoints~\cite{langgraph}, a memory store~\cite{mem0,memgpt} and a tracing tool, which share no transaction with each other or with the business data. Durable-execution engines recover workflows whose steps are fixed code~\cite{durablefunctions,temporal}, but an agent's next step is chosen by a model at run time, so recovering after a crash can mean repeating a side effect. Plans learned from earlier runs~\cite{apc,awm} stay inside the framework, separate from the outcomes of the runs that produced them.
+
+As a result, these guarantees are probabilistic, because they depend on the model, and they are rebuilt in every application. Data management was in a similar position before database systems took over integrity and recovery from individual programs. We argue that agents need the same change.
+
+\sys{} makes that change. Models, tools, agents and policies are declared in SQL. Every action an agent proposes is inserted into a steps table, where a trigger marks it allowed, blocked or awaiting approval before it runs, in the transaction that records it. Because the check is part of the database, it applies to every client and framework. Executors are stateless and hold leases that the database fences, so any executor can resume a run from its last committed step. Runs, decisions, approvals, costs, plans and conversations are tables that can be joined with the data the agent acted on. The model still chooses the actions; the database decides whether they may run. Like DBOS~\cite{dbos}, \sys{} needs no changes to the engine: it runs on PostgreSQL, or on PGlite~\cite{pglite} embedded in an application process.
+
+\textbf{Contributions.}
+\begin{itemize}
+\item An argument for moving agent guarantees out of the model and the harness into the database, and an architecture built on it, in which agent definitions, execution state, policies, memory and conversations are tables and stateless executors run the loop through a small set of fenced SQL functions (\S\ref{sec:arch}).
+\item Execution semantics for model-chosen actions: a transactional, fail-closed policy gate; leases with fencing; per-step idempotency keys; and an uncertain-outcome rule for non-idempotent writes, which together bound each step's external effect to at most one application (\S\ref{sec:exec}).
+\item A learning memory inside the database: plan graphs with argument provenance, goal graphs whose branch conditions are inferred from observed results, identical/closest/structural matching with time-decayed scores, and background extraction by a cheap model whose output the database validates before use (\S\ref{sec:memory}).
+\item Conversations as relations, with questions that park runs without holding resources, and live events over Postgres notifications, including the model's reply streamed while it is being written (\S\ref{sec:conv}).
+\item An implementation on PostgreSQL and PGlite~\cite{pglite}, with native SQL syntax through a wire-protocol proxy built on DataFusion's parser~\cite{datafusion}, and an evaluation of its overheads, scaling, crash safety and memory (\S\ref{sec:impl}, \S\ref{sec:eval}).
+\end{itemize}
+
+\section{Requirements and Running Example}
+\label{sec:req}
+
+Consider a refund agent with three tools: \code{get\_order} (a SQL query), \code{fraud\_check} (a subagent that scores risk from chargebacks and account age), and \code{issue\_refund} (a payments API). Two policies apply to the refund tool: refunds over \$500 need approval by the finance role, and a refund is allowed only if a fraud check in the same run returned a risk below 0.3. From this example and the needs of agents that act on enterprise data, we distill five requirements.
+
+\textbf{R1 Enforceable governance.} A policy must be checked before the action it governs, by a component the agent cannot bypass, and the decision must be recorded with the action.
+\textbf{R2 Durability and safe side effects.} A run must survive the loss of the process executing it, and recovery must not repeat an external side effect.
+\textbf{R3 Inspectability.} Every run, step, decision, cost and approval must be queryable with SQL and joinable with business data.
+\textbf{R4 Learning.} Procedures that worked must be reusable by later runs, with provenance and outcome-based scores, and inspectable as data.
+\textbf{R5 Interaction.} Users must be able to converse with agents, answer their questions and watch them work, without the runtime holding resources while a human thinks.
+
+\section{Architecture}
+\label{sec:arch}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=8mm},
+  tbl/.style={draw, fill=gray!10, align=center, inner sep=3pt, minimum height=8mm, minimum width=27mm},
+  act/.style={draw, fill=yellow!20, rounded corners=2pt, align=center, inner sep=3pt, minimum height=8mm, minimum width=27mm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+% database
+\node[tbl] (cat) at (0,0) {\textbf{catalog}\\models, tools, agents,\\policies, skills};
+\node[tbl] (runs) at (4.2,0) {\textbf{runtime}\\runs, steps,\\approvals, waits};
+\node[tbl] (mem) at (8.4,0) {\textbf{memory}\\plans, goal graphs,\\facts, extraction jobs};
+\node[tbl] (thr) at (12.6,0) {\textbf{conversations}\\threads, messages};
+\node[act] (gate) at (4.2,-1.55) {\textbf{gate}: BEFORE INSERT\\on steps (limits, budgets,\\policies, approvals)};
+\node[act] (ext) at (8.4,-1.55) {\textbf{extraction}: AFTER UPDATE\\on runs (plan graph,\\goal graph, facts)};
+\node[act] (evt) at (12.6,-1.55) {\textbf{events}: triggers\\$\rightarrow$ pg\_notify};
+\begin{scope}[on background layer]
+\node[draw, dashed, rounded corners, fit=(cat)(thr)(gate)(ext)(evt), inner sep=2.5mm] (db) {};
+\end{scope}
+\node[anchor=south west, font=\footnotesize\itshape] at (db.north west) {PostgreSQL or PGlite};
+% executors and clients
+\node[box, minimum width=60mm] (exec) at (6.3,2.6) {\textbf{stateless executors} (lease, fence, heartbeat)\\model providers $\cdot$ tool adapters: SQL, HTTP, MCP, code sandboxes, Lambda};
+\node[box, minimum width=27mm] (cli) at (0,2.6) {SQL clients and apps\\(functions)};
+\node[box, minimum width=27mm] (px) at (12.6,2.6) {native-SQL proxy, chat,\\HTTP/SSE gateway};
+\draw[arr] (exec.south -| runs.north) -- node[left, font=\scriptsize, align=right, fill=white, inner sep=1pt]{claim, read context,\\propose steps, record results} (runs.north);
+\draw[arr] (cli.south) -- (cat.north);
+\draw[arr] (gate.north) -- (runs.south);
+\draw[arr] (runs.east) -- (mem.west);
+\draw[arr] (px.south) -- (thr.north);
+\draw[arr, dashed] (evt.north east) to[bend right=25] node[right, font=\scriptsize]{NOTIFY} (px.south east);
+\end{tikzpicture}
+\caption{\sys{} architecture. All state is in the database and every proposed action passes the gate; executors and front ends are stateless.}
+\label{fig:arch}
+\end{figure*}
+
+Figure~\ref{fig:arch} shows the components. The database holds four groups of relations (Table~\ref{tab:schema}). The \emph{catalog} stores models (provider, options and a reference to a secret, never the secret itself) and versioned tools, agents and policies. A tool records its kind, parameter schema, side-effect and idempotency classes, retry policy and timeout; an agent records its model, instructions, tools, output schema, memory scope and limits on steps, depth, fan-out and budget. The \emph{runtime} relations store runs (status, lease, cost, parent and root for subagents, sandbox mode), steps (one row per proposed action or reasoning record, with its policy decisions), approvals and waits. The \emph{memory} schema stores plans, merged goal graphs, facts and extraction jobs; the \emph{conversation} relations store threads and messages.
+
+\begin{table}[t]
+\caption{Core relations (simplified). Versioned relations keep every version; one is current.}
+\label{tab:schema}
+\small
+\begin{tabular}{@{}p{0.27\columnwidth}p{0.66\columnwidth}@{}}
+\toprule
+relation & key columns \\
+\midrule
+\code{tools} (versioned) & kind, params\_schema, body/target, side\_effect, idempotency, retry, timeout \\
+\code{agents} (versioned) & model, instructions, tools[], output\_schema, memory\_scope, limits, options \\
+\code{policies} (versioned) & target, phase, check\_sql, compiled fn, on\_fail, approver\_role \\
+\code{runs} & agent version, input, output, status, lease owner/expiry, parent, root, thread, cost, plan used \\
+\code{steps} & run, seq, kind, tool, args, status, policy\_result, result, error, idempotency\_key \\
+\code{approvals}, \code{waits} & step, role, status, expiry; wait kind (approval, child runs, user reply) \\
+\code{plans} (memory) & scope, normalized goal, embedding, plan graph, structure sig., score, status \\
+\code{goal\_graphs} & merged graph per goal with branch conditions, Gherkin \\
+\code{threads}, \code{messages} & agent, active run; seq, role, content, run \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Interfaces.} Everything is a SQL function, such as \code{create\_agent}, \code{run\_agent}, \code{decide\_approval} and \code{match\_plan}, so any Postgres client can define and run agents. A proxy speaks the Postgres wire protocol and rewrites a native syntax (\code{CREATE AGENT}, \code{RUN AGENT}, \code{APPROVE APPROVAL}, \code{SHOW RUNS}) into those functions, passing everything else through.
+
+\begin{lstlisting}
+CREATE TOOL issue_refund KIND mcp
+  PARAMS (order_id text, amount numeric)
+  TARGET MCP payments.refund
+  WITH (side_effect = write, idempotency = key);
+CREATE POLICY refund_cap ON TOOL issue_refund BEFORE CALL
+  CHECK (:amount <= 500 OR approval_granted())
+  ELSE REQUIRE APPROVAL FROM finance;
+RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
+\end{lstlisting}
+
+\textbf{Executors} are stateless processes (or AWS Lambda functions invoked by the database itself when a run becomes runnable). An executor claims runnable runs with \code{FOR UPDATE SKIP LOCKED} and reads a run's context (agent, tools, prior steps, remembered plan, thread history) with one function call. It then calls the model, submits the proposed actions through \code{exec\_propose\_steps}, runs whatever the gate allowed, in parallel when there are several, and records the results. Every \code{exec\_*} function first \emph{fences}: it checks that the caller still holds an unexpired lease on the run, and raises an error otherwise. An executor can be killed at any point; another resumes from the last committed step.
+
+\section{Execution Semantics}
+\label{sec:exec}
+
+\subsection{Runs and steps}
+
+A run moves through \code{pending}, \code{runnable}, \code{running} and \code{waiting} to a terminal status: succeeded, failed, cancelled, over budget or timed out. A trigger rejects transitions out of a terminal status. A step has a \emph{kind}: action kinds (\code{tool}, \code{subagent}, \code{output}) and record kinds (\code{note}, \code{plan}, \code{check}, \code{compaction}, \code{message}). Record kinds are committed on insert. Action steps are inserted as \code{proposed} and leave the insert as \code{allowed}, \code{blocked} or \code{awaiting\_approval}; allowed steps go to \code{running}, then \code{committed} or \code{failed}. An update trigger permits only the transitions of this state machine, so the steps table holds the run's complete, ordered log, from the model's thoughts to each proposal, decision, result and error. Replaying a run in \code{stub} mode runs the agent again with tool results served from the recorded run and reports how the new run differs; \code{shadow} mode runs reads live and records intended writes without performing them.
+
+\subsection{The gate}
+
+The gate is a \code{BEFORE INSERT} trigger on \code{agentsql.steps}. For an action step it evaluates, in order: (1) structural rules---the tool is in the agent's tool list or unlocked by a loaded skill, the arguments validate against the tool's parameter schema, subagent depth and per-turn fan-out are within limits; (2) budgets---the cost of the run tree and of period budgets for the agent and tenant; and (3) user policies for the step's phase (\code{on\_run\_start}, \code{before\_tool}, \code{before\_output}) and target (one tool, one agent, all agents, or one skill). A policy is a boolean SQL expression over the step's arguments (\code{:amount}), the run's spending (\code{spent\_usd()}), its history and its approvals (\code{approval\_granted()}). The fraud rule of the running example is a history predicate:
+\begin{lstlisting}
+step_exists('fraud_check',
+            $$ (result->>'risk')::numeric < 0.3 $$)
+\end{lstlisting}
+ Policies are compiled into SQL functions when created; one that fails to compile is rejected, and a new version is activated only if its tests pass. On failure a policy denies, requires approval (inserting an approval row for a role, with an expiry), or warns.
+
+In outline, the trigger is:
+\begin{lstlisting}
+BEFORE INSERT ON steps FOR EACH ROW:
+  require NEW.status = 'proposed'
+  lock root run              -- serialize spend checks
+  if record kind: NEW.status := 'committed'; return
+  err := structural_check(NEW)  -- tool allowed, args
+  if err: NEW.status := 'blocked'; return   -- schema, limits
+  d := eval_policies(phase, run, tool, args)  -- budgets,
+  NEW.policy_result := d.results              -- policies
+  NEW.status := case d.decision when 'allow' then 'allowed'
+     when 'require_approval' then 'awaiting_approval'
+     else 'blocked' end   -- approvals inserted by d
+\end{lstlisting}
+
+\textbf{Fail-closed.} The decision is made inside the trigger, so a step cannot exist without one. An error while evaluating a policy (a bad cast, a missing value) counts as a denial, recorded with the error. Executors can only run steps marked \code{allowed}, and the update trigger validates status changes, so the executor interface offers no way around the gate. (A database role with table privileges could still disable triggers; least-privilege roles and row-level security are future work.) Each step records the policy name, version, outcome and message, so ``which rule allowed this payment'' is a query.
+
+\textbf{Approvals} are rows. A step that requires approval parks the run: the executor converts it into a wait and releases the lease, so a run waiting hours for a human holds no executor and no connection. \code{decide\_approval} records the decision and re-gates the step; the gate then sees \code{approval\_granted()} as true (or blocks the step), and the run becomes runnable. Plans can require sign-off the same way.
+
+\subsection{Leases, idempotency and uncertain outcomes}
+
+An executor holds a lease on each run it works on and renews it with heartbeats; a reaper makes runs with expired leases runnable again. Fencing guarantees that once a lease has expired, the old holder can no longer write: every \code{exec\_*} function checks the lease, and recording a result is one of them. External side effects are the difficulty, because they happen outside the database. \sys{} assigns each step a deterministic idempotency key when it starts and passes it to the tool (as an HTTP header, an MCP argument, or a field of a function request). Tools declare one of three idempotency classes, and recovery treats a step left \code{running} by a dead executor according to its class:
+\begin{itemize}
+\item \code{key}: re-executed with the \emph{same} key; a target that deduplicates by key (as payment APIs do) applies it once.
+\item \code{natural} (or reads): re-executed.
+\item \code{none} with side effect \code{write}: \emph{not} re-executed. The step fails with an uncertain-outcome error (\code{AS501}) that the model sees, and a human or a compensating step resolves it.
+\end{itemize}
+
+Together, the gate and fencing maintain three invariants: (I1) every action step carries the decision made when it was inserted; (I2) only steps with status \code{allowed} are started, and only by the current lease holder; (I3) after a lease expires, its former holder can change nothing in the run. For side effects outside the database they yield:
+
+\textbf{Proposition 1.} \emph{For a write step $s$ of a live run, the external effect of $s$ is applied at most once if its tool is in class \code{key} and the target deduplicates by key, and $s$ is invoked at most once if its tool is in class \code{none}.}
+
+\emph{Sketch.} A step is invoked only by an executor that started it under a valid lease (\code{exec\_start\_step} fences). If that executor records the result, the step is \code{committed} and never re-invoked. If it dies first, the step remains \code{running}; the next lease holder re-invokes it only for classes \code{key} and \code{natural}, with the key fixed at first start, so a deduplicating target applies the effect once; for class \code{none} the next holder marks the step failed without invoking it. A delayed old holder cannot record a second result because fencing rejects its writes. \qed
+
+The model loop itself is not replayed deterministically: a recovering executor resumes from the committed steps, and the next model call sees exactly the history in the table. This is what makes durable execution possible for actions chosen at run time, where record-replay approaches~\cite{durablefunctions} assume deterministic orchestration code.
+
+\subsection{Waits, subagents and the agent loop}
+
+Three things can park a run without a lease: pending approvals, subagent runs, and questions to the user (\S\ref{sec:conv}). Each is a row in \code{waits}; the event that resolves the wait (a decision, a child run finishing, an answer) makes the run runnable in the same transaction. Because the executor parks the run while the resolving event may be committing concurrently, both sides lock the run row first; otherwise an answer arriving between the executor's check and its status update could leave the run waiting forever. (We found this race in the question path while testing under PostgreSQL; the approval path had the same pattern and is fixed the same way.)
+
+A subagent call is a step whose execution creates a child run with its own agent, tools and policies; the parent waits for all children started in one turn and sees their outputs as the steps' results. Costs roll up to the root, so a run tree has one budget.
+
+The loop supports common agent techniques as records in the same log: a plan written before acting and kept as a to-do list the model updates through a built-in tool, plan sign-off, reviews by a second model during the run and before the answer~\cite{reflexion}, output checks expressed as SQL, and compaction of old steps into a summary when the context grows. All of them are recorded as steps and can be audited and replayed.
+
+\subsection{Discussion: why the database}
+
+A trigger, unlike middleware, sits on the commit path of the action's record. No client or framework version can skip it, and no action is recorded without its decision. Storing runs and steps as tables rather than logs turns audit into a query and makes replay a function of stored data. Keeping memory beside the runs lets each plan point to the runs behind it, so feedback that arrives later can rescore the plan in a transaction.
+
+This design has costs. The database sits on the critical path of every action; \S\ref{sec:eval} measures how much that costs. PL/pgSQL is harder to test than application code, which is why policy changes must pass tests before activation and why the runtime's test suite runs on both PostgreSQL and PGlite. Executors re-read a run's context every turn. That keeps them simple and makes takeover trivial, but it is the largest single source of database work (\S\ref{sec:eval-scale}). Finally, parking runs without a lease lets a deployment keep many runs waiting for people without holding a process or connection for each; the same design made the race in \S4.4 possible.
+
+\section{Learning Memory}
+\label{sec:memory}
+
+When a live run finishes and its agent has a memory scope, an \code{AFTER UPDATE} trigger extracts what the run did. Extraction is \emph{events-first}: the run and its steps are queryable immediately, structure is derived from them synchronously and deterministically, and model-written descriptions are added later in the background.
+
+\subsection{Plan graphs with argument provenance}
+
+\textbf{Definition 1 (plan graph).} The plan of a run is a DAG $P=(N,E)$. Each committed tool or subagent step is a node $n=(\textit{tool}, g, A)$, where $g$ is the step's turn (steps of one turn ran in parallel) and $A$ maps each argument name to its \emph{source}: \textsf{request} if the value occurs in the run's input, \textsf{result}$(m, p)$ if it equals the value at JSON path $p$ of the result of an earlier node $m$, or \textsf{literal}$(v)$ for enum-like constants. A final node records the answer's categorical fields (enum and boolean fields of the output schema), e.g.\ \code{decision = "approve"}. Edges connect each node of turn $g$ to all nodes of turn $g+1$.
+
+For the refund agent, the amount of \code{issue\_refund} gets the source \textsf{result}$(n_1, \code{0.amount})$: it came from \code{get\_order}, not from the request. Argument provenance is what makes a remembered plan a procedure rather than a list of tool names, and it answers the question ``how is this tool usually called for requests like this?'' with a query over plan nodes. The goal is normalized by replacing identifiers, amounts and emails with typed placeholders, so ``Order A-1042 arrived broken'' and ``Order B-7 arrived broken'' share the goal \code{order <id> arrived broken}. A plan also gets a \emph{structure signature}, a hash of its tool flow by turn without arguments or wording.
+
+\subsection{Goal graphs and observed branch conditions}
+
+One run is one path. When several plans exist for the same goal, \sys{} merges them into a \emph{goal graph}: a prefix tree over turns, where a node is a turn's set of calls and shared prefixes are shared nodes. Where paths diverge, \sys{} labels the split with a condition inferred from the results the runs saw at that point (Algorithm~\ref{alg:branch}).
+
+\begin{algorithm}[t]
+\caption{Branch condition at a node $u$ with children $c_1..c_k$}
+\label{alg:branch}
+\small
+\begin{algorithmic}[1]
+\STATE $O \gets \{(c_i, r, \pi, v)\}$: for each run $r$ through $c_i$, each scalar leaf $(\pi,v)$ of $u$'s results in $r$ (plus $\pi.\textsf{rows}$ for arrays); exclude identifier paths
+\STATE $\Pi \gets$ paths observed under every child
+\FOR{$\pi \in \Pi$}
+  \STATE \textbf{categorical}: value sets $V_i$ per child pairwise disjoint and every value short and non-free-text
+  \STATE \textbf{numeric}: all values numeric; sort children by $\min$; intervals $[\min_i, \max_i]$ non-overlapping
+\ENDFOR
+\STATE choose by preference: categorical with $|V_i|=1$; numeric; categorical; ties by shorter path
+\STATE emit $\pi = v$ / $\pi \in V_i$, or $\pi \le \max_1$, $\pi \in [\min_i,\max_i]$, $\pi \ge \min_k$; label each with the number of runs seen
+\end{algorithmic}
+\end{algorithm}
+
+For the refund agent, after the 64 runs of \S\ref{sec:eval-memory}, the result is the following branching checklist, which the next identical request receives as its to-do list:
+
+\begin{lstlisting}[language={}]
+1. get_order(order_id <- request)
+2. fraud_check(order_id <- request)
+- If fraud_check.risk <= 0.25 (seen in 15 runs):
+   3. issue_refund(amount <- get_order 0.amount, ...)
+   4. answer with decision = "approve"
+- If fraud_check.risk >= 0.3 (seen in 49 runs):
+   3. answer with decision = "escalate"
+\end{lstlisting}
+
+A condition describes observations, not the rule: until runs with risks near the boundary have been seen, the interval between branches is wide, and values inside it are left undecided. We measure convergence in \S\ref{sec:eval-memory}. The same graph is rendered as Gherkin scenarios~\cite{gherkin}, where a branch's condition becomes the \emph{Given} of its first scenario.
+
+\subsection{Matching, scoring and lifecycle}
+
+At run start the executor calls \code{memory.match\_plan(goal, scope, mode)}. \emph{Identical} matches an equal normalized goal among plans that are active (or manually promoted) and score at least \code{min\_success}; the model gets the goal graph as a checklist, and if the agent plans before acting, the checklist replaces the planning call. \emph{Closest} ranks plans by cosine similarity of goal embeddings times score and gives the best as an example. \emph{Structural} groups plans by structure signature and returns a tool flow that succeeded for at least two \emph{different} goals, scored on the pooled evidence, for goals only loosely similar to any seen before. The default tries the three in order; every match is logged.
+
+A plan's score is a Bayesian success estimate with exponential time decay,
+\[
+\textit{score} = \frac{\sum_r w_r\,\textit{success}_r + 1}{\sum_r w_r + 2}, \qquad w_r = e^{-\textit{age}_r/\tau},
+\]
+over the runs $r$ that produced or reused the plan, with $\tau$ a per-scope decay (90 days by default), so a plan that stopped being proven drifts back to 0.5. Plans become active after a configurable number of uses with a sufficient score, retire when the score falls below a threshold after ten uses, and can be promoted or retired by hand. Outcome feedback recorded later (a refund that was reversed) rescores the plans built from that run, and \code{memory.forget\_run} removes everything learned from a run.
+
+\subsection{Cheap-model extraction and facts}
+
+Template Gherkin is generic. If a scope names an extractor model, the extraction trigger also queues a job; executors claim jobs when idle, send the plan nodes, the trace, the answer and the policies on the tools involved to that model, and ask for one scenario per node. Before applying the model's reply, the worker replaces run values (arguments, identifiers, emails) with placeholders named after their argument (\code{A-1042} $\to$ \code{<ORDER\_ID>}), and the database rejects the reply unless every node has a complete scenario, each tool scenario names its tool, no text contains personal data or secrets, and no value from the run survived. The model can only word nodes the trace already fixed; it cannot add tools. Rejected replies leave the template in place, and the extraction's cost is recorded on the job, not the run. A bundled evaluation set of finished runs scores candidate extractor models on coverage, tool naming, leakage, placeholders and whether the wording carries the rules behind a step (such as the 0.3 threshold from a policy).
+
+Scopes can also keep \emph{facts}: scalar fields of read-tool results stored as subject--predicate--object triples keyed by the call's arguments (\code{order\_id=A-1042}, \code{get\_order.amount}, \code{42}), with validity intervals. A different value for the same subject and predicate closes the old fact, so facts can be queried as of a time; values that look like personal data or secrets are refused.
+
+\section{Conversations}
+\label{sec:conv}
+
+A \emph{thread} is a conversation with one agent, stored as messages. \code{send\_message(thread, text)} delivers a user message in one of three ways: as the \emph{answer} to an open question of a run on the thread; \emph{queued} to the run in progress, which turns it into a \code{message} step at the start of its next turn; or as a \emph{new run} whose prompt begins with the thread's history. When a top-level run finishes, a trigger posts its answer to the thread; approvals and failures are posted as system messages.
+
+Runs on a thread get a built-in \code{ask\_user} tool. Asking posts the question and creates a \code{user\_reply} wait; once the turn's other steps settle, the run parks without a lease, exactly like an approval. The answer completes the question step with \code{\{answer\}} and makes the run runnable. A subagent can ask too, because child runs inherit the thread. The gate governs \code{ask\_user} like any tool, so a policy can, for example, limit questions per run.
+
+\textbf{Live events.} Triggers publish message, step and run events with \code{pg\_notify}~\cite{pgnotify} at commit, on a global channel and a per-thread channel, so a client that listens sees the agent work: each tool call as it is decided and finished, approvals, and the answer. Model text is streamed differently, because it must not be stored token by token. Agents answer through a \code{final\_answer} tool, so the user-facing reply arrives as a fragment of JSON (\code{\{"reply":"Done --- I refun}\ldots). The executor incrementally decodes the growing value of the reply field from the provider's stream (Anthropic's streaming Messages API or Bedrock's \code{ConverseStream}), batches the new text every 60\,ms, and sends it with \code{pg\_notify} on the thread's channel; it is never written to a table. A terminal client and an HTTP gateway with Server-Sent Events subscribe to these channels and replay missed messages on reconnect.
+
+\section{Implementation}
+\label{sec:impl}
+
+\sys{} consists of about 2.8K lines of SQL and PL/pgSQL (schema, gate, runtime functions, memory and conversations), 3.9K lines of TypeScript (executor, model providers for Anthropic and Amazon Bedrock and a scripted model for tests, tool adapters, extraction worker, chat client and gateway) and 1.5K lines of Rust (the proxy). The same SQL runs on PostgreSQL 16 and on PGlite, Postgres compiled to WebAssembly, so an agent can run embedded in a single process for development and on a server in production. Tool adapters cover SQL (read tools run in a read-only transaction), HTTP with templated requests and idempotency headers, MCP servers~\cite{mcp}, functions on AWS Lambda or HTTP endpoints with signed requests, and code in isolated sandboxes (JavaScript in QuickJS, Python in Pyodide in a separate process with network and file system access denied). Memory uses 128-dimensional hashing embeddings computed in PL/pgSQL so that it needs no extension; for large scopes, an approximate nearest-neighbor index such as pgvector~\cite{pgvector} would replace it.
+
+The proxy parses statements with DataFusion's SQL parser~\cite{datafusion} in the PostgreSQL dialect, recognizes the native statements, and rewrites the Query and Parse messages of the wire protocol; all other traffic, including TLS on both sides, passes through. A managed deployment on AWS lets the database start executor functions directly when a run becomes runnable (a deferred constraint trigger calling \code{aws\_lambda.invoke}), with a periodic job re-dispatching stalled runs.
+
+\section{Evaluation}
+\label{sec:eval}
+
+We ask: What does the gate cost per step (\S\ref{sec:eval-gate})? How does throughput scale with executors (\S\ref{sec:eval-scale})? Are side effects safe under crashes (\S\ref{sec:eval-crash})? Does memory reduce work, and do branch conditions converge (\S\ref{sec:eval-memory})? What latency does a conversation add (\S\ref{sec:eval-conv})?
+
+\textbf{Setup.} All experiments run on one virtual machine with 2 vCPUs (Intel Xeon, 2.1\,GHz) and 8\,GB of memory, PostgreSQL 16 with default settings, Node.js 22, on a fresh database per experiment, with clients, executors and the database on the same machine. To measure the system rather than a model provider, agents use a \emph{scripted model} that returns each turn's actions instantly; where model latency matters we add a fixed delay per call. Costs reported for the scripted model are estimated from prompt size (four characters per token) and indicate relative effort only. Real-model quality is outside the scope of these experiments and is discussed in \S\ref{sec:limits}. Every experiment is a script in the artifact.
+
+\subsection{Cost of the gate}
+\label{sec:eval-gate}
+
+We measure the client-observed latency of proposing one write step (\code{exec\_propose\_steps}: one round trip and one transaction that inserts the step through the gate), 400 times per configuration after warm-up, with 0 to 64 policies on the tool. Policies are of two kinds: an argument predicate (\code{:amount <= 1000}) and a history predicate (\code{step\_exists} over the run's committed steps). As baselines, a plain \code{INSERT} of the same row into an identical table without triggers takes 0.23\,ms (p50) and \code{SELECT 1} takes 0.10\,ms.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=4.4cm, symbolic x coords={0,1,4,16,64}, xtick=data,
+  xlabel={policies on the tool}, ylabel={p50 latency (ms)}, ymin=0, legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west},
+  tick label style={font=\scriptsize}, label style={font=\scriptsize}, grid=major, grid style={gray!20}]
+\addplot+[mark=*, thick] coordinates {(0,0.776) (1,0.990) (4,0.997) (16,1.440) (64,3.034)};
+\addplot+[mark=square*, thick] coordinates {(0,0.983) (1,1.184) (4,1.539) (16,2.469) (64,5.280)};
+\addplot+[mark=none, dashed, black] coordinates {(0,0.232) (64,0.232)};
+\legend{argument predicates, history predicates, plain INSERT (no trigger)}
+\end{axis}
+\end{tikzpicture}
+\caption{Latency of proposing one step through the gate, by number of policies on the tool (p50 of 400 proposals).}
+\label{fig:gate}
+\end{figure}
+
+Figure~\ref{fig:gate} shows the result. Without user policies the gate (structural checks, argument validation and budget checks) costs about 0.5--0.75\,ms over a plain insert. Each argument policy adds about 35\,$\mu$s and each history policy about 67\,$\mu$s; at 64 policies a step takes 3.0 and 5.3\,ms (p99 5.6 and 10.1\,ms). For realistic agents, with a handful of policies per tool, the gate costs about 1--1.5\,ms per action, small next to a model call, which typically takes hundreds of milliseconds or more. All 4{,}200 proposals were allowed, as the policies were written to pass.
+
+\subsection{Throughput and scaling}
+\label{sec:eval-scale}
+
+\begin{table}[t]
+\caption{Draining 300 runs of a four-turn agent (three SQL tool calls and an answer) with $E$ executor processes, 8 concurrent runs each.}
+\label{tab:scale}
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+& & \multicolumn{2}{c}{model latency 0} & \multicolumn{2}{c}{250\,ms per call} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+$E$ & & runs/s & run p50 (ms) & runs/s & run p50 (ms) \\
+\midrule
+1 & & 123.2 & 54 & 7.4 & 1061 \\
+2 & & 114.1 & 120 & 14.1 & 1092 \\
+4 & & 101.7 & 261 & 27.3 & 1081 \\
+8 & & 88.9 & 579 & 46.9 & 1193 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We queue 300 runs of an agent that makes three SQL lookups and answers (four model turns and four steps per run) and start $E$ executor processes, each running up to eight runs concurrently. Table~\ref{tab:scale} reports throughput and the median run latency (from claim to finish). With an instantaneous model, the system is bound by the two vCPUs shared by PostgreSQL and the executors: one executor processes 123 runs/s (about 490 steps/s, each step several transactions), and adding processes only adds contention. With 250\,ms per model call, the realistic regime, throughput scales from 7.4 to 46.9 runs/s with eight executors (6.3$\times$), while the median run latency stays 6--19\% above the 1{,}000\,ms the model alone takes. Embedded on PGlite, in one Node.js process with one executor, the same workload runs at 59.8 runs/s (run p50 124\,ms): slower than a server, but enough to develop and test agents with no database server at all. The database stores 3.6--4.6\,KB per run for runs and steps, including indexes.
+
+To see where the database time goes, we counted the statements one executor issues per run (50 runs, one at a time): 30 statements and 17.7\,ms of database time per four-turn run, out of 19.9\,ms of wall time. Reading the run's context accounts for 15 statements and 7.3\,ms; proposing the three tool steps through the gate 2.9\,ms; starting and completing them 3.3\,ms; recording the four model calls 2.4\,ms; proposing the answer 1.1\,ms. Context re-reading is thus the first target for optimization, for example by fetching only steps after a known sequence number. Apart from the claim query, executors do not coordinate with each other; the database does it for them.
+
+\subsection{Crash safety}
+\label{sec:eval-crash}
+
+We run 200 runs of each of two agents with two executors and a 2\,s lease. Each run reads, then calls a write tool. The tool's adapter performs the external call (recording it, with its idempotency key) and then, with probability 0.3, crashes the executor \emph{after} the side effect and \emph{before} the result is recorded---the worst case for duplicates. One agent's tool has idempotency class \code{key}; the other's is \code{none}.
+
+\begin{table}[t]
+\caption{Crashes injected after the side effect (p = 0.3, 200 runs per agent, 153 crashes in total).}
+\label{tab:crash}
+\small
+\begin{tabular}{lrr}
+\toprule
+& class \code{key} & class \code{none} \\
+\midrule
+runs succeeded & 200 & 200 \\
+runs taken over by another executor & 64 & 64 \\
+external calls & 289 & 200 \\
+runs whose call was retried & 64 & 0 \\
+runs whose retries used more than one key & 0 & -- \\
+uncertain outcomes surfaced (\code{AS501}) & 0 & 64 \\
+run completion p50 / p99 (s) & 2.3 / 9.1 & 2.2 / 4.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:crash} confirms Proposition~1. For the keyed tool, 64 runs lost their executor after the payment and were taken over; their calls were retried (289 calls for 200 runs, some runs crashing more than once) but always with the run's original key, so a deduplicating payment API applies each run's payment exactly once. For the non-idempotent tool, no call was ever repeated: the 64 runs that crashed after the call ended with an uncertain-outcome error that the agent reported in its answer, instead of a second payment. Recovery time is dominated by lease expiry (2\,s here; 30--60\,s by default).
+
+\subsection{Learning memory}
+\label{sec:eval-memory}
+
+\textbf{Reuse on a fixed workload.} We run 48 refund requests (six phrasings of which four are distinct, eight orders, one in four customers high-risk) twice on fresh databases, with memory off and on. The refund agent plans before acting. With memory, 95.8\% of runs reused a plan (44 identical, 2 structural matches, 2 planned from scratch), memory ended with 8 plans for 4 goals (each with an approve and an escalate branch), model calls per run fell from 4.75 to 3.84 (19\%), and the estimated cost per successful run fell by 9.2\%. The cost saving is smaller than the saving in calls because the remembered checklist makes every later prompt longer; with a real model the saving depends on how expensive planning is relative to acting, which plan-caching work has found to be substantial~\cite{apc}.
+
+\begin{table}[t]
+\caption{Observed branch condition at \code{fraud\_check} for one goal as runs accumulate (true rule: refund iff risk $<$ 0.3). Coverage and accuracy over the 8 possible risk values.}
+\label{tab:branch}
+\small
+\begin{tabular}{rcccc}
+\toprule
+runs & refund branch & escalate branch & coverage & accuracy \\
+\midrule
+2, 4 & \multicolumn{2}{c}{one path only, no condition} & 0 & -- \\
+8, 16 & risk $\le$ 0.25 & risk $\ge$ 0.5 & 0.875 & 1.0 \\
+32, 64 & risk $\le$ 0.25 & risk $\ge$ 0.3 & 1.0 & 1.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Branch conditions.} We run 64 requests with the same goal for customers whose risk scores take the eight values the fraud agent can produce, and read the inferred condition at checkpoints (Table~\ref{tab:branch}). Once both outcomes had been seen, the conditions were always consistent with the true rule; the gap between branches closed to the two adjacent possible values (0.25 and 0.3) by 32 runs, after which every possible risk value was classified correctly. Before that, the value 0.3 fell inside the gap and was left undecided rather than guessed. 63 of 64 runs reused the plan.
+
+\textbf{Extraction.} On the bundled extraction set (six finished runs: refunds approved, escalated and not found, ticket triage, parallel lookups and an incident rollback), the deterministic template passes all of the database's checks and scores 1.0 on coverage, tool naming, leakage and placeholders, but 0.67 on carrying the rules behind steps; the set exists to verify that a cheap model improves the last metric without regressing the others before a scope uses it.
+
+\begin{table}[t]
+\caption{\code{match\_plan} latency (p50 / p99, ms) by number of plans in a scope.}
+\label{tab:match}
+\small
+\begin{tabular}{rcc}
+\toprule
+plans & identical hit & new goal (identical $\to$ closest $\to$ structural) \\
+\midrule
+100 & 0.8 / 21.2 & 4.2 / 8.9 \\
+1{,}000 & 2.9 / 3.1 & 28.5 / 57.0 \\
+5{,}000 & 10.3 / 11.7 & 140.4 / 224.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Matching cost.} Table~\ref{tab:match} shows the latency of matching as a scope grows. An identical match is an index lookup on the goal hash plus the goal graph (10\,ms at 5{,}000 plans, mostly ranking candidate plans for the same goal). A new goal falls through to closest and structural matching, which compute cosine similarity in PL/pgSQL over every plan: 140\,ms at 5{,}000 plans. This is acceptable once per run next to model latency, but it grows linearly; an approximate nearest-neighbor index such as pgvector would remove this for large scopes.
+
+\subsection{Conversation latency}
+\label{sec:eval-conv}
+
+A client sends a message to a new thread and listens on the thread's channel; the support agent looks up the order, runs a fraud subagent, issues a refund through an MCP payments server and answers (four model turns, plus two by the fraud subagent). With the scripted model, the first streamed reply text reaches the client 75\,ms (p50; p99 92\,ms) after the message when executors poll every 20\,ms, and the final message 77\,ms after it. With the default 200\,ms poll interval, both are about 260\,ms: the executor's polling, not the event path, dominates. \code{NOTIFY} itself delivers in 0.08\,ms (p50; p99 0.31\,ms). Waking executors with notifications instead of polling is future work.
+
+\textbf{Native SQL.} Through the proxy, a pass-through \code{SELECT 1} has the same median latency as a direct connection (0.04\,ms; p99 0.21 vs 0.14\,ms), an extended-protocol query adds 0.07\,ms, and \code{SHOW TOOLS} takes 0.14\,ms against 0.10\,ms for the \code{SELECT} it is rewritten to.
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Databases as runtimes.} DBOS~\cite{dbos} argues that operating-system state belongs in tables and operations in queries; \sys{} applies the same principle to agents, whose state (runs, steps, approvals, memory) and control (the gate) live in the database. Active databases~\cite{activedb,hipac} introduced event--condition--action rules; the gate is such a rule, specialized to the decision of whether an agent's proposed action may proceed. Liu et al.~\cite{agentfirst} argue that agents will become the dominant workload for data systems and outline agent-first architectures, including agentic memory stores; \sys{} is a concrete system in which the agent's own execution and memory are database workloads.
+
+\textbf{Durable execution.} Durable Functions~\cite{durablefunctions} and Temporal~\cite{temporal} persist workflow progress by recording and replaying deterministic orchestration code; Beldi~\cite{beldi} and ExoFlow~\cite{exoflow} provide exactly-once semantics for serverless functions and workflow DAGs; LangGraph~\cite{langgraph} checkpoints agent graphs. These assume the sequence of steps is code. In an agent the next step is chosen by a model, so \sys{} persists the model's decisions themselves as steps and resumes from them, and pairs that with per-step idempotency keys and an explicit uncertain-outcome rule, in the tradition of transactional recovery~\cite{grayreuter} and compensation~\cite{sagas}.
+
+\textbf{LLMs in data systems.} LOTUS~\cite{lotus} and Palimpzest~\cite{palimpzest} bring LLM calls into declarative query processing as semantic operators with optimization. \sys{} is complementary: it brings the agent loop, with side effects and human approvals, under database control, rather than LLM calls into query plans.
+
+\textbf{Agent memory.} MemGPT~\cite{memgpt} and Mem0~\cite{mem0} manage conversational memory; Voyager~\cite{voyager} stores skills as code; Agent Workflow Memory~\cite{awm} induces reusable workflows from trajectories; Agentic Plan Caching~\cite{apc} extracts plan templates from completed executions and reuses them with keyword matching, cutting cost by about half. \sys{} differs in what it stores and where. Its plans are graphs that record argument sources and observed branch conditions. They are scored from outcomes, retired when they stop working, and kept as tables beside the runs that produced them. A reused plan still goes through the policy gate.
+
+\textbf{Agent governance.} Guardrail toolkits~\cite{nemoguardrails} and enforcement languages such as AgentSpec~\cite{agentspec} intercept agent actions in the application; Cedar~\cite{cedar} decides authorization outside the application. \sys{} enforces policies as SQL predicates evaluated transactionally with the action's record, with access to the run's history, budgets and approvals, and with tests that gate policy changes.
+
+\section{Limitations and Future Work}
+\label{sec:limits}
+
+\textbf{Real models.} Our experiments use a scripted model so that they measure the system; we have not yet evaluated agent quality, plan-reuse benefit or extraction quality with production models, and the cost figures are estimates. These are the next experiments. \textbf{Security boundary.} The gate cannot be bypassed through the executor interface, but database roles with table privileges could disable triggers; least-privilege roles and row-level security per tenant are needed for multi-tenant deployments. \textbf{Memory.} Goal similarity uses hashing embeddings (lexical, no synonyms); branch conditions are sought only in the branch point's own results and describe observed ranges; matching cost grows linearly with scope size. \textbf{Executors} poll for work. \textbf{Scale.} We evaluated a single node with two vCPUs; distributed Postgres and partitioning runs by tenant are open questions.
+
+\section{Conclusion}
+
+Agents that act on enterprise data get their guarantees today from a model's judgment and from harness code that each team rewrites. \sys{} moves those guarantees into the database. A trigger decides every proposed action before it runs, fenced leases let any executor recover a run without blindly repeating a side effect, and runs, plans and conversations are stored next to the data they concern. In our measurements this costs about a millisecond per action, scales with executors when model latency dominates, applied no side effect twice under injected crashes, and let later runs skip planning they had already done.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
