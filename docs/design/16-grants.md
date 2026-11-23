@@ -49,7 +49,8 @@ AgentSQL is a personal agent runtime; `agentsql-managed` is the enterprise produ
 | Security mode (`open` / `enforced`), `show_grants_for` / `show_grants_on`, `grant_log` | ✓ | Uses them |
 | Who is calling | The database role, mapped with `create_principal(…, pg_role)`; the `agentsql.principal` setting, which only an ADMIN may point at someone else | Sign-in through an identity provider; `IMPERSONATE` for services acting for people |
 | Groups | none: `agentsql.principal_groups()` returns no groups | Groups, nesting, SCIM and groups-claim sync, leavers |
-| Native `GRANT`/`REVOKE` grammar in the proxy, studio Access screens, sign-in per person | | ✓ |
+| Native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy | ✓ | Adds `GROUP` statements |
+| Studio Access screens, sign-in per person | | ✓ |
 | Lockdown: `SECURITY DEFINER` API, database roles, row-level security | | ✓ |
 | Separate approvers (D3) | | ✓ |
 | Signed step authorizations, tool broker, per-user OAuth | | ✓ |
@@ -361,7 +362,7 @@ Each phase is a separate PR, and each leaves `main` working.
 | Phase | Scope | Size |
 |---|---|---|
 | **1. Identity** (core done; groups and `IMPERSONATE` in managed) | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
-| **2. Grants** (done; native grammar and separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy (next) | L |
+| **2. Grants** (done; separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy (next) | L |
 | **3. Lockdown** (managed) | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
 | **3b. External tools** (managed) | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
 | **4. Visibility** (managed) | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |

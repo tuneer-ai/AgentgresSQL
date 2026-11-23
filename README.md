@@ -363,6 +363,8 @@ SELECT agentsql.grant_privilege(ARRAY['APPROVE'], 'policy', 'refund_cap', 'alice
 SELECT * FROM agentsql.show_grants_for('portal');
 ```
 
+Through agentsql-proxy the same is native SQL: `GRANT INVOKE ON AGENT support_bot TO SERVICE portal WITH TOOLS;`, `REVOKE …`, `SHOW GRANTS`, `ALTER AGENT … OWNER TO …` ([docs/native-sql.md](docs/native-sql.md#access)).
+
 - **Who is calling.** The connection's database role (mapped to a principal with `create_principal(…, pg_role => …)`), or the `agentsql.principal` setting. When enforced, only an ADMIN may set it to someone else.
 - **Runs use the caller's rights.** A tool call needs `EXECUTE` for both the agent and whoever started the run, so an agent can't be used to do what its caller couldn't. `GRANT … WITH TOOLS` grants an agent with its tools, skills and subagents in one go. `set_run_as(agent, 'owner')` is the explicit exception and needs an ADMIN.
 - **No building around what you can't grant.** Creating an agent with a tool needs `EXECUTE WITH GRANT OPTION` on that tool; a policy on an agent needs `MANAGE` on it.

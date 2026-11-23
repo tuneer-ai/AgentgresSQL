@@ -262,6 +262,36 @@ DETACH SKILL refund_procedure FROM AGENT refund_agent;
 
 Importing a skill folder stays a CLI step: `agentsql skill import <dir>`.
 
+### Access
+
+Grants on AgentSQL objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
+
+```sql
+SET SECURITY MODE enforced;                      -- SHOW SECURITY MODE; SHOW CURRENT PRINCIPAL
+CREATE PRINCIPAL portal KIND service FOR ROLE portal_svc;
+CREATE PRINCIPAL "alice@acme.com";
+
+GRANT INVOKE ON AGENT support_bot TO SERVICE portal WITH TOOLS;   -- the agent, its tools, skills and subagents
+GRANT CREATE AGENT, CREATE TOOL OF KIND sql, http TO bob;
+GRANT EXECUTE ON TOOL get_order TO bob WITH GRANT OPTION;
+GRANT EXECUTE ON ALL TOOLS TO ops;
+GRANT VIEW TRACE ON AGENT support_bot TO "alice@acme.com";
+GRANT READ ON MEMORY SCOPE support_memory TO "alice@acme.com";
+GRANT APPROVE ON POLICY refund_cap TO "alice@acme.com";
+GRANT ADMIN ON TENANT TO carol;
+REVOKE EXECUTE ON TOOL get_order FROM bob CASCADE;
+REVOKE INVOKE ON AGENT support_bot FROM portal WITH TOOLS;
+
+ALTER AGENT support_bot OWNER TO bob;            -- any kind: ALTER TOOL|SKILL|POLICY|MODEL|MEMORY SCOPE … OWNER TO
+ALTER AGENT support_bot RUN AS OWNER;            -- or RUN AS CALLER
+
+SHOW GRANTS;                                     -- your own
+SHOW GRANTS FOR "alice@acme.com";                -- ADMIN, or yourself
+SHOW GRANTS ON TOOL get_order;                   -- owner, MANAGE or ADMIN
+```
+
+Grantees: a name (quoted to keep case), optionally after `USER`, `SERVICE` or `PRINCIPAL`; `AGENT name`; or `PUBLIC`. Groups (`GRANT … TO GROUP`, `ALTER GROUP … ADD MEMBER`) come with agentsql-managed.
+
 ### Looking around
 
 ```sql
