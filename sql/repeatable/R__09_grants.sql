@@ -864,12 +864,18 @@ END $$;
 -- A top-level run needs INVOKE on its agent. It acts with its caller's rights, or its agent owner's
 -- for RUN AS OWNER agents; a subagent run carries that on, unless its own agent runs as its owner.
 CREATE OR REPLACE FUNCTION agentsql.runs_before_insert() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE owner_as text; parent agentsql.runs; sess text;
+DECLARE owner_as text; parent agentsql.runs; sess text; own_model text;
 BEGIN
   owner_as := agentsql.owner_rights(NEW.tenant_id, NEW.agent_name, NEW.agent_version);
-  IF agentsql.enforced(NEW.tenant_id) AND NEW.model_name IS NOT NULL
+  SELECT a.model INTO own_model FROM agentsql.agents a WHERE a.tenant_id = NEW.tenant_id AND a.name = NEW.agent_name AND a.version = NEW.agent_version;
+  IF NEW.model_name IS DISTINCT FROM own_model THEN
+    -- a run on another model than its agent's (chosen in chat, or a replay on a new model): the model must
+    -- exist, and with security on, whoever starts the run needs USE on it
+    PERFORM agentsql.check_model_choice(NEW.model_name, format('to run agent %s on it', NEW.agent_name), NEW.invoker, NEW.tenant_id);
+  ELSIF agentsql.enforced(NEW.tenant_id) AND NEW.model_name IS NOT NULL
      AND NOT agentsql.has_privilege(NEW.tenant_id, 'agent:' || NEW.agent_name, 'model', NEW.model_name, 'USE')
      AND NOT agentsql.has_privilege(NEW.tenant_id, coalesce(NEW.invoker, agentsql.principal()), 'model', NEW.model_name, 'USE') THEN
+    -- its own model: the agent holds USE on it (granted when it was saved), or its caller does
     PERFORM agentsql.raise('AS450', format('permission denied: neither agent %s nor %s holds USE on model %s', NEW.agent_name, NEW.invoker, NEW.model_name));
   END IF;
   IF NEW.parent_run_id IS NULL THEN

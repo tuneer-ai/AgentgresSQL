@@ -1,11 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Bot, ChevronDown, ChevronRight, CircleCheck, CircleX, Hand, HelpCircle, LoaderCircle, Plus, Sparkles } from 'lucide-react';
+import { ArrowUp, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleX, Cpu, Hand, HelpCircle, LoaderCircle, Plus, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Code, Json, KIND_LABEL, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
+
+/** The model picked last, used for new conversations and template imports. */
+const LAST_MODEL = 'agentsql.studio.model';
+export const lastModel = {
+  get: (models: any[]) => { try { const m = localStorage.getItem(LAST_MODEL); return models.some((x) => x.name === m) ? m! : undefined; } catch { return undefined; } },
+  set: (v: string) => { try { localStorage.setItem(LAST_MODEL, v); } catch { /* */ } },
+};
+
+/** Picks one of the registered models. Shows the agent's own model until another is picked. */
+export function ModelPicker({ models, agentModel, value, onChange }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void }) {
+  const [open, setOpen] = useState(false);
+  const current = value ?? agentModel;
+  // picking the agent's own model clears the choice
+  const pick = (m: string) => { setOpen(false); lastModel.set(m); if (m !== current) onChange(m === agentModel ? undefined : m); };
+  return <div style={{ position: 'relative' }}>
+    <button className="chip-btn" onClick={() => setOpen(!open)} title="Model"><Cpu size={17} className="muted" />{current ?? 'Model'}<ChevronDown size={15} className="muted" /></button>
+    {open && <div className="palette" style={{ position: 'absolute', bottom: 44, left: 0, width: 280, zIndex: 20 }}><div className="list">
+      {models.map((m) => <div key={m.name} className={`item ${m.name === current ? 'sel' : ''}`} onClick={() => pick(m.name)}>
+        <div className="grow">{m.name}</div>{m.name === current && <Check size={15} />}
+      </div>)}
+    </div></div>}
+  </div>;
+}
 
 export function AgentPicker({ agents, value, onChange }: { agents: any[]; value?: string; onChange: (v: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -29,7 +52,13 @@ export function Home() {
   const [msg, setMsg] = useState('');
   const [plus, setPlus] = useState(false);
   const [shadow, setShadow] = useState(false);
+  const [model, setModel] = useState<string | undefined>();
+  const models = useQuery<any[]>('models').data ?? [];
   const { busy, run } = useAction();
+  // new conversations start on the model picked last, if it's still registered
+  const [modelsSeen, setModelsSeen] = useState(false);
+  useEffect(() => { if (models.length && !modelsSeen) { setModelsSeen(true); setModel(lastModel.get(models)); } }, [models, modelsSeen]);
+  useEffect(() => { if (model && models.length && !models.some((m) => m.name === model)) setModel(undefined); }, [models, model]);
   useEffect(() => {
     if (!agents?.length || !toolRows || agents.find((a) => a.name === agent)) return;
     // default to a top-level agent: one no other agent calls as a tool
@@ -45,12 +74,12 @@ export function Home() {
     if (!agent || !msg.trim()) return;
     remember.set(agent);
     if (shadow) {
-      const r = await run(() => api.a('run_agent', { agent, input: msg, options: { sandbox: 'shadow' } }));
+      const r = await run(() => api.a('run_agent', { agent, input: msg, options: { sandbox: 'shadow', ...(model ? { model } : {}) } }));
       if (r) go(`runs/${r.run_id}`);
       return;
     }
     const t = await run(async () => {
-      const { thread_id } = await api.a('start_thread', { agent, title: msg.slice(0, 80) });
+      const { thread_id } = await api.a('start_thread', { agent, title: msg.slice(0, 80), model });
       await api.a('send_message', { thread_id, text: msg });
       return thread_id;
     });
@@ -81,12 +110,13 @@ export function Home() {
           </div></div>}
         </div>
         {agents && <AgentPicker agents={agents} value={agent} onChange={setAgent} />}
+        {a && <ModelPicker models={models} agentModel={a.model} value={model} onChange={setModel} />}
         {shadow && <Badge kind="warn">shadow</Badge>}
         <button className="send" disabled={!msg.trim() || busy || !agent} onClick={() => void send()}>{busy ? <LoaderCircle size={18} className="spin" /> : <ArrowUp size={20} />}</button>
       </div>
     </div>
     {a && <div className="home-hints">
-      <span className="muted small">{a.model} · {a.tools?.length ?? 0} tool{a.tools?.length === 1 ? '' : 's'}{a.skills?.length ? ` · ${a.skills.length} skill${a.skills.length === 1 ? '' : 's'}` : ''}{a.memory_scope ? ` · memory ${a.memory_scope}` : ''}</span>
+      <span className="muted small">{model ?? a.model} · {a.tools?.length ?? 0} tool{a.tools?.length === 1 ? '' : 's'}{a.skills?.length ? ` · ${a.skills.length} skill${a.skills.length === 1 ? '' : 's'}` : ''}{a.memory_scope ? ` · memory ${a.memory_scope}` : ''}</span>
     </div>}
   </div>;
 }
@@ -107,6 +137,11 @@ export function Thread({ id }: { id: string }) {
   const [msg, setMsg] = useState('');
   const end = useRef<HTMLDivElement>(null);
   const { run: act } = useAction();
+  const models = useQuery<any[]>('models').data ?? [];
+  const agentRow = (useQuery<any[]>('agents').data ?? []).find((x) => x.name === data?.thread?.agent_name);
+  const chooseModel = async (m: string | undefined) => {
+    if (await act(() => api.a('set_thread_model', { thread_id: id, model: m ?? null }), m ? `Next replies use ${m}` : 'Back to the agent\'s model')) void reload();
+  };
 
   useEffect(() => { if (data) setMessages(data.messages); }, [data]);
   const loadApprovals = async () => setApprovals((await api.q<any[]>('approvals')).filter((x) => runIds.current.has(x.run_id)));
@@ -195,7 +230,8 @@ export function Thread({ id }: { id: string }) {
       <div className="composer small">
         <textarea value={msg} placeholder={data?.open_question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44, fontSize: 15 }}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
-        <div className="composer-bar"><span className="muted small">Messages sent while the agent works are queued for it.</span><button className="send" disabled={!msg.trim()} onClick={() => void send()}><ArrowUp size={20} /></button></div>
+        <div className="composer-bar"><ModelPicker models={models} agentModel={agentRow?.model} value={data?.thread?.options?.model} onChange={(m) => void chooseModel(m)} />
+          <span className="muted small grow">Messages sent while the agent works are queued for it.</span><button className="send" disabled={!msg.trim()} onClick={() => void send()}><ArrowUp size={20} /></button></div>
       </div>
     </div>
   </div>;

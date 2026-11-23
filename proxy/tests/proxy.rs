@@ -43,7 +43,11 @@ fn schema_files() -> Vec<std::path::PathBuf> {
 /// A fresh database with the AgentSQL schema, and a proxy in front of the server.
 async fn setup() -> Option<(Client, Client, String, String, u16)> {
     let (host, port) = addr()?;
-    let db = format!("agentsql_proxy_{}_{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
+    // Tests in this file run in parallel in one process, so the process ID alone doesn't tell them apart,
+    // and two of them can read the same clock value. A counter does.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let db = format!("agentsql_proxy_{}_{}_{}", std::process::id(), n, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
     connect(&host, port, "postgres").await.batch_execute(&format!("CREATE DATABASE {db}")).await.unwrap();
     let direct = connect(&host, port, &db).await;
     for f in schema_files() {

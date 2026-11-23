@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, Bot, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
-  LayoutTemplate, Menu, MessageSquare, PanelLeft, Puzzle, Search, Settings as SettingsIcon, Shield, Terminal, WandSparkles } from 'lucide-react';
+  LayoutTemplate, Menu, MessageSquare, PanelLeft, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Terminal, WandSparkles } from 'lucide-react';
 import { api, auth } from './api';
 import { Btn, ErrorBox, InfoContext, KindIcon, ToastProvider, go, short, useInfo, useQuery, useRoute } from './ui';
 import { Home, Thread } from './pages/Chat';
 import { Inbox } from './pages/Inbox';
+import { Feed } from './pages/Feed';
 import { AgentBuilder, AgentDetail, Agents } from './pages/Agents';
 import { ToolBuilder, Tools } from './pages/Tools';
 import { Skills } from './pages/Skills';
@@ -57,6 +58,7 @@ function Shell() {
     case 'home': body = <Home />; break;
     case 'chat': body = <Thread id={a} />; break;
     case 'inbox': body = <Inbox />; break;
+    case 'feed': body = <Feed />; break;
     case 'agents': body = a === 'new' ? <AgentBuilder /> : a ? (b === 'edit' ? <AgentBuilder name={a} /> : <AgentDetail name={a} />) : <Agents />; break;
     case 'templates': body = <Templates />; break;
     case 'tools': body = a === 'new' ? <ToolBuilder kind={b} /> : a ? <ToolBuilder name={a} /> : <Tools />; break;
@@ -103,6 +105,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
       <button className="search-box" onClick={onSearch}><Search size={16} /><span className="grow" style={{ textAlign: 'left' }}>Search…</span><span className="kbd">⌘</span><span className="kbd">K</span></button>
       <Item to="home" icon={<Bot size={19} />} label="General agent" />
       <Item to="inbox" icon={<InboxIcon size={19} />} label="Inbox" count={inbox} warn />
+      <Item to="feed" icon={<Rss size={19} />} label="Feed" />
       <div className="nav-sep" />
       <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Explore</div>
       {explore && <>
@@ -138,7 +141,7 @@ const useInfoTenant = () => String(useInfo()?.tenant ?? 'default');
 const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
 
 const PAGES = [
-  ['home', 'General agent'], ['inbox', 'Inbox'], ['agents', 'Workspace Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
+  ['home', 'General agent'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Workspace Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
   ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'],
   ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ];

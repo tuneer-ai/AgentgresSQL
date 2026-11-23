@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bot, CloudUpload, LayoutTemplate, Shield, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Code, Empty, ErrorBox, KindIcon, Modal, PageHead, Spinner, go, useAction, useQuery } from '../ui';
 import { readUpload, type ZipContent } from '../bundle';
 import { SkillImport } from './Skills';
 import { SqlImport } from './Transfer';
+import { lastModel } from './Chat';
 
 export function Templates() {
   const { data, loading, error } = useQuery<any[]>('templates');
@@ -34,7 +35,11 @@ export function BundleImport({ source, onClose }: { source: { template?: string;
   const [overwrite, setOverwrite] = useState(false);
   const [result, setResult] = useState<any>();
   const { busy, run } = useAction();
-  const go2 = async () => { const r = await run(() => api.a('import_bundle', { bundle: b, overwrite, run_setup: setup }), 'Imported'); if (r) setResult(r); };
+  // run the bundle's agents on a registered model; with none registered, the bundle's own models are created
+  const models = useQuery<any[]>('models').data ?? [];
+  const [model, setModel] = useState<string>();
+  useEffect(() => { if (!model && models.length) setModel(lastModel.get(models) ?? (models.find((m) => m.provider !== 'scripted') ?? models[0]).name); }, [models, model]);
+  const go2 = async () => { const r = await run(() => api.a('import_bundle', { bundle: b, overwrite, run_setup: setup, model }), 'Imported'); if (r) { if (model) lastModel.set(model); setResult(r); } };
   const main = b?.agents?.[b.agents.length - 1]?.name;
   return <Modal wide title={b ? `Use “${b.name}”` : 'Loading…'} onClose={onClose} foot={result
     ? <><Btn onClick={onClose}>Close</Btn>{main && <Btn kind="primary" onClick={() => { onClose(); go(`agents/${main}`); }}>Open {main}</Btn>}</>
@@ -49,11 +54,13 @@ export function BundleImport({ source, onClose }: { source: { template?: string;
       <div className="muted">{b.description}</div>
       {b.notes && <div className="info-box"><b>Needs:</b> {b.notes}</div>}
       <div className="grid g2">
-        <div><h3>Agents</h3>{b.agents.map((a: any) => <div key={a.name} className="row small" style={{ marginBottom: 4 }}><Bot size={14} /><span className="mono">{a.name}</span><span className="muted">· {a.model} · {a.tools?.length ?? 0} tools</span></div>)}
+        <div><h3>Agents</h3>{b.agents.map((a: any) => <div key={a.name} className="row small" style={{ marginBottom: 4 }}><Bot size={14} /><span className="mono">{a.name}</span><span className="muted">· {models.length ? model : a.model} · {a.tools?.length ?? 0} tools</span></div>)}
           <h3 className="mt">Tools</h3>{b.tools.map((t: any) => <div key={t.name} className="row small" style={{ marginBottom: 4 }}><KindIcon kind={t.kind} size={14} /><span className="mono">{t.name}</span>{t.side_effect === 'write' && <Badge kind="warn">write</Badge>}</div>)}</div>
         <div><h3>Policies</h3>{b.policies.map((p: any) => <div key={p.name} className="small" style={{ marginBottom: 4 }}><Shield size={13} style={{ verticalAlign: -2 }} /> <span className="mono">{p.name}</span> <span className="muted">{p.message ?? ''}</span></div>)}
           {b.skills?.length > 0 && <><h3 className="mt">Skills</h3>{b.skills.map((s: any) => <div key={s.name} className="small"><Sparkles size={13} style={{ verticalAlign: -2 }} /> {s.name}</div>)}</>}
-          <h3 className="mt">Models</h3>{b.models.map((m: any) => <div key={m.name} className="small mono">{m.name} · {m.provider} {m.secret_ref ? `· ${m.secret_ref}` : ''}</div>)}</div>
+          <h3 className="mt">Model</h3>{models.length
+            ? <select className="select" value={model ?? ''} onChange={(e) => setModel(e.target.value)}>{models.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}</select>
+            : b.models.map((m: any) => <div key={m.name} className="small mono">{m.name} · {m.provider} {m.secret_ref ? `· ${m.secret_ref}` : ''}</div>)}</div>
       </div>
       {b.setup_sql && <details><summary className="small">Sample data (setup SQL)</summary><Code sql={b.setup_sql} /></details>}
       <div>

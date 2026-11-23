@@ -37,6 +37,18 @@ function errMessage(e: unknown) {
 
 // ---------------------------------------------------------------- SQL tools
 /**
+ * Names a SQL tool body can use for the run that called it: :run_id, :root_run_id (shared with its
+ * subagents), :step_id, :tenant_id and :invoker. AgentSQL fills them in; the model can't set them.
+ */
+const RUN_PARAMS: Record<string, (ctx: ToolContext) => string | null> = {
+  run_id: (c) => c.run.run_id,
+  root_run_id: (c) => c.run.root_run_id ?? c.run.run_id,
+  step_id: (c) => c.step.step_id,
+  tenant_id: (c) => c.run.tenant_id,
+  invoker: (c) => c.run.invoker ?? null,
+};
+
+/**
  * Runs the tool body with :name parameters bound from the arguments. Returns the rows.
  * Tools declared side_effect 'read' run in a READ ONLY transaction, so the declaration is enforced
  * (this matters most in stub and replay runs, where read-only SQL tools still run for real).
@@ -50,7 +62,10 @@ export class SqlToolAdapter implements ToolAdapter {
       return `$${i + 1}`;
     });
     try {
+      const declared = tool.params_schema?.properties ?? {};
       const params = names.map((n) => {
+        // the calling run's identity, filled in here and never by the model (unless the tool declares a parameter of that name)
+        if (!(n in declared) && n in RUN_PARAMS) return RUN_PARAMS[n](ctx);
         const v = args[n];
         return v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null;
       });

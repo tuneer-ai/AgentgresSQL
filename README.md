@@ -18,6 +18,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
 - [Tutorial: a governed refund agent](#tutorial-a-governed-refund-agent)
+- [Atlas, the super agent](#atlas-the-super-agent)
 - [Concepts](#concepts)
   - [Models, tools and agents](#models-tools-and-agents)
   - [Runs and steps](#runs-and-steps)
@@ -255,6 +256,24 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 
 ---
 
+## Atlas, the super agent
+
+Atlas is a general-purpose agent with a personality, built only from AgentSQL tools, policies and options. It shows that the primitives are enough for an agent that can do a lot out of the box, with every action still checked. Import it from Studio (**Templates → Atlas (super agent)**, choosing one of your registered models) or in code with `setupSuper(client)` from [examples/super.ts](examples/super.ts).
+
+| Atlas can | Built from |
+|---|---|
+| Read, write, edit and list files for the task | SQL tools over a `workspace.files` table, keyed by the task's root run, so subagents share their parent's files |
+| Run Python | A code tool (standard library only, no network or files) |
+| Search the web and read pages | HTTP tools: Brave Search (`BRAVE_SEARCH_API_KEY`) and a fetch that takes the URL as its argument |
+| Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`) |
+| Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
+
+**Guardrails:** policies (with 16 tests) let `web_fetch` reach only public `https://` addresses, keep search to 10 results, cap files at 1 MB, and keep personal data and secrets out of memory. A task's files are capped at 20 MB, and the agent's spending at $2 a task. Writing a file is safe to repeat after a crash; an edit isn't, so after a crash the agent is told its outcome is unknown.
+
+**Its personality:** curious and practical, plain-spoken, honest about what it knows, and calm when a rule blocks something: it says which rule and why, then takes the allowed path. It's all in the agent's instructions (`SUPER_INSTRUCTIONS`), so you can change it.
+
+The URL policy blocks the local, private and cloud-metadata addresses it can see in a URL. It can't see redirects or DNS, so run executors on a network that can't reach internal services.
+
 ## Concepts
 
 ### Models, tools and agents
@@ -269,7 +288,7 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 
 | Kind | Runs where | Definition |
 |---|---|---|
-| `sql` | Inside Postgres | `body` is a query with `:param` placeholders |
+| `sql` | Inside Postgres | `body` is a query with `:param` placeholders. It can also use `:run_id`, `:root_run_id`, `:step_id`, `:tenant_id` and `:invoker` for the run that called it; AgentSQL fills these in, and the model can't set them (unless the tool declares a parameter with that name) |
 | `mcp` | Executor → MCP server | `target: {"server", "tool", "idempotency_arg"}`; stdio or streamable HTTP |
 | `http` | Executor → HTTP API | `target: {"method", "url", "headers", "body"}` with `{{param}}` templating; sends `Idempotency-Key` |
 | `agent` | A child run | `target: {"agent": "fraud_agent"}` |

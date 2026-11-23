@@ -80,9 +80,10 @@ Model keys stay on the machine that runs the executor. A model stores a referenc
 
 | Page | What you do there |
 |---|---|
-| **General agent** (home) | Ask an agent anything. The **+** menu runs the request in shadow mode instead: reads are real, writes are recorded but not performed. Below the box you see the agent's model, tools, skills and memory scope. |
-| **Chat** | A thread with one agent. Live streaming, steps per answer, approval cards, questions the agent asks (with its suggested answers as buttons), and a box for follow-ups. Messages sent while the agent works are queued for it. |
+| **General agent** (home) | Ask an agent anything. Next to the agent picker, the **model picker** lists your registered models: choose one to run the conversation on it instead of the agent's own model. The **+** menu runs the request in shadow mode instead: reads are real, writes are recorded but not performed. Below the box you see the model, tools, skills and memory scope. |
+| **Chat** | A thread with one agent. Live streaming, steps per answer, approval cards, questions the agent asks (with its suggested answers as buttons), and a box for follow-ups. Messages sent while the agent works are queued for it. The model picker in the reply box changes the model for the conversation's next answers. |
 | **Inbox** | Everything waiting on a person: approvals (approve or deny, with a reason the agent sees), open questions, recent failures, and past decisions. |
+| **Feed** | Every run, posted as it finishes, newest first, with new posts collected behind a "Show N new posts" button. Each post shows the answer, what the agent used, any blocked actions, approvals and learned-plan reuse, and the cost. 👍/👎 records the outcome (it scores the learned plans the run used), a reply records a note, and replay reruns it with recorded tool results. Filter by agent or to runs that need a look. |
 | **Workspace Agents** | Every agent with its model, tools, runs, success rate and cost, and Export for several agents at once. An agent's page has its instructions, answer schema, limits, policies, versions (switch the active one), runs and SQL, plus Run, Chat, Edit and Export. |
 | **New agent / Edit** | Name, model, instructions, tools grouped by kind, skills, the answer fields, behaviour (plan first, self-review, to-do list, plan sign-off), limits, budget and memory scope. The SQL preview updates as you type. Saving an existing agent makes a new version. |
 | **Tools & integrations** | Every tool by kind. New tool has a form per kind: SQL query, sandboxed code, your function (HTTP, Lambda or local command), HTTP API, MCP tool, and another agent. It also sets what the tool changes (read or write), the idempotency key, timeout, retries and result size cap. |
@@ -125,7 +126,9 @@ From the command line: `agentsql export refund_agent --db … [--format sql|nati
 - Policy tests are added only if they're missing.
 - A bundle's setup SQL is skipped if its tables are already there.
 
-**Templates** are bundles shipped in `studio/public/templates/`. Add your own bundle JSON file there and it is listed on the next page load.
+When you import a template or bundle, choose one of your registered models: every agent in it runs on that model, and none of the bundle's own models are created. (With no models registered yet, the bundle's models are created as before.) New chats start on the model you picked last.
+
+**Templates** are bundles shipped in `studio/public/templates/`: the refund agent, the on-call agent, and Atlas, a general-purpose agent with files, Python, the web and memory (see the README). Add your own bundle JSON file there and it is listed on the next page load.
 
 From code, `exportBundle(client, ['refund_agent'], { name })`, `bundleToSql(bundle, { format })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
 

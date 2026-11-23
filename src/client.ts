@@ -46,7 +46,7 @@ export class AgentSQL {
                            /** Stop calling a tool after this many identical failures in a row (default 3, 0 = off). */
                            max_repeated_failures?: number;
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
-                           todo?: boolean; plan_approval?: boolean | 'new_only'; plan_approver_role?: string; plan_approval_ttl?: string; max_plan_revisions?: number;
+                           todo?: boolean; ask_user?: boolean; plan_approval?: boolean | 'new_only'; plan_approver_role?: string; plan_approval_ttl?: string; max_plan_revisions?: number;
                            review_every?: number; review_on_error?: boolean; max_progress_reviews?: number; reviewer_model?: string;
                            checks?: ({ name: string; message?: string } & ({ sql: string } | { code: string; timeout_ms?: number }))[]; max_revisions?: number;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
@@ -131,13 +131,18 @@ export class AgentSQL {
     return (await this.sql('SELECT agentsql.replay_run($1, $2) AS id', [runId, j(overrides)])).rows[0].id as string;
   }
   async replayDiff(replayRunId: string) { return (await this.sql('SELECT agentsql.replay_diff($1) AS d', [replayRunId])).rows[0].d; }
-  recordOutcome(runId: string, success: boolean, score?: number, feedback?: string) {
-    return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success, score ?? null, feedback ?? null]);
+  /** Feedback on a run. `success` true/false scores the plans it used; leave it out for a comment only. */
+  recordOutcome(runId: string, success?: boolean | null, score?: number, feedback?: string) {
+    return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success ?? null, score ?? null, feedback ?? null]);
   }
   async memoryStats(scope: string) { return (await this.sql('SELECT memory.stats($1) AS s', [scope])).rows[0].s; }
   // ---------------------------------------------------------------- conversations
   async startThread(agent: string, title?: string, options: Record<string, unknown> = {}) {
     return (await this.sql('SELECT agentsql.start_thread($1, $2, $3) AS id', [agent, title ?? null, j(options)])).rows[0].id as string;
+  }
+  /** The model a conversation's next runs use instead of the agent's own; null goes back to the agent's. */
+  async setThreadModel(threadId: string, model: string | null) {
+    await this.sql('SELECT agentsql.set_thread_model($1, $2)', [threadId, model]);
   }
   /** Delivered as the answer to an open question, queued for the run in progress, or as a new run. */
   async sendMessage(threadId: string, text: string, options: Record<string, unknown> = {}) {

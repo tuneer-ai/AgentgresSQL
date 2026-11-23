@@ -72,9 +72,36 @@ BEGIN
   IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' THEN
     PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id or replay_of');
   END IF;
+  IF options ? 'model' THEN PERFORM agentsql.check_model_choice(options->>'model', 'to use it in this conversation'); END IF;
   PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(options, '{}'));
   INSERT INTO agentsql.threads (agent_name, title, options) VALUES (agent, title, coalesce(options, '{}')) RETURNING thread_id INTO tid;
   RETURN tid;
+END $$;
+
+-- A model chosen instead of an agent's own must exist, and with security on the person choosing it
+-- needs USE on it. (Runs check this again when they start.)
+CREATE OR REPLACE FUNCTION agentsql.check_model_choice(p_model text, p_why text, p_principal text DEFAULT NULL, p_tenant text DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE t text := coalesce(p_tenant, agentsql.tenant());
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM agentsql.models m WHERE m.tenant_id = t AND m.name = p_model) THEN
+    PERFORM agentsql.raise('AS101', format('model "%s" not found', p_model));
+  END IF;
+  PERFORM agentsql.require('model', p_model, 'USE', p_principal, t, false, p_why);
+END $$;
+
+-- The model a conversation's next runs use. NULL goes back to the agent's own model. Changing it is
+-- steering the conversation: OPERATE, as for closing it (its starter holds that).
+CREATE OR REPLACE FUNCTION agentsql.set_thread_model(p_thread uuid, p_model text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1 FROM agentsql.threads WHERE thread_id = p_thread AND tenant_id = agentsql.tenant() FOR UPDATE;
+  IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('thread %s not found', p_thread)); END IF;
+  PERFORM agentsql.require_thread_access(p_thread, 'OPERATE');
+  IF p_model IS NOT NULL THEN PERFORM agentsql.check_model_choice(p_model, 'to use it in this conversation'); END IF;
+  UPDATE agentsql.threads
+  SET options = CASE WHEN p_model IS NULL THEN options - 'model' ELSE options || jsonb_build_object('model', p_model) END,
+      updated_at = clock_timestamp()
+  WHERE thread_id = p_thread;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.close_thread(p_thread uuid) RETURNS void LANGUAGE plpgsql AS $$

@@ -72,6 +72,66 @@ describe('studio API', () => {
     expect((await q('approvals')).find((x: any) => x.run_id === run_id)).toBeUndefined();
   }, 60000);
 
+  it('posts finished runs to the feed, newest first, with votes and replies', async () => {
+    const { run_id } = await a('run_agent', { agent: 'refund_agent', input: 'Order A-1042 arrived broken again' });
+    await env.executor.runUntilIdle();
+    const feed = await q('feed');
+    expect(feed[0]).toMatchObject({ run_id, agent_name: 'refund_agent', status: 'succeeded', subagents: 1, up: 0, down: 0, mine: null, replies: [] });
+    expect(feed[0].tools).toContain('issue_refund');
+    expect(feed[0].input).toBe('Order A-1042 arrived broken again');
+    expect(feed.every((p: any) => p.parent_run_id === null)).toBe(true);
+    const ends = feed.map((p: any) => p.cursor);
+    expect([...ends].sort().reverse()).toEqual(ends);
+    // the approval run from the previous test shows its approval
+    expect(feed.find((p: any) => p.approvals > 0)).toBeTruthy();
+
+    // paging: older posts come after the cursor, new ones before it
+    const older = await q('feed', { before: feed[0].cursor });
+    expect(older.map((p: any) => p.run_id)).not.toContain(run_id);
+    expect(await q('feed', { after: feed[0].cursor })).toEqual([]);
+    expect((await q('feed', { after: feed[1].cursor })).map((p: any) => p.run_id)).toEqual([run_id]);
+
+    // a vote is feedback on the run; changing it keeps one vote per person; a reply is feedback text
+    await a('record_outcome', { run_id, success: false });
+    await a('record_outcome', { run_id, success: true });
+    await a('record_outcome', { run_id, feedback: 'Right call, refund was within policy' });
+    const [post] = await q('feed', { ids: run_id });
+    expect(post).toMatchObject({ up: 1, down: 0, mine: true });
+    expect(post.replies).toHaveLength(1);
+    expect(post.replies[0].text).toBe('Right call, refund was within policy');
+
+    expect((await q('feed', { agent: 'nobody' }))).toEqual([]);
+    expect((await q('feed', { filter: 'problems' })).map((p: any) => p.run_id)).not.toContain(run_id);
+    expect((await q('feed', { subagents: '1' })).some((p: any) => p.parent_run_id !== null)).toBe(true);
+  }, 60000);
+
+  it('starts a conversation on a chosen model and changes it', async () => {
+    await env.client.createModel('scripted_alt', 'scripted');
+    expect((await q('models')).map((m: any) => m.name)).toContain('scripted_alt');
+    const { thread_id } = await a('start_thread', { agent: 'refund_agent', title: 't', model: 'scripted_alt' });
+    expect((await q('thread', { id: thread_id })).thread.options).toEqual({ model: 'scripted_alt' });
+    await a('set_thread_model', { thread_id, model: null });
+    expect((await q('thread', { id: thread_id })).thread.options).toEqual({});
+    await a('set_thread_model', { thread_id, model: 'scripted_alt' });
+    const sent = await a('send_message', { thread_id, text: 'Order A-1042 arrived broken' });
+    await env.executor.runUntilIdle();
+    expect((await q('run', { id: sent.run_id })).model_name).toBe('scripted_alt');
+    await expect(a('set_thread_model', { thread_id, model: 'nope' })).rejects.toThrow(/404.*AS101.*nope.*not found/);
+    const { thread_id: plain } = await a('start_thread', { agent: 'refund_agent' });
+    expect((await q('thread', { id: plain })).thread.options).toEqual({});
+  }, 60000);
+
+  it('imports a template onto a chosen registered model', async () => {
+    const b = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8'));
+    await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'picker', false)`);
+    try {
+      await env.client.createModel('my_model', 'scripted');
+      const r = await a('import_bundle', { bundle: b, model: 'my_model' });
+      expect(r.skipped).toContainEqual({ kind: 'model', name: 'claude_sonnet', reason: 'using my_model' });
+      expect((await env.client.sql(`SELECT model FROM agentsql.agents WHERE tenant_id = 'picker' AND name = 'super_agent' AND is_current`)).rows[0].model).toBe('my_model');
+    } finally { await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`); }
+  }, 60000);
+
   it('answers every named read', async () => {
     const plan = (await q('memory_plans', { scope: 'refund_memory' }))[0];
     const run = (await q('runs'))[0];
