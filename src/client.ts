@@ -130,8 +130,9 @@ export class AgentSQL {
     return (await this.sql('SELECT agentsql.replay_run($1, $2) AS id', [runId, j(overrides)])).rows[0].id as string;
   }
   async replayDiff(replayRunId: string) { return (await this.sql('SELECT agentsql.replay_diff($1) AS d', [replayRunId])).rows[0].d; }
-  recordOutcome(runId: string, success: boolean, score?: number, feedback?: string) {
-    return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success, score ?? null, feedback ?? null]);
+  /** Feedback on a run. `success` true/false scores the plans it used; leave it out for a comment only. */
+  recordOutcome(runId: string, success?: boolean | null, score?: number, feedback?: string) {
+    return this.sql('SELECT agentsql.record_outcome($1, $2, $3, $4)', [runId, success ?? null, score ?? null, feedback ?? null]);
   }
   async memoryStats(scope: string) { return (await this.sql('SELECT memory.stats($1) AS s', [scope])).rows[0].s; }
   // ---------------------------------------------------------------- conversations

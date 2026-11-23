@@ -72,6 +72,39 @@ describe('studio API', () => {
     expect((await q('approvals')).find((x: any) => x.run_id === run_id)).toBeUndefined();
   }, 60000);
 
+  it('posts finished runs to the feed, newest first, with votes and replies', async () => {
+    const { run_id } = await a('run_agent', { agent: 'refund_agent', input: 'Order A-1042 arrived broken again' });
+    await env.executor.runUntilIdle();
+    const feed = await q('feed');
+    expect(feed[0]).toMatchObject({ run_id, agent_name: 'refund_agent', status: 'succeeded', subagents: 1, up: 0, down: 0, mine: null, replies: [] });
+    expect(feed[0].tools).toContain('issue_refund');
+    expect(feed[0].input).toBe('Order A-1042 arrived broken again');
+    expect(feed.every((p: any) => p.parent_run_id === null)).toBe(true);
+    const ends = feed.map((p: any) => p.cursor);
+    expect([...ends].sort().reverse()).toEqual(ends);
+    // the approval run from the previous test shows its approval
+    expect(feed.find((p: any) => p.approvals > 0)).toBeTruthy();
+
+    // paging: older posts come after the cursor, new ones before it
+    const older = await q('feed', { before: feed[0].cursor });
+    expect(older.map((p: any) => p.run_id)).not.toContain(run_id);
+    expect(await q('feed', { after: feed[0].cursor })).toEqual([]);
+    expect((await q('feed', { after: feed[1].cursor })).map((p: any) => p.run_id)).toEqual([run_id]);
+
+    // a vote is feedback on the run; changing it keeps one vote per person; a reply is feedback text
+    await a('record_outcome', { run_id, success: false });
+    await a('record_outcome', { run_id, success: true });
+    await a('record_outcome', { run_id, feedback: 'Right call, refund was within policy' });
+    const [post] = await q('feed', { ids: run_id });
+    expect(post).toMatchObject({ up: 1, down: 0, mine: true });
+    expect(post.replies).toHaveLength(1);
+    expect(post.replies[0].text).toBe('Right call, refund was within policy');
+
+    expect((await q('feed', { agent: 'nobody' }))).toEqual([]);
+    expect((await q('feed', { filter: 'problems' })).map((p: any) => p.run_id)).not.toContain(run_id);
+    expect((await q('feed', { subagents: '1' })).some((p: any) => p.parent_run_id !== null)).toBe(true);
+  }, 60000);
+
   it('answers every named read', async () => {
     const plan = (await q('memory_plans', { scope: 'refund_memory' }))[0];
     const run = (await q('runs'))[0];

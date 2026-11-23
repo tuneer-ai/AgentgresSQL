@@ -157,6 +157,51 @@ export const QUERIES: Record<string, Handler> = {
     return run;
   },
 
+  /**
+   * The feed: one post per finished run, newest first. `before` / `after` take a post's cursor (when it
+   * ended, to the microsecond); `ids` (comma-separated) refreshes chosen posts. Subagent runs are left
+   * out unless `subagents=1`; their work shows on the parent's post.
+   */
+  feed: (a, c) => {
+    const where = [`r.${T}`, 'r.ended_at IS NOT NULL']; const p: unknown[] = [];
+    const add = (sql: string, v: unknown) => { p.push(v); where.push(sql.replace('?', `$${p.length}`)); };
+    if (a.ids) add('r.run_id = ANY (?::uuid[])', String(a.ids).split(',').filter(Boolean));
+    if (a.subagents !== '1' && !a.ids) where.push('r.parent_run_id IS NULL');
+    if (a.agent) add('r.agent_name = ?', a.agent);
+    if (a.filter === 'succeeded') where.push(`r.status = 'succeeded'`);
+    if (a.filter === 'problems') where.push(`(r.status <> 'succeeded' OR EXISTS (SELECT 1 FROM agentsql.steps s JOIN agentsql.runs t USING (run_id)
+      WHERE t.root_run_id = r.run_id AND s.status = 'blocked'))`);
+    if (a.before) add('r.ended_at < ?::timestamptz', a.before);
+    if (a.after) add('r.ended_at > ?::timestamptz', a.after);
+    const limit = Math.min(int(a.limit, 20), 100);
+    return rows(c, `SELECT r.run_id, r.agent_name, r.agent_version, r.model_name, r.invoker, r.status, r.status_reason,
+        r.plan_source, r.sandbox_mode, r.replay_of, r.thread_id, r.parent_run_id, r.model_calls, r.step_count,
+        round(r.cost_usd, 4)::float8 AS cost_usd, r.created_at, r.started_at, r.ended_at,
+        to_char(r.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor,
+        left(CASE WHEN jsonb_typeof(r.input) = 'string' THEN r.input #>> '{}' ELSE r.input::text END, 600) AS input,
+        left(CASE WHEN r.output IS NULL THEN NULL WHEN jsonb_typeof(r.output) = 'string' THEN r.output #>> '{}' ELSE r.output::text END, 4000) AS output,
+        tree.tree_cost_usd, tree.subagents, act.tools, act.blocked, appr.approvals,
+        coalesce(votes.up, 0) AS up, coalesce(votes.down, 0) AS down, votes.mine,
+        coalesce(replies.list, '[]') AS replies
+      FROM agentsql.runs r
+      CROSS JOIN LATERAL (SELECT round(sum(t.cost_usd), 4)::float8 AS tree_cost_usd, (count(*) - 1)::int AS subagents
+        FROM agentsql.runs t WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id)) tree
+      CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(DISTINCT s.tool_name) FILTER (WHERE s.kind IN ('tool', 'subagent') AND s.status = 'committed'
+          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file')), '[]') AS tools,
+          count(*) FILTER (WHERE s.status = 'blocked')::int AS blocked
+        FROM agentsql.steps s WHERE s.run_id = r.run_id) act
+      CROSS JOIN LATERAL (SELECT count(*)::int AS approvals FROM agentsql.approvals ap JOIN agentsql.runs t USING (run_id)
+        WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id)) appr
+      LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE v.success)::int AS up, count(*) FILTER (WHERE NOT v.success)::int AS down,
+          bool_or(v.success) FILTER (WHERE v.labeled_by = agentsql.principal()) AS mine
+        FROM (SELECT DISTINCT ON (o.labeled_by) o.labeled_by, o.success FROM agentsql.outcomes o
+              WHERE o.run_id = r.run_id AND o.success IS NOT NULL ORDER BY o.labeled_by, o.created_at DESC) v) votes ON true
+      LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('text', o.feedback, 'by', o.labeled_by, 'at', o.created_at) ORDER BY o.created_at) AS list
+        FROM agentsql.outcomes o WHERE o.run_id = r.run_id AND coalesce(o.feedback, '') <> '') replies ON true
+      WHERE ${where.join(' AND ')}
+      ORDER BY r.ended_at ${a.after ? 'ASC' : 'DESC'}, r.run_id LIMIT ${limit}`, p);
+  },
+
   approvals: (a, c) => rows(c, `SELECT ap.approval_id, ap.run_id, ap.step_id, ap.policy_name, ap.approver_role, ap.request, ap.status, ap.decided_by,
       ap.decision_reason, ap.expires_at, ap.created_at, ap.decided_at, r.agent_name, left(r.input::text, 200) AS input, s.tool_name
     FROM agentsql.approvals ap JOIN agentsql.runs r USING (run_id) LEFT JOIN agentsql.steps s ON s.step_id = ap.step_id
@@ -303,7 +348,11 @@ export const ACTIONS: Record<string, Handler> = {
   cancel_run: async (a, c) => { await c.client.sql('SELECT agentsql.cancel_run($1, true, $2)', [req(a, 'run_id'), a.reason ?? 'cancelled in studio']); return { ok: true }; },
   replay_run: async (a, c) => ({ run_id: await c.client.replay(req(a, 'run_id'), a.overrides ?? {}) }),
   replay_diff: async (a, c) => c.client.replayDiff(req(a, 'run_id')),
-  record_outcome: async (a, c) => { await c.client.recordOutcome(req(a, 'run_id'), !!a.success, a.score ?? undefined, a.feedback ?? undefined); return { ok: true }; },
+  record_outcome: async (a, c) => {
+    if (a.success === undefined && !String(a.feedback ?? '').trim()) throw new HttpError(400, 'give success, feedback, or both');
+    await c.client.recordOutcome(req(a, 'run_id'), a.success === undefined || a.success === null ? null : !!a.success, a.score ?? undefined, a.feedback || undefined);
+    return { ok: true };
+  },
   decide_approval: async (a, c) => {
     if (!['approve', 'deny'].includes(a.decision)) throw new HttpError(400, 'decision must be approve or deny');
     await c.client.decideApproval(req(a, 'approval_id'), a.decision, a.reason || undefined, a.decided_by || undefined);
