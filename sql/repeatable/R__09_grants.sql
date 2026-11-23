@@ -487,9 +487,14 @@ CREATE TRIGGER guard_child BEFORE INSERT OR UPDATE OR DELETE ON agentsql.eval_ca
 -- A top-level run needs INVOKE on its agent. It acts with its caller's rights, or its agent owner's
 -- for RUN AS OWNER agents; a subagent run carries that on, unless its own agent runs as its owner.
 CREATE OR REPLACE FUNCTION agentsql.runs_before_insert() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE opts jsonb; parent agentsql.runs; sess text;
+DECLARE opts jsonb; parent agentsql.runs; sess text; own_model text;
 BEGIN
-  SELECT a.options INTO opts FROM agentsql.agents a WHERE a.tenant_id = NEW.tenant_id AND a.name = NEW.agent_name AND a.version = NEW.agent_version;
+  SELECT a.options, a.model INTO opts, own_model FROM agentsql.agents a WHERE a.tenant_id = NEW.tenant_id AND a.name = NEW.agent_name AND a.version = NEW.agent_version;
+  -- a run on another model than its agent's (chosen in chat, or a replay on a new model): the model must
+  -- exist, and with security on, whoever starts the run needs USE on it
+  IF NEW.model_name IS DISTINCT FROM own_model THEN
+    PERFORM agentsql.check_model_choice(NEW.model_name, format('to run agent %s on it', NEW.agent_name), NEW.invoker, NEW.tenant_id);
+  END IF;
   IF NEW.parent_run_id IS NULL THEN
     PERFORM agentsql.require('agent', NEW.agent_name, 'INVOKE', NEW.invoker, NEW.tenant_id);
     sess := agentsql.session_principal(NEW.tenant_id);

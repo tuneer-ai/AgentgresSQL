@@ -359,7 +359,8 @@ export const ACTIONS: Record<string, Handler> = {
     return { ok: true };
   },
   answer_question: async (a, c) => ({ answered: await c.client.answerQuestion(req(a, 'run_id'), req(a, 'text')) }),
-  start_thread: async (a, c) => ({ thread_id: await c.client.startThread(req(a, 'agent'), a.title || undefined) }),
+  start_thread: async (a, c) => ({ thread_id: await c.client.startThread(req(a, 'agent'), a.title || undefined, a.model ? { model: String(a.model) } : {}) }),
+  set_thread_model: async (a, c) => { await c.client.setThreadModel(req(a, 'thread_id'), a.model ? String(a.model) : null); return { ok: true }; },
   send_message: async (a, c) => c.client.sendMessage(req(a, 'thread_id'), req(a, 'text')),
 
   queue_extraction: async (a, c) => ({ queued: (await rows(c, 'SELECT memory.queue_extraction($1) AS n', [req(a, 'scope')]))[0].n }),

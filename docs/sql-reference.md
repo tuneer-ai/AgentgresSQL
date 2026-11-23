@@ -15,7 +15,8 @@ Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
 | `agentsql.test_policies(policy)` | jsonb | `{tests, failed, passed, failures}` |
 | `agentsql.create_budget(name, scope_kind 'agent'\|'tenant', scope_value, limit_usd, period, on_exceed)` | void | Checked at run start |
 | `agentsql.create_mock(tool, args_match jsonb, result jsonb, error jsonb, priority)` | uuid | Used in stub mode (JSON containment match) |
-| `agentsql.start_thread(agent, title, options)` → uuid | Start a conversation thread; options are passed to each run it starts |
+| `agentsql.start_thread(agent, title, options)` → uuid | Start a conversation thread; options are passed to each run it starts. `options.model` runs the conversation on that model instead of the agent's |
+| `agentsql.set_thread_model(thread, model)` | The model a conversation's next runs use; NULL goes back to the agent's model |
 | `agentsql.send_message(thread, text, options)` → jsonb | `{message_id, delivered: answer\|queued\|new_run, run_id}` |
 | `agentsql.thread_messages(thread, after_seq)` | seq, role (`user`/`agent`/`system`), content, run_id, meta, created_at, message_id |
 | `agentsql.answer_question(run_id, text)` → boolean | Answer an `ask_user` question on a run without a thread |
@@ -34,7 +35,7 @@ Gate order: structural limits (tool allowed, arguments match the tool's paramete
 ## Running
 | Function | Notes |
 |---|---|
-| `agentsql.run_agent(agent, input jsonb, options jsonb)` → uuid | options: `sandbox` (`live`/`shadow`/`stub`), `memory`, `mocks`, `budget_usd`, `priority`, `idempotency_key`, `tags`, `agent_version`, `model` |
+| `agentsql.run_agent(agent, input jsonb, options jsonb)` → uuid | options: `sandbox` (`live`/`shadow`/`stub`), `memory`, `mocks`, `budget_usd`, `priority`, `idempotency_key`, `tags`, `agent_version`, `model` (a registered model other than the agent's; with security on, the caller needs USE on it, else AS450; an unknown model is AS101) |
 | `agentsql.get_run(run_id)` → jsonb | Run + steps + approvals + child run ids |
 | `agentsql.decide_approval(approval_id, 'approve'\|'deny', reason, decided_by)` | Re-runs the gate for the step |
 | `agentsql.cancel_run(run_id, cascade, reason)` | Cancels the tree; expires its pending approvals |

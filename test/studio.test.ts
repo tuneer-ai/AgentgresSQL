@@ -105,6 +105,22 @@ describe('studio API', () => {
     expect((await q('feed', { subagents: '1' })).some((p: any) => p.parent_run_id !== null)).toBe(true);
   }, 60000);
 
+  it('starts a conversation on a chosen model and changes it', async () => {
+    await env.client.createModel('scripted_alt', 'scripted');
+    expect((await q('models')).map((m: any) => m.name)).toContain('scripted_alt');
+    const { thread_id } = await a('start_thread', { agent: 'refund_agent', title: 't', model: 'scripted_alt' });
+    expect((await q('thread', { id: thread_id })).thread.options).toEqual({ model: 'scripted_alt' });
+    await a('set_thread_model', { thread_id, model: null });
+    expect((await q('thread', { id: thread_id })).thread.options).toEqual({});
+    await a('set_thread_model', { thread_id, model: 'scripted_alt' });
+    const sent = await a('send_message', { thread_id, text: 'Order A-1042 arrived broken' });
+    await env.executor.runUntilIdle();
+    expect((await q('run', { id: sent.run_id })).model_name).toBe('scripted_alt');
+    await expect(a('set_thread_model', { thread_id, model: 'nope' })).rejects.toThrow(/404.*AS101.*nope.*not found/);
+    const { thread_id: plain } = await a('start_thread', { agent: 'refund_agent' });
+    expect((await q('thread', { id: plain })).thread.options).toEqual({});
+  }, 60000);
+
   it('answers every named read', async () => {
     const plan = (await q('memory_plans', { scope: 'refund_memory' }))[0];
     const run = (await q('runs'))[0];
