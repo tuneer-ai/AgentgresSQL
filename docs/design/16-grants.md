@@ -514,3 +514,10 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **Another tenant's catalog is invisible.** Outside AgentSQL's own work, helpers asked about another tenant answer as if nothing were there. These are `has_privilege`, `backing_grant`, `object_owner`, `object_exists`, `agent_needs`, `owner_rights`, `skill_tools`, `memory.plan_signed_off`, `memory.scope_opt` and `memory.scope_text`. Helpers that write (`ensure_agent_principal`, `memory.refresh_goal_graph`) refuse.
 - **The grant log is written only by the functions that grant, revoke, change owners or modes, and delete objects.** `log_access` is internal.
 - **A scope's runs and statistics** (`memory.scope_runs`, `memory.stats_json`) need READ on the scope.
+
+### A thread that can't continue
+
+- **A thread's options are checked when they are given**, including `sandbox` and `priority`, not only when a later run starts with them.
+- **A next run that can't start** (its writer lost access, or the thread's options went stale) doesn't undo the status change that ended the run before it. Nor does it undo the reaper's status changes, which run for every tenant in one transaction. The waiting messages stay waiting, and the thread gets a system message saying why.
+- **Other tenants:** a plan is recomputed only from its own tenant (or by AgentSQL itself), so it is always judged by its own scope's settings. `regate_step` and `resolve_child_wait` ignore other tenants' steps.
+- **`set_run_as` checks ALTER (and RUN AS OWNER for `owner`) itself,** even when nothing changes, so its log entry comes only from someone allowed to make it.

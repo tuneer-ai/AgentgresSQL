@@ -159,7 +159,9 @@ BEGIN
   rid := agentsql.start_run(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread),
                             agentsql.principal());
   UPDATE agentsql.messages SET run_id = rid WHERE message_id = mid;
-  UPDATE agentsql.threads SET active_run_id = rid WHERE thread_id = p_thread;
+  -- (a run that already ended doesn't replace a live one a nested trigger made active meanwhile)
+  UPDATE agentsql.threads th SET active_run_id = rid WHERE th.thread_id = p_thread
+    AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = th.active_run_id AND x.run_id <> rid AND NOT agentsql.is_terminal(x.status));
   RETURN jsonb_build_object('message_id', mid, 'delivered', 'new_run', 'run_id', rid);
 END $$;
 
@@ -261,7 +263,15 @@ BEGIN
     UPDATE agentsql.threads SET active_run_id = NULL WHERE thread_id = NEW.thread_id AND active_run_id = NEW.run_id;
     -- messages that arrived too late for this run start the next one
     IF EXISTS (SELECT 1 FROM agentsql.messages WHERE thread_id = NEW.thread_id AND role = 'user' AND consumed_at IS NULL) THEN
-      PERFORM agentsql.continue_thread(NEW.thread_id);
+      -- a next run that can't start (its writer lost access, the thread's options went stale) must not
+      -- undo this run's status change, or the reaper's for every tenant: the messages stay waiting and
+      -- the thread says why
+      BEGIN
+        PERFORM agentsql.continue_thread(NEW.thread_id);
+      EXCEPTION WHEN OTHERS THEN
+        PERFORM agentsql.post_message(NEW.thread_id, 'system', format('Could not start the next run: %s', SQLERRM), NULL,
+                                      jsonb_build_object('kind', 'error'));
+      END;
     END IF;
   END IF;
   PERFORM set_config('agentsql.internal', prev, true);
@@ -292,7 +302,9 @@ BEGIN
   rid := agentsql.start_run(t.agent_name, to_jsonb(txt), coalesce(t.options, '{}') || jsonb_build_object('thread_id', p_thread),
                             coalesce(who, t.created_by));
   UPDATE agentsql.messages SET run_id = rid WHERE message_id = ANY (ids);
-  UPDATE agentsql.threads SET active_run_id = rid WHERE thread_id = p_thread;
+  -- (a run that already ended doesn't replace a live one a nested trigger made active meanwhile)
+  UPDATE agentsql.threads th SET active_run_id = rid WHERE th.thread_id = p_thread
+    AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = th.active_run_id AND x.run_id <> rid AND NOT agentsql.is_terminal(x.status));
   RETURN rid;
 END $$;
 

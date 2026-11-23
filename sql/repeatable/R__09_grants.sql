@@ -421,6 +421,12 @@ CREATE OR REPLACE FUNCTION agentsql.set_run_as(agent text, mode text) RETURNS vo
 DECLARE t text := agentsql.tenant();
 BEGIN
   IF mode NOT IN ('caller', 'owner') THEN PERFORM agentsql.raise('AS100', 'mode must be caller or owner'); END IF;
+  -- checked here as well as by the catalog guard: an UPDATE that changes nothing isn't checked there,
+  -- and the log entry below must only come from someone allowed to make it
+  IF EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = t AND a.name = set_run_as.agent AND a.is_current) THEN
+    PERFORM agentsql.require('agent', set_run_as.agent, 'ALTER');
+    IF mode = 'owner' THEN PERFORM agentsql.require('agent', set_run_as.agent, 'RUN AS OWNER'); END IF;
+  END IF;
   UPDATE agentsql.agents a SET options = a.options || jsonb_build_object('run_as', mode)
   WHERE a.tenant_id = t AND a.name = set_run_as.agent AND a.is_current;
   IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent)); END IF;

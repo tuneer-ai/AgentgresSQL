@@ -366,6 +366,8 @@ DECLARE p memory.plans; u int; s int; uw numeric; sw numeric; sc numeric; promot
 BEGIN
   SELECT * INTO p FROM memory.plans WHERE plan_id = p_plan;
   IF NOT FOUND THEN RETURN; END IF;
+  -- judged by its own scope's settings: another tenant's plan isn't recomputed from here
+  IF p.tenant_id IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN; END IF;
   decay := memory.scope_opt(p.scope, 'decay_days', 90, p.tenant_id);
   SELECT count(*), count(*) FILTER (WHERE success),
          coalesce(sum(exp(-extract(epoch FROM now() - created_at) / 86400 / decay)), 0),
@@ -515,6 +517,7 @@ CREATE TRIGGER runs_extract AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW
 
 CREATE OR REPLACE FUNCTION memory.refresh_plan_graph(p_plan uuid) RETURNS void LANGUAGE sql AS $$
   SELECT memory.refresh_goal_graph(tenant_id, scope, goal_hash) FROM memory.plans WHERE plan_id = p_plan
+    AND (tenant_id = agentsql.tenant() OR agentsql.trusted())
 $$;
 
 CREATE OR REPLACE FUNCTION memory.record_feedback(p_run uuid, success boolean) RETURNS void LANGUAGE plpgsql AS $$

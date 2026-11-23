@@ -44,6 +44,13 @@ DROP FUNCTION IF EXISTS agentsql.check_run_options(text, text, jsonb);
 CREATE OR REPLACE FUNCTION agentsql.check_run_options(p_tenant text, p_agent text, p_opts jsonb, p_principal text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE a agentsql.agents; rank_of jsonb := '{"off":0,"read":1,"read_write":2}';
 BEGIN
+  -- options a run can't start with are refused when they are given (a thread's are stored and used later)
+  IF p_opts->>'sandbox' IS NOT NULL AND p_opts->>'sandbox' NOT IN ('live','shadow','stub') THEN
+    PERFORM agentsql.raise('AS100', format('sandbox mode "%s" is not supported (live, shadow, stub)', p_opts->>'sandbox'));
+  END IF;
+  IF p_opts->>'priority' IS NOT NULL AND p_opts->>'priority' NOT IN ('interactive','batch') THEN
+    PERFORM agentsql.raise('AS100', format('priority "%s" is not supported (interactive, batch)', p_opts->>'priority'));
+  END IF;
   -- a replay reads the recorded results of the run it replays: that run must be in this tenant,
   -- open or not (an open tenant can't replay an enforced one's runs)
   IF p_opts->>'replay_of' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = (p_opts->>'replay_of')::uuid AND x.tenant_id = p_tenant) THEN
@@ -393,6 +400,8 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.resolve_child_wait(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE w agentsql.waits; ids uuid[]; open_n int; ok_n int; outs jsonb; errs jsonb; pr agentsql.runs;
 BEGIN
+  IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.steps x JOIN agentsql.runs r ON r.run_id = x.run_id
+                                            WHERE x.step_id = p_step AND r.tenant_id = agentsql.tenant()) THEN RETURN; END IF;
   -- lock the parent run before its wait row, the same order the parent's executor uses (avoids deadlocks)
   PERFORM 1 FROM agentsql.runs WHERE run_id = (SELECT x.run_id FROM agentsql.waits x WHERE x.step_id = p_step AND x.kind = 'child_runs' LIMIT 1) FOR UPDATE;
   SELECT * INTO w FROM agentsql.waits WHERE step_id = p_step AND kind = 'child_runs' AND NOT resolved FOR UPDATE;
@@ -553,6 +562,9 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.regate_step(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
+  -- another tenant's steps are not regated from here
+  IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.steps x JOIN agentsql.runs r ON r.run_id = x.run_id
+                                            WHERE x.step_id = p_step AND r.tenant_id = agentsql.tenant()) THEN RETURN; END IF;
   -- re-run the gate only when no approval for this step is still pending
   IF EXISTS (SELECT 1 FROM agentsql.approvals WHERE step_id = p_step AND status = 'pending') THEN RETURN; END IF;
   PERFORM 1 FROM agentsql.runs WHERE run_id = (SELECT run_id FROM agentsql.steps WHERE step_id = p_step) FOR UPDATE;   -- see exec_yield_wait
