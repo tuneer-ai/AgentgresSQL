@@ -3,15 +3,17 @@ import { Bot, Download, MessageSquare, Pencil, Play, Plus, Sparkles } from 'luci
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
 import { Badge, Btn, Check2, Code, Empty, ErrorBox, Field, FieldsEditor, Json, KindBox, KIND_LABEL, Modal, PageHead, Spinner, Status, Tabs, ago, emptyField,
-  fromSchema, go, href, money, pct, toSchema, useAction, useQuery, useToast, type FieldRow } from '../ui';
-import { bundleZip, download } from '../bundle';
+  fromSchema, go, href, money, pct, toSchema, useAction, useQuery, type FieldRow } from '../ui';
 import { RunsTable } from './Runs';
+import { ExportDialog } from './Transfer';
 
 export function Agents() {
   const { data, loading, error } = useQuery<any[]>('agents');
+  const [exporting, setExporting] = useState(false);
   return <div className="page wide">
     <PageHead title="Workspace Agents" sub="Every agent in this workspace. Each change makes a new version; runs keep the version they started with."
-      actions={<><Btn onClick={() => go('templates')}>Start from a template</Btn><Btn kind="primary" icon={<Plus size={15} />} onClick={() => go('agents/new')}>New agent</Btn></>} />
+      actions={<><Btn icon={<Download size={15} />} disabled={!data?.length} onClick={() => setExporting(true)}>Export</Btn><Btn onClick={() => go('templates')}>Start from a template</Btn><Btn kind="primary" icon={<Plus size={15} />} onClick={() => go('agents/new')}>New agent</Btn></>} />
+    {exporting && <ExportDialog onClose={() => setExporting(false)} />}
     <ErrorBox error={error} />
     {loading && !data ? <Spinner /> : !data?.length ? <Empty title="No agents yet"><div className="mt"><Btn kind="primary" onClick={() => go('agents/new')}>Create one</Btn></div></Empty> :
       <div className="grid g3">{data.map((a) => <div key={a.name} className="tile" onClick={() => go(`agents/${a.name}`)}>
@@ -24,7 +26,7 @@ export function Agents() {
 }
 
 export function AgentDetail({ name }: { name: string }) {
-  const toast = useToast();
+  const [exporting, setExporting] = useState(false);
   const agents = useQuery<any[]>('agents');
   const a = agents.data?.find((x) => x.name === name);
   const tools = useQuery<any[]>('tools').data ?? [];
@@ -37,19 +39,14 @@ export function AgentDetail({ name }: { name: string }) {
   if (agents.loading && !agents.data) return <Spinner />;
   if (!a) return <div className="page"><Empty title={`No agent called ${name}`} /></div>;
   const chat = async () => { const r = await run(() => api.a('start_thread', { agent: name })); if (r) go(`chat/${r.thread_id}`); };
-  const exportIt = async () => {
-    const b = await run(() => api.a('export_bundle', { agent: name }));
-    if (!b) return;   // the error is shown as a toast
-    download(bundleZip(b), `${name}.agentsql.zip`);
-    toast(`Downloaded ${name}.agentsql.zip: ${b.agents.length} agent${b.agents.length === 1 ? '' : 's'}, ${b.tools.length} tools, ${b.policies.length} policies, ${b.skills.length} skills`, 'good');
-  };
   const myTools = tools.filter((t) => a.tools?.includes(t.name));
   const opts = a.options ?? {};
   const flags = ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'ask_user'].filter((k) => opts[k]);
   return <div className="page wide">
+    {exporting && <ExportDialog agents={[name]} onClose={() => setExporting(false)} />}
     <PageHead title={<span className="row"><Bot size={22} />{a.name}<span className="muted" style={{ fontWeight: 400, fontSize: 15 }}>v{a.version}</span>{a.status !== 'active' && <Status s={a.status} />}</span>}
       sub={`${a.model} · ${a.runs} runs${a.success_rate != null ? ` · ${pct(a.success_rate)} succeeded` : ''}${a.avg_cost != null ? ` · ${money(a.avg_cost)} per successful run` : ''}`}
-      actions={<><Btn icon={<Download size={15} />} disabled={busy} onClick={() => void exportIt()}>Export</Btn><Btn icon={<Pencil size={15} />} onClick={() => go(`agents/${name}/edit`)}>Edit</Btn>
+      actions={<><Btn icon={<Download size={15} />} onClick={() => setExporting(true)}>Export</Btn><Btn icon={<Pencil size={15} />} onClick={() => go(`agents/${name}/edit`)}>Edit</Btn>
         <Btn icon={<Play size={15} />} onClick={() => setRunOpen(true)}>Run</Btn><Btn kind="primary" icon={<MessageSquare size={15} />} disabled={busy} onClick={() => void chat()}>Chat</Btn></>} />
     <Tabs value={tab} onChange={setTab} tabs={[{ value: 'overview', label: 'Overview' }, { value: 'runs', label: `Runs (${runs.data?.length ?? 0})` }, { value: 'policies', label: `Policies (${policies.data?.length ?? 0})` },
       { value: 'versions', label: `Versions (${versions.data?.length ?? 0})` }, { value: 'sql', label: 'SQL' }]} />

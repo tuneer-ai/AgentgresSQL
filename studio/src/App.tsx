@@ -124,7 +124,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
       <div className="nav-label">Get started</div>
       <div className="start-item" onClick={() => go('agents/new')}><span className="ic"><WandSparkles size={15} /></span>New agent</div>
       <div className="start-item" onClick={() => go('templates')}><span className="ic"><LayoutTemplate size={15} /></span>Start from a template</div>
-      <div className="start-item" onClick={onZip}><span className="ic"><CloudUpload size={15} /></span>Import from a .zip file</div>
+      <div className="start-item" onClick={onZip}><span className="ic"><CloudUpload size={15} /></span>Import an agent</div>
     </div>
     <div className="side-foot">
       <Item to="usage" icon={<ChartColumn size={19} />} label="Usage" />

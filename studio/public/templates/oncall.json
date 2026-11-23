@@ -556,7 +556,9 @@
   "memory_scopes": [
     {
       "name": "oncall_memory",
-      "options": {}
+      "options": {
+        "extractor_model": "claude"
+      }
     }
   ]
 }

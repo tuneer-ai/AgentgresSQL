@@ -4,6 +4,7 @@ import { api } from '../api';
 import { Badge, Btn, Code, Empty, ErrorBox, KindIcon, Modal, PageHead, Spinner, go, useAction, useQuery } from '../ui';
 import { readUpload, type ZipContent } from '../bundle';
 import { SkillImport } from './Skills';
+import { SqlImport } from './Transfer';
 
 export function Templates() {
   const { data, loading, error } = useQuery<any[]>('templates');
@@ -11,7 +12,7 @@ export function Templates() {
   const [zip, setZip] = useState(false);
   return <div className="page wide">
     <PageHead title="Templates" sub="Complete agents to start from: tools, skills, policies and sample data, ready to run and change."
-      actions={<Btn icon={<CloudUpload size={15} />} onClick={() => setZip(true)}>Import from a .zip file</Btn>} />
+      actions={<Btn icon={<CloudUpload size={15} />} onClick={() => setZip(true)}>Import an agent</Btn>} />
     <ErrorBox error={error} />
     {loading && !data ? <Spinner /> : !data?.length ? <Empty title="No templates found">Templates ship with the studio build (studio/public/templates).</Empty> :
       <div className="grid g2">{data.map((t) => <div key={t.file} className="tile" onClick={() => setOpen(t.file)}>
@@ -69,9 +70,15 @@ export function ImportZip({ onClose }: { onClose: () => void }) {
   const pick = async (file?: File) => { if (!file) return; try { setContent(await readUpload(file)); setErr(undefined); } catch (e: any) { setErr(e.message); } };
   if (content?.kind === 'bundle') return <BundleImport source={{ bundle: content.bundle }} onClose={onClose} />;
   if (content?.kind === 'skill') return <SkillImport initial={content} onClose={onClose} onDone={(n) => { onClose(); go(`skills/${n}`); }} />;
-  return <Modal title="Import from a .zip file" onClose={onClose}>
-    <p className="muted">Either an agent bundle exported from a studio (it contains <span className="mono">agentsql.json</span>), or a skill folder in the Agent Skills format (it contains <span className="mono">SKILL.md</span>). A bundle can also be a <span className="mono">.json</span> file.</p>
+  if (content?.kind === 'sql') return <SqlImport sql={content.sql} file={content.file} onClose={onClose} />;
+  return <Modal title="Import an agent" onClose={onClose}>
+    <p className="muted">Any of these, exported from another AgentSQL database:</p>
+    <ul className="muted small" style={{ marginTop: 0 }}>
+      <li>a <b>SQL script</b> (<span className="mono">.sql</span>), plain or native, from Export or <span className="mono">agentsql export</span>;</li>
+      <li>a <b>bundle</b>: a <span className="mono">.zip</span> with <span className="mono">agentsql.json</span>, or the <span className="mono">.json</span> itself;</li>
+      <li>a <b>skill folder</b> in the Agent Skills format, zipped (it contains <span className="mono">SKILL.md</span>).</li>
+    </ul>
     <ErrorBox error={err} />
-    <label className="btn primary" style={{ marginTop: 8 }}><CloudUpload size={15} />Choose a file<input type="file" accept=".zip,.json" hidden onChange={(e) => void pick(e.target.files?.[0])} /></label>
+    <label className="btn primary" style={{ marginTop: 8 }}><CloudUpload size={15} />Choose a file<input type="file" accept=".sql,.zip,.json" hidden onChange={(e) => void pick(e.target.files?.[0])} /></label>
   </Modal>;
 }

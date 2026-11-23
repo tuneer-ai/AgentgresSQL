@@ -20,3 +20,4 @@ export { runMigrations, migrationStatus, newMigration, readMigrations, Migration
 export { createStudio, studioDir, type StudioOptions } from './studio.js';
 export { exportBundle, importBundle, type Bundle, type ImportResult } from './bundles.js';
 export { nativeSql } from './native-sql.js';
+export { bundleToSql, usesNativeSql, type SqlFormat } from './sql-export.js';

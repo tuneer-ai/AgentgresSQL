@@ -23,6 +23,27 @@ DROP FUNCTION IF EXISTS memory.scope_opt(text, text, numeric);
 CREATE OR REPLACE FUNCTION memory.scope_opt(p_scope text, key text, dflt numeric, p_tenant text DEFAULT NULL) RETURNS numeric LANGUAGE sql STABLE AS $$
   SELECT coalesce((SELECT (options->>key)::numeric FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope), dflt)
 $$;
+-- Queue extraction for plans that only have template wording: plans learned before the scope had an
+-- extractor_model, or whose job failed. One job per plan, from its most recent successful run.
+CREATE OR REPLACE FUNCTION memory.queue_extraction(p_scope text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE extractor text := memory.scope_text(p_scope, 'extractor_model'); n int;
+BEGIN
+  IF extractor IS NULL THEN
+    PERFORM agentsql.raise('MEM102', format('memory scope %s has no extractor_model; set one first', p_scope));
+  END IF;
+  INSERT INTO memory.extraction_jobs (tenant_id, scope, run_id, plan_id, model)
+  SELECT p.tenant_id, p.scope, pv.run_id, p.plan_id, extractor
+  FROM memory.plans p
+  CROSS JOIN LATERAL (SELECT pp.run_id FROM memory.plan_provenance pp JOIN agentsql.runs r USING (run_id)
+                      WHERE pp.plan_id = p.plan_id AND pp.success ORDER BY r.created_at DESC LIMIT 1) pv
+  WHERE p.tenant_id = agentsql.tenant() AND p.scope = p_scope AND p.status <> 'retired'
+    AND coalesce(p.extracted_by, 'template') = 'template'
+    AND NOT EXISTS (SELECT 1 FROM memory.extraction_jobs j WHERE j.plan_id = p.plan_id AND j.status IN ('pending', 'running', 'done'))
+  ON CONFLICT (plan_id, run_id) DO UPDATE SET status = 'pending', error = NULL, model = EXCLUDED.model, lease_until = NULL;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
+
 CREATE OR REPLACE FUNCTION memory.scope_text(p_scope text, key text, p_tenant text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
   SELECT options->>key FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope
 $$;

@@ -97,6 +97,25 @@ describe('studio API', () => {
     expect(overview.counts.agents).toBeGreaterThan(0);
   }, 60000);
 
+  it('turns on plan extraction for a scope and writes wording for plans learned before', async () => {
+    const before = (await q('memory_scopes')).find((x: any) => x.name === 'refund_memory');
+    expect(before.options.extractor_model).toBeUndefined();
+    expect(before.template_plans).toBeGreaterThan(0);
+    const off = await call('POST', '/api/a/queue_extraction', { scope: 'refund_memory' });
+    expect(off.status).toBe(400);
+    expect(off.body.code).toBe('MEM102');
+    await a('create_scope', { name: 'refund_memory', options: { ...before.options, extractor_model: 'scripted' } });
+    const { queued } = await a('queue_extraction', { scope: 'refund_memory' });
+    expect(queued).toBe(before.template_plans);
+    expect((await a('queue_extraction', { scope: 'refund_memory' })).queued).toBe(0);   // already queued
+    expect((await q('memory_scopes')).find((x: any) => x.name === 'refund_memory').pending_jobs).toBe(queued);
+    await env.executor.extractMemory();
+    const after = (await q('memory_scopes')).find((x: any) => x.name === 'refund_memory');
+    expect(after.pending_jobs).toBe(0);
+    expect(after.template_plans).toBeLessThan(before.template_plans);
+    expect((await q('memory_jobs', { scope: 'refund_memory' })).some((j: any) => j.status === 'done')).toBe(true);
+  }, 60000);
+
   it('creates and deletes models, refusing to delete one in use', async () => {
     await a('create_model', { name: 'spare', provider: 'anthropic', options: { name: 'claude-haiku-5-5' }, secret_ref: 'env:ANTHROPIC_API_KEY' });
     expect((await q('models')).find((m: any) => m.name === 'spare')).toMatchObject({ used_by: [] });
@@ -198,6 +217,32 @@ describe('studio API', () => {
     const b = await a('export_bundle', { agent: 'refund_agent', name: 'refund' });
     for (const p of b.policies) expect(p.approval_ttl === undefined || (p.on_fail === 'require_approval' && typeof p.approval_ttl === 'string')).toBe(true);
   });
+
+  it('exports an agent as a SQL script and imports it into another tenant', async () => {
+    const plain = await a('export_sql', { agent: 'refund_agent' });
+    expect(plain).toMatchObject({ format: 'sql', agents: 2 });
+    expect(plain.sql).toMatch(/SELECT agentsql\.create_agent\('refund_agent'/);
+    const native = await a('export_sql', { agent: 'refund_agent', format: 'native' });
+    expect(native.sql).toMatch(/^CREATE AGENT refund_agent/m);
+    // native statements need the proxy, which this studio has not got
+    const refused = await call('POST', '/api/a/import_sql', { sql: native.sql });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(/--proxy/);
+    await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'sql_import', false)`);
+    try {
+      expect(await a('import_sql', { sql: plain.sql })).toMatchObject({ ok: true, native: false, agents: ['fraud_agent', 'refund_agent'] });
+      const r = await env.client.sql(`SELECT name FROM agentsql.agents WHERE tenant_id = 'sql_import' ORDER BY name`);
+      expect(r.rows.map((x: any) => x.name)).toEqual(['fraud_agent', 'refund_agent']);
+      // a script that fails changes nothing
+      const bad = await call('POST', '/api/a/import_sql', { sql: plain.sql.replace("SELECT agentsql.create_agent('refund_agent'", "SELECT agentsql.create_agent('refund_agent', 'no_such_model'") });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toMatch(/rolled back/);
+      const v = await env.client.sql(`SELECT max(version) AS v FROM agentsql.agents WHERE tenant_id = 'sql_import' AND name = 'fraud_agent'`);
+      expect(v.rows[0].v).toBe(1);
+    } finally {
+      await env.client.sql(`SELECT set_config('agentsql.tenant_id', 'default', false)`);
+    }
+  }, 60000);
 
   it('runs SQL from the console', async () => {
     const r = await call('POST', '/api/sql', { sql: 'SELECT 1 + 1 AS two' });
