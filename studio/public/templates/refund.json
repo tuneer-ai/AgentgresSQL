@@ -1,0 +1,297 @@
+{
+  "format": "agentsql-bundle",
+  "version": 1,
+  "name": "Refund agent",
+  "description": "Handles refund requests: verifies the order, asks a fraud subagent for a risk score, then refunds, denies or escalates. Refunds over $500 need finance approval; the fraud check must pass first; no personal data in answers.",
+  "setup_sql": "CREATE TABLE IF NOT EXISTS customers (id text PRIMARY KEY, name text, tier text, chargebacks int, account_age_days int);\nCREATE TABLE IF NOT EXISTS orders (id text PRIMARY KEY, customer_id text REFERENCES customers, amount numeric, status text);\nINSERT INTO customers VALUES ('c1', 'Ada', 'gold', 0, 900), ('c2', 'Bo', 'standard', 3, 12), ('c3', 'Cy', 'gold', 0, 400) ON CONFLICT DO NOTHING;\nINSERT INTO orders VALUES ('A-1042', 'c1', 42.00, 'delivered'), ('A-2001', 'c3', 900.00, 'delivered'), ('B-0077', 'c2', 120.00, 'delivered'),\n  ('A-1043', 'c1', 19.50, 'delivered'), ('A-1044', 'c3', 64.00, 'delivered') ON CONFLICT DO NOTHING;\n",
+  "notes": "Needs ANTHROPIC_API_KEY where the executor runs, and the payments MCP server in the executor config: {\"payments\": {\"command\": \"npx\", \"args\": [\"tsx\", \"examples/payments-mcp-server.ts\"]}}.",
+  "models": [
+    {
+      "name": "claude",
+      "provider": "anthropic",
+      "options": {
+        "name": "claude-haiku-5-5"
+      },
+      "secret_ref": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "fraud_check",
+      "kind": "agent",
+      "description": "Ask the fraud agent for a risk score between 0 and 1",
+      "params": [
+        {
+          "name": "order_id",
+          "type": "string"
+        }
+      ],
+      "target": {
+        "agent": "fraud_agent"
+      },
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "fraud_signals",
+      "kind": "sql",
+      "description": "Chargebacks and account age for the customer on an order",
+      "params": [
+        {
+          "name": "order_id",
+          "type": "string"
+        }
+      ],
+      "body": "SELECT c.chargebacks, c.account_age_days FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id",
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "get_order",
+      "kind": "sql",
+      "description": "Fetch an order with its customer tier",
+      "params": [
+        {
+          "name": "order_id",
+          "type": "string",
+          "description": "Order ID like A-1042"
+        }
+      ],
+      "body": "SELECT o.id, o.amount::float8 AS amount, o.status, c.tier FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id",
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "issue_refund",
+      "kind": "mcp",
+      "description": "Issue a refund through the payments API",
+      "params": [
+        {
+          "name": "order_id",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "target": {
+        "tool": "refund",
+        "server": "payments",
+        "idempotency_arg": "idempotency_key"
+      },
+      "side_effect": "write",
+      "idempotency": "key",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    }
+  ],
+  "agents": [
+    {
+      "name": "fraud_agent",
+      "model": "claude",
+      "instructions": "Score the fraud risk of an order between 0 and 1 and give a one-line reason.",
+      "tools": [
+        "fraud_signals"
+      ],
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "risk",
+          "reason"
+        ],
+        "properties": {
+          "risk": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "refund_agent",
+      "model": "claude",
+      "instructions": "You handle refund requests. Verify the order, check fraud risk, then approve, deny or escalate. Explain your decision in one sentence.",
+      "tools": [
+        "get_order",
+        "fraud_check",
+        "issue_refund"
+      ],
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "decision",
+          "reason"
+        ],
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "approve",
+              "deny",
+              "escalate"
+            ],
+            "type": "string"
+          }
+        }
+      },
+      "skills": [
+        "refund-procedure"
+      ],
+      "max_steps": 10,
+      "budget_usd": 0.5,
+      "plan_first": true,
+      "memory_scope": "refund_memory"
+    }
+  ],
+  "policies": [
+    {
+      "name": "fraud_first",
+      "target": {
+        "kind": "tool",
+        "name": "issue_refund"
+      },
+      "phase": "before_tool",
+      "phase_tool": "issue_refund",
+      "check": "step_exists('fraud_check', $$ (result->>'risk')::numeric < 0.3 $$)",
+      "on_fail": "deny",
+      "message": "Run fraud_check first; risk must be below 0.3",
+      "approval_ttl": "24:00:00",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "no_pii_out",
+      "target": {
+        "kind": "all_agents"
+      },
+      "phase": "before_output",
+      "check": "NOT contains_pii(:output::text)",
+      "on_fail": "deny",
+      "message": "Output must not contain personal data",
+      "approval_ttl": "24:00:00",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "refund_cap",
+      "target": {
+        "kind": "tool",
+        "name": "issue_refund"
+      },
+      "phase": "before_tool",
+      "phase_tool": "issue_refund",
+      "check": ":amount <= 500 OR approval_granted()",
+      "on_fail": "require_approval",
+      "message": "Refunds over $500 need finance approval",
+      "approver_role": "finance",
+      "approval_ttl": "24:00:00",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "refund_skill_limit",
+      "target": {
+        "kind": "skill",
+        "name": "refund-procedure"
+      },
+      "phase": "before_tool",
+      "phase_tool": "issue_refund",
+      "check": ":amount <= 800",
+      "on_fail": "deny",
+      "message": "The refund-procedure skill limits refunds to $800; escalate larger ones",
+      "approval_ttl": "24:00:00",
+      "priority": 100,
+      "inherit": true
+    }
+  ],
+  "policy_tests": [
+    {
+      "policy": "refund_cap",
+      "context": {
+        "args": {
+          "amount": 900
+        },
+        "approval_granted": false
+      },
+      "expected": "fail"
+    },
+    {
+      "policy": "refund_cap",
+      "context": {
+        "args": {
+          "amount": 900
+        },
+        "approval_granted": true
+      },
+      "expected": "pass"
+    },
+    {
+      "policy": "refund_cap",
+      "context": {
+        "args": {
+          "amount": 42
+        }
+      },
+      "expected": "pass"
+    }
+  ],
+  "skills": [
+    {
+      "name": "refund-procedure",
+      "description": "How to handle a customer refund request end to end - verify the order, check fraud risk, then refund, deny or escalate. Use for any request to refund an order.",
+      "body": "# Refund procedure\n\nFollow these steps for every refund request.\n\n1. **Verify the order** with `get_order`. If it doesn't exist, deny and say so.\n2. **Check fraud risk** with `fraud_check`. If the risk is 0.3 or higher, escalate to a person; do not refund.\n3. **Refund** the full order amount with `issue_refund` (this tool becomes available once this skill is loaded).\n   - Refunds over $500 need finance approval; the system will pause the run and ask.\n   - This skill also limits refunds to $800; above that, escalate.\n4. **Answer** with `decision` (`approve`, `deny` or `escalate`), a one-sentence `reason`, and the `amount` when refunded.\n\nSee `references/refund-policy.md` for the policy behind these rules.\n",
+      "frontmatter": {
+        "name": "refund-procedure",
+        "license": "Apache-2.0",
+        "metadata": {
+          "owner": "payments-team"
+        },
+        "description": "How to handle a customer refund request end to end - verify the order, check fraud risk, then refund, deny or escalate. Use for any request to refund an order.",
+        "allowed-tools": "issue_refund"
+      },
+      "files": {
+        "references/refund-policy.md": "# Refund policy (example)\n\n- Damaged or missing items are refunded in full once the order is verified.\n- Customers with three or more chargebacks, or accounts younger than 30 days, are reviewed by a person.\n- Refunds above $500 require finance approval. Refunds above $800 are always handled by the finance team.\n- Never include customer emails, card numbers or other personal data in the reason given.\n"
+      },
+      "tools": [
+        "issue_refund"
+      ],
+      "status": "active"
+    }
+  ],
+  "memory_scopes": [
+    {
+      "name": "refund_memory",
+      "options": {}
+    }
+  ]
+}

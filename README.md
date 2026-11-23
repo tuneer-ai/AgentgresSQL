@@ -111,6 +111,8 @@ npm run demo          # end-to-end demo in one process: PGlite + scripted model 
 npm test              # tests on PGlite
 ```
 
+**A web console:** `npx agentsql studio --db … --executor` opens AgentSQL Studio, where you build agents, chat with them, approve actions, and inspect runs, memory, evals and policies. Every form shows the SQL it runs. See [docs/studio.md](docs/studio.md).
+
 **Building your first agent:** the [user guide](docs/user-guide.md) walks through a complete on-call agent with SQL, code, HTTP, function, MCP and agent tools, a skill, policies and approvals.
 
 **Step-by-step setup on a Mac** (Postgres, the native SQL proxy, the executor with Claude or Bedrock, test scenarios and troubleshooting): [docs/testing-on-mac.md](docs/testing-on-mac.md).
@@ -739,6 +741,7 @@ agentsql skill export <name> <dir> --db <spec>    Write a skill as an Agent Skil
 agentsql skill list --db <spec>                   List skills
 agentsql chat <agent> --db <spec>                 Talk to an agent in the terminal (chat --demo: no setup)
 agentsql serve --db <spec> [--port] [--token]     HTTP gateway for conversations (Server-Sent Events)
+agentsql studio --db <spec> [--executor] [--proxy url]  The web console (docs/studio.md)
 agentsql memory stats|extract|eval-extraction     Memory reuse stats, extraction jobs, extractor eval
 
 Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
@@ -885,6 +888,10 @@ src/
   db.ts                    PGlite / Postgres connections
   migrations.ts            SQL-first migration runner (versioned + repeatable files, schema_migrations)
   cli.ts                   command-line interface
+  studio.ts                the studio's HTTP API (named reads and actions, SQL console, gateway, static files)
+  bundles.ts               export and import agents as portable bundles
+  native-sql.ts            native SQL generator for the studio's previews
+studio/                    AgentSQL Studio: React + Vite web console (docs/studio.md)
 examples/
   refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset
   triage.ts                triage_agent with an approval policy
@@ -970,6 +977,7 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 | Document | What's in it |
 |---|---|
 | [docs/user-guide.md](docs/user-guide.md) | **Start here:** building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
+| [docs/studio.md](docs/studio.md) | AgentSQL Studio, the web console: starting it, every page, templates and bundles, security, its HTTP API |
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
 | [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse |

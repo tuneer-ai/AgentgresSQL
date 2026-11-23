@@ -1,0 +1,418 @@
+/**
+ * `agentsql studio`: a web console for building and running agents.
+ *
+ *   GET  /                    the console (static files built from studio/)
+ *   GET  /api/info            tenant, principal, whether an executor and the native SQL console are available
+ *   GET  /api/q/:name?…       a named read (agents, runs, memory plans, eval runs, …)
+ *   POST /api/a/:name         a named action (create_agent, run_agent, decide_approval, run_eval, …)
+ *   POST /api/sql             {sql} → {rows} — through agentsql-proxy when --proxy is given, so native statements work
+ *   /v1/*                     the conversation gateway (threads, live events, answers, approvals)
+ *
+ * Every read and action is a thin layer over the SQL functions or the TypeScript client, so the
+ * console shows nothing the database doesn't hold and does nothing SQL can't. Auth is one bearer
+ * token, like the gateway; the static files are public and hold no data.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AgentSQL } from './client.js';
+import type { Db } from './db.js';
+import type { Executor } from './executor.js';
+import { gatewayHandler } from './gateway.js';
+import { parseSkillMd } from './skills.js';
+import { runEval } from './evals.js';
+import { exportBundle, importBundle } from './bundles.js';
+
+export interface StudioOptions {
+  client: AgentSQL;
+  token?: string;
+  /** A connection through agentsql-proxy, used by the SQL console so native statements (CREATE AGENT …) work. */
+  consoleDb?: Db;
+  /** An executor running in this process (so runs started here make progress without another process). */
+  executor?: Executor;
+  /** Creates an executor for evals when none runs in this process. */
+  makeExecutor?: () => Executor;
+  /** Folder with the built console (index.html). */
+  staticDir?: string;
+  heartbeatMs?: number;
+}
+
+class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
+
+async function readBody(req: http.IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  let n = 0;
+  for await (const c of req) { n += c.length; if (n > 5_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'body must be JSON'); }
+}
+
+const T = 'tenant_id = agentsql.tenant()';
+const j = (v: unknown) => JSON.stringify(v ?? null);
+const req = (a: Record<string, any>, k: string) => {
+  if (a[k] === undefined || a[k] === null || a[k] === '') throw new HttpError(400, `${k} is required`);
+  return a[k];
+};
+const int = (v: unknown, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : d; };
+
+type Ctx = { client: AgentSQL; opts: StudioOptions };
+type Handler = (a: Record<string, any>, c: Ctx) => Promise<unknown>;
+
+const rows = async (c: Ctx, sql: string, params: unknown[] = []) => (await c.client.sql(sql, params)).rows;
+
+/** Named reads. Arguments come from the query string. */
+export const QUERIES: Record<string, Handler> = {
+  overview: async (_a, c) => {
+    const [counts] = await rows(c, `SELECT
+      (SELECT count(*) FROM agentsql.agents WHERE ${T} AND is_current)::int AS agents,
+      (SELECT count(*) FROM agentsql.tools WHERE ${T} AND is_current)::int AS tools,
+      (SELECT count(*) FROM agentsql.models WHERE ${T})::int AS models,
+      (SELECT count(*) FROM agentsql.policies WHERE ${T} AND is_current)::int AS policies,
+      (SELECT count(*) FROM agentsql.skills WHERE ${T} AND is_current)::int AS skills,
+      (SELECT count(*) FROM agentsql.approvals WHERE ${T} AND status = 'pending')::int AS pending_approvals,
+      (SELECT count(*) FROM agentsql.runs WHERE ${T} AND status IN ('runnable', 'running'))::int AS active_runs,
+      (SELECT count(*) FROM agentsql.runs WHERE ${T} AND status = 'waiting')::int AS waiting_runs`);
+    const day = await rows(c, `SELECT status, count(*)::int AS n, round(sum(cost_usd), 4)::float8 AS cost
+      FROM agentsql.runs WHERE ${T} AND parent_run_id IS NULL AND created_at > now() - interval '24 hours' GROUP BY status ORDER BY n DESC`);
+    const series = await rows(c, `SELECT to_char(date_trunc('hour', created_at), 'YYYY-MM-DD"T"HH24:00') AS hour,
+        count(*)::int AS runs, count(*) FILTER (WHERE status = 'succeeded')::int AS succeeded,
+        count(*) FILTER (WHERE status IN ('failed', 'budget_exceeded', 'timed_out'))::int AS failed, round(sum(cost_usd), 4)::float8 AS cost
+      FROM agentsql.runs WHERE ${T} AND parent_run_id IS NULL AND created_at > now() - interval '24 hours' GROUP BY 1 ORDER BY 1`);
+    const recent = await rows(c, `SELECT run_id, agent_name, status, status_reason, sandbox_mode, plan_source, model_calls,
+        round(cost_usd, 4)::float8 AS cost_usd, created_at, ended_at, left(input::text, 160) AS input
+      FROM agentsql.runs WHERE ${T} AND parent_run_id IS NULL ORDER BY created_at DESC LIMIT 8`);
+    const failures = await rows(c, `SELECT s.run_id, r.agent_name, s.tool_name, s.status, s.error->>'message' AS error,
+        s.policy_result->-1->>'policy' AS policy, s.policy_result->-1->>'message' AS policy_message, s.created_at
+      FROM agentsql.steps s JOIN agentsql.runs r USING (run_id)
+      WHERE s.${T} AND s.status IN ('failed', 'blocked') AND s.created_at > now() - interval '24 hours'
+      ORDER BY s.created_at DESC LIMIT 8`);
+    return { counts, day, series, recent, failures };
+  },
+
+  models: (_a, c) => rows(c, `SELECT m.name, m.provider, m.options, m.secret_ref, m.created_at,
+      (SELECT coalesce(jsonb_agg(a.name ORDER BY a.name), '[]') FROM agentsql.agents a WHERE a.tenant_id = m.tenant_id AND a.is_current AND a.model = m.name) AS used_by
+    FROM agentsql.models m WHERE m.${T} ORDER BY m.name`),
+
+  tools: (_a, c) => rows(c, `SELECT t.name, t.version, t.kind, t.description, t.params, t.params_schema, t.body, t.target, t.side_effect,
+      t.idempotency, t.timeout_ms, t.retry, t.sandbox, t.max_result_bytes, t.created_at,
+      (SELECT coalesce(jsonb_agg(a.name ORDER BY a.name), '[]') FROM agentsql.agents a WHERE a.tenant_id = t.tenant_id AND a.is_current AND t.name = ANY (a.tools)) AS used_by,
+      (SELECT coalesce(jsonb_agg(s.name ORDER BY s.name), '[]') FROM agentsql.skills s WHERE s.tenant_id = t.tenant_id AND s.is_current AND t.name = ANY (s.tools)) AS unlocked_by
+    FROM agentsql.tools t WHERE t.${T} AND t.is_current ORDER BY t.name`),
+  tool_versions: (a, c) => rows(c, `SELECT * FROM agentsql.tools WHERE ${T} AND name = $1 ORDER BY version DESC`, [req(a, 'name')]),
+
+  agents: (_a, c) => rows(c, `SELECT a.name, a.version, a.model, a.instructions, a.tools, a.skills, a.output_schema, a.memory_scope, a.memory_mode,
+      a.max_steps, a.max_depth, a.max_fanout, a.budget_usd, a.timeout::text AS timeout, a.options, a.required_eval, a.status, a.created_at,
+      (SELECT count(*)::int FROM agentsql.runs r WHERE r.tenant_id = a.tenant_id AND r.agent_name = a.name AND r.parent_run_id IS NULL) AS runs,
+      (SELECT round(avg((r.status = 'succeeded')::int), 3)::float8 FROM agentsql.runs r WHERE r.tenant_id = a.tenant_id AND r.agent_name = a.name
+         AND r.parent_run_id IS NULL AND r.status IN ('succeeded', 'failed', 'budget_exceeded', 'timed_out')) AS success_rate,
+      (SELECT round(avg(r.cost_usd), 4)::float8 FROM agentsql.runs r WHERE r.tenant_id = a.tenant_id AND r.agent_name = a.name AND r.status = 'succeeded') AS avg_cost,
+      (SELECT max(r.created_at) FROM agentsql.runs r WHERE r.tenant_id = a.tenant_id AND r.agent_name = a.name) AS last_run_at
+    FROM agentsql.agents a WHERE a.${T} AND a.is_current ORDER BY a.name`),
+  agent_versions: (a, c) => rows(c, `SELECT version, model, tools, skills, options, status, is_current, created_at FROM agentsql.agents
+    WHERE ${T} AND name = $1 ORDER BY version DESC`, [req(a, 'name')]),
+  agent_policies: (a, c) => rows(c, `SELECT p.name, p.version, p.target_kind, p.target_name, p.phase, p.phase_tool, p.check_sql, p.on_fail, p.message
+    FROM agentsql.policies p, agentsql.agents ag
+    WHERE p.tenant_id = agentsql.tenant() AND p.is_current AND ag.tenant_id = p.tenant_id AND ag.name = $1 AND ag.is_current
+      AND (p.target_kind = 'all_agents' OR (p.target_kind = 'agent' AND p.target_name = ag.name)
+           OR (p.target_kind = 'tool' AND p.target_name = ANY (ag.tools)) OR (p.target_kind = 'skill' AND p.target_name = ANY (ag.skills)))
+    ORDER BY p.priority, p.name`, [req(a, 'name')]),
+
+  policies: (_a, c) => rows(c, `SELECT p.name, p.version, p.target_kind, p.target_name, p.phase, p.phase_tool, p.check_sql, p.on_fail, p.approver_role,
+      p.approval_ttl::text AS approval_ttl, p.message, p.priority, p.inherit, p.enabled, p.created_at,
+      (SELECT count(*)::int FROM agentsql.policy_tests t WHERE t.tenant_id = p.tenant_id AND t.policy_name = p.name) AS tests,
+      (SELECT count(*)::int FROM agentsql.steps s WHERE s.tenant_id = p.tenant_id AND s.policy_result @> jsonb_build_array(jsonb_build_object('policy', p.name))
+         AND s.created_at > now() - interval '7 days') AS decisions_7d
+    FROM agentsql.policies p WHERE p.${T} AND p.is_current ORDER BY p.name`),
+  policy_tests: (a, c) => rows(c, `SELECT test_id, policy_name, context, expected FROM agentsql.policy_tests WHERE ${T} AND policy_name = $1`, [req(a, 'name')]),
+
+  skills: (_a, c) => rows(c, `SELECT s.name, s.version, s.description, s.status, s.source, s.tools, s.frontmatter,
+      (SELECT coalesce(jsonb_agg(k ORDER BY k), '[]') FROM jsonb_object_keys(coalesce(s.files, '{}')) k) AS files,
+      (SELECT coalesce(jsonb_agg(a.name ORDER BY a.name), '[]') FROM agentsql.agents a WHERE a.tenant_id = s.tenant_id AND a.is_current AND s.name = ANY (a.skills)) AS attached_to,
+      s.created_at
+    FROM agentsql.skills s WHERE s.${T} AND s.is_current ORDER BY s.name`),
+  skill: async (a, c) => (await rows(c, `SELECT name, version, description, body, frontmatter, files, tools, status, source FROM agentsql.skills
+    WHERE ${T} AND name = $1 ${a.version ? 'AND version = $2' : 'AND is_current'}`, a.version ? [req(a, 'name'), Number(a.version)] : [req(a, 'name')]))[0] ?? null,
+
+  runs: (a, c) => {
+    const where = [`${T}`]; const p: unknown[] = [];
+    if (a.agent) { p.push(a.agent); where.push(`agent_name = $${p.length}`); }
+    if (a.status) { p.push(a.status); where.push(`status = $${p.length}`); }
+    if (a.sandbox) { p.push(a.sandbox); where.push(`sandbox_mode = $${p.length}`); }
+    if (a.q) { p.push(`%${a.q}%`); where.push(`(input::text ILIKE $${p.length} OR output::text ILIKE $${p.length})`); }
+    if (a.children !== 'true') where.push('parent_run_id IS NULL');
+    p.push(int(a.limit, 50));
+    return rows(c, `SELECT run_id, agent_name, agent_version, status, status_reason, sandbox_mode, memory_mode, plan_source, depth, parent_run_id, thread_id,
+        step_count, model_calls, round(cost_usd, 4)::float8 AS cost_usd, created_at, ended_at, left(input::text, 200) AS input, left(output::text, 200) AS output
+      FROM agentsql.runs WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT $${p.length}`, p);
+  },
+  run: async (a, c) => {
+    const id = req(a, 'id');
+    const run = await c.client.getRun(id);
+    if (!run) throw new HttpError(404, 'run not found');
+    run.children = await rows(c, `SELECT run_id, agent_name, status, status_reason, round(cost_usd, 4)::float8 AS cost_usd, model_calls, created_at, ended_at, parent_step_id
+      FROM agentsql.runs WHERE parent_run_id = $1 ORDER BY created_at`, [id]);
+    run.tree_cost_usd = Number((await rows(c, 'SELECT coalesce(sum(cost_usd), 0) AS c FROM agentsql.runs WHERE root_run_id = $1', [run.root_run_id ?? id]))[0].c);
+    return run;
+  },
+
+  approvals: (a, c) => rows(c, `SELECT ap.approval_id, ap.run_id, ap.step_id, ap.policy_name, ap.approver_role, ap.request, ap.status, ap.decided_by,
+      ap.decision_reason, ap.expires_at, ap.created_at, ap.decided_at, r.agent_name, left(r.input::text, 200) AS input, s.tool_name
+    FROM agentsql.approvals ap JOIN agentsql.runs r USING (run_id) LEFT JOIN agentsql.steps s ON s.step_id = ap.step_id
+    WHERE ap.${T} ${a.status === 'all' ? '' : a.status ? 'AND ap.status = $1' : "AND ap.status = 'pending'"}
+    ORDER BY ap.created_at DESC LIMIT 100`, a.status && a.status !== 'all' ? [a.status] : []),
+
+  questions: (_a, c) => rows(c, `SELECT s.run_id, s.step_id, s.args->>'question' AS question, s.args->'options' AS options, s.created_at,
+      r.agent_name, r.thread_id, left(r.input::text, 200) AS input
+    FROM agentsql.steps s JOIN agentsql.runs r USING (run_id)
+    WHERE s.${T} AND s.tool_name = 'ask_user' AND s.status = 'running' AND r.status = 'waiting' ORDER BY s.created_at DESC LIMIT 100`),
+  usage: (a, c) => {
+    const days = Math.min(int(a.days, 30), 365);
+    return Promise.all([
+      rows(c, `SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day, count(*) FILTER (WHERE parent_run_id IS NULL)::int AS runs,
+          count(*) FILTER (WHERE status = 'succeeded' AND parent_run_id IS NULL)::int AS succeeded, round(sum(cost_usd), 4)::float8 AS cost,
+          sum(model_calls)::int AS model_calls, sum(tokens_in)::bigint AS tokens_in, sum(tokens_out)::bigint AS tokens_out
+        FROM agentsql.runs WHERE ${T} AND created_at > now() - make_interval(days => $1) GROUP BY 1 ORDER BY 1`, [days]),
+      rows(c, `SELECT agent_name, count(*) FILTER (WHERE parent_run_id IS NULL)::int AS runs, round(sum(cost_usd), 4)::float8 AS cost,
+          round(avg(cost_usd) FILTER (WHERE status = 'succeeded' AND parent_run_id IS NULL), 4)::float8 AS cost_per_success,
+          round(avg((status = 'succeeded')::int) FILTER (WHERE parent_run_id IS NULL AND status IN ('succeeded', 'failed', 'budget_exceeded', 'timed_out')), 3)::float8 AS success_rate,
+          sum(model_calls)::int AS model_calls
+        FROM agentsql.runs WHERE ${T} AND created_at > now() - make_interval(days => $1) GROUP BY 1 ORDER BY cost DESC NULLS LAST`, [days]),
+      rows(c, `SELECT coalesce(plan_source, 'memory off') AS plan_source, count(*)::int AS runs,
+          round(avg(cost_usd) FILTER (WHERE status = 'succeeded'), 4)::float8 AS cost_per_success, round(avg(model_calls), 1)::float8 AS avg_calls
+        FROM agentsql.runs WHERE ${T} AND parent_run_id IS NULL AND sandbox_mode = 'live' AND created_at > now() - make_interval(days => $1) GROUP BY 1 ORDER BY 2 DESC`, [days]),
+    ]).then(([daily, agents, plan_sources]) => ({ daily, agents, plan_sources }));
+  },
+  threads: (_a, c) => rows(c, `SELECT t.thread_id, t.agent_name, t.title, t.status, t.created_by, t.created_at, t.updated_at,
+      (SELECT left(m.content, 160) FROM agentsql.messages m WHERE m.thread_id = t.thread_id ORDER BY m.seq DESC LIMIT 1) AS last_message,
+      (SELECT count(*)::int FROM agentsql.messages m WHERE m.thread_id = t.thread_id) AS messages
+    FROM agentsql.threads t WHERE t.${T} ORDER BY t.updated_at DESC LIMIT 100`),
+  thread: async (a, c) => ({
+    thread: (await rows(c, `SELECT * FROM agentsql.threads WHERE ${T} AND thread_id = $1`, [req(a, 'id')]))[0] ?? null,
+    messages: await c.client.threadMessages(a.id),
+    open_question: (await rows(c, `SELECT s.run_id, s.args->>'question' AS question, s.args->'options' AS options FROM agentsql.steps s
+      JOIN agentsql.runs r USING (run_id) WHERE r.thread_id = $1 AND s.tool_name = 'ask_user' AND s.status = 'running' ORDER BY s.created_at DESC LIMIT 1`, [a.id]))[0] ?? null,
+  }),
+
+  memory_scopes: (_a, c) => rows(c, `SELECT x.name, x.options,
+      (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name) AS plans,
+      (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status = 'active') AS active,
+      (SELECT count(*)::int FROM memory.facts f WHERE f.tenant_id = x.tenant_id AND f.scope = x.name AND f.valid_to IS NULL) AS facts,
+      (SELECT coalesce(jsonb_agg(a.name ORDER BY a.name), '[]') FROM agentsql.agents a WHERE a.tenant_id = x.tenant_id AND a.is_current AND a.memory_scope = x.name) AS agents
+    FROM memory.scopes x WHERE x.${T} ORDER BY x.name`),
+  memory_stats: async (a, c) => (await rows(c, 'SELECT memory.stats($1) AS s', [req(a, 'scope')]))[0].s,
+  memory_series: (a, c) => rows(c, 'SELECT * FROM memory.stats_series($1, $2)', [req(a, 'scope'), int(a.batch, 10)]),
+  memory_plans: (a, c) => rows(c, `SELECT plan_id, title, goal_text, status, uses, successes, round(score, 3)::float8 AS score, round(avg_cost_usd, 4)::float8 AS avg_cost_usd,
+      round(avg_steps, 1)::float8 AS avg_steps, structure_sig, extracted_by, retired_reason, last_used_at, created_at
+    FROM memory.plans WHERE ${T} AND scope = $1 ORDER BY uses DESC, last_used_at DESC NULLS LAST LIMIT 200`, [req(a, 'scope')]),
+  memory_plan: async (a, c) => {
+    const p = (await rows(c, 'SELECT memory.get_plan($1) AS p', [req(a, 'id')]))[0].p;
+    if (!p) throw new HttpError(404, 'plan not found');
+    p.provenance = await rows(c, `SELECT pp.run_id, pp.success, round(pp.cost_usd, 4)::float8 AS cost_usd, pp.steps, r.created_at
+      FROM memory.plan_provenance pp LEFT JOIN agentsql.runs r USING (run_id) WHERE pp.plan_id = $1 ORDER BY r.created_at DESC NULLS LAST LIMIT 50`, [a.id]);
+    return p;
+  },
+  memory_graphs: (a, c) => rows(c, `SELECT goal_hash, paths, gherkin, graph, updated_at,
+      (SELECT goal_text FROM memory.plans p WHERE p.tenant_id = g.tenant_id AND p.scope = g.scope AND p.goal_hash = g.goal_hash LIMIT 1) AS goal_text
+    FROM memory.goal_graphs g WHERE g.${T} AND g.scope = $1 ORDER BY paths DESC, updated_at DESC LIMIT 100`, [req(a, 'scope')]),
+  memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to
+    FROM memory.facts WHERE ${T} AND scope = $1 ${a.subject ? 'AND subject ILIKE $2' : ''} ${a.history === 'true' ? '' : 'AND valid_to IS NULL'}
+    ORDER BY valid_from DESC LIMIT 200`, a.subject ? [req(a, 'scope'), `%${a.subject}%`] : [req(a, 'scope')]),
+  memory_jobs: (a, c) => rows(c, `SELECT job_id, run_id, plan_id, model, status, attempts, error, round(cost_usd, 5)::float8 AS cost_usd, created_at, finished_at
+    FROM memory.extraction_jobs WHERE ${T} AND scope = $1 ORDER BY created_at DESC LIMIT 100`, [req(a, 'scope')]),
+  memory_matches: (a, c) => rows(c, `SELECT match_id, run_id, mode, goal, match_kind, returned, created_at FROM memory.match_log
+    WHERE ${T} AND scope = $1 ORDER BY created_at DESC LIMIT 100`, [req(a, 'scope')]),
+  memory_match: (a, c) => rows(c, `SELECT plan_id, match_kind, round(similarity::numeric, 3)::float8 AS similarity, score, uses, gherkin, graph
+    FROM memory.match_plan($1, $2, $3)`, [req(a, 'goal'), req(a, 'scope'), a.mode || 'auto']),
+  memory_procedure: (a, c) => rows(c, 'SELECT * FROM memory.match_procedure($1, $2, $3)', [req(a, 'tool'), req(a, 'context'), req(a, 'scope')]),
+
+  templates: async (_a, c) => {
+    const dir = c.opts.staticDir ?? studioDir();
+    const tdir = dir ? path.join(dir, 'templates') : undefined;
+    if (!tdir || !fs.existsSync(tdir)) return [];
+    return fs.readdirSync(tdir).filter((f) => f.endsWith('.json')).map((f) => {
+      const b = JSON.parse(fs.readFileSync(path.join(tdir, f), 'utf8'));
+      return { file: f, name: b.name, description: b.description, notes: b.notes, agents: (b.agents ?? []).map((x: any) => x.name),
+        tools: (b.tools ?? []).map((x: any) => ({ name: x.name, kind: x.kind })), skills: (b.skills ?? []).map((x: any) => x.name),
+        policies: (b.policies ?? []).length, has_setup: !!b.setup_sql };
+    });
+  },
+  template: async (a, c) => {
+    const dir = c.opts.staticDir ?? studioDir();
+    const f = path.basename(String(req(a, 'file')));
+    const file = dir ? path.join(dir, 'templates', f) : '';
+    if (!file || !fs.existsSync(file)) throw new HttpError(404, 'template not found');
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  },
+  eval_datasets: (_a, c) => rows(c, `SELECT d.name, d.description, d.created_at,
+      (SELECT count(*)::int FROM agentsql.eval_cases x WHERE x.tenant_id = d.tenant_id AND x.dataset = d.name) AS cases
+    FROM agentsql.eval_datasets d WHERE d.${T} ORDER BY d.name`),
+  eval_cases: (a, c) => rows(c, `SELECT case_id, dataset, input, expected, expected_trajectory, expected_policy, mocks, tags, weight, created_at
+    FROM agentsql.eval_cases WHERE ${T} AND dataset = $1 ORDER BY created_at`, [req(a, 'dataset')]),
+  scorers: (_a, c) => rows(c, `SELECT name, kind, spec FROM agentsql.scorers WHERE ${T} ORDER BY name`),
+  evals: (_a, c) => rows(c, `SELECT e.name, e.agent_name, e.dataset, e.scorers, e.aggregate, e.threshold::float8 AS threshold, e.settings,
+      (SELECT to_jsonb(r) FROM (SELECT eval_run_id, agent_version, status, round(score, 3)::float8 AS score, round(cost_usd, 4)::float8 AS cost_usd, started_at, finished_at
+         FROM agentsql.eval_runs x WHERE x.tenant_id = e.tenant_id AND x.eval_name = e.name ORDER BY x.started_at DESC LIMIT 1) r) AS last_run
+    FROM agentsql.evals e WHERE e.${T} ORDER BY e.name`),
+  eval_runs: (a, c) => rows(c, `SELECT eval_run_id, eval_name, agent_name, agent_version, status, round(score, 3)::float8 AS score, scores_by_scorer,
+      round(cost_usd, 4)::float8 AS cost_usd, started_at, finished_at
+    FROM agentsql.eval_runs WHERE ${T} ${a.eval ? 'AND eval_name = $1' : ''} ORDER BY started_at DESC LIMIT 100`, a.eval ? [a.eval] : []),
+  eval_results: (a, c) => rows(c, `SELECT r.case_id, r.repeat, r.run_id, r.scores, round(r.score, 3)::float8 AS score, r.passed, r.notes,
+      x.input, x.expected, ru.status AS run_status, ru.output, round(ru.cost_usd, 4)::float8 AS cost_usd
+    FROM agentsql.eval_case_results r JOIN agentsql.eval_cases x USING (case_id) LEFT JOIN agentsql.runs ru ON ru.run_id = r.run_id
+    WHERE r.eval_run_id = $1 ORDER BY x.created_at, r.repeat`, [req(a, 'id')]),
+};
+
+/** Named actions. Arguments come from the JSON body. */
+export const ACTIONS: Record<string, Handler> = {
+  create_model: async (a, c) => { await c.client.createModel(req(a, 'name'), req(a, 'provider'), a.options ?? {}, a.secret_ref || undefined); return { ok: true }; },
+  delete_model: async (a, c) => {
+    const used = await rows(c, `SELECT name FROM agentsql.agents WHERE ${T} AND is_current AND (model = $1 OR options->>'reviewer_model' = $1)`, [req(a, 'name')]);
+    if (used.length) throw new HttpError(409, `model ${a.name} is used by ${used.map((r: any) => r.name).join(', ')}; point them at another model first`);
+    await c.client.sql(`DELETE FROM agentsql.models WHERE ${T} AND name = $1`, [a.name]);
+    return { ok: true };
+  },
+  create_tool: async (a, c) => ({ version: await c.client.createTool(a as any) }),
+  create_agent: async (a, c) => ({ version: await c.client.createAgent(a as any) }),
+  activate_agent_version: async (a, c) => { await c.client.activateAgentVersion(req(a, 'name'), Number(req(a, 'version'))); return { ok: true }; },
+  create_policy: async (a, c) => ({ version: await c.client.createPolicy(a as any) }),
+  add_policy_test: async (a, c) => { await c.client.createPolicyTest(req(a, 'policy'), a.context ?? {}, req(a, 'expected')); return { ok: true }; },
+  delete_policy_test: async (a, c) => { await c.client.sql(`DELETE FROM agentsql.policy_tests WHERE ${T} AND test_id = $1`, [req(a, 'test_id')]); return { ok: true }; },
+  test_policies: async (a, c) => c.client.testPolicies(a.policy || undefined),
+
+  import_skill: async (a, c) => {
+    const { frontmatter, body } = parseSkillMd(req(a, 'skill_md'));
+    if (!frontmatter.name || !frontmatter.description) throw new HttpError(400, 'SKILL.md needs name and description in its frontmatter');
+    const allowed = frontmatter['allowed-tools'];
+    const tools = Array.isArray(allowed) ? allowed.map(String) : typeof allowed === 'string' ? allowed.split(/[\s,]+/).filter(Boolean) : [];
+    const version = await c.client.createSkill({ name: frontmatter.name, description: frontmatter.description, body, frontmatter,
+      files: a.files ?? {}, tools, status: a.draft ? 'draft' : 'active', source: 'imported' });
+    return { name: frontmatter.name, version };
+  },
+  attach_skill: async (a, c) => { await c.client.attachSkill(req(a, 'agent'), req(a, 'skill')); return { ok: true }; },
+  detach_skill: async (a, c) => { await c.client.detachSkill(req(a, 'agent'), req(a, 'skill')); return { ok: true }; },
+  publish_skill: async (a, c) => { await c.client.publishSkill(req(a, 'name'), Number(req(a, 'version'))); return { ok: true }; },
+  retire_skill: async (a, c) => { await c.client.retireSkill(req(a, 'name')); return { ok: true }; },
+  draft_skill_from_plan: async (a, c) => ({ version: await c.client.draftSkillFromPlan(req(a, 'plan_id'), req(a, 'skill_name')) }),
+
+  run_agent: async (a, c) => ({ run_id: await c.client.run(req(a, 'agent'), a.input ?? '', a.options ?? {}) }),
+  cancel_run: async (a, c) => { await c.client.sql('SELECT agentsql.cancel_run($1, true, $2)', [req(a, 'run_id'), a.reason ?? 'cancelled in studio']); return { ok: true }; },
+  replay_run: async (a, c) => ({ run_id: await c.client.replay(req(a, 'run_id'), a.overrides ?? {}) }),
+  replay_diff: async (a, c) => c.client.replayDiff(req(a, 'run_id')),
+  record_outcome: async (a, c) => { await c.client.recordOutcome(req(a, 'run_id'), !!a.success, a.score ?? undefined, a.feedback ?? undefined); return { ok: true }; },
+  decide_approval: async (a, c) => {
+    if (!['approve', 'deny'].includes(a.decision)) throw new HttpError(400, 'decision must be approve or deny');
+    await c.client.decideApproval(req(a, 'approval_id'), a.decision, a.reason || undefined, a.decided_by || undefined);
+    return { ok: true };
+  },
+  answer_question: async (a, c) => ({ answered: await c.client.answerQuestion(req(a, 'run_id'), req(a, 'text')) }),
+  start_thread: async (a, c) => ({ thread_id: await c.client.startThread(req(a, 'agent'), a.title || undefined) }),
+  send_message: async (a, c) => c.client.sendMessage(req(a, 'thread_id'), req(a, 'text')),
+
+  create_scope: async (a, c) => { await c.client.createMemoryScope(req(a, 'name'), a.options ?? {}); return { ok: true }; },
+  retire_plan: async (a, c) => { await c.client.sql('SELECT memory.retire_plan($1)', [req(a, 'plan_id')]); return { ok: true }; },
+  promote_plan: async (a, c) => { await c.client.sql('SELECT memory.promote_plan($1)', [req(a, 'plan_id')]); return { ok: true }; },
+  forget_run: async (a, c) => c.client.forgetRun(req(a, 'run_id')),
+
+  create_dataset: async (a, c) => { await c.client.sql('SELECT agentsql.create_dataset($1, $2)', [req(a, 'name'), a.description ?? null]); return { ok: true }; },
+  add_case: async (a, c) => {
+    const opts = Object.fromEntries(Object.entries({ mocks: a.mocks, expected_trajectory: a.expected_trajectory, expected_policy: a.expected_policy, tags: a.tags, weight: a.weight })
+      .filter(([, v]) => v !== undefined && v !== null && v !== ''));
+    return (await rows(c, 'SELECT agentsql.add_case($1, $2, $3, $4) AS id', [req(a, 'dataset'), j(a.input ?? ''), j(a.expected ?? {}), j(opts)]))[0];
+  },
+  delete_case: async (a, c) => { await c.client.sql(`DELETE FROM agentsql.eval_cases WHERE ${T} AND case_id = $1`, [req(a, 'case_id')]); return { ok: true }; },
+  create_scorer: async (a, c) => { await c.client.sql('SELECT agentsql.create_scorer($1, $2, $3)', [req(a, 'name'), req(a, 'kind'), j(a.spec ?? {})]); return { ok: true }; },
+  create_eval: async (a, c) => {
+    await c.client.sql('SELECT agentsql.create_eval($1, $2, $3, $4, $5, $6, $7)',
+      [req(a, 'name'), req(a, 'agent'), req(a, 'dataset'), j(req(a, 'scorers')), Number(a.threshold ?? 0.8), a.aggregate ?? 'weighted_mean', j(a.settings ?? { sandbox: 'stub', memory: 'off', repeats: 1 })]);
+    return { ok: true };
+  },
+  export_bundle: async (a, c) => exportBundle(c.client, Array.isArray(a.agents) ? a.agents : [req(a, 'agent')], { name: a.name, description: a.description, setup_sql: a.setup_sql, notes: a.notes }),
+  import_bundle: async (a, c) => importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false }),
+  run_eval: async (a, c) => {
+    const ex = c.opts.executor ?? c.opts.makeExecutor?.();
+    if (!ex) throw new HttpError(409, 'no executor: start studio with --executor to run evals here, or use agentsql eval');
+    try { return await runEval(c.client, ex, req(a, 'eval'), a.agent_version ? { agentVersion: Number(a.agent_version) } : {}); }
+    finally { if (ex !== c.opts.executor) await ex.stop(); }
+  },
+};
+
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon' };
+
+/** The built console: dist/studio next to the compiled code, or dist/studio in the repository (not the unbuilt studio/ sources). */
+export function studioDir(): string | undefined {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  // dist/src/studio.js → dist/studio; src/studio.ts (tsx) → dist/studio in the repository
+  for (const c of [path.join(here, '..', 'studio'), path.join(here, '..', 'dist', 'studio')]) {
+    if (fs.existsSync(path.join(c, 'index.html')) && fs.existsSync(path.join(c, 'assets'))) return c;
+  }
+  return undefined;
+}
+
+export function createStudio(o: StudioOptions): http.Server {
+  const ctx: Ctx = { client: o.client, opts: o };
+  const gateway = gatewayHandler({ client: o.client, token: o.token, heartbeatMs: o.heartbeatMs });
+  const dir = o.staticDir ?? studioDir();
+  const send = (res: http.ServerResponse, status: number, data: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(data, (_k, v) => (typeof v === 'bigint' ? Number(v) : v)));
+  };
+
+  return http.createServer(async (rq, res) => {
+    try {
+      const url = new URL(rq.url ?? '/', 'http://local');
+      const p = url.pathname;
+      if (p === '/health') return send(res, 200, { ok: true });
+      if (p.startsWith('/v1/')) return gateway(rq, res);
+      if (p.startsWith('/api/')) {
+        if (o.token) {
+          const got = (rq.headers.authorization ?? '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token');
+          if (got !== o.token) throw new HttpError(401, 'unauthorized');
+        }
+        let m: RegExpMatchArray | null;
+        if (rq.method === 'GET' && p === '/api/info') {
+          const r = (await o.client.sql(`SELECT agentsql.tenant() AS tenant, agentsql.principal() AS principal,
+              (SELECT max(version) FROM agentsql.schema_migrations WHERE kind = 'versioned') AS schema_version`)).rows[0];
+          return send(res, 200, { ...r, executor: !!o.executor, native_sql: !!o.consoleDb, evals: !!(o.executor || o.makeExecutor) });
+        }
+        if (rq.method === 'GET' && (m = p.match(/^\/api\/q\/([a-z_]+)$/))) {
+          const h = QUERIES[m[1]];
+          if (!h) throw new HttpError(404, `no query ${m[1]}`);
+          return send(res, 200, await h(Object.fromEntries(url.searchParams), ctx));
+        }
+        if (rq.method === 'POST' && (m = p.match(/^\/api\/a\/([a-z_]+)$/))) {
+          const h = ACTIONS[m[1]];
+          if (!h) throw new HttpError(404, `no action ${m[1]}`);
+          return send(res, 200, await h(await readBody(rq), ctx));
+        }
+        if (rq.method === 'POST' && p === '/api/sql') {
+          const b = await readBody(rq);
+          if (typeof b.sql !== 'string' || !b.sql.trim()) throw new HttpError(400, 'sql is required');
+          const db = o.consoleDb ?? o.client.db;
+          const t0 = Date.now();
+          const r = await db.query(b.sql);
+          return send(res, 200, { rows: r.rows, ms: Date.now() - t0, native: !!o.consoleDb });
+        }
+        throw new HttpError(404, 'not found');
+      }
+      // the console itself
+      if (!dir) { res.writeHead(503, { 'content-type': 'text/plain' }); res.end('The studio UI is not built. Run: npm run build:studio'); return; }
+      const rel = path.normalize(decodeURIComponent(p)).replace(/^([/\\])+/, '');
+      let file = path.join(dir, rel);
+      if (!file.startsWith(dir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dir, 'index.html');   // client-side routes
+      res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
+        'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable' });
+      fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (res.headersSent) { res.end(); return; }
+      const err = e as Error;
+      const code = /\b(AS\d{3}|MEM\d{3})\b/.exec(err.message)?.[0];
+      // a Postgres error the request caused (bad SQL, a constraint, a RAISE) is the caller's to fix: 400;
+      // connection, resource and internal errors stay 500
+      const sqlstate = typeof (e as any)?.code === 'string' && /^[0-9A-Z]{5}$/.test((e as any).code) ? (e as any).code as string : undefined;
+      const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code ? 400
+        : sqlstate && !/^(08|53|57|58|XX)/.test(sqlstate) ? 400 : 500;
+      send(res, status, { error: err.message.replace(/^error: /, ''), ...(code ? { code } : sqlstate ? { sqlstate } : {}) });
+    }
+  });
+}
