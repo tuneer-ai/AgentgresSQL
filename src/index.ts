@@ -17,3 +17,6 @@ export { runChat, type ChatOptions } from './chat.js';
 export { createGateway, type GatewayOptions } from './gateway.js';
 export { ReplyStreamer, DeltaBatcher, decodePartialString, sseEvents, REPLY_FIELDS } from './streaming.js';
 export { runMigrations, migrationStatus, newMigration, readMigrations, MigrationError, type MigrateOptions, type MigrationStatus, type MigrationFile } from './migrations.js';
+export { createStudio, studioDir, type StudioOptions } from './studio.js';
+export { exportBundle, importBundle, type Bundle, type ImportResult } from './bundles.js';
+export { nativeSql } from './native-sql.js';

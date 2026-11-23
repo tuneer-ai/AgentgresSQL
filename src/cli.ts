@@ -11,6 +11,8 @@ import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from '.
 import { runEval } from './evals.js';
 import { runChat } from './chat.js';
 import { createGateway } from './gateway.js';
+import { createStudio } from './studio.js';
+import crypto from 'node:crypto';
 import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js';
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
@@ -42,6 +44,8 @@ Usage:
                                                         Talk to an agent in the terminal, with live replies
   agentsql chat --demo                                  The same with a built-in support agent (no setup, no keys)
   agentsql serve --db <spec> [--port 8080] [--host 127.0.0.1] [--token t] [--executor] [--cors <origin>]
+  agentsql studio --db <spec> [--port 7700] [--token t] [--executor] [--mcp f.json] [--proxy <postgres url via agentsql-proxy>]
+                                                        Web console: build, run, chat, approve, memory, evals, SQL
                                                         HTTP gateway for conversations with Server-Sent Events
   agentsql memory stats <scope> --db <spec> [--batch n]  Reuse rate and cost per success, overall and per batch of runs
   agentsql memory extract --db <spec>                   Run pending extraction jobs (cheap-model Gherkin) and exit
@@ -190,6 +194,24 @@ async function main() {
       const host = flags.host ?? '127.0.0.1';
       server.listen(port, host, () => console.log(`agentsql gateway on http://${host}:${port}${ex ? ` with executor ${ex.id}` : ''}`));
       const shutdown = async () => { server.close(); await ex?.stop(); await c.close(); process.exit(0); };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+      return;
+    }
+    case 'studio': {
+      const c = await open(flags);
+      const ex = flags.executor ? executor(c, { ...flags, quiet: flags.verbose ? '' : 'true' }) : undefined;
+      ex?.start();
+      const consoleDb = flags.proxy ? await openDb(flags.proxy, { tenant: flags.tenant, principal: flags.principal }, { max: 2 }) : undefined;
+      const token = flags.token ?? process.env.AGENTSQL_STUDIO_TOKEN ?? crypto.randomBytes(12).toString('hex');
+      const server = createStudio({ client: c, token, consoleDb, executor: ex, makeExecutor: () => executor(c, { ...flags, quiet: 'true' }) });
+      const port = Number(flags.port ?? 7700);
+      const host = flags.host ?? '127.0.0.1';
+      server.listen(port, host, () => {
+        console.log(`AgentSQL Studio on http://${host}:${port}/?token=${token}`);
+        console.log(`  executor: ${ex ? 'running in this process' : 'none (start one, or pass --executor)'}; SQL console: ${consoleDb ? 'native SQL through the proxy' : 'plain SQL (pass --proxy for native statements)'}`);
+      });
+      const shutdown = async () => { server.close(); await ex?.stop(); await consoleDb?.close(); await c.close(); process.exit(0); };
       process.on('SIGINT', shutdown);
       process.on('SIGTERM', shutdown);
       return;

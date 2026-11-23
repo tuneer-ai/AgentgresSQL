@@ -42,6 +42,11 @@ async function body(req: http.IncomingMessage): Promise<any> {
 const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
 
 export function createGateway(o: GatewayOptions): http.Server {
+  return http.createServer(gatewayHandler(o));
+}
+
+/** The gateway's request handler, for mounting under another server (agentsql studio serves /v1/* with it). */
+export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
   const { client } = o;
   const send = (res: http.ServerResponse, status: number, data: unknown) => {
     res.writeHead(status, { 'content-type': 'application/json', ...cors() });
@@ -51,7 +56,7 @@ export function createGateway(o: GatewayOptions): http.Server {
     ? { 'access-control-allow-origin': o.corsOrigin, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' }
     : {});
 
-  return http.createServer(async (req, res) => {
+  return async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://local');
       const p = url.pathname;
@@ -124,5 +129,5 @@ export function createGateway(o: GatewayOptions): http.Server {
       const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code ? 400 : 500;
       send(res, status, { error: err.message, ...(code ? { code } : {}) });
     }
-  });
+  };
 }

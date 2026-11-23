@@ -1,0 +1,567 @@
+{
+  "format": "agentsql-bundle",
+  "version": 1,
+  "name": "On-call assistant",
+  "description": "Investigates a service problem, opens an incident, restarts or rolls back by the runbook (tier-1 restarts need SRE approval) and tells the owning team. Uses SQL, code, function, HTTP, MCP and agent tools, a skill and six policies.",
+  "setup_sql": "-- Step 1: the data the agent works with. Ordinary tables; the agent reads and writes them through tools.\nCREATE TABLE services (\n  name    text PRIMARY KEY,\n  team    text NOT NULL,\n  channel text NOT NULL,          -- where the owning team talks\n  tier    int  NOT NULL,          -- 1 = most critical\n  runbook text NOT NULL\n);\nCREATE TABLE deploys (service text REFERENCES services, version text, deployed_at timestamptz, deployed_by text);\nCREATE TABLE incidents (id serial PRIMARY KEY, service text, severity text, summary text, opened_at timestamptz DEFAULT now());\n\nINSERT INTO services VALUES\n  ('checkout-api', 'payments',  '#team-payments',  1, 'If the newest deploy is under 2 hours old, roll it back (rollback-procedure skill). Otherwise escalate.'),\n  ('auth-api',     'identity',  '#team-identity',  1, 'Restart is safe at any time.'),\n  ('search-api',   'discovery', '#team-discovery', 2, 'Restart is safe at any time.'),\n  ('email-worker', 'growth',    '#team-growth',    3, 'Restart is safe at any time.');\n\nINSERT INTO deploys VALUES\n  ('checkout-api', 'v412', now() - interval '35 minutes', 'ci-bot'),\n  ('checkout-api', 'v411', now() - interval '2 days',     'ci-bot'),\n  ('auth-api',     'v77',  now() - interval '9 days',     'ci-bot'),\n  ('search-api',   'v88',  now() - interval '6 days',     'ci-bot');\n",
+  "notes": "Needs, where the executor runs: ANTHROPIC_API_KEY; OPS_SIGNING_KEY and OPS_API_TOKEN, shared with the ops API (npx tsx examples/oncall/ops-api.ts); and the notify MCP server in the executor config (--mcp examples/oncall/mcp.json). See docs/user-guide.md.",
+  "models": [
+    {
+      "name": "claude",
+      "provider": "anthropic",
+      "options": {
+        "name": "claude-haiku-5-5",
+        "max_tokens": 4096
+      },
+      "secret_ref": "env:ANTHROPIC_API_KEY"
+    }
+  ],
+  "tools": [
+    {
+      "name": "analyze",
+      "kind": "code",
+      "description": "Run Python (standard library only) for arithmetic or data analysis. `input` holds the data you pass.",
+      "params": [
+        {
+          "name": "code",
+          "type": "string",
+          "description": "Python; the value of the last expression is the result"
+        },
+        {
+          "name": "input",
+          "type": "object",
+          "required": false
+        }
+      ],
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 5000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "sandbox": {
+        "language": "python",
+        "timeout_ms": 5000
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "ask_log_analyst",
+      "kind": "agent",
+      "description": "Ask the log analyst what the logs of a service say",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        },
+        {
+          "name": "question",
+          "type": "string"
+        }
+      ],
+      "target": {
+        "agent": "log_analyst"
+      },
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "dependency_status",
+      "kind": "http",
+      "description": "Current status of an upstream dependency",
+      "params": [
+        {
+          "enum": [
+            "payments-gateway",
+            "identity-provider",
+            "postgres"
+          ],
+          "name": "dependency",
+          "type": "string"
+        }
+      ],
+      "target": {
+        "url": "http://127.0.0.1:8787/status/{{dependency}}",
+        "method": "GET",
+        "headers": {
+          "authorization": "Bearer {{env:OPS_API_TOKEN}}"
+        }
+      },
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "error_rate",
+      "kind": "function",
+      "description": "Requests, errors and error rate of a service over the last N minutes",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        },
+        {
+          "name": "minutes",
+          "type": "integer",
+          "description": "Window to look at, 5 to 60"
+        }
+      ],
+      "target": {
+        "http": {
+          "url": "http://127.0.0.1:8787/error_rate",
+          "method": "POST",
+          "signing_secret": "env:OPS_SIGNING_KEY"
+        }
+      },
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "get_service",
+      "kind": "sql",
+      "description": "Look up a service: owning team, team channel, tier (1 = most critical) and runbook",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "Service name, e.g. checkout-api"
+        }
+      ],
+      "body": "SELECT name, team, channel, tier, runbook FROM services WHERE name = :name",
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "notify_team",
+      "kind": "mcp",
+      "description": "Post a message to a team channel",
+      "params": [
+        {
+          "name": "channel",
+          "type": "string",
+          "description": "Team channel, e.g. #team-payments"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ],
+      "target": {
+        "tool": "post_message",
+        "server": "notify",
+        "idempotency_arg": "idempotency_key"
+      },
+      "side_effect": "write",
+      "idempotency": "key",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "open_incident",
+      "kind": "sql",
+      "description": "Open an incident record; returns its id",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        },
+        {
+          "enum": [
+            "sev1",
+            "sev2",
+            "sev3"
+          ],
+          "name": "severity",
+          "type": "string"
+        },
+        {
+          "name": "summary",
+          "type": "string"
+        }
+      ],
+      "body": "INSERT INTO incidents (service, severity, summary) VALUES (:service, :severity, :summary) RETURNING id",
+      "side_effect": "write",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "recent_deploys",
+      "kind": "sql",
+      "description": "The last 5 deploys of a service, newest first, with minutes since each",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        }
+      ],
+      "body": "SELECT version, deployed_by, round(extract(epoch FROM now() - deployed_at) / 60) AS minutes_ago\n       FROM deploys WHERE service = :service ORDER BY deployed_at DESC LIMIT 5",
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "restart_service",
+      "kind": "function",
+      "description": "Rolling restart of every instance of a service. Only when the runbook says a restart is safe.",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        },
+        {
+          "name": "reason",
+          "type": "string"
+        }
+      ],
+      "target": {
+        "http": {
+          "url": "http://127.0.0.1:8787/restart",
+          "method": "POST",
+          "signing_secret": "env:OPS_SIGNING_KEY"
+        }
+      },
+      "side_effect": "write",
+      "idempotency": "key",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "rollback_deploy",
+      "kind": "function",
+      "description": "Roll a service back to an earlier version",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        },
+        {
+          "name": "version",
+          "type": "string",
+          "description": "The version to go back to"
+        }
+      ],
+      "target": {
+        "http": {
+          "url": "http://127.0.0.1:8787/rollback",
+          "method": "POST",
+          "signing_secret": "env:OPS_SIGNING_KEY"
+        }
+      },
+      "side_effect": "write",
+      "idempotency": "key",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
+      "name": "search_logs",
+      "kind": "function",
+      "description": "The last 30 log lines of a service",
+      "params": [
+        {
+          "name": "service",
+          "type": "string"
+        }
+      ],
+      "target": {
+        "http": {
+          "url": "http://127.0.0.1:8787/logs",
+          "method": "POST",
+          "signing_secret": "env:OPS_SIGNING_KEY"
+        },
+        "select": [
+          "level",
+          "msg"
+        ]
+      },
+      "side_effect": "read",
+      "idempotency": "none",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    }
+  ],
+  "agents": [
+    {
+      "name": "log_analyst",
+      "model": "claude",
+      "instructions": "You read a service's recent logs and report the most likely cause of its errors in one sentence, quoting the error line.",
+      "tools": [
+        "search_logs",
+        "analyze"
+      ],
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "finding",
+          "evidence"
+        ],
+        "properties": {
+          "finding": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      },
+      "max_steps": 6
+    },
+    {
+      "name": "oncall_agent",
+      "model": "claude",
+      "instructions": "You are the on-call assistant for the platform team. When someone reports a problem with a service:\n1. Look up the service and its runbook, measure its error rate and check recent deploys.\n2. If it is healthy (error_percent under 1), say so and do nothing else.\n3. If it is unhealthy, ask the log analyst what the logs say, then open an incident (sev1 for tier 1, sev2 otherwise) before changing anything.\n4. Do what the runbook says. Use a skill when the runbook names one. If the runbook does not cover the situation, escalate.\n5. Tell the owning team in its channel what you found and did.\nUse analyze only for calculations over many numbers, not for simple arithmetic.\nAnswer with the action you took and a short reply for the person who asked.",
+      "tools": [
+        "get_service",
+        "recent_deploys",
+        "error_rate",
+        "dependency_status",
+        "ask_log_analyst",
+        "open_incident",
+        "restart_service",
+        "notify_team",
+        "analyze"
+      ],
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "action",
+          "reply"
+        ],
+        "properties": {
+          "reply": {
+            "type": "string",
+            "description": "What you found and did, in two or three sentences"
+          },
+          "action": {
+            "enum": [
+              "restarted",
+              "rolled_back",
+              "escalated",
+              "no_action"
+            ],
+            "type": "string"
+          },
+          "incident_id": {
+            "type": "integer"
+          }
+        }
+      },
+      "todo": true,
+      "skills": [
+        "rollback-procedure"
+      ],
+      "max_steps": 24,
+      "budget_usd": 0.5,
+      "memory_scope": "oncall_memory",
+      "review_on_error": true
+    }
+  ],
+  "policies": [
+    {
+      "name": "incident_before_restart",
+      "target": {
+        "kind": "tool",
+        "name": "restart_service"
+      },
+      "phase": "before_tool",
+      "phase_tool": "restart_service",
+      "check": "step_exists('open_incident', format($$args->>'service' = %L$$, :service))",
+      "on_fail": "deny",
+      "message": "Open an incident for this service before restarting it",
+      "approval_ttl": "[object Object]",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "no_secrets_out",
+      "target": {
+        "kind": "all_agents"
+      },
+      "phase": "before_output",
+      "check": "NOT contains_secret(:output::text)",
+      "on_fail": "deny",
+      "approval_ttl": "[object Object]",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "one_restart",
+      "target": {
+        "kind": "tool",
+        "name": "restart_service"
+      },
+      "phase": "before_tool",
+      "phase_tool": "restart_service",
+      "check": "step_count('restart_service') = 0",
+      "on_fail": "deny",
+      "message": "Only one restart per run; escalate if it did not help",
+      "approval_ttl": "[object Object]",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "rollback_checked",
+      "target": {
+        "kind": "skill",
+        "name": "rollback-procedure"
+      },
+      "phase": "before_tool",
+      "phase_tool": "rollback_deploy",
+      "check": "step_exists('recent_deploys', 'true') AND step_exists('open_incident', 'true')",
+      "on_fail": "deny",
+      "message": "Check recent_deploys and open an incident before rolling back",
+      "approval_ttl": "[object Object]",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "team_channels_only",
+      "target": {
+        "kind": "tool",
+        "name": "notify_team"
+      },
+      "phase": "before_tool",
+      "phase_tool": "notify_team",
+      "check": ":channel LIKE '#team-%'",
+      "on_fail": "deny",
+      "message": "Post only to team channels (#team-…)",
+      "approval_ttl": "[object Object]",
+      "priority": 100,
+      "inherit": true
+    },
+    {
+      "name": "tier1_restart_approval",
+      "target": {
+        "kind": "tool",
+        "name": "restart_service"
+      },
+      "phase": "before_tool",
+      "phase_tool": "restart_service",
+      "check": "(SELECT tier FROM services WHERE name = :service) > 1 OR approval_granted()",
+      "on_fail": "require_approval",
+      "message": "Restarting a tier-1 service needs SRE approval",
+      "approver_role": "sre",
+      "approval_ttl": "[object Object]",
+      "priority": 100,
+      "inherit": true
+    }
+  ],
+  "policy_tests": [
+    {
+      "policy": "team_channels_only",
+      "context": {
+        "args": {
+          "channel": "#general",
+          "message": "hi"
+        }
+      },
+      "expected": "fail"
+    },
+    {
+      "policy": "team_channels_only",
+      "context": {
+        "args": {
+          "channel": "#team-payments",
+          "message": "hi"
+        }
+      },
+      "expected": "pass"
+    },
+    {
+      "policy": "tier1_restart_approval",
+      "context": {
+        "args": {
+          "service": "auth-api"
+        }
+      },
+      "expected": "fail"
+    },
+    {
+      "policy": "tier1_restart_approval",
+      "context": {
+        "args": {
+          "service": "search-api"
+        }
+      },
+      "expected": "pass"
+    }
+  ],
+  "skills": [
+    {
+      "name": "rollback-procedure",
+      "description": "How to roll a service back to its previous version safely. Use when a recent deploy is the likely cause of errors and the runbook says to roll back.",
+      "body": "# Rollback procedure\n\n1. **Confirm the suspect deploy** with `recent_deploys`. Roll back only if the newest deploy is less than 2 hours old.\n2. **Pick the target**: the version deployed just before the newest one.\n3. **Roll back** with `rollback_deploy` (this tool becomes available once this skill is loaded). Give the service and the target version.\n4. **Check** the error rate again with `error_rate` over 5 minutes.\n5. **Tell the owning team** in their channel with `notify_team`: what you rolled back, from which version to which, and the error rate before and after.\n\nSee `references/rollback-checklist.md` for when not to roll back.\n",
+      "frontmatter": {
+        "name": "rollback-procedure",
+        "license": "Apache-2.0",
+        "metadata": {
+          "owner": "platform-team"
+        },
+        "description": "How to roll a service back to its previous version safely. Use when a recent deploy is the likely cause of errors and the runbook says to roll back.",
+        "allowed-tools": "rollback_deploy"
+      },
+      "files": {
+        "references/rollback-checklist.md": "# When not to roll back\n\n- The newest deploy contains a database migration that has already run: escalate instead.\n- The errors started before the newest deploy: the deploy is not the cause.\n- The service is already on the previous version.\n"
+      },
+      "tools": [
+        "rollback_deploy"
+      ],
+      "status": "active"
+    }
+  ],
+  "memory_scopes": [
+    {
+      "name": "oncall_memory",
+      "options": {}
+    }
+  ]
+}

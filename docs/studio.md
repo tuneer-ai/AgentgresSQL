@@ -1,0 +1,159 @@
+# AgentSQL Studio
+
+A web console for building and running agents. It covers every AgentSQL primitive: models, tools, agents, skills, policies, approvals, runs, memory, evals, conversations and usage.
+
+Every form shows the native SQL it stands for, so anything you click together you can also put in a migration or run from `psql`. A SQL console is included for everything else.
+
+The studio is a thin layer over the database. It shows only what the tables hold, and every action is a SQL function or client call that you could run yourself.
+
+## Contents
+
+- [Start it](#start-it)
+- [Options](#options)
+- [A first session](#a-first-session)
+- [Pages](#pages)
+- [Templates and bundles](#templates-and-bundles)
+- [Security](#security)
+- [HTTP API](#http-api)
+- [Developing the studio](#developing-the-studio)
+
+## Start it
+
+```bash
+npm install
+npm run build            # compiles the library and builds the studio into dist/studio
+
+export ANTHROPIC_API_KEY=…   # in your shell, for the executor; never typed into the studio
+npx agentsql studio --db postgres://localhost/agents --executor
+```
+
+It prints a link with the access token in it:
+
+```
+AgentSQL Studio on http://127.0.0.1:7700/?token=3f9c…
+  executor: running in this process; SQL console: plain SQL (start with --proxy for native statements)
+```
+
+Open the link. The browser keeps the token, so later visits to `http://127.0.0.1:7700/` sign straight in.
+
+To let the SQL console run native statements such as `CREATE AGENT`, `CREATE TOOL` and `RUN AGENT`, start [agentsql-proxy](../proxy/README.md) and pass a connection through it:
+
+```bash
+agentsql-proxy --listen 127.0.0.1:6432 &
+npx agentsql studio --db postgres://localhost/agents \
+  --proxy postgres://localhost:6432/agents --executor --mcp mcp.json
+```
+
+## Options
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--db <spec>` | `AGENTSQL_DB`, else `pglite` | The database: a Postgres URL, `pglite` or `pglite:<dir>`. |
+| `--tenant <t>`, `--principal <p>` | `default`, the database user | Which tenant the studio manages, and who it acts as. |
+| `--port <n>` | `7700` | The port to listen on. |
+| `--host <addr>` | `127.0.0.1` | The address to bind to. Keep the default unless you put the studio behind a proxy with TLS. |
+| `--token <t>` | random | The access token. `AGENTSQL_STUDIO_TOKEN` also sets it. |
+| `--executor` | off | Run an executor inside the studio process. Runs started from the studio then make progress, and evals can run from the Evals page. Without it, run `agentsql executor` separately. |
+| `--mcp <file>` | none | MCP servers for that executor, in the same format as `agentsql executor --mcp`. |
+| `--proxy <url>` | none | A connection through agentsql-proxy, used only by the SQL console. |
+| `--verbose` | off | Show the in-process executor's log. |
+
+Model keys stay on the machine that runs the executor. A model stores a reference such as `env:ANTHROPIC_API_KEY`, never the key itself.
+
+## A first session
+
+1. **Add a model.** Open Settings → Add model. Choose a provider and the provider's model id; the key is the name of an environment variable. The preview shows the `CREATE MODEL` statement.
+2. **Start from a template.** Go to Templates → Refund agent → Import. This creates sample tables, two agents, four tools, a skill, four policies and their tests. Run the setup SQL when asked.
+   - The refund template's MCP tool needs the payments server in the executor's MCP config: `{"payments": {"command": "npx", "args": ["tsx", "examples/payments-mcp-server.ts"]}}`.
+3. **Chat.** On the home page ("Ask anything"), choose `refund_agent` and ask, for example, *"Please refund order A-1042, the item arrived broken."*
+   - Replies stream in as they are written.
+   - Each answer has a steps toggle that shows the plan, the tool calls, the subagent run and the policy decisions.
+4. **Approve.** Ask for a refund over $500. The `refund_cap` policy pauses the run, and an approval card appears in the chat and in the Inbox. Approve it, and the run continues.
+5. **Look at the run.** Click the run link under an answer. You see every turn with its arguments, results, latency, policy decisions and cost. From there you can replay the run in stub mode, optionally with another model, and compare the two.
+6. **Watch memory.** Open Memory → `refund_memory`. Each successful live run leaves a plan. *Try a request* shows what the next run would be handed from memory.
+7. **Add an eval.** Open Evals.
+   - Create a dataset with a few cases. Each case has an input, the expected answer, mocks for the write tools, and the tools the agent must or must not call.
+   - Create a scorer, then an eval that ties them to the agent.
+   - Click Run eval. Cases run in stub mode, so nothing is written and no MCP tool is called.
+
+## Pages
+
+| Page | What you do there |
+|---|---|
+| **General agent** (home) | Ask an agent anything. The **+** menu runs the request in shadow mode instead: reads are real, writes are recorded but not performed. Below the box you see the agent's model, tools, skills and memory scope. |
+| **Chat** | A thread with one agent. Live streaming, steps per answer, approval cards, questions the agent asks (with its suggested answers as buttons), and a box for follow-ups. Messages sent while the agent works are queued for it. |
+| **Inbox** | Everything waiting on a person: approvals (approve or deny, with a reason the agent sees), open questions, recent failures, and past decisions. |
+| **Workspace Agents** | Every agent with its model, tools, runs, success rate and cost. An agent's page has its instructions, answer schema, limits, policies, versions (switch the active one), runs and SQL, plus Run, Chat, Edit and Export. |
+| **New agent / Edit** | Name, model, instructions, tools grouped by kind, skills, the answer fields, behaviour (plan first, self-review, to-do list, plan sign-off), limits, budget and memory scope. The SQL preview updates as you type. Saving an existing agent makes a new version. |
+| **Tools & integrations** | Every tool by kind. New tool has a form per kind: SQL query, sandboxed code, your function (HTTP, Lambda or local command), HTTP API, MCP tool, and another agent. It also sets what the tool changes (read or write), the idempotency key, timeout, retries and result size cap. |
+| **Skills** | Import a skill from a SKILL.md folder (zip or paste), read its files, attach it to agents, publish or retire it. |
+| **Runs** | Every run, filtered by agent, status, mode or text. A run page has the turn-by-turn timeline, subagent runs, approvals, input and output, plus Cancel, Replay and Feedback. Feedback records the outcome, which memory uses to score plans. |
+| **Memory** | Per scope: runs that used memory, reuse rate over time, cost per successful run, plans (open one to see its steps, where each argument came from and the runs it learned from; retire it, make it active, or draft a skill from it), branches per goal, a lookup playground, facts, extraction jobs and the lookup log. |
+| **Evals** | Datasets and cases, scorers (exact, numeric, schema, trajectory, policy, cost, any SQL expression), eval definitions, and runs with per-scorer and per-case results. Each case links to its run. |
+| **Policies** | Every policy with what it applies to, when it is checked, what happens if it fails, how many tests it has and how often it ran in the last week. The builder covers all three phases (run start, before a tool call, before the answer) and all three outcomes (deny, require approval, warn). You can add tests and run them per policy or all at once. |
+| **SQL console** | Any SQL against the database, or native statements through the proxy. ⌘/Ctrl + Enter runs the query, or only the selection if there is one. Includes examples. |
+| **Usage** | Spend, runs, model calls and tokens per day, per agent, and by how runs started (from a remembered plan or from scratch). |
+| **Settings** | Connection details, whether an executor and native SQL are available, models (add, or delete if no agent uses one), and sign out. |
+
+Press **⌘K** (Ctrl+K) anywhere to jump to an agent, tool, skill, policy, run or page.
+
+## Templates and bundles
+
+A **bundle** is a portable agent definition. It contains the agents and their subagents, every tool they use or that their skills unlock, the skills with their files, the policies that apply to them with their tests, the models they name, the memory scopes, and optional setup SQL and notes.
+
+- **Export:** on an agent's page, click Export. You get a `.zip` containing:
+  - `agentsql.json` (the bundle);
+  - `setup.sql`, if the bundle has setup SQL;
+  - each skill as a folder with its `SKILL.md`.
+- **Import:** use *Import from a .zip file* in the sidebar.
+  - It accepts a bundle zip, a bare `agentsql.json`, or a skill folder zipped on its own.
+  - It previews what will be created, then runs the optional setup.
+  - With *overwrite* on, existing definitions get a new version; otherwise they are skipped.
+- **Templates** are bundles shipped in `studio/public/templates/`. Add your own bundle JSON file there and it is listed on the next page load.
+
+From code, `exportBundle(client, ['refund_agent'], { name })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
+
+## Security
+
+- **One team, one token.** Anyone with the token can do anything the studio's database role can do, including running SQL in the console. Give the studio a role scoped to the tenant it should manage.
+- **Local by default.** The studio binds to `127.0.0.1`. To share it, put it behind a reverse proxy that terminates TLS and, ideally, adds your single sign-on in front of the token.
+- **No secrets in the database.** Models, HTTP tools and functions store references such as `env:NAME`. The values live in the environment of the process that runs the executor.
+- **The SQL console is a real console.** It runs whatever it is given with the studio's role.
+
+## HTTP API
+
+The page uses a small JSON API. It is also usable from scripts. Send the token as `Authorization: Bearer <token>`.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/info` | Tenant, principal, schema version, and whether an executor and native SQL are available. |
+| `GET /api/q/<name>?…` | A named read, for example `agents`, `runs?agent=refund_agent`, `run?id=…`, `approvals`, `memory_plans?scope=…` or `eval_results?id=…`. The full list is `QUERIES` in [src/studio.ts](../src/studio.ts). |
+| `POST /api/a/<name>` | A named action with a JSON body, for example `create_agent`, `run_agent`, `decide_approval`, `send_message`, `create_policy`, `run_eval`, `export_bundle` or `import_bundle`. The full list is `ACTIONS` in the same file. |
+| `POST /api/sql` | `{"sql": "…"}` returns `{"rows": [...], "ms": 3, "native": true}`. |
+| `/v1/*` | The [conversation gateway](conversations.md): threads, live server-sent events, answers and approvals. |
+
+Errors come back as `{"error": "…", "code": "AS105"}`. The status is 400 for a bad request, bad SQL or a rule the database enforces; 401 without the token; 404 for something that doesn't exist; 409 for a conflict such as deleting a model that is in use.
+
+Embedding the studio in another Node process:
+
+```ts
+import { AgentSQL, Executor, createStudio } from 'agentsql';
+
+const client = await AgentSQL.open(process.env.DATABASE_URL!);
+const executor = new Executor({ db: client.db, model: myProviders });
+executor.start();
+createStudio({ client, executor, token: process.env.STUDIO_TOKEN }).listen(7700, '127.0.0.1');
+```
+
+## Developing the studio
+
+The studio is React and Vite in [studio/](../studio). It imports the SQL preview generator from [src/native-sql.ts](../src/native-sql.ts), so previews and the database stay in step. A test translates every preview through the proxy and compares the stored rows ([test/native-sql-gen.test.ts](../test/native-sql-gen.test.ts)).
+
+```bash
+npx agentsql studio --db … --executor --token dev &   # the API on :7700
+npm run dev:studio                                     # Vite on :5173, proxying /api and /v1 to :7700
+```
+
+Open `http://localhost:5173/?token=dev`. `STUDIO_API=http://host:port` points the dev server at another API.
+
+`npm run typecheck` checks the library and the studio. `npm run build:studio` builds the studio into `dist/studio`, which `agentsql studio` serves. The API is tested in [test/studio.test.ts](../test/studio.test.ts).

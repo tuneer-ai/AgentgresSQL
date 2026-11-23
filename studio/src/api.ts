@@ -1,0 +1,31 @@
+/** Talks to `agentsql studio`: named reads (/api/q), named actions (/api/a), SQL, and live thread events (/v1). */
+const KEY = 'agentsql.studio.token';
+const store = { get: () => { try { return localStorage.getItem(KEY); } catch { return null; } }, set: (v: string | null) => { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* storage unavailable */ } } };
+
+let token: string | null = (() => {
+  const fromUrl = new URLSearchParams(location.search).get('token');
+  if (fromUrl) { store.set(fromUrl); history.replaceState(null, '', location.pathname + location.hash); return fromUrl; }
+  return store.get();
+})();
+export const auth = { get: () => token, set: (t: string | null) => { token = t; store.set(t); } };
+
+export class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error ?? res.statusText, res.status, data.code);
+  return data as T;
+}
+
+export const api = {
+  info: () => call<any>('GET', '/api/info'),
+  q: <T = any>(name: string, args: Record<string, unknown> = {}) => {
+    const qs = new URLSearchParams(Object.entries(args).filter(([, v]) => v !== undefined && v !== '' && v !== null).map(([k, v]) => [k, String(v)]));
+    return call<T>('GET', `/api/q/${name}${qs.size ? `?${qs}` : ''}`);
+  },
+  a: <T = any>(name: string, body: Record<string, unknown> = {}) => call<T>('POST', `/api/a/${name}`, body),
+  sql: (sql: string) => call<{ rows: any[]; ms: number; native: boolean }>('POST', '/api/sql', { sql }),
+  events: (threadId: string, after = 0) => new EventSource(`/v1/threads/${threadId}/events?after=${after}${token ? `&token=${encodeURIComponent(token)}` : ''}`),
+};

@@ -1,0 +1,181 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Activity, Bot, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
+  LayoutTemplate, Menu, MessageSquare, PanelLeft, Puzzle, Search, Settings as SettingsIcon, Shield, Terminal, WandSparkles } from 'lucide-react';
+import { api, auth } from './api';
+import { Btn, ErrorBox, InfoContext, KindIcon, ToastProvider, go, short, useInfo, useQuery, useRoute } from './ui';
+import { Home, Thread } from './pages/Chat';
+import { Inbox } from './pages/Inbox';
+import { AgentBuilder, AgentDetail, Agents } from './pages/Agents';
+import { ToolBuilder, Tools } from './pages/Tools';
+import { Skills } from './pages/Skills';
+import { ImportZip, Templates } from './pages/Templates';
+import { RunDetail, Runs } from './pages/Runs';
+import { Memory } from './pages/Memory';
+import { Evals } from './pages/Evals';
+import { Policies } from './pages/Policies';
+import { SqlConsole } from './pages/Sql';
+import { Usage } from './pages/Usage';
+import { Settings } from './pages/Settings';
+
+export function App() {
+  const [info, setInfo] = useState<any>();
+  const [error, setError] = useState<string>();
+  const [needToken, setNeedToken] = useState(false);
+  const load = () => api.info().then((i) => { setInfo(i); setNeedToken(false); setError(undefined); })
+    .catch((e) => (e.status === 401 ? setNeedToken(true) : setError(e.message)));
+  useEffect(() => { void load(); }, []);
+  if (needToken) return <Login onDone={load} />;
+  if (error) return <div className="login"><ErrorBox error={`Can't reach agentsql studio: ${error}`} /></div>;
+  if (!info) return null;
+  return <ToastProvider><InfoContext.Provider value={info}><Shell /></InfoContext.Provider></ToastProvider>;
+}
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [t, setT] = useState('');
+  return <div className="login card">
+    <h2>AgentSQL Studio</h2>
+    <p className="muted small">Paste the access token that <code>agentsql studio</code> printed when it started (or open the link it printed).</p>
+    <input className="input mono" autoFocus value={t} onChange={(e) => setT(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (auth.set(t.trim()), onDone())} placeholder="token" />
+    <div className="mt"><Btn kind="primary" onClick={() => { auth.set(t.trim()); onDone(); }}>Open</Btn></div>
+  </div>;
+}
+
+function Shell() {
+  const route = useRoute();
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobile, setMobile] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [zip, setZip] = useState(false);
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); } };
+    addEventListener('keydown', f); return () => removeEventListener('keydown', f);
+  }, []);
+  useEffect(() => setMobile(false), [route.join('/')]);
+  const [page, a, b] = route;
+  let body: ReactNode;
+  switch (page) {
+    case 'home': body = <Home />; break;
+    case 'chat': body = <Thread id={a} />; break;
+    case 'inbox': body = <Inbox />; break;
+    case 'agents': body = a === 'new' ? <AgentBuilder /> : a ? (b === 'edit' ? <AgentBuilder name={a} /> : <AgentDetail name={a} />) : <Agents />; break;
+    case 'templates': body = <Templates />; break;
+    case 'tools': body = a === 'new' ? <ToolBuilder kind={b} /> : a ? <ToolBuilder name={a} /> : <Tools />; break;
+    case 'skills': body = <Skills name={a} />; break;
+    case 'runs': body = a ? <RunDetail id={a} /> : <Runs />; break;
+    case 'memory': body = <Memory scope={a} />; break;
+    case 'evals': body = <Evals view={a} name={b} />; break;
+    case 'policies': body = <Policies name={a} />; break;
+    case 'sql': body = <SqlConsole />; break;
+    case 'usage': body = <Usage />; break;
+    case 'settings': body = <Settings />; break;
+    default: body = <Home />;
+  }
+  return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'mobile-open' : ''}`}>
+    <Sidebar page={page} onCollapse={() => setCollapsed(true)} onSearch={() => setPalette(true)} onZip={() => setZip(true)} />
+    <main className="main">
+      <div className="topbar">
+        {(collapsed) && <button className="icon-btn" onClick={() => setCollapsed(false)} title="Show sidebar"><PanelLeft size={18} /></button>}
+        <button className="icon-btn mobile-only" onClick={() => setMobile((m) => !m)} title="Menu"><Menu size={20} /></button>
+      </div>
+      {body}
+    </main>
+    {palette && <Palette onClose={() => setPalette(false)} />}
+    {zip && <ImportZip onClose={() => setZip(false)} />}
+  </div>;
+}
+
+function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollapse: () => void; onSearch: () => void; onZip: () => void }) {
+  const info = useQuery<any>('overview', {}, { poll: 15000 }).data;
+  const questions = useQuery<any[]>('questions', {}, { poll: 15000 }).data ?? [];
+  const threads = useQuery<any[]>('threads', {}, { poll: 20000 }).data ?? [];
+  const inbox = (info?.counts?.pending_approvals ?? 0) + questions.length;
+  const [explore, setExplore] = useState(true);
+  const [recent, setRecent] = useState(true);
+  const tenant = useInfoTenant();
+  const Item = ({ to, icon, label, count, warn }: { to: string; icon: ReactNode; label: string; count?: number; warn?: boolean }) =>
+    <a className={`nav-item ${page === to.split('/')[0] ? 'active' : ''}`} href={`#/${to}`}>{icon}<span>{label}</span>{count ? <span className={`count ${warn ? 'warn' : ''}`}>{count}</span> : null}</a>;
+  return <aside className="sidebar">
+    <div className="side-head">
+      <div className="ws"><div className="avatar">{tenant.slice(0, 1).toUpperCase()}</div><span className="ellipsis">{tenant === 'default' ? 'Personal' : tenant}</span><ChevronDown size={16} className="muted" /></div>
+      <button className="icon-btn" onClick={onCollapse} title="Hide sidebar"><PanelLeft size={18} /></button>
+    </div>
+    <div className="side-scroll">
+      <button className="search-box" onClick={onSearch}><Search size={16} /><span className="grow" style={{ textAlign: 'left' }}>Search…</span><span className="kbd">⌘</span><span className="kbd">K</span></button>
+      <Item to="home" icon={<Bot size={19} />} label="General agent" />
+      <Item to="inbox" icon={<InboxIcon size={19} />} label="Inbox" count={inbox} warn />
+      <div className="nav-sep" />
+      <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Explore</div>
+      {explore && <>
+        <Item to="agents" icon={<Building2 size={19} />} label="Workspace Agents" />
+        <Item to="templates" icon={<LayoutTemplate size={19} />} label="Templates" />
+        <Item to="tools" icon={<Puzzle size={19} />} label="Tools & integrations" />
+        <Item to="skills" icon={<FileCode2 size={19} />} label="Skills" />
+        <Item to="runs" icon={<History size={19} />} label="Runs" count={info?.counts?.active_runs} />
+        <Item to="memory" icon={<Brain size={19} />} label="Memory" />
+        <Item to="evals" icon={<FlaskConical size={19} />} label="Evals" />
+        <Item to="policies" icon={<Shield size={19} />} label="Policies" />
+        <Item to="sql" icon={<Terminal size={19} />} label="SQL console" />
+      </>}
+      {threads.length > 0 && <>
+        <div className="nav-label toggle" onClick={() => setRecent(!recent)}>{recent ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Recent chats</div>
+        {recent && threads.slice(0, 8).map((t) => <a key={t.thread_id} className="nav-item small" href={`#/chat/${t.thread_id}`} style={{ fontSize: 13 }}>
+          <MessageSquare size={15} className="muted" /><span className="ellipsis">{t.title || t.last_message || t.agent_name}</span></a>)}
+      </>}
+      <div className="nav-label">Get started</div>
+      <div className="start-item" onClick={() => go('agents/new')}><span className="ic"><WandSparkles size={15} /></span>New agent</div>
+      <div className="start-item" onClick={() => go('templates')}><span className="ic"><LayoutTemplate size={15} /></span>Start from a template</div>
+      <div className="start-item" onClick={onZip}><span className="ic"><CloudUpload size={15} /></span>Import from a .zip file</div>
+    </div>
+    <div className="side-foot">
+      <Item to="usage" icon={<ChartColumn size={19} />} label="Usage" />
+      <a className={`nav-item ${page === 'settings' ? 'active' : ''}`} href="#/settings"><SettingsIcon size={19} /><span>Settings</span></a>
+      <div className="user-row"><div className="avatar round">{(useInfoPrincipal().slice(0, 1) || 'U').toUpperCase()}</div><span className="ellipsis">{useInfoPrincipal()}</span></div>
+    </div>
+  </aside>;
+}
+
+const useInfoTenant = () => String(useInfo()?.tenant ?? 'default');
+const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
+
+const PAGES = [
+  ['home', 'General agent'], ['inbox', 'Inbox'], ['agents', 'Workspace Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
+  ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'],
+  ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
+];
+
+function Palette({ onClose }: { onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState(0);
+  const agents = useQuery<any[]>('agents').data ?? [];
+  const tools = useQuery<any[]>('tools').data ?? [];
+  const skills = useQuery<any[]>('skills').data ?? [];
+  const policies = useQuery<any[]>('policies').data ?? [];
+  const runs = useQuery<any[]>('runs', { q: q.length >= 2 ? q : undefined, limit: 8 }).data ?? [];
+  const items = useMemo(() => {
+    const m = (s: string) => s.toLowerCase().includes(q.toLowerCase());
+    const out: { group: string; label: string; to: string; icon: ReactNode; meta?: string }[] = [];
+    for (const [to, label] of PAGES) if (m(label)) out.push({ group: 'Go to', label, to, icon: <Activity size={15} /> });
+    for (const a of agents) if (m(a.name) || m(a.instructions ?? '')) out.push({ group: 'Agents', label: a.name, to: `agents/${a.name}`, icon: <Bot size={15} />, meta: a.model });
+    for (const t of tools) if (m(t.name) || m(t.description ?? '')) out.push({ group: 'Tools', label: t.name, to: `tools/${t.name}`, icon: <KindIcon kind={t.kind} size={15} />, meta: t.kind });
+    for (const s of skills) if (m(s.name)) out.push({ group: 'Skills', label: s.name, to: `skills/${s.name}`, icon: <FileCode2 size={15} /> });
+    for (const p of policies) if (m(p.name)) out.push({ group: 'Policies', label: p.name, to: `policies/${p.name}`, icon: <Shield size={15} /> });
+    for (const r of runs) out.push({ group: 'Runs', label: `${r.agent_name} · ${short(r.run_id)}`, to: `runs/${r.run_id}`, icon: <Database size={15} />, meta: (r.input ?? '').slice(0, 60) });
+    return out.slice(0, 60);
+  }, [q, agents, tools, skills, policies, runs]);
+  useEffect(() => setSel(0), [q]);
+  const open = (i: number) => { const it = items[i]; if (it) { go(it.to); onClose(); } };
+  return <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="palette">
+      <input autoFocus value={q} placeholder="Search agents, tools, skills, policies, runs, pages…" onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Escape') onClose(); if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(items.length - 1, s + 1)); }
+          if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s) => Math.max(0, s - 1)); } if (e.key === 'Enter') open(sel); }} />
+      <div className="list">
+        {items.length === 0 && <div className="empty small">Nothing matches.</div>}
+        {items.map((it, i) => <div key={`${it.group}${it.to}${i}`}>
+          {(i === 0 || items[i - 1].group !== it.group) && <div className="group">{it.group}</div>}
+          <div className={`item ${i === sel ? 'sel' : ''}`} onMouseEnter={() => setSel(i)} onClick={() => open(i)}>{it.icon}<span className="grow ellipsis">{it.label}</span>{it.meta && <span className="muted small ellipsis" style={{ maxWidth: 260 }}>{it.meta}</span>}</div>
+        </div>)}
+      </div>
+    </div>
+  </div>;
+}
