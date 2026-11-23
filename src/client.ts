@@ -162,7 +162,8 @@ export class AgentSQL {
     // a thread's events go to whoever may read it; all events, to an ADMIN (checked once, here: the
     // gateway also rechecks at each heartbeat)
     await this.sql('SELECT agentsql.require_events_access($1::uuid)', [threadId]);
-    const channel = threadId ? `agentsql_thread_${threadId.replace(/-/g, '')}` : 'agentsql_events';
+    const channel = threadId ? `agentsql_thread_${threadId.replace(/-/g, '')}`
+      : (await this.sql('SELECT agentsql.events_channel(agentsql.tenant()) AS c')).rows[0].c as string;
     return this.db.listen(channel, (p) => { try { onEvent(JSON.parse(p)); } catch { /* ignore malformed */ } });
   }
 

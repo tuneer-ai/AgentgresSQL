@@ -245,7 +245,7 @@ describe('checking throughout the run', () => {
 
   it('fails the run when checks keep failing, and checks cannot write', async () => {
     await client.createAgent({ name: 'stubborn_agent', model: 'scripted', tools: [], instructions: 'x', max_revisions: 1, checks: [
-      { name: 'writes', sql: `(SELECT agentsql.cancel_run(gen_random_uuid())) = 0` },
+      { name: 'writes', sql: `(SELECT agentsql.create_budget('w', 'tenant', NULL, 1, 'day')) IS NULL` },
     ] });
     const ex = new Executor({ db: client.db, model: new ScriptedModel({ stubborn_agent: () => ({ final: { answer: 'same' } }) }) });
     const id = await client.run('stubborn_agent', 'go');

@@ -77,6 +77,10 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
   - policy checks, policy tests, output checks and SQL scorers always run read-only.
 
   They can still *read* what the evaluating session can read. Grant these only to people you would give read access to the database; lockdown in the managed version runs them as a restricted role.
+- **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
+- **Every version is checked**, a candidate waiting on its eval included. Running a version that isn't current needs `ALTER`. A new version of a tool may change its kind only with `CREATE TOOL` for the new kind. A new version of a policy may retarget it only to what its author may manage.
+- **Tenants.** A caller acts in their own tenant. Objects of another enforced tenant are not found from there, whoever the caller claims to be in an open tenant. Each tenant has its own event channel.
+- **`MANAGE`.** Revoking it with `CASCADE` removes the grants made through it. `REVOKE … WITH TOOLS` by someone holding `MANAGE` on the agent takes back the whole bundle, tools included, because a bundle is granted and revoked as a unit.
 - **Functions not in the SQL reference** (`start_run`, `deliver_answer`, `exec_*`, `bundle_drift` …) are internal: they assume their caller has already checked. The client and the gateway never expose them.
 
 ## Where we are today

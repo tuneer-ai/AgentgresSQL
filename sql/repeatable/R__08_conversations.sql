@@ -7,7 +7,7 @@
 --   new_run — nothing is running: a new run starts with the message as input and the thread so far as history.
 -- When a top-level run on a thread finishes, its answer is posted to the thread as an agent message.
 --
--- Events (pg_notify, JSON, at commit): channel agentsql_events gets every event; channel
+-- Events (pg_notify, JSON, at commit): channel agentsql.events_channel(tenant) gets every event of a tenant; channel
 -- agentsql_thread_<thread id without dashes> gets the events of one thread. Event types:
 --   message {thread_id, message_id, seq, role, content, meta}
 --   step    {run_id, thread_id, step_id, seq, kind, tool, status, args, error}
@@ -18,14 +18,21 @@ CREATE OR REPLACE FUNCTION agentsql.thread_channel(p_thread uuid) RETURNS text L
   SELECT 'agentsql_thread_' || replace(p_thread::text, '-', '')
 $$;
 
+-- Every event of a tenant goes to that tenant's own channel (not one shared by all tenants).
+CREATE OR REPLACE FUNCTION agentsql.events_channel(p_tenant text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT 'agentsql_events_' || substr(md5(p_tenant), 1, 24)
+$$;
+
 -- Send one event; payloads stay under NOTIFY's 8000-byte limit.
 CREATE OR REPLACE FUNCTION agentsql.emit_event(p_thread uuid, payload jsonb) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE t text := payload::text;
+DECLARE t text := payload::text; tn text;
 BEGIN
+  tn := coalesce((SELECT x.tenant_id FROM agentsql.threads x WHERE x.thread_id = p_thread),
+                 (SELECT x.tenant_id FROM agentsql.runs x WHERE x.run_id = (payload->>'run_id')::uuid));
   IF octet_length(t) > 7900 THEN
     t := (payload - 'content' - 'args' - 'error' || jsonb_build_object('truncated', true))::text;
   END IF;
-  PERFORM pg_notify('agentsql_events', t);
+  IF tn IS NOT NULL THEN PERFORM pg_notify(agentsql.events_channel(tn), t); END IF;
   IF p_thread IS NOT NULL THEN PERFORM pg_notify(agentsql.thread_channel(p_thread), t); END IF;
 END $$;
 
@@ -74,8 +81,8 @@ END $$;
 -- nothing else holds it. Returns false when the run has no open question.
 CREATE OR REPLACE FUNCTION agentsql.answer_question(p_run uuid, content text, p_message uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
-  -- the person who started the run, or OPERATE on its agent
-  PERFORM agentsql.require_run_operator(p_run, 'answer questions on', true);
+  -- only the person who started the run (or an ADMIN): the answer steers a run that acts with their rights
+  PERFORM agentsql.require_run_starter(p_run, 'answer its questions');
   RETURN agentsql.deliver_answer(p_run, content, p_message);
 END $$;
 
@@ -116,6 +123,7 @@ BEGIN
    WHERE r.thread_id = p_thread AND w.kind = 'user_reply' AND NOT w.resolved AND NOT agentsql.is_terminal(r.status)
    ORDER BY w.created_at LIMIT 1;
   IF q.run_id IS NOT NULL THEN
+    PERFORM agentsql.require_run_starter(q.run_id, 'answer its questions');
     PERFORM agentsql.deliver_answer(q.run_id, content, mid);   -- the message trigger checked who may write here
     UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = q.run_id, meta = meta || '{"answers":true}' WHERE message_id = mid;
     RETURN jsonb_build_object('message_id', mid, 'delivered', 'answer', 'run_id', q.run_id);
@@ -124,6 +132,7 @@ BEGIN
   -- 2. a run in progress takes it at its next turn
   SELECT * INTO act FROM agentsql.runs WHERE run_id = t.active_run_id;
   IF act.run_id IS NOT NULL AND NOT agentsql.is_terminal(act.status) THEN
+    PERFORM agentsql.require_run_starter(act.run_id, 'add to it while it runs');
     RETURN jsonb_build_object('message_id', mid, 'delivered', 'queued', 'run_id', act.run_id);
   END IF;
 

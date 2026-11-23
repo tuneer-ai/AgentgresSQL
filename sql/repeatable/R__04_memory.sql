@@ -524,7 +524,9 @@ END $$;
 CREATE OR REPLACE FUNCTION memory.forget_run(p_run uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE pid uuid; nf int; np int := 0; g record;
 BEGIN
-  PERFORM agentsql.require_run_operator(p_run, 'forget', true);
+  IF (agentsql.require_run_operator(p_run, 'forget', true)).run_id IS NULL AND EXISTS (SELECT 1 FROM agentsql.runs WHERE run_id = p_run) THEN
+    RETURN jsonb_build_object('facts', 0, 'plans_deleted', 0);   -- another tenant's run
+  END IF;
   DELETE FROM memory.facts WHERE source_run_id = p_run;
   GET DIAGNOSTICS nf = ROW_COUNT;
   DELETE FROM memory.extraction_jobs WHERE run_id = p_run;

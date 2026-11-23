@@ -31,6 +31,7 @@ BEGIN
   PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(p_opts, '{}'));
   IF p_opts ? 'thread_id' THEN
     PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'OPERATE');
+    PERFORM agentsql.require_thread_access((p_opts->>'thread_id')::uuid, 'VIEW TRACE');   -- the run reads the conversation
   END IF;
   RETURN agentsql.start_run(agent, input, p_opts, agentsql.principal());
 END $$;
@@ -44,6 +45,9 @@ BEGIN
   IF NOT agentsql.enforced(p_tenant) THEN RETURN; END IF;
   SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = p_tenant AND x.name = p_agent AND x.is_current;
   IF a.name IS NULL THEN RETURN; END IF;   -- start_run reports a missing agent
+  IF p_opts ? 'agent_version' AND (p_opts->>'agent_version')::int IS DISTINCT FROM a.version THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', NULL, p_tenant, false, 'to run a version that isn''t current (a candidate waiting on its eval, or an old one)');
+  END IF;
   IF p_opts->>'model' IS NOT NULL AND p_opts->>'model' IS DISTINCT FROM a.model THEN
     PERFORM agentsql.require('model', p_opts->>'model', 'USE', NULL, p_tenant, false, 'to run an agent on another model');
   END IF;
@@ -483,6 +487,9 @@ BEGIN
   IF decision NOT IN ('approve','deny') THEN PERFORM agentsql.raise('AS100', 'decision must be approve or deny'); END IF;
   SELECT * INTO pending FROM agentsql.approvals WHERE approval_id = p_approval;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = pending.run_id;
+  IF pending.approval_id IS NOT NULL AND agentsql.enforced(r.tenant_id) AND r.tenant_id <> agentsql.tenant() THEN
+    PERFORM agentsql.raise('AS320', 'approval not found or already decided');   -- another tenant's
+  END IF;
   IF pending.approval_id IS NOT NULL THEN
     me := agentsql.principal();
     IF agentsql.enforced(r.tenant_id) THEN
@@ -522,8 +529,10 @@ END $$;
 -- Cancel a run (and by default its subagents): the person who started it, or OPERATE on its agent.
 CREATE OR REPLACE FUNCTION agentsql.cancel_run(p_run uuid, cascade_children boolean DEFAULT true, reason text DEFAULT NULL)
 RETURNS int LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs;
 BEGIN
-  PERFORM agentsql.require_run_operator(p_run, 'cancel', true);
+  r := agentsql.require_run_operator(p_run, 'cancel', true);
+  IF r.run_id IS NULL THEN RETURN 0; END IF;   -- not here (or another tenant's)
   RETURN agentsql.cancel_run_tree(p_run, cascade_children, reason);
 END $$;
 
@@ -550,9 +559,10 @@ END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.record_outcome(p_run uuid, success boolean DEFAULT NULL, score numeric DEFAULT NULL, feedback text DEFAULT NULL)
 RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE oid uuid;
+DECLARE oid uuid; r agentsql.runs;
 BEGIN
-  PERFORM agentsql.require_run_operator(p_run, 'record the outcome of', true);
+  r := agentsql.require_run_operator(p_run, 'record the outcome of', true);
+  IF r.run_id IS NULL THEN RETURN NULL; END IF;
   INSERT INTO agentsql.outcomes (tenant_id, run_id, success, score, feedback)
   SELECT tenant_id, run_id, success, score, feedback FROM agentsql.runs WHERE run_id = p_run RETURNING outcome_id INTO oid;
   IF success IS NOT NULL THEN PERFORM memory.record_feedback(p_run, success); END IF;
@@ -599,6 +609,10 @@ DECLARE r agentsql.runs;
 BEGIN
   r := agentsql.require_run_operator(p_run, 'replay');
   PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
+  PERFORM agentsql.check_run_options(r.tenant_id, r.agent_name,
+    CASE WHEN (overrides->>'agent_version')::int IS NOT DISTINCT FROM r.agent_version OR NOT overrides ? 'agent_version'
+         THEN coalesce(overrides, '{}') - 'agent_version' ELSE overrides END
+    || CASE WHEN overrides ? 'model' THEN '{}'::jsonb ELSE jsonb_build_object('model', r.model_name) END);
   RETURN agentsql.start_run(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
@@ -648,7 +662,7 @@ BEGIN
   ELSE
     lvl := 'trace';
   END IF;
-  SELECT to_jsonb(r) || jsonb_build_object(
+  SELECT CASE WHEN lvl = 'trace' THEN to_jsonb(r) ELSE to_jsonb(r) - 'input' - 'mocks' - 'summary' END || jsonb_build_object(
     'access', lvl,
     'steps', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(s)
                                              ELSE to_jsonb(s) - 'args' - 'result' - 'thought' - 'error' - 'model_request' - 'model_response' END

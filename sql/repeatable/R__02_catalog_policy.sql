@@ -181,12 +181,17 @@ END $$;
 -- A budget limits an agent (MANAGE on it) or the whole tenant (ADMIN), like a policy.
 CREATE OR REPLACE FUNCTION agentsql.create_budget(name text, scope_kind text, scope_value text, limit_usd numeric, period text, on_exceed text DEFAULT 'deny')
 RETURNS void LANGUAGE plpgsql AS $$
+DECLARE b record;
 BEGIN
-  IF scope_kind = 'agent' THEN
-    PERFORM agentsql.require('agent', scope_value, 'MANAGE', NULL, NULL, false, 'a budget limits what it applies to');
-  ELSE
-    PERFORM agentsql.require_admin('set a budget for the whole tenant');
-  END IF;
+  -- the budget as it is (if it exists) and as it will be: changing one needs the right to both
+  FOR b IN SELECT x.scope_kind AS k, x.scope_value AS v FROM agentsql.budgets x WHERE x.tenant_id = agentsql.tenant() AND x.name = create_budget.name
+           UNION ALL SELECT create_budget.scope_kind, create_budget.scope_value LOOP
+    IF b.k = 'agent' THEN
+      PERFORM agentsql.require('agent', b.v, 'MANAGE', NULL, NULL, false, 'a budget limits what it applies to');
+    ELSE
+      PERFORM agentsql.require_admin('set a budget for the whole tenant');
+    END IF;
+  END LOOP;
   INSERT INTO agentsql.budgets AS x (name, scope_kind, scope_value, limit_usd, period, on_exceed)
   VALUES (create_budget.name, create_budget.scope_kind, create_budget.scope_value, create_budget.limit_usd, create_budget.period, create_budget.on_exceed)
   ON CONFLICT ON CONSTRAINT budgets_pkey DO UPDATE SET scope_kind = EXCLUDED.scope_kind, scope_value = EXCLUDED.scope_value,
@@ -325,8 +330,10 @@ BEGIN
   FROM unnest(current_schemas(false)) WITH ORDINALITY AS x(s, ord)
   WHERE s NOT IN ('agentsql', 'agentsql_pol', 'memory', 'pg_catalog') AND s NOT LIKE 'pg_temp%';
   BEGIN
-    EXECUTE format('CREATE FUNCTION %s(ctx jsonb) RETURNS boolean LANGUAGE sql STABLE SET search_path = %s AS $f$ SELECT (%s)::boolean $f$',
-                   fn, 'agentsql, pg_catalog' || coalesce(', ' || path, ''), expr);
+    -- the body is a quoted literal, so no check text can end the CREATE FUNCTION and add statements of
+    -- its own; inside, a STABLE SQL function can't write, and checks run read-only anyway
+    EXECUTE format('CREATE FUNCTION %s(ctx jsonb) RETURNS boolean LANGUAGE sql STABLE SET search_path = %s AS %L',
+                   fn, 'agentsql, pg_catalog' || coalesce(', ' || path, ''), format('SELECT (%s)::boolean', expr));
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.raise('AS300', format('policy "%s" does not compile: %s', name, SQLERRM));
   END;
@@ -379,7 +386,8 @@ DECLARE t record; ok boolean; total int := 0; failures jsonb := '[]';
 BEGIN
   FOR t IN SELECT pt.*, p.fn_name FROM agentsql.policy_tests pt
            JOIN agentsql.policies p ON p.tenant_id = pt.tenant_id AND p.name = pt.policy_name AND p.is_current
-           WHERE pt.tenant_id = agentsql.tenant() AND (policy IS NULL OR pt.policy_name = policy) LOOP
+           WHERE pt.tenant_id = agentsql.tenant() AND (policy IS NULL OR pt.policy_name = policy)
+             AND agentsql.has_privilege(pt.tenant_id, agentsql.principal(), 'policy', pt.policy_name, 'ALTER') LOOP
     total := total + 1;
     ok := agentsql.eval_policy_fn(t.fn_name, t.context);
     IF (ok AND t.expected = 'fail') OR (NOT ok AND t.expected = 'pass') THEN
