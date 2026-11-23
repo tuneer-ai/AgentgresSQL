@@ -21,16 +21,32 @@ fn rows(msgs: &[SimpleQueryMessage]) -> Vec<&tokio_postgres::SimpleQueryRow> {
     msgs.iter().filter_map(|m| if let SimpleQueryMessage::Row(r) = m { Some(r) } else { None }).collect()
 }
 
+/// The schema files in the order the migration runner applies them: versioned files by number
+/// (sql/migrations/V<n>__*.sql), then repeatable files by name (sql/repeatable/R__*.sql).
+fn schema_files() -> Vec<std::path::PathBuf> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql");
+    let list = |sub: &str| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(root.join(sub)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sql")).collect()
+    };
+    let version = |p: &std::path::PathBuf| -> u64 {
+        let name = p.file_name().unwrap().to_string_lossy();
+        name.trim_start_matches('V').split("__").next().unwrap().parse().unwrap()
+    };
+    let mut versioned = list("migrations");
+    versioned.sort_by_key(version);
+    let mut repeatable = list("repeatable");
+    repeatable.sort();
+    assert!(!versioned.is_empty() && !repeatable.is_empty(), "no schema files under {root:?}");
+    versioned.into_iter().chain(repeatable).collect()
+}
+
 /// A fresh database with the AgentSQL schema, and a proxy in front of the server.
 async fn setup() -> Option<(Client, Client, String, String, u16)> {
     let (host, port) = addr()?;
     let db = format!("agentsql_proxy_{}_{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
     connect(&host, port, "postgres").await.batch_execute(&format!("CREATE DATABASE {db}")).await.unwrap();
     let direct = connect(&host, port, &db).await;
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql");
-    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sql")).collect();
-    files.sort();
-    for f in files {
+    for f in schema_files() {
         direct.batch_execute(&std::fs::read_to_string(&f).unwrap()).await.unwrap_or_else(|e| panic!("{f:?}: {e}"));
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
