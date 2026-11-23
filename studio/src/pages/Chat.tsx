@@ -7,29 +7,18 @@ import { nativeSql } from '@lib/native-sql';
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
 
-/** What a model runs: its model ID or name from its options. */
-const modelDetail = (m: any) => [m.provider, m.options?.model_id ?? m.options?.name].filter(Boolean).join(' · ');
-
-/**
- * Picks one of the registered models for the next runs, or the agent's own model (value undefined).
- * Test-only scripted models are listed only if the agent itself uses one.
- */
-export function ModelPicker({ models, agentModel, value, onChange, disabled }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void; disabled?: boolean }) {
+/** Picks one of the registered models. Shows the agent's own model until another is picked. */
+export function ModelPicker({ models, agentModel, value, onChange }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void }) {
   const [open, setOpen] = useState(false);
-  const shown = models.filter((m) => m.provider !== 'scripted' || m.name === agentModel || m.name === value);
-  const pick = (v: string | undefined) => { setOpen(false); if (v !== value) onChange(v); };
+  const current = value ?? agentModel;
+  // picking the agent's own model clears the choice
+  const pick = (m: string) => { setOpen(false); if (m !== current) onChange(m === agentModel ? undefined : m); };
   return <div style={{ position: 'relative' }}>
-    <button className="chip-btn" disabled={disabled} onClick={() => setOpen(!open)} title="The model the agent uses for this conversation">
-      <Cpu size={17} className="muted" />{value ?? agentModel ?? 'Model'}{!value && agentModel && <span className="muted small">default</span>}<ChevronDown size={15} className="muted" />
-    </button>
-    {open && <div className="palette" style={{ position: 'absolute', bottom: 44, left: 0, width: 400, zIndex: 20 }}><div className="list">
-      <div className={`item ${!value ? 'sel' : ''}`} onClick={() => pick(undefined)}>
-        <Cpu size={15} /><div className="grow"><div>Agent's model</div><div className="muted small">{agentModel ?? '—'}</div></div>{!value && <Check size={15} />}
-      </div>
-      {shown.map((m) => <div key={m.name} className={`item ${m.name === value ? 'sel' : ''}`} onClick={() => pick(m.name === agentModel ? undefined : m.name)}>
-        <Cpu size={15} /><div className="grow"><div>{m.name}</div><div className="muted small ellipsis">{modelDetail(m)}</div></div>{m.name === value && <Check size={15} />}
+    <button className="chip-btn" onClick={() => setOpen(!open)} title="Model"><Cpu size={17} className="muted" />{current ?? 'Model'}<ChevronDown size={15} className="muted" /></button>
+    {open && <div className="palette" style={{ position: 'absolute', bottom: 44, left: 0, width: 280, zIndex: 20 }}><div className="list">
+      {models.map((m) => <div key={m.name} className={`item ${m.name === current ? 'sel' : ''}`} onClick={() => pick(m.name)}>
+        <div className="grow">{m.name}</div>{m.name === current && <Check size={15} />}
       </div>)}
-      <div className="item" onClick={() => go('settings')}><Plus size={15} />Add a model</div>
     </div></div>}
   </div>;
 }
