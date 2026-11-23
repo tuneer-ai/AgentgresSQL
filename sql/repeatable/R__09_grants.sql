@@ -59,7 +59,8 @@ CREATE OR REPLACE FUNCTION agentsql.principal_groups(p_tenant text, p_principal 
 $$;
 
 CREATE OR REPLACE FUNCTION agentsql.object_owner(p_tenant text, p_kind text, p_name text) RETURNS text LANGUAGE sql STABLE AS $$
-  SELECT CASE p_kind
+  -- another tenant's catalog is not visible from here, outside AgentSQL's own work
+  SELECT CASE WHEN p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN NULL ELSE (SELECT CASE p_kind
     WHEN 'agent'        THEN (SELECT x.owner FROM agentsql.agents x   WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
     WHEN 'tool'         THEN (SELECT x.owner FROM agentsql.tools x    WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
     WHEN 'skill'        THEN (SELECT x.owner FROM agentsql.skills x   WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
@@ -69,11 +70,12 @@ CREATE OR REPLACE FUNCTION agentsql.object_owner(p_tenant text, p_kind text, p_n
     WHEN 'eval'         THEN (SELECT x.owner FROM agentsql.evals x         WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'dataset'      THEN (SELECT x.owner FROM agentsql.eval_datasets x WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'scorer'       THEN (SELECT x.owner FROM agentsql.scorers x       WHERE x.tenant_id = p_tenant AND x.name = p_name)
-  END
+  END) END
 $$;
 
 CREATE OR REPLACE FUNCTION agentsql.object_exists(p_tenant text, p_kind text, p_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT CASE p_kind
+  -- another tenant's catalog is not visible from here, outside AgentSQL's own work
+  SELECT CASE WHEN p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN false ELSE (SELECT CASE p_kind
     WHEN 'agent'        THEN EXISTS (SELECT 1 FROM agentsql.agents x   WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'tool'         THEN EXISTS (SELECT 1 FROM agentsql.tools x    WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'skill'        THEN EXISTS (SELECT 1 FROM agentsql.skills x   WHERE x.tenant_id = p_tenant AND x.name = p_name)
@@ -85,7 +87,7 @@ CREATE OR REPLACE FUNCTION agentsql.object_exists(p_tenant text, p_kind text, p_
     WHEN 'scorer'       THEN EXISTS (SELECT 1 FROM agentsql.scorers x       WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'tenant'       THEN p_name = '*'
     ELSE false
-  END
+  END) END
 $$;
 
 CREATE OR REPLACE FUNCTION agentsql.valid_privileges(p_kind text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
@@ -112,6 +114,7 @@ CREATE OR REPLACE FUNCTION agentsql.has_privilege(p_tenant text, p_principal tex
 RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 DECLARE who text[]; own text;
 BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN false; END IF;   -- another tenant's, outside AgentSQL's own work
   IF NOT agentsql.enforced(p_tenant) THEN RETURN true; END IF;
   IF p_principal IS NULL THEN RETURN false; END IF;
   who := ARRAY[p_principal, 'PUBLIC'] || agentsql.principal_groups(p_tenant, p_principal);
@@ -147,6 +150,7 @@ CREATE OR REPLACE FUNCTION agentsql.backing_grant(p_tenant text, p_principal tex
 RETURNS uuid LANGUAGE plpgsql STABLE AS $$
 DECLARE who text[]; own text;
 BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN NULL; END IF;   -- another tenant's, outside AgentSQL's own work
   IF NOT agentsql.enforced(p_tenant) OR agentsql.is_admin(p_tenant, p_principal) THEN RETURN NULL; END IF;
   who := ARRAY[p_principal, 'PUBLIC'] || agentsql.principal_groups(p_tenant, p_principal);
   own := agentsql.object_owner(p_tenant, p_kind, p_name);
@@ -183,9 +187,11 @@ BEGIN
 END $$;
 
 -- The log of the caller's own tenant, under the caller's own name; another tenant's only in a trusted context.
+-- The grant log is written by the functions that grant, revoke and so on, as they do it (an INSERT in
+-- each): this function is for AgentSQL's own use only, so nobody can add entries of their choosing.
 CREATE OR REPLACE FUNCTION agentsql.log_access(p_tenant text, p_action text, p_detail jsonb) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
-  IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('logging to another tenant'); END IF;
+  PERFORM agentsql.require_trusted('writing the grant log');
   INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (p_tenant, p_action, agentsql.principal(), p_detail);
 END $$;
 
@@ -204,10 +210,7 @@ END $$;
 -- connection that asserts no principal (the executor, a trusted login), or from inside AgentSQL's own
 -- trigger code, which marks itself with agentsql.internal for its duration. Callers can't set that
 -- marker, just as they can't set agentsql.principal, so calling such a function directly is refused.
-CREATE OR REPLACE FUNCTION agentsql.trusted() RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT coalesce(current_setting('agentsql.principal', true), '') = ''
-      OR coalesce(current_setting('agentsql.internal', true), '') NOT IN ('', '0')
-$$;
+-- agentsql.trusted() is defined in R__02_catalog_policy.sql (SQL functions in earlier files use it).
 CREATE OR REPLACE FUNCTION agentsql.require_trusted(p_what text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT agentsql.trusted() THEN
@@ -234,21 +237,24 @@ BEGIN
   INSERT INTO agentsql.principals (name, kind, pg_role, created_by)
   VALUES (name, kind, pg_role, agentsql.principal())
   ON CONFLICT ON CONSTRAINT principals_pkey DO UPDATE SET pg_role = coalesce(EXCLUDED.pg_role, principals.pg_role), kind = EXCLUDED.kind;
-  PERFORM agentsql.log_access(agentsql.tenant(), 'create_principal', jsonb_build_object('name', name, 'kind', kind, 'pg_role', pg_role));
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (agentsql.tenant(), 'create_principal', agentsql.principal(), jsonb_build_object('name', name, 'kind', kind, 'pg_role', pg_role));
 END $$;
 
 -- ---------------------------------------------------------------- GRANT and REVOKE
-CREATE OR REPLACE FUNCTION agentsql.ensure_agent_principal(p_tenant text, p_agent text) RETURNS text LANGUAGE sql AS $$
+CREATE OR REPLACE FUNCTION agentsql.ensure_agent_principal(p_tenant text, p_agent text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('ensure_agent_principal in another tenant'); END IF;
   INSERT INTO agentsql.principals (tenant_id, name, kind, created_by) VALUES (p_tenant, 'agent:' || p_agent, 'agent', 'system')
   ON CONFLICT DO NOTHING;
-  SELECT 'agent:' || p_agent;
-$$;
+  RETURN 'agent:' || p_agent;
+END $$;
 
 -- Everything an agent needs, through its agent tools: its tools, the skills it may load (and the tools
 -- they unlock), the agents behind its agent tools, recursively.
 CREATE OR REPLACE FUNCTION agentsql.agent_needs(p_tenant text, p_agent text)
 RETURNS TABLE (object_kind text, object_name text, privilege text) LANGUAGE sql STABLE AS $$
-  WITH RECURSIVE ag(name, depth) AS (
+  SELECT n.* FROM (
+WITH RECURSIVE ag(name, depth) AS (
     SELECT p_agent, 0
     UNION
     SELECT t.target->>'agent', ag.depth + 1
@@ -261,6 +267,7 @@ RETURNS TABLE (object_kind text, object_name text, privilege text) LANGUAGE sql 
   UNION SELECT DISTINCT 'tool', st, 'EXECUTE' FROM ag JOIN agentsql.agents a ON a.tenant_id = p_tenant AND a.name = ag.name AND a.is_current, unnest(a.skills) sk
         JOIN agentsql.skills s ON s.tenant_id = p_tenant AND s.name = sk AND s.is_current, unnest(s.tools) st
   UNION SELECT DISTINCT 'agent', ag.name, 'INVOKE' FROM ag WHERE ag.depth > 0
+  ) n WHERE NOT (p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted())
 $$;
 
 CREATE OR REPLACE FUNCTION agentsql.grant_one(p_tenant text, p_kind text, p_name text, p_priv text, p_grantee text,
@@ -345,7 +352,7 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM agentsql.agent_needs(t, grant_privilege.object_name) x
                       WHERE x.object_kind = g.object_kind AND x.object_name = g.object_name AND x.privilege = g.privilege);
   END IF;
-  PERFORM agentsql.log_access(t, 'grant', jsonb_build_object('privileges', privs, 'object_kind', object_kind, 'object_name', object_name,
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (t, 'grant', agentsql.principal(), jsonb_build_object('privileges', privs, 'object_kind', object_kind, 'object_name', object_name,
     'grantee', grantee, 'grant_option', grant_option, 'with_tools', with_tools, 'bundle_id', bundle, 'grants', n));
   RETURN n;
 END $$;
@@ -379,7 +386,7 @@ BEGIN
   END IF;
   DELETE FROM agentsql.grants g WHERE g.grant_id = ANY (ids);   -- dependent grants go with them (ON DELETE CASCADE)
   GET DIAGNOSTICS n = ROW_COUNT;
-  PERFORM agentsql.log_access(t, 'revoke', jsonb_build_object('privileges', privileges, 'object_kind', object_kind, 'object_name', object_name,
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (t, 'revoke', agentsql.principal(), jsonb_build_object('privileges', privileges, 'object_kind', object_kind, 'object_name', object_name,
     'grantee', grantee, 'cascade', cascade, 'with_tools', with_tools, 'revoked', n, 'dependents', deps));
   RETURN n;
 END $$;
@@ -406,7 +413,7 @@ BEGIN
   PERFORM set_config('agentsql.owner_change', 'on', true);
   EXECUTE format('UPDATE %s SET owner = $1 WHERE tenant_id = $2 AND name = $3', tbl) USING new_owner, t, object_name;
   PERFORM set_config('agentsql.owner_change', '', true);
-  PERFORM agentsql.log_access(t, 'alter_owner', jsonb_build_object('object_kind', object_kind, 'object_name', object_name, 'owner', new_owner));
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (t, 'alter_owner', agentsql.principal(), jsonb_build_object('object_kind', object_kind, 'object_name', object_name, 'owner', new_owner));
 END $$;
 
 -- RUN AS OWNER (an agent checks only its own grants) or back to the caller's rights.
@@ -417,7 +424,7 @@ BEGIN
   UPDATE agentsql.agents a SET options = a.options || jsonb_build_object('run_as', mode)
   WHERE a.tenant_id = t AND a.name = set_run_as.agent AND a.is_current;
   IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent)); END IF;
-  PERFORM agentsql.log_access(t, 'set_run_as', jsonb_build_object('agent', agent, 'mode', mode));
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (t, 'set_run_as', agentsql.principal(), jsonb_build_object('agent', agent, 'mode', mode));
 END $$;
 
 -- ---------------------------------------------------------------- an agent's own grants
@@ -695,7 +702,7 @@ BEGIN
       DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.grantee = 'agent:' || OLD.name;
       DELETE FROM agentsql.principals p WHERE p.tenant_id = OLD.tenant_id AND p.name = 'agent:' || OLD.name;
     END IF;
-    PERFORM agentsql.log_access(OLD.tenant_id, 'drop', jsonb_build_object('object_kind', kind, 'object_name', OLD.name));
+    INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (OLD.tenant_id, 'drop', agentsql.principal(), jsonb_build_object('object_kind', kind, 'object_name', OLD.name));
   END IF;
   RETURN NULL;
 END $$;
@@ -757,6 +764,7 @@ DROP FUNCTION IF EXISTS agentsql.owner_rights(text, text);
 CREATE OR REPLACE FUNCTION agentsql.owner_rights(p_tenant text, p_agent text, p_version int) RETURNS text LANGUAGE plpgsql STABLE AS $$
 DECLARE o jsonb; own text;
 BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN NULL; END IF;   -- another tenant's, outside AgentSQL's own work
   SELECT a.options INTO o FROM agentsql.agents a WHERE a.tenant_id = p_tenant AND a.name = p_agent AND a.is_current AND a.version = p_version;
   IF o->>'run_as' IS DISTINCT FROM 'owner' THEN RETURN NULL; END IF;
   own := agentsql.object_owner(p_tenant, 'agent', p_agent);
@@ -815,8 +823,14 @@ CREATE TRIGGER threads_before_insert BEFORE INSERT ON agentsql.threads FOR EACH 
 CREATE OR REPLACE FUNCTION agentsql.messages_before_insert() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE th agentsql.threads; me text;
 BEGIN
-  IF NEW.role <> 'user' OR NOT agentsql.enforced(NEW.tenant_id) THEN RETURN NEW; END IF;
   SELECT * INTO th FROM agentsql.threads WHERE thread_id = NEW.thread_id;
+  -- a message is in its thread's tenant, and outside AgentSQL's own work it is the caller's, as is
+  -- (who wrote it decides whom the run it starts acts for)
+  NEW.tenant_id := th.tenant_id;
+  IF NOT agentsql.trusted() THEN
+    NEW.author := agentsql.principal(); NEW.run_id := NULL; NEW.meta := '{}';
+  END IF;
+  IF NEW.role <> 'user' OR NOT agentsql.enforced(NEW.tenant_id) THEN RETURN NEW; END IF;
   me := agentsql.principal();
   IF me IS DISTINCT FROM th.created_by THEN
     -- writing in someone else's conversation starts a run that reads it: OPERATE and VIEW TRACE
@@ -1091,7 +1105,7 @@ BEGIN
   END IF;
   INSERT INTO agentsql.security (tenant_id, mode, changed_by) VALUES (t, mode, me)
   ON CONFLICT (tenant_id) DO UPDATE SET mode = EXCLUDED.mode, changed_by = EXCLUDED.changed_by, changed_at = clock_timestamp();
-  PERFORM agentsql.log_access(t, 'set_security_mode', jsonb_build_object('mode', mode, 'agents_synced', n));
+  INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (t, 'set_security_mode', agentsql.principal(), jsonb_build_object('mode', mode, 'agents_synced', n));
   RETURN jsonb_build_object('tenant', t, 'mode', mode, 'admin', me, 'agents_synced', n);
 END $$;
 

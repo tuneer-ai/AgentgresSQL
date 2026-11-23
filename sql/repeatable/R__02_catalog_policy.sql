@@ -1,6 +1,13 @@
 -- Catalog API, policy compilation, policy built-ins and the step gate.
 
 -- ---------------------------------------------------------------- helpers
+-- Whether this runs in a trusted context: a connection that asserts no principal, or AgentSQL's own
+-- trigger code marked agentsql.internal (see R__09_grants.sql). Defined first: SQL functions use it.
+CREATE OR REPLACE FUNCTION agentsql.trusted() RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT coalesce(current_setting('agentsql.principal', true), '') = ''
+      OR coalesce(current_setting('agentsql.internal', true), '') NOT IN ('', '0')
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.params_to_schema(params jsonb) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE p jsonb; props jsonb := '{}'; req jsonb := '[]'; prop jsonb;
@@ -232,8 +239,8 @@ CREATE OR REPLACE FUNCTION agentsql.loaded_skills(p_run uuid) RETURNS text[] LAN
   WHERE run_id = p_run AND tool_name = 'load_skill' AND status = 'committed'
 $$;
 CREATE OR REPLACE FUNCTION agentsql.skill_tools(p_tenant text, p_skills text[]) RETURNS text[] LANGUAGE sql STABLE AS $$
-  SELECT coalesce(array_agg(DISTINCT t), '{}') FROM agentsql.skills s, unnest(s.tools) t
-  WHERE s.tenant_id = p_tenant AND s.is_current AND s.status = 'active' AND s.name = ANY (p_skills)
+  SELECT CASE WHEN p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN '{}'::text[] ELSE (SELECT coalesce(array_agg(DISTINCT t), '{}') FROM agentsql.skills s, unnest(s.tools) t
+  WHERE s.tenant_id = p_tenant AND s.is_current AND s.status = 'active' AND s.name = ANY (p_skills)) END
 $$;
 
 -- ---------------------------------------------------------------- policy built-ins
@@ -783,3 +790,4 @@ END $$;
 DROP TRIGGER IF EXISTS steps_gate ON agentsql.steps;
 CREATE TRIGGER steps_gate BEFORE INSERT OR UPDATE ON agentsql.steps
 FOR EACH ROW EXECUTE FUNCTION agentsql.steps_guard();
+

@@ -503,3 +503,14 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **Eval runs** are recorded by whoever started them, or by someone who may MANAGE the agent. Each result needs the run it scores.
 - **Stubbed and mocked runs** teach memory nothing in an enforced tenant.
 - **At VIEW SUMMARY,** steps carry no idempotency key (it is a hash of the arguments), and runs carry no lease owner.
+
+### Messages, other tenants' catalogs, and the grant log
+
+- **A message is written as its real author.**
+  - `post_message` is internal for every role. People write with `send_message`, which checks where the message goes.
+  - The message insert trigger sets the author to the caller (and clears any run or meta the caller supplied) whenever the context isn't trusted.
+  - A run started for waiting messages acts for the person who wrote them. Messages from different people wait for separate runs.
+- **No loop on runs that end at once.** Messages are marked as taken before their run starts. A thread run that ends at once, because of a budget or a policy, no longer makes the thread start another run for the same message, and so on.
+- **Another tenant's catalog is invisible.** Outside AgentSQL's own work, helpers asked about another tenant answer as if nothing were there. These are `has_privilege`, `backing_grant`, `object_owner`, `object_exists`, `agent_needs`, `owner_rights`, `skill_tools`, `memory.plan_signed_off`, `memory.scope_opt` and `memory.scope_text`. Helpers that write (`ensure_agent_principal`, `memory.refresh_goal_graph`) refuse.
+- **The grant log is written only by the functions that grant, revoke, change owners or modes, and delete objects.** `log_access` is internal.
+- **A scope's runs and statistics** (`memory.scope_runs`, `memory.stats_json`) need READ on the scope.

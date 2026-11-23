@@ -21,7 +21,7 @@ $$;
 
 DROP FUNCTION IF EXISTS memory.scope_opt(text, text, numeric);
 CREATE OR REPLACE FUNCTION memory.scope_opt(p_scope text, key text, dflt numeric, p_tenant text DEFAULT NULL) RETURNS numeric LANGUAGE sql STABLE AS $$
-  SELECT coalesce((SELECT (options->>key)::numeric FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope), dflt)
+  SELECT CASE WHEN p_tenant IS NOT NULL AND p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN dflt ELSE (SELECT coalesce((SELECT (options->>key)::numeric FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope), dflt)) END
 $$;
 -- Queue extraction for plans that only have template wording: plans learned before the scope had an
 -- extractor_model, or whose job failed. One job per plan, from its most recent successful run.
@@ -46,7 +46,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION memory.scope_text(p_scope text, key text, p_tenant text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
-  SELECT options->>key FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope
+  SELECT CASE WHEN p_tenant IS NOT NULL AND p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN NULL ELSE (SELECT options->>key FROM memory.scopes WHERE tenant_id = coalesce(p_tenant, agentsql.tenant()) AND name = p_scope) END
 $$;
 
 -- Entity values become typed placeholders so "order A-1042 for $42" and "order B-77 for $19" share a goal.
@@ -128,10 +128,10 @@ END $$;
 -- Whether a remembered plan was ever signed off: one of the successful runs it was learned from had
 -- its plan approved. Under plan_approval 'new_only' only such a plan is reused without sign-off.
 CREATE OR REPLACE FUNCTION memory.plan_signed_off(p_plan uuid, p_tenant text) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT EXISTS (SELECT 1 FROM memory.plans p JOIN memory.plan_provenance pp ON pp.plan_id = p.plan_id
+  SELECT CASE WHEN p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN false ELSE (SELECT EXISTS (SELECT 1 FROM memory.plans p JOIN memory.plan_provenance pp ON pp.plan_id = p.plan_id
                  JOIN agentsql.steps s ON s.run_id = pp.run_id
                  WHERE p.plan_id = p_plan AND p.tenant_id = p_tenant AND pp.success
-                   AND s.kind = 'plan' AND s.status = 'committed' AND s.args->>'approval' = 'required')
+                   AND s.kind = 'plan' AND s.status = 'committed' AND s.args->>'approval' = 'required')) END
 $$;
 
 CREATE OR REPLACE FUNCTION memory.build_plan(p_run uuid, OUT plan jsonb, OUT node_steps uuid[]) LANGUAGE plpgsql STABLE AS $$
@@ -279,6 +279,7 @@ CREATE OR REPLACE FUNCTION memory.refresh_goal_graph(p_tenant text, p_scope text
 DECLARE p record; grp record; parent text; key text; nodes jsonb := '{}'; edges jsonb := '{}'; ek text; npaths int := 0; goal text;
   pk text; kids text[]; obs jsonb; conds jsonb; e jsonb; occ jsonb; pocc jsonb; gnodes jsonb; gedges jsonb; gherkin text; ch text;
 BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('refresh_goal_graph in another tenant'); END IF;
   FOR p IN SELECT * FROM memory.plans WHERE tenant_id = p_tenant AND scope = p_scope AND goal_hash = p_goal_hash
              AND status <> 'retired' AND plan->>'version' = '2' ORDER BY created_at, plan_id LOOP
     npaths := npaths + 1; goal := p.goal_text; parent := 'root';
@@ -786,12 +787,15 @@ END $$;
 
 CREATE OR REPLACE FUNCTION memory.scope_runs(p_scope text)
 RETURNS TABLE (run_id uuid, created_at timestamptz, status text, plan_source text, cost_usd numeric, step_count int, model_calls int)
-LANGUAGE sql STABLE AS $$
-  SELECT r.run_id, r.created_at, r.status, coalesce(r.plan_source, 'none'), r.cost_usd, r.step_count, r.model_calls
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM memory.require_scope(p_scope, 'READ');   -- the runs on a scope are for those who may read it
+  RETURN QUERY
+SELECT r.run_id, r.created_at, r.status, coalesce(r.plan_source, 'none'), r.cost_usd, r.step_count, r.model_calls
   FROM agentsql.runs r JOIN agentsql.agents a ON a.tenant_id = r.tenant_id AND a.name = r.agent_name AND a.version = r.agent_version
   WHERE a.tenant_id = agentsql.tenant() AND a.memory_scope = p_scope AND r.parent_run_id IS NULL
-    AND r.status IN ('succeeded','failed','budget_exceeded','timed_out','cancelled')
-$$;
+    AND r.status IN ('succeeded','failed','budget_exceeded','timed_out','cancelled');
+END $$;
 
 DROP FUNCTION IF EXISTS memory.stats(text);
 CREATE OR REPLACE FUNCTION memory.stats(p_scope text) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
