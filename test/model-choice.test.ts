@@ -121,3 +121,31 @@ describe('choosing a model with security on', () => {
     } finally { await as(null); }
   }, 60000);
 });
+
+describe('importing a template onto a registered model', () => {
+  it('points every agent, review model and memory extractor at it, and creates none of the template\'s models', async () => {
+    const fs = await import('node:fs');
+    const { importBundle, useModel } = await import('../src/bundles.js');
+    const { openTestDb } = await import('./helpers.js');
+    const bundle = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/refund.json', import.meta.url), 'utf8'));
+    // a review model in an agent's options is remapped too; a model the template doesn't define is left alone
+    const mapped = useModel({ ...bundle, agents: [{ ...bundle.agents[0], options: { ...bundle.agents[0].options, reviewer_model: 'claude', other_model: 'elsewhere' } }] }, 'my_bedrock');
+    expect(mapped.agents[0]).toMatchObject({ model: 'my_bedrock', options: { reviewer_model: 'my_bedrock', other_model: 'elsewhere' } });
+
+    const t = await openTestDb();
+    try {
+      await t.createModel('my_bedrock', 'bedrock', { model_id: 'anthropic.claude' });
+      await expect(importBundle(t, bundle, { model: 'nope' })).rejects.toThrow(/model "nope" not found/);
+      const r = await importBundle(t, bundle, { model: 'my_bedrock' });
+      expect(r.created.filter((x) => x.kind === 'model')).toEqual([]);
+      expect(r.skipped).toContainEqual({ kind: 'model', name: 'claude', reason: 'using my_bedrock' });
+      expect((await t.sql(`SELECT name FROM agentsql.models ORDER BY name`)).rows.map((x: any) => x.name)).toEqual(['my_bedrock']);
+      const agents = (await t.sql(`SELECT name, model FROM agentsql.agents WHERE is_current ORDER BY name`)).rows;
+      expect(agents).toEqual([{ name: 'fraud_agent', model: 'my_bedrock' }, { name: 'refund_agent', model: 'my_bedrock' }]);
+      expect((await t.sql(`SELECT options->>'extractor_model' AS m FROM memory.scopes`)).rows).toEqual([{ m: 'my_bedrock' }]);
+      // without a model, the template's own models are created as before
+      const plain = await importBundle(t, JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8')));
+      expect(plain.created).toContainEqual({ kind: 'model', name: 'claude_sonnet' });
+    } finally { await t.close(); }
+  }, 60000);
+});

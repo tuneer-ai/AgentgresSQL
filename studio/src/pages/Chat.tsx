@@ -7,12 +7,19 @@ import { nativeSql } from '@lib/native-sql';
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
 
+/** The model picked last, used for new conversations and template imports. */
+const LAST_MODEL = 'agentsql.studio.model';
+export const lastModel = {
+  get: (models: any[]) => { try { const m = localStorage.getItem(LAST_MODEL); return models.some((x) => x.name === m) ? m! : undefined; } catch { return undefined; } },
+  set: (v: string) => { try { localStorage.setItem(LAST_MODEL, v); } catch { /* */ } },
+};
+
 /** Picks one of the registered models. Shows the agent's own model until another is picked. */
 export function ModelPicker({ models, agentModel, value, onChange }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void }) {
   const [open, setOpen] = useState(false);
   const current = value ?? agentModel;
   // picking the agent's own model clears the choice
-  const pick = (m: string) => { setOpen(false); if (m !== current) onChange(m === agentModel ? undefined : m); };
+  const pick = (m: string) => { setOpen(false); lastModel.set(m); if (m !== current) onChange(m === agentModel ? undefined : m); };
   return <div style={{ position: 'relative' }}>
     <button className="chip-btn" onClick={() => setOpen(!open)} title="Model"><Cpu size={17} className="muted" />{current ?? 'Model'}<ChevronDown size={15} className="muted" /></button>
     {open && <div className="palette" style={{ position: 'absolute', bottom: 44, left: 0, width: 280, zIndex: 20 }}><div className="list">
@@ -48,6 +55,9 @@ export function Home() {
   const [model, setModel] = useState<string | undefined>();
   const models = useQuery<any[]>('models').data ?? [];
   const { busy, run } = useAction();
+  // new conversations start on the model picked last, if it's still registered
+  const [modelsSeen, setModelsSeen] = useState(false);
+  useEffect(() => { if (models.length && !modelsSeen) { setModelsSeen(true); setModel(lastModel.get(models)); } }, [models, modelsSeen]);
   useEffect(() => { if (model && models.length && !models.some((m) => m.name === model)) setModel(undefined); }, [models, model]);
   useEffect(() => {
     if (!agents?.length || !toolRows || agents.find((a) => a.name === agent)) return;

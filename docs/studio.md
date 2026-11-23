@@ -126,6 +126,8 @@ From the command line: `agentsql export refund_agent --db … [--format sql|nati
 - Policy tests are added only if they're missing.
 - A bundle's setup SQL is skipped if its tables are already there.
 
+When you import a template or bundle, choose one of your registered models: every agent in it runs on that model, and none of the bundle's own models are created. (With no models registered yet, the bundle's models are created as before.) New chats start on the model you picked last.
+
 **Templates** are bundles shipped in `studio/public/templates/`: the refund agent, the on-call agent, and Atlas, a general-purpose agent with files, Python, the web and memory (see the README). Add your own bundle JSON file there and it is listed on the next page load.
 
 From code, `exportBundle(client, ['refund_agent'], { name })`, `bundleToSql(bundle, { format })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
