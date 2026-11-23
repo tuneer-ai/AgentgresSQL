@@ -41,8 +41,8 @@ Putting agents in a database isn't the point. What matters is what the database 
 - This covers all kinds of tools: database queries, web APIs, MCP servers, cloud functions, code run in a sandbox, and other agents. It isn't limited to queries against the database.
 - Each decision is stored with the action, along with the version of every rule that decided it.
 - If a rule fails to evaluate, the action is blocked.
-- **Agents and the people who run them hold grants**, like users of a database. With security turned on, an action needs both: the agent's grant on the tool, and a grant held by the person who started the run. So an agent can never do more than its caller is allowed to, and revoking a grant takes effect on the next action. Security is off by default for existing databases.
-- **Approvers need the right to approve** for that rule. Recording an outcome or cancelling a run needs the right to operate the agent.
+- **Agents and the people who run them hold grants**, like users of a database. With security turned on, an action needs both: the agent's grant on the tool, and a grant held by the person who started the run. So an agent can't do more than its caller is allowed to, unless its owner has explicitly set it to run with the owner's rights. Revoking a grant takes effect on the next action. Security is off until you turn it on.
+- **Approvers need the right to approve** for that rule. Recording an outcome on someone else's run, or cancelling it, needs the right to operate the agent.
 - Compared with others:
   - **EDB's public docs** describe controls on what an agent's database queries can do. They don't mention approvals, spending limits, or controls on calls to outside services.
   - **pg_agent_policy** decides on tool calls only when the calling application asks it to. It doesn't run agents.
