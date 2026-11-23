@@ -499,14 +499,19 @@ BEGIN
   END LOOP;
 END $$;
 
-CREATE OR REPLACE FUNCTION memory.promote_plan(p_plan uuid) RETURNS void LANGUAGE sql AS $$
+-- Promoting or retiring a plan by hand changes what agents reuse: ALTER on its memory scope.
+CREATE OR REPLACE FUNCTION memory.promote_plan(p_plan uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require('memory_scope', p.scope, 'ALTER', NULL, p.tenant_id) FROM memory.plans p WHERE p.plan_id = p_plan;
   UPDATE memory.plans SET status = 'promoted', retired_reason = NULL WHERE plan_id = p_plan;
-  SELECT memory.refresh_plan_graph(p_plan);
-$$;
-CREATE OR REPLACE FUNCTION memory.retire_plan(p_plan uuid) RETURNS void LANGUAGE sql AS $$
+  PERFORM memory.refresh_plan_graph(p_plan);
+END $$;
+CREATE OR REPLACE FUNCTION memory.retire_plan(p_plan uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require('memory_scope', p.scope, 'ALTER', NULL, p.tenant_id) FROM memory.plans p WHERE p.plan_id = p_plan;
   UPDATE memory.plans SET status = 'retired', retired_reason = 'manual' WHERE plan_id = p_plan;
-  SELECT memory.refresh_plan_graph(p_plan);
-$$;
+  PERFORM memory.refresh_plan_graph(p_plan);
+END $$;
 
 -- Remove everything learned from one run: its provenance, facts and extraction jobs; plans left
 -- with no evidence are deleted and the rest rescored.

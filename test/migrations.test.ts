@@ -29,8 +29,9 @@ describe('migrations', () => {
 
   it('adopts a database built by the old loader (all files run directly)', async () => {
     const db = await openPGlite();
-    // the old loader ran what is now the baseline plus the function files; later versioned files are new
-    for (const m of readMigrations(sqlDir()).filter((m) => m.kind === 'repeatable' || m.version === '0001')) await db.exec(m.sql);
+    // the old loader ran what is now the baseline plus the function files of its day; later versioned
+    // files, and function files that need them (R__09 grants needs V0004), are new
+    for (const m of readMigrations(sqlDir()).filter((m) => (m.kind === 'repeatable' && m.version < 'R__09') || m.version === '0001')) await db.exec(m.sql);
     const ran = await runMigrations(db);
     expect(ran[0]).toBe('migrations/V0001__baseline.sql');
     expect(ran).toContain('migrations/V0002__tool_result_size_limit.sql');

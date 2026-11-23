@@ -46,6 +46,7 @@ DECLARE e agentsql.evals; v int; id uuid;
 BEGIN
   SELECT * INTO e FROM agentsql.evals WHERE tenant_id = agentsql.tenant() AND name = p_eval;
   IF e.name IS NULL THEN PERFORM agentsql.raise('AS101', format('eval "%s" not found', p_eval)); END IF;
+  PERFORM agentsql.require('eval', e.name, 'RUN', NULL, e.tenant_id);
   v := coalesce(p_version, (SELECT version FROM agentsql.agents WHERE tenant_id = e.tenant_id AND name = e.agent_name AND is_current));
   INSERT INTO agentsql.eval_runs (eval_name, agent_name, agent_version, status) VALUES (e.name, e.agent_name, v, 'running')
   RETURNING eval_run_id INTO id;
