@@ -111,6 +111,8 @@ npm run demo          # end-to-end demo in one process: PGlite + scripted model 
 npm test              # tests on PGlite
 ```
 
+**Building your first agent:** the [user guide](docs/user-guide.md) walks through a complete on-call agent with SQL, code, HTTP, function, MCP and agent tools, a skill, policies and approvals.
+
 **Step-by-step setup on a Mac** (Postgres, the native SQL proxy, the executor with Claude or Bedrock, test scenarios and troubleshooting): [docs/testing-on-mac.md](docs/testing-on-mac.md).
 
 Run the same tests against a real Postgres:
@@ -967,6 +969,7 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 
 | Document | What's in it |
 |---|---|
+| [docs/user-guide.md](docs/user-guide.md) | **Start here:** building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
 | [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse |
