@@ -72,12 +72,17 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
   - what each tool call, subagent and skill does on their behalf;
   - what they read: runs, steps, threads, memory, evals and grants;
   - what they approve, cancel, replay or answer.
-- **Builders' SQL.** `CREATE TOOL OF KIND sql` (and `CREATE TOOL`, which includes it), `CREATE POLICY` and SQL checks in an agent's definition all run SQL someone wrote:
-  - SQL tools run with the executor's database rights, and tools declared `read` run read-only;
-  - policy checks, policy tests, output checks and SQL scorers always run read-only.
-
-  They can still *read* what the evaluating session can read. Grant these only to people you would give read access to the database; lockdown in the managed version runs them as a restricted role.
+- **Builders' SQL.** Some definitions contain SQL their author writes, run with the executor's database rights:
+  - SQL tools (`CREATE TOOL:sql`) run read-only, ending in a rollback, so they can't leave session settings behind either. A SQL tool that writes (`side_effect: write`) is database write access, AgentSQL's own tables included, so only an ADMIN can make one.
+  - Policy checks, policy tests, output checks and SQL scorers run read-only. An agent's SQL checks need `CREATE TOOL:sql`.
+  - Holders of `CREATE TOOL:sql` or `CREATE POLICY` can *read* what the executor can read: grant these only to people you'd give read access to the database. `CREATE TOOL` covers the other kinds but not `sql` or `function`, which need their own grant.
+- **The executor's secrets and powers.** In an enforced tenant, tool definitions come from people other than whoever runs the executor:
+  - **Secrets.** A tool can use an environment variable as a secret (`{{env:NAME}}`, `env:NAME`) only if the executor's `AGENTSQL_SECRET_ENV` lists it, and only towards the hosts listed with it (`NAME@host|host`). Otherwise a tool could send the database password or cloud keys to an address of its choosing.
+  - **Lambda.** Function tools may invoke only the functions in `AGENTSQL_LAMBDA_ALLOW`.
+  - **Local commands.** Local command functions, which are for development, are refused.
+  - Open tenants keep the old behaviour.
 - **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
+- **The eval gate** a version must pass is the previous version's, unless someone who may `MANAGE` the agent changes it. **Budgets** someone set can be changed by them or an ADMIN.
 - **Every version is checked**, a candidate waiting on its eval included. Running a version that isn't current needs `ALTER`. A new version of a tool may change its kind only with `CREATE TOOL` for the new kind. A new version of a policy may retarget it only to what its author may manage.
 - **Tenants.** A caller acts in their own tenant. Objects of another enforced tenant are not found from there, whoever the caller claims to be in an open tenant. Each tenant has its own event channel.
 - **`MANAGE`.** Revoking it with `CASCADE` removes the grants made through it. `REVOKE … WITH TOOLS` by someone holding `MANAGE` on the agent takes back the whole bundle, tools included, because a bundle is granted and revoked as a unit.
