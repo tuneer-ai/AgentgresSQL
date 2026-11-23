@@ -213,5 +213,7 @@ export class AgentSQL {
   /** 'caller' (default): runs check the caller's grants too. 'owner': only the agent's own (needs RUN AS OWNER). */
   setRunAs(agent: string, mode: 'caller' | 'owner') { return this.sql('SELECT agentsql.set_run_as($1, $2)', [agent, mode]); }
   async showGrantsFor(principal: string) { return (await this.sql('SELECT * FROM agentsql.show_grants_for($1)', [principal])).rows; }
+  /** Grants made WITH TOOLS that their agent outgrew (missing) or that give more than it now uses (extra). */
+  async staleBundles(agent?: string) { return (await this.sql('SELECT * FROM agentsql.stale_bundles($1)', [agent ?? null])).rows; }
   async showGrantsOn(kind: string, name: string) { return (await this.sql('SELECT * FROM agentsql.show_grants_on($1, $2)', [kind, name])).rows; }
 }

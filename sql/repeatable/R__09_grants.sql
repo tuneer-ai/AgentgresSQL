@@ -239,8 +239,9 @@ BEGIN
   END IF;
   INSERT INTO agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, grant_option, granted_by, via, parent_grant, bundle_id)
   VALUES (p_tenant, p_kind, p_name, p_priv, p_grantee, p_grant_option, me, p_via, parent, p_bundle)
-  ON CONFLICT (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via)
-  DO UPDATE SET grant_option = grants.grant_option OR EXCLUDED.grant_option, bundle_id = coalesce(EXCLUDED.bundle_id, grants.bundle_id),
+  ON CONFLICT (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via,
+               (coalesce(bundle_id, '00000000-0000-0000-0000-000000000000'::uuid)))
+  DO UPDATE SET grant_option = grants.grant_option OR EXCLUDED.grant_option,
                 parent_grant = coalesce(grants.parent_grant, EXCLUDED.parent_grant)
   RETURNING grant_id INTO gid;
   RETURN gid;
@@ -275,7 +276,15 @@ BEGIN
   IF with_tools AND NOT (object_kind = 'agent' AND 'INVOKE' = ANY (privs)) THEN
     PERFORM agentsql.raise('AS100', 'WITH TOOLS goes with GRANT INVOKE ON AGENT');
   END IF;
-  IF with_tools THEN bundle := gen_random_uuid(); END IF;
+  IF with_tools THEN
+    -- granting an agent with its tools again refreshes the same bundle: it gains what the agent now
+    -- uses and drops what it no longer does
+    SELECT g.bundle_id INTO bundle FROM agentsql.grants g
+    WHERE g.tenant_id = t AND g.object_kind = 'agent' AND g.object_name = grant_privilege.object_name AND g.privilege = 'INVOKE'
+      AND g.grantee = grant_privilege.grantee AND g.granted_by = agentsql.principal() AND g.via = 'bundle' AND g.bundle_id IS NOT NULL
+    ORDER BY g.created_at LIMIT 1;
+    bundle := coalesce(bundle, gen_random_uuid());
+  END IF;
   FOREACH p IN ARRAY privs LOOP
     PERFORM agentsql.grant_one(t, object_kind, object_name, p, grantee, grant_option,
                                CASE WHEN with_tools THEN 'bundle' ELSE 'grant' END, CASE WHEN p = 'INVOKE' THEN bundle END);
@@ -286,6 +295,10 @@ BEGIN
       PERFORM agentsql.grant_one(t, need.object_kind, need.object_name, need.privilege, grantee, false, 'bundle', bundle);
       n := n + 1;
     END LOOP;
+    DELETE FROM agentsql.grants g WHERE g.tenant_id = t AND g.bundle_id = bundle
+      AND NOT (g.object_kind = 'agent' AND g.object_name = grant_privilege.object_name AND g.privilege = 'INVOKE')
+      AND NOT EXISTS (SELECT 1 FROM agentsql.agent_needs(t, grant_privilege.object_name) x
+                      WHERE x.object_kind = g.object_kind AND x.object_name = g.object_name AND x.privilege = g.privilege);
   END IF;
   PERFORM agentsql.log_access(t, 'grant', jsonb_build_object('privileges', privs, 'object_kind', object_kind, 'object_name', object_name,
     'grantee', grantee, 'grant_option', grant_option, 'with_tools', with_tools, 'bundle_id', bundle, 'grants', n));
@@ -457,12 +470,40 @@ BEGIN
   END LOOP;
 END $$;
 
--- an agent's own grants follow its current definition
+-- Grants made WITH TOOLS that no longer match what their agent uses: a new version added a tool, skill
+-- or subagent (missing) or dropped one (extra). GRANT … WITH TOOLS again, by the same grantor, refreshes.
+CREATE OR REPLACE FUNCTION agentsql.stale_bundles(p_agent text DEFAULT NULL)
+RETURNS TABLE (agent text, grantee text, granted_by text, bundle_id uuid, missing text[], extra text[]) LANGUAGE sql STABLE AS $$
+  WITH b AS (
+    SELECT DISTINCT g.object_name AS agent, g.grantee, g.granted_by, g.bundle_id FROM agentsql.grants g
+    WHERE g.tenant_id = agentsql.tenant() AND g.object_kind = 'agent' AND g.privilege = 'INVOKE' AND g.via = 'bundle'
+      AND g.bundle_id IS NOT NULL AND (p_agent IS NULL OR g.object_name = p_agent)),
+  x AS (
+    SELECT b.*,
+      ARRAY(SELECT n.privilege || ' on ' || n.object_kind || ' ' || n.object_name FROM agentsql.agent_needs(agentsql.tenant(), b.agent) n
+            WHERE NOT EXISTS (SELECT 1 FROM agentsql.grants g WHERE g.bundle_id = b.bundle_id AND g.object_kind = n.object_kind
+                              AND g.object_name = n.object_name AND g.privilege = n.privilege) ORDER BY 1) AS missing,
+      ARRAY(SELECT g.privilege || ' on ' || g.object_kind || ' ' || g.object_name FROM agentsql.grants g
+            WHERE g.bundle_id = b.bundle_id AND NOT (g.object_kind = 'agent' AND g.object_name = b.agent AND g.privilege = 'INVOKE')
+              AND NOT EXISTS (SELECT 1 FROM agentsql.agent_needs(agentsql.tenant(), b.agent) n
+                              WHERE n.object_kind = g.object_kind AND n.object_name = g.object_name AND n.privilege = g.privilege) ORDER BY 1) AS extra
+    FROM b)
+  SELECT agent, grantee, granted_by, bundle_id, missing, extra FROM x WHERE cardinality(missing) > 0 OR cardinality(extra) > 0
+  ORDER BY agent, grantee
+$$;
+
+-- an agent's own grants follow its current definition; grants made WITH TOOLS that it outgrew are reported
 CREATE OR REPLACE FUNCTION agentsql.agents_after_save() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE st record;
 BEGIN
   IF NEW.is_current AND (TG_OP = 'INSERT' OR NOT OLD.is_current OR OLD.tools IS DISTINCT FROM NEW.tools
                          OR OLD.skills IS DISTINCT FROM NEW.skills OR OLD.options IS DISTINCT FROM NEW.options) THEN
     PERFORM agentsql.sync_agent_grants(NEW, true);
+    FOR st IN SELECT * FROM agentsql.stale_bundles(NEW.name) LOOP
+      RAISE NOTICE 'grant WITH TOOLS of agent % to % no longer matches it (missing: %; extra: %). Run GRANT INVOKE ON AGENT % TO % WITH TOOLS again to refresh it.',
+        NEW.name, st.grantee, coalesce(nullif(array_to_string(st.missing, ', '), ''), 'none'), coalesce(nullif(array_to_string(st.extra, ', '), ''), 'none'),
+        NEW.name, st.grantee;
+    END LOOP;
   END IF;
   RETURN NULL;
 END $$;

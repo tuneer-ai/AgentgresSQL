@@ -221,6 +221,39 @@ describe('revoking', () => {
   });
 });
 
+describe('bundles (GRANT … WITH TOOLS)', () => {
+  it('keeps each agent\'s bundle apart when they share a tool, and refreshes one when it is granted again', async () => {
+    await c.sql(`SELECT agentsql.create_principal('erin')`);
+    await c.createAgent({ name: 'twin_a', model: 'scripted', tools: ['lookup'], instructions: 'a' });
+    await c.createAgent({ name: 'twin_b', model: 'scripted', tools: ['lookup'], instructions: 'b' });
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_a', 'erin', false, true)`);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    // taking twin_a back leaves twin_b, and the lookup tool it needs
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['INVOKE'], 'agent', 'twin_a', 'erin', false, true)`);
+    const has = async (kind: string, name: string, priv: string) =>
+      (await c.sql(`SELECT agentsql.has_privilege(agentsql.tenant(), 'erin', $1, $2, $3) AS h`, [kind, name, priv])).rows[0].h;
+    expect(await has('agent', 'twin_a', 'INVOKE')).toBe(false);
+    expect(await has('agent', 'twin_b', 'INVOKE')).toBe(true);
+    expect(await has('tool', 'lookup', 'EXECUTE')).toBe(true);
+
+    // twin_b gains a tool: the bundle is reported stale until it is granted again
+    await c.createAgent({ name: 'twin_b', model: 'scripted', tools: ['lookup', 'ask_helper'], instructions: 'b' });
+    const stale = (await c.sql(`SELECT grantee, missing, extra FROM agentsql.stale_bundles('twin_b')`)).rows;
+    expect(stale).toEqual([{ grantee: 'erin', missing: expect.arrayContaining(['EXECUTE on tool ask_helper', 'INVOKE on agent helper']), extra: [] }]);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    expect((await c.sql(`SELECT * FROM agentsql.stale_bundles('twin_b')`)).rows).toEqual([]);
+    expect(await has('tool', 'ask_helper', 'EXECUTE')).toBe(true);
+    // and it drops one: granting again takes the extra away; one bundle, so revoking clears it all
+    await c.createAgent({ name: 'twin_b', model: 'scripted', tools: ['lookup'], instructions: 'b' });
+    expect((await c.sql(`SELECT extra FROM agentsql.stale_bundles('twin_b')`)).rows[0].extra).toContain('EXECUTE on tool ask_helper');
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    expect(await has('tool', 'ask_helper', 'EXECUTE')).toBe(false);
+    expect((await c.sql(`SELECT count(DISTINCT bundle_id)::int AS n FROM agentsql.grants WHERE grantee = 'erin' AND bundle_id IS NOT NULL`)).rows[0].n).toBe(1);
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['INVOKE'], 'agent', 'twin_b', 'erin', false, true)`);
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.grants WHERE grantee = 'erin'`)).rows[0].n).toBe(0);
+  });
+});
+
 describe('approvals', () => {
   it('needs APPROVE, and decides as the caller', async () => {
     await c.createTool({ name: 'pay', kind: 'sql', description: 'Pay', params: [{ name: 'amount', type: 'number' }], body: 'SELECT :amount AS paid', side_effect: 'write' });

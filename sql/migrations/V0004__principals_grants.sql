@@ -45,7 +45,11 @@ CREATE TABLE IF NOT EXISTS agentsql.grants (
   bundle_id    uuid,
   created_at   timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS grants_unique ON agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via);
+-- one row per grant; a bundle has its own rows, so two agents' bundles can share a tool and each be
+-- revoked without taking it from the other
+CREATE UNIQUE INDEX IF NOT EXISTS grants_unique ON agentsql.grants
+  (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via, (coalesce(bundle_id, '00000000-0000-0000-0000-000000000000'::uuid)));
+CREATE INDEX IF NOT EXISTS grants_bundle ON agentsql.grants (bundle_id) WHERE bundle_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS grants_lookup ON agentsql.grants (tenant_id, grantee, object_kind, object_name);
 CREATE INDEX IF NOT EXISTS grants_object ON agentsql.grants (tenant_id, object_kind, object_name);
 CREATE INDEX IF NOT EXISTS grants_parent ON agentsql.grants (parent_grant);

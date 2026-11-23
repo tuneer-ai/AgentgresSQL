@@ -112,7 +112,13 @@ See [design/16-grants.md](design/16-grants.md) and the README's *Access* section
 | `agentsql.alter_owner(object_kind, object_name, new_owner)` | Hand an object to someone else |
 | `agentsql.set_run_as(agent, 'caller' \| 'owner')` | `owner` checks only the agent's grants; needs `RUN AS OWNER` (granted by an ADMIN) |
 | `agentsql.has_privilege(tenant, principal, kind, name, privilege, grant_option)` → boolean | The check every entry point uses |
-| `agentsql.show_grants_for(principal)`, `agentsql.show_grants_on(kind, name)` | What a principal holds and through what; who holds what on an object |
+
+**Reading.** `get_run` shows everything to whoever started the run (or its root), and to holders of `VIEW TRACE` on the root's agent; `VIEW SUMMARY` or `OPERATE` gives the run without step arguments, results, thoughts or errors. `thread_messages` needs the thread's starter or `VIEW TRACE`; memory functions need `READ` on the scope (`upsert_fact`: `WRITE`), except for the run's own agent; `eval_report` needs `VIEW` on the eval; replay needs `OPERATE` and `VIEW TRACE`.
+
+**Exports carry no grants or owners.** An exported agent (`agentsql export`) is a definition; who may use it belongs to the database it's imported into, where the importer owns it.
+| `agentsql.show_grants_for(principal)`, `agentsql.show_grants_on(kind, name)` | What a principal holds and through what (yourself, or ADMIN); who holds what on an object (owner, MANAGE or ADMIN) |
+| `agentsql.stale_bundles(agent)` | Grants made `WITH TOOLS` that no longer match their agent: what's missing and what's extra. Granting `WITH TOOLS` again (same grantor) refreshes the bundle; saving the agent also raises a notice |
+| `agentsql.run_access(run)`, `agentsql.my_approvals(run)` | How much of a run the caller may see (`trace`, `summary` or none); the pending approvals they may decide or follow |
 
 Object kinds and privileges: `tenant` (`ADMIN`, `CREATE AGENT`, `CREATE TOOL` or `CREATE TOOL:<kind>`, `CREATE SKILL`, `CREATE POLICY`, `CREATE MODEL`, `CREATE MEMORY SCOPE`, `CREATE EVAL`), `agent` (`INVOKE`, `VIEW SUMMARY`, `VIEW TRACE`, `OPERATE`, `APPROVE PLAN`, `RUN AS OWNER`), `tool` (`EXECUTE`), `skill` and `model` (`USE`), `memory_scope` (`READ`, `WRITE`), `policy` (`APPROVE`), `eval` (`RUN`, `VIEW`), `dataset` and `scorer` (`VIEW`); every kind except `tenant` also has `ALTER`, `DROP`, `MANAGE` and `ALL`. Grant on a name, or on `*` for every object of that kind (ADMIN only). Grantees are principals, `agent:<name>` and `PUBLIC`. Groups, directory sync and `IMPERSONATE` come with agentsql-managed, through the `agentsql.principal_groups()` and `agentsql.can_act_as()` hooks.
 
