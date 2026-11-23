@@ -126,7 +126,7 @@ From the command line: `agentsql export refund_agent --db … [--format sql|nati
 - Policy tests are added only if they're missing.
 - A bundle's setup SQL is skipped if its tables are already there.
 
-**Templates** are bundles shipped in `studio/public/templates/`. Add your own bundle JSON file there and it is listed on the next page load.
+**Templates** are bundles shipped in `studio/public/templates/`: the refund agent, the on-call agent, and Atlas, a general-purpose agent with files, Python, the web and memory (see the README). Add your own bundle JSON file there and it is listed on the next page load.
 
 From code, `exportBundle(client, ['refund_agent'], { name })`, `bundleToSql(bundle, { format })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
 

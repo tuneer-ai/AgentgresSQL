@@ -1,0 +1,383 @@
+/**
+ * Atlas, the super agent (examples/super.ts): every tool's success and failure paths, its policies,
+ * workspace isolation and sharing, crash recovery, replay, shadow mode, asking the user, enforced
+ * grants, and the shipped Studio template. The model is scripted; the web is a fake fetch.
+ */
+import fs from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AgentSQL } from '../src/client.js';
+import { Executor } from '../src/executor.js';
+import { ScriptedModel, type Script } from '../src/models.js';
+import { ExecutorCrash, HttpToolAdapter, SqlToolAdapter } from '../src/tools.js';
+import { importBundle } from '../src/bundles.js';
+import { SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_POLICY_TESTS, setupSuper, superScripts, superTemplate } from '../examples/super.js';
+import { openTestDb } from './helpers.js';
+
+let c: AgentSQL;
+let ex: Executor;
+const fetched: { url: string; headers: Record<string, string> }[] = [];
+
+/** A stand-in for the web: Brave Search answers with two results; any other https URL returns a page. */
+const fakeFetch = (async (url: string, init: any) => {
+  fetched.push({ url: String(url), headers: init?.headers ?? {} });
+  if (String(url).startsWith('https://api.search.brave.com/')) {
+    return new Response(JSON.stringify({ query: {}, web: { results: [
+      { title: 'PostgreSQL docs', url: 'https://www.postgresql.org/docs/', description: 'Manuals', age: '1d' },
+      { title: 'Other', url: 'https://example.org/', description: 'More' }] } }), { status: 200 });
+  }
+  if (String(url) === 'https://www.postgresql.org/docs/') return new Response('<html><body>PostgreSQL 16 manual</body></html>', { status: 200 });
+  return new Response('not found', { status: 404 });
+}) as unknown as typeof fetch;
+
+// Two small agents to check that subagents share their parent's workspace.
+const childWriter: Script = (s) => s.done('write_file') ? { final: { answer: 'written' } }
+  : { toolCalls: [{ name: 'write_file', args: { path: 'shared/note.txt', content: 'from the child' } }] };
+const parentReader: Script = (s) => {
+  if (!s.done('ask_child')) return { toolCalls: [{ name: 'ask_child', args: { task: 'write the note' } }] };
+  const r = s.last('read_file');
+  if (!r) return { toolCalls: [{ name: 'read_file', args: { path: 'shared/note.txt' } }] };
+  return { final: { answer: r.status === 'committed' ? r.result[0].content : `missing: ${r.message}` } };
+};
+
+const scripts = { ...superScripts(), child_writer: childWriter, parent_reader: parentReader };
+const mkExecutor = (db: AgentSQL, id = 'ex-super', sql?: any) =>
+  new Executor({ db: db.db, id, model: new ScriptedModel(scripts), adapters: { http: new HttpToolAdapter(fakeFetch), ...(sql ? { sql } : {}) }, leaseSeconds: 30 });
+
+async function run(input: string, opts: Record<string, unknown> = {}) {
+  const id = await c.run(SUPER_AGENT, input, opts);
+  await ex.runUntilIdle();
+  return c.getRun(id);
+}
+const tools = (r: any) => (r.steps as any[]).filter((s) => s.kind === 'tool');
+const step = (r: any, tool: string) => tools(r).filter((s) => s.tool_name === tool).at(-1);
+const files = async (runId: string) => (await c.sql(
+  `SELECT f.path, f.content FROM workspace.files f JOIN agentsql.runs r ON r.root_run_id = f.root_run_id WHERE r.run_id = $1 ORDER BY f.path`, [runId])).rows;
+
+beforeAll(async () => {
+  c = await openTestDb();
+  await c.createModel('scripted', 'scripted');
+  await setupSuper(c, { model: 'scripted' });
+  ex = mkExecutor(c);
+}, 60000);
+afterAll(async () => { await ex?.stop(); await c?.close(); });
+
+describe('Atlas: built from AgentSQL primitives', () => {
+  it('uses only SQL, code and HTTP tools, policies with passing tests, and a personality', async () => {
+    const t = (await c.sql(`SELECT name, kind, side_effect, idempotency FROM agentsql.tools WHERE is_current ORDER BY name`)).rows;
+    expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'list_files:sql', 'read_file:sql', 'recall:sql', 'remember:sql',
+      'run_python:code', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
+    expect(t.find((x: any) => x.name === 'edit_file')).toMatchObject({ side_effect: 'write', idempotency: 'none' });
+    expect(await c.testPolicies()).toMatchObject({ tests: SUPER_POLICY_TESTS.length, failed: 0, passed: true });
+    const a = (await c.sql(`SELECT instructions, memory_scope, budget_usd::float8 AS budget, max_steps, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
+    expect(a.instructions).toBe(SUPER_INSTRUCTIONS);
+    expect(a.instructions).toMatch(/^You are Atlas/);
+    expect(a).toMatchObject({ memory_scope: 'super_memory', budget: 2, max_steps: 60 });
+    expect(a.options).toMatchObject({ todo: true, ask_user: true });
+  });
+
+  it('greets in character when there is nothing to do', async () => {
+    const r = await run('hi');
+    expect(r.status).toBe('succeeded');
+    expect(r.output.answer).toMatch(/I'm Atlas/);
+  }, 60000);
+});
+
+describe('workspace and Python', () => {
+  it('saves data, totals it in Python, writes and edits a report, and lists files, keeping a to-do list', async () => {
+    const r = await run('summarize sales');
+    expect(r.status).toBe('succeeded');
+    expect(tools(r).map((s) => `${s.tool_name}:${s.status}`)).toEqual(['update_plan:committed', 'write_file:committed', 'read_file:committed',
+      'run_python:committed', 'write_file:committed', 'edit_file:committed', 'list_files:committed']);
+    expect(step(r, 'run_python').result).toMatchObject({ value: { north: 150, south: 80 }, logs: ['rows read'] });
+    expect(r.output.answer).toBe('North sold 150, south 80. The report is in reports/sales.md (2 files in the workspace).');
+    expect(await files(r.run_id)).toEqual([
+      { path: 'data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n' },
+      { path: 'reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n' }]);
+    expect(step(r, 'list_files').result.map((f: any) => f.path)).toEqual(['data/sales.csv', 'reports/sales.md']);
+  }, 120000);
+
+  it('reports a missing file, listing what exists', async () => {
+    const r = await run('read nope.txt');
+    expect(step(r, 'read_file')).toMatchObject({ status: 'failed', error: { class: 'sql', message: 'no file "nope.txt" in the workspace (files: none yet)' } });
+    expect(r.output.answer).toMatch(/Can't read it/);
+  }, 60000);
+
+  it('refuses paths that climb out of the workspace or are absolute', async () => {
+    for (const bad of ['../etc/passwd', '/etc/passwd', 'a//b', '.hidden']) {
+      const r = await run(`write ${bad}|x`);
+      expect(step(r, 'write_file')).toMatchObject({ status: 'failed', error: { message: expect.stringMatching(/^bad path/) } });
+      expect(await files(r.run_id)).toEqual([]);
+    }
+  }, 120000);
+
+  it('edits text that appears exactly once, and refuses ambiguous edits', async () => {
+    const ok = await run('edit f.txt|beta|B');
+    expect(step(ok, 'edit_file').status).toBe('committed');
+    expect(await files(ok.run_id)).toEqual([{ path: 'f.txt', content: 'alpha B alpha gamma' }]);
+    const twice = await run('edit g.txt|alpha|A');
+    expect(step(twice, 'edit_file')).toMatchObject({ status: 'failed', error: { message: 'old_text appears 2 times in g.txt; it must appear exactly once (add surrounding text to make it unique)' } });
+    const none = await run('edit h.txt|zeta|Z');
+    expect(step(none, 'edit_file').error.message).toMatch(/appears 0 times/);
+    expect(await files(twice.run_id)).toEqual([{ path: 'g.txt', content: 'alpha beta alpha gamma' }]);
+  }, 120000);
+
+  it('checks edits and sizes in the workspace functions too', async () => {
+    const id = (await c.sql(`SELECT run_id FROM agentsql.runs WHERE agent_name = $1 LIMIT 1`, [SUPER_AGENT])).rows[0].run_id;
+    await expect(c.sql(`SELECT * FROM workspace.edit($1, NULL, 'missing.txt', 'a', 'b')`, [id])).rejects.toThrow(/no file "missing.txt"/);
+    await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'e.txt', 'abc')`, [id]);
+    await expect(c.sql(`SELECT * FROM workspace.edit($1, NULL, 'e.txt', '', 'b')`, [id])).rejects.toThrow(/old_text is empty/);
+    await expect(c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'big.txt', repeat('x', 1000001))`, [id])).rejects.toThrow(/file too large: 1000001 bytes/);
+    // a task's files are capped at 20 MB in total
+    const other = await c.run(SUPER_AGENT, 'hi', { memory: 'off' });
+    for (let i = 0; i < 20; i++) await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, $2, repeat('x', 1000000))`, [other, `part${i}.txt`]);
+    await expect(c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'one-more.txt', 'x')`, [other])).rejects.toThrow(/workspace full/);
+    // replacing a file counts its new size, not both
+    await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'part0.txt', 'small')`, [other]);
+    await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'one-more.txt', 'x')`, [other]);
+    await ex.runUntilIdle();
+  }, 120000);
+
+  it('keeps each task\'s files apart', async () => {
+    const a = await run('write secret.txt|for task A only');
+    expect(step(a, 'write_file').status).toBe('committed');
+    const b = await run('read secret.txt');
+    expect(step(b, 'read_file').error.message).toBe('no file "secret.txt" in the workspace (files: none yet)');
+  }, 60000);
+
+  it('shares a task\'s files with the agents it calls', async () => {
+    await c.createAgent({ name: 'child_writer', model: 'scripted', tools: ['write_file'], instructions: 'Write the note.' });
+    await c.createTool({ name: 'ask_child', kind: 'agent', description: 'Ask the child to write', params: [{ name: 'task', type: 'string' }], target: { agent: 'child_writer' } });
+    await c.createAgent({ name: 'parent_reader', model: 'scripted', tools: ['ask_child', 'read_file'], instructions: 'Read what the child wrote.' });
+    const id = await c.run('parent_reader', 'go');
+    await ex.runUntilIdle();
+    const r = await c.getRun(id);
+    expect(r.status).toBe('succeeded');
+    expect(r.output.answer).toBe('from the child');
+    expect(await files(id)).toEqual([{ path: 'shared/note.txt', content: 'from the child' }]);
+  }, 60000);
+
+  it('runs Python without network access and reports the error', async () => {
+    const r = await run('python error');
+    expect(step(r, 'run_python')).toMatchObject({ status: 'failed', error: { class: 'code_error' } });
+    expect(r.output.answer).toMatch(/^Python failed/);
+  }, 60000);
+});
+
+describe('the web', () => {
+  it('searches with the Brave key from the environment, then reads the top result', async () => {
+    process.env.BRAVE_SEARCH_API_KEY = 'test-brave-key';
+    fetched.length = 0;
+    try {
+      const r = await run('research postgres manuals');
+      expect(r.status).toBe('succeeded');
+      expect(fetched.map((f) => f.url)).toEqual(['https://api.search.brave.com/res/v1/web/search?q=postgres%20manuals&count=3', 'https://www.postgresql.org/docs/']);
+      expect(fetched[0].headers['x-subscription-token']).toBe('test-brave-key');
+      expect(fetched[1].headers['x-subscription-token']).toBeUndefined();
+      // only the results are kept from the search response
+      expect(Object.keys(step(r, 'web_search').result)).toEqual(['web.results']);
+      expect(step(r, 'web_fetch').result).toBe('<html><body>PostgreSQL 16 manual</body></html>');
+      expect(r.output.answer).toBe('From PostgreSQL docs (https://www.postgresql.org/docs/): <html><body>PostgreSQL 16 manual</body></html>');
+    } finally { delete process.env.BRAVE_SEARCH_API_KEY; }
+  }, 60000);
+
+  it('says the search key is missing instead of calling the API without it', async () => {
+    fetched.length = 0;
+    const r = await run('research anything');
+    expect(step(r, 'web_search')).toMatchObject({ status: 'failed', error: { class: 'config', message: 'secret env:BRAVE_SEARCH_API_KEY is not set' } });
+    expect(fetched).toEqual([]);
+    expect(r.output.answer).toMatch(/I couldn't finish the research/);
+  }, 60000);
+
+  it('reports a page that is not there', async () => {
+    const r = await run('fetch https://www.postgresql.org/missing');
+    expect(step(r, 'web_fetch')).toMatchObject({ status: 'failed', error: { class: '4xx', status: 404 } });
+  }, 60000);
+
+  it('blocks local, private and metadata addresses before any request is made', async () => {
+    for (const url of ['http://example.com/', 'https://localhost/', 'https://169.254.169.254/latest/meta-data/', 'https://10.1.2.3/', 'https://192.168.0.1/',
+      'https://2130706433/', 'https://[::1]/', 'https://metadata.google.internal/', 'https://intranet.corp/']) {
+      fetched.length = 0;
+      const r = await run(`fetch ${url}`);
+      expect(step(r, 'web_fetch')).toMatchObject({ status: 'blocked', policy_result: [{ policy: 'web_fetch_public_https', outcome: 'deny' }] });
+      expect(fetched).toEqual([]);
+      expect(r.output.answer).toMatch(/^Not fetched. blocked: web_fetch_public_https/);
+    }
+  }, 180000);
+});
+
+describe('memory', () => {
+  it('remembers a fact and recalls it by subject', async () => {
+    const r = await run('remember billing service|owner|payments team');
+    expect(step(r, 'remember').status).toBe('committed');
+    const f = (await c.sql(`SELECT subject, predicate, object #>> '{}' AS v, source, source_run_id FROM memory.facts WHERE scope = 'super_memory' AND valid_to IS NULL`)).rows;
+    expect(f).toEqual([{ subject: 'billing service', predicate: 'owner', v: 'payments team', source: 'agent', source_run_id: r.run_id }]);
+    const later = await run('remember billing service|owner|platform team');
+    expect(step(later, 'remember').status).toBe('committed');
+    const got = await run('recall who owns it?|billing');
+    expect(JSON.parse(got.output.answer).facts).toEqual([expect.objectContaining({ subject: 'billing service', predicate: 'owner', value: 'platform team' })]);
+    // a subject named in the question is found without the subject argument
+    const byQuestion = await run('recall what about the billing service?');
+    expect(JSON.parse(byQuestion.output.answer).facts.map((x: any) => x.value)).toEqual(['platform team']);
+  }, 120000);
+
+  it('never stores personal data, and says why', async () => {
+    const r = await run('remember customer|email|jane.doe@example.com');
+    expect(step(r, 'remember')).toMatchObject({ status: 'blocked', policy_result: [{ policy: 'remember_no_personal_data', outcome: 'deny' }] });
+    expect(r.output.answer).toMatch(/I didn't store that/);
+    expect((await c.sql(`SELECT count(*)::int AS n FROM memory.facts WHERE object::text LIKE '%jane%'`)).rows[0].n).toBe(0);
+  }, 60000);
+
+  it('recalls procedures learned from successful tasks with a similar goal', async () => {
+    const r = await run('recall summarize sales');
+    const m = JSON.parse(r.output.answer);
+    expect(m.procedures.length).toBeGreaterThan(0);
+    expect(m.procedures[0]).toMatchObject({ uses: expect.any(Number), score: expect.any(Number), similarity: 1 });
+    expect(m.procedures[0].gherkin).toMatch(/write_file/);
+    const unrelated = await run('recall quantum chromodynamics lattice');
+    expect(JSON.parse(unrelated.output.answer).procedures).toEqual([]);
+  }, 60000);
+});
+
+describe('runs: asking, shadow mode, replay, crashes', () => {
+  it('asks the user and continues with the answer', async () => {
+    const id = await c.run(SUPER_AGENT, 'ask');
+    await ex.runUntilIdle();
+    expect(await c.status(id)).toBe('waiting');
+    await c.answerQuestion(id, 'north');
+    await ex.runUntilIdle();
+    expect((await c.getRun(id)).output.answer).toBe('Focusing on north.');
+  }, 60000);
+
+  it('writes nothing in shadow mode', async () => {
+    const r = await run('write shadow.txt|hello', { sandbox: 'shadow' });
+    expect(step(r, 'write_file')).toMatchObject({ status: 'committed', result: { shadow: true } });
+    expect(await files(r.run_id)).toEqual([]);
+  }, 60000);
+
+  it('replays a task from its recordings and gets the same steps', async () => {
+    const orig = (await c.sql(`SELECT run_id FROM agentsql.runs WHERE agent_name = $1 AND input = '"summarize sales"'::jsonb AND status = 'succeeded' LIMIT 1`, [SUPER_AGENT])).rows[0].run_id;
+    const rid = await c.replay(orig);
+    await ex.runUntilIdle();
+    const r = await c.getRun(rid);
+    expect(r.status).toBe('succeeded');
+    expect(r.output).toEqual((await c.getRun(orig)).output);
+    expect((await c.replayDiff(rid)).same_trajectory).toBe(true);
+  }, 120000);
+
+  it('after a crash, retries a file write but never repeats an edit', async () => {
+    const real = new SqlToolAdapter();
+    let crashed: string | null = null;
+    const crashOn = (tool: string) => ({ execute: async (t: any, a: any, ctx: any) => {
+      const r = await real.execute(t, a, ctx);
+      if (t.name === tool && !crashed) { crashed = tool; throw new ExecutorCrash(); }
+      return r;
+    } });
+    const recover = async (input: string, tool: string) => {
+      crashed = null;
+      const exA = mkExecutor(c, `ex-crash-${tool}`, crashOn(tool));
+      const id = await c.run(SUPER_AGENT, input, { memory: 'off' });
+      for (let i = 0; i < 50 && !crashed; i++) { await exA.reap(); await exA.tick(); }
+      expect(crashed).toBe(tool);
+      await c.sql(`UPDATE agentsql.runs SET lease_expires_at = now() - interval '1 second' WHERE run_id = $1`, [id]);
+      await ex.runUntilIdle();
+      await exA.stop();
+      return c.getRun(id);
+    };
+    // write_file is safe to repeat: the retry succeeds and the file is written once
+    const w = await recover('write crash.txt|survives', 'write_file');
+    expect(step(w, 'write_file')).toMatchObject({ status: 'committed', attempt: 2 });
+    expect(await files(w.run_id)).toEqual([{ path: 'crash.txt', content: 'survives' }]);
+    // edit_file isn't: the agent is told the outcome is unknown, and the edit happened once
+    const e = await recover('edit crash.txt|beta|B', 'edit_file');
+    expect(step(e, 'edit_file')).toMatchObject({ status: 'failed', error: { class: 'uncertain_outcome', code: 'AS501' } });
+    expect(await files(e.run_id)).toEqual([{ path: 'crash.txt', content: 'alpha B alpha gamma' }]);
+    expect(e.output.answer).toMatch(/^Not edited. failed: .*uncertain_outcome/);
+  }, 120000);
+});
+
+describe('SQL tools know which run called them', () => {
+  it('fills in the run\'s IDs, ignores the model trying to set them, and lets a declared parameter win', async () => {
+    const id = await c.run(SUPER_AGENT, 'hi', { memory: 'off' });
+    await ex.runUntilIdle();
+    const runRow = (await c.sql(`SELECT * FROM agentsql.runs WHERE run_id = $1`, [id])).rows[0];
+    const stepRow = { step_id: '11111111-1111-1111-1111-111111111111' } as any;
+    const ctx = { db: c.db, run: runRow, step: stepRow, idempotencyKey: 'k' };
+    const adapter = new SqlToolAdapter();
+    const tool: any = { name: 't', kind: 'sql', side_effect: 'read', params_schema: { properties: { q: {} } },
+      body: 'SELECT :run_id AS run_id, :root_run_id AS root, :step_id AS step, :tenant_id AS tenant, :invoker AS invoker, :q AS q' };
+    const r: any = await adapter.execute(tool, { q: 'x', run_id: 'spoofed', tenant_id: 'other' }, ctx);
+    expect(r.result[0]).toEqual({ run_id: id, root: id, step: stepRow.step_id, tenant: 'default', invoker: runRow.invoker, q: 'x' });
+    const declared: any = { ...tool, params_schema: { properties: { run_id: {} } }, body: 'SELECT :run_id AS run_id' };
+    expect(((await adapter.execute(declared, { run_id: 'mine' }, ctx)) as any).result[0].run_id).toBe('mine');
+  }, 60000);
+});
+
+describe('with security turned on', () => {
+  it('runs only for callers granted the agent and its tools', async () => {
+    const pg = process.env.AGENTSQL_TEST_PG;
+    let s: AgentSQL;
+    if (pg) {
+      const name = `agentsql_super_${Date.now()}`;
+      const a = await AgentSQL.open(pg, {}, { migrate: false });
+      await a.sql(`CREATE DATABASE ${name}`);
+      await a.close();
+      const u = new URL(pg); u.pathname = `/${name}`;
+      s = await AgentSQL.open(u.toString(), {}, { pool: { max: 1 } });
+    } else {
+      s = await AgentSQL.open('pglite');
+    }
+    const sx = mkExecutor(s, 'ex-secure');
+    try {
+      await s.createModel('scripted', 'scripted');
+      await setupSuper(s, { model: 'scripted' });
+      await s.sql(`SELECT agentsql.set_security_mode('enforced')`);
+      await s.sql(`SELECT agentsql.create_principal('dana')`);
+      await s.sql(`SELECT agentsql.grant_privilege(ARRAY['USE'], 'model', 'scripted', 'PUBLIC')`);
+      const as = (who: string | null) => s.sql(`SELECT set_config('agentsql.principal', $1, false)`, [who ?? '']);
+      const runAs = async (who: string, input: string) => {
+        await as(who); const id = await s.run(SUPER_AGENT, input); await as(null);
+        await sx.runUntilIdle(); return s.getRun(id);
+      };
+      // no grant on the agent: can't start it
+      await as('dana');
+      await expect(s.run(SUPER_AGENT, 'hi')).rejects.toThrow(/AS450/);
+      await as(null);
+      // the agent but not its tools: the write is blocked by the caller's missing grant
+      await s.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', $1, 'dana')`, [SUPER_AGENT]);
+      const blocked = await runAs('dana', 'write notes.txt|hi');
+      expect(step(blocked, 'write_file')).toMatchObject({ status: 'blocked', policy_result: [{ policy: 'privilege', outcome: 'deny' }] });
+      expect(blocked.output.answer).toMatch(/^Not saved. blocked: privilege/);
+      // with its tools: the same task works
+      await s.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', $1, 'dana', false, true)`, [SUPER_AGENT]);
+      const ok = await runAs('dana', 'write notes.txt|hi');
+      expect(step(ok, 'write_file').status).toBe('committed');
+    } finally {
+      await sx.stop(); await s.close();
+    }
+  }, 120000);
+});
+
+describe('the Studio template', () => {
+  it('is exactly this setup, exported', async () => {
+    const fresh = await openTestDb();
+    try {
+      const shipped = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8'));
+      expect(shipped).toEqual(JSON.parse(JSON.stringify(await superTemplate(fresh))));
+    } finally { await fresh.close(); }
+  }, 60000);
+
+  it('imports into another tenant, twice, and its policy tests pass there', async () => {
+    const b = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8'));
+    const t = await openTestDb();
+    try {
+      await t.sql(`SELECT set_config('agentsql.tenant_id', 'acme', false)`);
+      const first = await importBundle(t, b);
+      expect(first.created.map((x) => `${x.kind}:${x.name}`)).toEqual(expect.arrayContaining(['setup:setup_sql', 'agent:super_agent', 'tool:web_fetch', 'policy:web_fetch_public_https']));
+      // importing again adds new versions; the setup SQL is safe to run twice
+      const again = await importBundle(t, b);
+      expect(again.created.filter((x) => x.kind === 'agent')).toEqual([{ kind: 'agent', name: 'super_agent', version: 2 }]);
+      expect(again.skipped.filter((x) => x.kind !== 'model' && x.kind !== 'memory_scope')).toEqual([]);
+      expect(await t.testPolicies()).toMatchObject({ failed: 0, passed: true });
+    } finally { await t.close(); }
+  }, 60000);
+});
