@@ -72,11 +72,45 @@ export function secretValue(ref: string | undefined): string | undefined {
 }
 
 /**
+ * Which of the executor's environment variables tool definitions may use as secrets, and where they may
+ * be sent. AGENTSQL_SECRET_ENV is a comma-separated list of NAME or NAME@host|host:
+ *   AGENTSQL_SECRET_ENV="GITHUB_TOKEN@api.github.com,SLACK_TOKEN@slack.com|hooks.slack.com,INTERNAL_KEY"
+ * In an enforced tenant, where tools are defined by people other than whoever runs the executor, only
+ * listed variables can be used, and only towards their hosts when hosts are given: a tool can't send the
+ * executor's database password or cloud keys to an address of its choosing. In an open tenant, with no
+ * list set, any variable can be used, as before.
+ */
+export function secretAllowed(name: string, destination: string | undefined, enforced: boolean, spec = process.env.AGENTSQL_SECRET_ENV): boolean {
+  if (!spec?.trim()) return !enforced;
+  for (const entry of spec.split(',').map((e) => e.trim()).filter(Boolean)) {
+    const [n, hosts] = entry.split('@');
+    if (n !== name) continue;
+    if (!hosts) return true;
+    let host = '';
+    try { host = destination ? new URL(destination).hostname.toLowerCase() : ''; } catch { return false; }
+    return hosts.split('|').map((h) => h.trim().toLowerCase()).includes(host);
+  }
+  return false;
+}
+
+/** Whether the run's tenant enforces grants (cached per run). */
+const enforcedCache = new Map<string, boolean>();
+export async function runEnforced(ctx: { db?: Db; run?: { run_id: string; tenant_id: string } }): Promise<boolean> {
+  if (!ctx.db || !ctx.run?.tenant_id) return false;   // a tool tried outside a run (agentsql tool test)
+  const hit = enforcedCache.get(ctx.run.run_id);
+  if (hit !== undefined) return hit;
+  const v = !!(await ctx.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
+  if (enforcedCache.size > 5000) enforcedCache.clear();
+  enforcedCache.set(ctx.run.run_id, v);
+  return v;
+}
+
+/**
  * An environment for a child process: the few variables a program needs to start (PATH, HOME, …) plus
  * the ones the configuration lists. Values may be secret references (`env:VAR`). Nothing else from
  * the executor's environment (model keys, cloud credentials) is passed on unless inherit is true.
  */
-export function childEnv(extra: Record<string, string> | undefined, inherit = false): { env: Record<string, string>; missing: string[] } {
+export function childEnv(extra: Record<string, string> | undefined, inherit = false, enforced = false): { env: Record<string, string>; missing: string[] } {
   const base: Record<string, string> = {};
   const keep = process.platform === 'win32'
     ? ['APPDATA', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'PATH', 'PROCESSOR_ARCHITECTURE', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'USERNAME', 'USERPROFILE', 'PROGRAMFILES']
@@ -87,7 +121,7 @@ export function childEnv(extra: Record<string, string> | undefined, inherit = fa
   const missing: string[] = [];
   for (const [k, v] of Object.entries(extra ?? {})) {
     if (SECRET_REF.test(String(v))) {
-      const val = secretValue(String(v));
+      const val = secretAllowed(String(v).slice(4), undefined, enforced) ? secretValue(String(v)) : undefined;
       if (val === undefined) missing.push(String(v)); else base[k] = val;
     } else base[k] = String(v);
   }
@@ -176,16 +210,23 @@ function fill(template: any, args: Record<string, any>): any {
  * Header values may hold arguments ({{name}}) and secrets ({{env:VAR}}), in one pass so an argument
  * can never be read as a secret reference. Secrets are allowed in headers only, not the URL or body.
  */
-export function fillHeaders(template: Record<string, string>, args: Record<string, any>): { headers: Record<string, string>; missing: string[] } {
+export function fillHeaders(template: Record<string, string>, args: Record<string, any>, opts: { url?: string; enforced?: boolean } = {}):
+    { headers: Record<string, string>; missing: string[]; refused: string[] } {
   const missing: string[] = [];
+  const refused: string[] = [];
   const headers = Object.fromEntries(Object.entries(template ?? {}).map(([k, v]) => [k, String(v).replace(PLACEHOLDER, (_m, ref: string) => {
     if (!ref.startsWith('env:')) return String(args[ref] ?? '');
+    if (!secretAllowed(ref.slice(4), opts.url, !!opts.enforced)) { refused.push(ref); return ''; }
     const val = secretValue(ref);
     if (val === undefined) { missing.push(ref); return ''; }
     return val;
   })]));
-  return { headers, missing };
+  return { headers, missing, refused };
 }
+
+const refusedError = (refs: string[], url?: string) => ({ ok: false as const, error: { class: 'config', retryable: false,
+  message: `secret ${refs.join(', ')} may not be used${url ? ` towards ${(() => { try { return new URL(url).hostname; } catch { return url; } })()}` : ''}: list it in the executor's AGENTSQL_SECRET_ENV (NAME@host)` } });
+export { refusedError };
 
 /**
  * target: {"method":"POST","url":"https://api/x/{{id}}","headers":{"authorization":"Bearer {{env:API_TOKEN}}"},
@@ -195,7 +236,9 @@ export class HttpToolAdapter implements ToolAdapter {
   constructor(private fetchImpl: typeof fetch = fetch) {}
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const t = tool.target ?? {};
-    const filled = fillHeaders(t.headers ?? {}, args);
+    const url0 = typeof t.url === 'string' ? fill(t.url, args) : undefined;
+    const filled = fillHeaders(t.headers ?? {}, args, { url: url0, enforced: await runEnforced(ctx) });
+    if (filled.refused.length) return refusedError(filled.refused, url0);
     if (filled.missing.length) return { ok: false, error: { class: 'config', message: `secret ${filled.missing.join(', ')} is not set`, retryable: false } };
     const headers: Record<string, string> = { 'content-type': 'application/json', ...filled.headers };
     if (tool.idempotency === 'key') headers['Idempotency-Key'] = ctx.idempotencyKey;

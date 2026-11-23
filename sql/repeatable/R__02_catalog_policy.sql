@@ -183,6 +183,11 @@ CREATE OR REPLACE FUNCTION agentsql.create_budget(name text, scope_kind text, sc
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE b record;
 BEGIN
+  -- changing a budget someone else set takes an ADMIN (an agent's owner can't lift a limit put on it)
+  IF agentsql.enforced() AND EXISTS (SELECT 1 FROM agentsql.budgets x WHERE x.tenant_id = agentsql.tenant() AND x.name = create_budget.name
+                                     AND x.created_by IS DISTINCT FROM agentsql.principal()) THEN
+    PERFORM agentsql.require_admin(format('change budget %s, set by someone else', create_budget.name));
+  END IF;
   -- the budget as it is (if it exists) and as it will be: changing one needs the right to both
   FOR b IN SELECT x.scope_kind AS k, x.scope_value AS v FROM agentsql.budgets x WHERE x.tenant_id = agentsql.tenant() AND x.name = create_budget.name
            UNION ALL SELECT create_budget.scope_kind, create_budget.scope_value LOOP
@@ -192,8 +197,9 @@ BEGIN
       PERFORM agentsql.require_admin('set a budget for the whole tenant');
     END IF;
   END LOOP;
-  INSERT INTO agentsql.budgets AS x (name, scope_kind, scope_value, limit_usd, period, on_exceed)
-  VALUES (create_budget.name, create_budget.scope_kind, create_budget.scope_value, create_budget.limit_usd, create_budget.period, create_budget.on_exceed)
+  INSERT INTO agentsql.budgets AS x (name, scope_kind, scope_value, limit_usd, period, on_exceed, created_by)
+  VALUES (create_budget.name, create_budget.scope_kind, create_budget.scope_value, create_budget.limit_usd, create_budget.period, create_budget.on_exceed,
+          agentsql.principal())
   ON CONFLICT ON CONSTRAINT budgets_pkey DO UPDATE SET scope_kind = EXCLUDED.scope_kind, scope_value = EXCLUDED.scope_value,
     limit_usd = EXCLUDED.limit_usd, period = EXCLUDED.period, on_exceed = EXCLUDED.on_exceed;
 END $$;
@@ -225,7 +231,9 @@ CREATE OR REPLACE FUNCTION agentsql.cur_policy() RETURNS text LANGUAGE sql STABL
 
 CREATE OR REPLACE FUNCTION agentsql.approval_granted() RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 BEGIN
-  IF current_setting('agentsql.test_mode', true) = 'on' THEN
+  -- test mode is set by eval_policy_fn for this transaction only: a session-wide setting from an earlier
+  -- transaction (a tool that called set_config, say) doesn't match the token, so it can't fake approvals
+  IF current_setting('agentsql.test_mode', true) = transaction_timestamp()::text THEN
     RETURN coalesce(current_setting('agentsql.test_approval', true), 'false')::boolean;
   END IF;
   RETURN EXISTS (SELECT 1 FROM agentsql.approvals a WHERE a.step_id = agentsql.cur_step()
@@ -237,7 +245,9 @@ CREATE OR REPLACE FUNCTION agentsql.step_exists(tool text, predicate text DEFAUL
 LANGUAGE plpgsql STABLE AS $$
 DECLARE ok boolean;
 BEGIN
-  IF current_setting('agentsql.test_mode', true) = 'on' THEN
+  -- test mode is set by eval_policy_fn for this transaction only: a session-wide setting from an earlier
+  -- transaction (a tool that called set_config, say) doesn't match the token, so it can't fake approvals
+  IF current_setting('agentsql.test_mode', true) = transaction_timestamp()::text THEN
     SELECT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(current_setting('agentsql.test_steps', true), '[]')::jsonb) s
                    WHERE s->>'tool' = tool) INTO ok;
     RETURN ok;
@@ -360,7 +370,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.eval_policy_fn(fn text, ctx jsonb) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE ok boolean;
 BEGIN
-  PERFORM set_config('agentsql.test_mode', 'on', true);
+  PERFORM set_config('agentsql.test_mode', transaction_timestamp()::text, true);
   PERFORM set_config('agentsql.test_approval', coalesce(ctx->>'approval_granted', 'false'), true);
   PERFORM set_config('agentsql.test_steps', coalesce(ctx->'steps', '[]')::text, true);
   BEGIN

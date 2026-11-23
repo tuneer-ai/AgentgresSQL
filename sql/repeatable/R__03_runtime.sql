@@ -39,23 +39,28 @@ END $$;
 -- Options that could widen what a run may do or see need more than INVOKE: another model needs USE
 -- on it; a bigger budget or more memory access than the agent's needs ALTER on the agent; replaying a
 -- run needs VIEW TRACE on it (a stub replay hands its recorded results to the new run).
-CREATE OR REPLACE FUNCTION agentsql.check_run_options(p_tenant text, p_agent text, p_opts jsonb) RETURNS void LANGUAGE plpgsql AS $$
+DROP FUNCTION IF EXISTS agentsql.check_run_options(text, text, jsonb);
+-- p_principal: whom the run will act for (default: the caller).
+CREATE OR REPLACE FUNCTION agentsql.check_run_options(p_tenant text, p_agent text, p_opts jsonb, p_principal text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE a agentsql.agents; rank_of jsonb := '{"off":0,"read":1,"read_write":2}';
 BEGIN
   IF NOT agentsql.enforced(p_tenant) THEN RETURN; END IF;
+  IF p_principal IS NOT NULL AND p_principal IS DISTINCT FROM agentsql.principal() AND p_opts ? 'replay_of' THEN
+    PERFORM agentsql.raise('AS100', 'replay_of can''t be set for someone else (a thread''s options can''t replay runs)');
+  END IF;
   SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = p_tenant AND x.name = p_agent AND x.is_current;
   IF a.name IS NULL THEN RETURN; END IF;   -- start_run reports a missing agent
   IF p_opts ? 'agent_version' AND (p_opts->>'agent_version')::int IS DISTINCT FROM a.version THEN
-    PERFORM agentsql.require('agent', p_agent, 'ALTER', NULL, p_tenant, false, 'to run a version that isn''t current (a candidate waiting on its eval, or an old one)');
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to run a version that isn''t current (a candidate waiting on its eval, or an old one)');
   END IF;
   IF p_opts->>'model' IS NOT NULL AND p_opts->>'model' IS DISTINCT FROM a.model THEN
-    PERFORM agentsql.require('model', p_opts->>'model', 'USE', NULL, p_tenant, false, 'to run an agent on another model');
+    PERFORM agentsql.require('model', p_opts->>'model', 'USE', p_principal, p_tenant, false, 'to run an agent on another model');
   END IF;
   IF p_opts ? 'budget_usd' AND (a.budget_usd IS NULL OR (p_opts->>'budget_usd')::numeric > a.budget_usd) THEN
-    PERFORM agentsql.require('agent', p_agent, 'ALTER', NULL, p_tenant, false, 'to raise its budget for a run');
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to raise its budget for a run');
   END IF;
   IF p_opts->>'memory' IS NOT NULL AND coalesce((rank_of->>(p_opts->>'memory'))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
-    PERFORM agentsql.require('agent', p_agent, 'ALTER', NULL, p_tenant, false, 'to give a run more memory access than the agent has');
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to give a run more memory access than the agent has');
   END IF;
   IF p_opts->>'replay_of' IS NOT NULL THEN
     PERFORM agentsql.require_run_access((p_opts->>'replay_of')::uuid, 'trace');
@@ -609,10 +614,11 @@ DECLARE r agentsql.runs;
 BEGIN
   r := agentsql.require_run_operator(p_run, 'replay');
   PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
-  PERFORM agentsql.check_run_options(r.tenant_id, r.agent_name,
-    CASE WHEN (overrides->>'agent_version')::int IS NOT DISTINCT FROM r.agent_version OR NOT overrides ? 'agent_version'
-         THEN coalesce(overrides, '{}') - 'agent_version' ELSE overrides END
-    || CASE WHEN overrides ? 'model' THEN '{}'::jsonb ELSE jsonb_build_object('model', r.model_name) END);
+  -- checked like run options, with the version and model the replay will really use (replaying an old
+  -- version or a candidate needs ALTER, as running one does)
+  PERFORM agentsql.check_run_options(r.tenant_id, r.agent_name, coalesce(overrides, '{}')
+    || jsonb_build_object('agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
+                          'model', coalesce(overrides->>'model', r.model_name)));
   RETURN agentsql.start_run(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
@@ -662,7 +668,9 @@ BEGIN
   ELSE
     lvl := 'trace';
   END IF;
-  SELECT CASE WHEN lvl = 'trace' THEN to_jsonb(r) ELSE to_jsonb(r) - 'input' - 'mocks' - 'summary' END || jsonb_build_object(
+  SELECT CASE WHEN lvl = 'trace' THEN to_jsonb(r)
+              WHEN r.parent_run_id IS NOT NULL THEN to_jsonb(r) - 'input' - 'mocks' - 'summary' - 'output'   -- a subagent's answer is a step result
+              ELSE to_jsonb(r) - 'input' - 'mocks' - 'summary' END || jsonb_build_object(
     'access', lvl,
     'steps', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(s)
                                              ELSE to_jsonb(s) - 'args' - 'result' - 'thought' - 'error' - 'model_request' - 'model_response' END

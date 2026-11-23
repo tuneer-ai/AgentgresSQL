@@ -82,6 +82,9 @@ ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS rights      text NOT NULL DEF
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS acting_as   text;
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS invoked_via text;
 
+-- Who set a budget: changing it takes them, or an ADMIN.
+ALTER TABLE agentsql.budgets ADD COLUMN IF NOT EXISTS created_by text;
+
 -- An idempotency key is the caller's own: the same key from someone else is a different run.
 ALTER TABLE agentsql.runs DROP CONSTRAINT IF EXISTS runs_tenant_id_idempotency_key_key;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_idempotency ON agentsql.runs (tenant_id, invoker, idempotency_key) WHERE idempotency_key IS NOT NULL;

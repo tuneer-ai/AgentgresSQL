@@ -63,8 +63,8 @@ BEGIN
     PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent));
   END IF;
   -- the thread's options apply to every run on it: check them now, as for run_agent
-  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' THEN
-    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id or thread_id');
+  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' THEN
+    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id or replay_of');
   END IF;
   PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(options, '{}'));
   INSERT INTO agentsql.threads (agent_name, title, options) VALUES (agent, title, coalesce(options, '{}')) RETURNING thread_id INTO tid;
@@ -140,7 +140,8 @@ BEGIN
   IF p_opts ? 'parent_run_id' OR p_opts ? 'parent_step_id' THEN
     PERFORM agentsql.raise('AS100', 'parent_run_id and parent_step_id are set by the executor for subagent runs');
   END IF;
-  PERFORM agentsql.check_run_options(t.tenant_id, t.agent_name, coalesce(p_opts, '{}'));
+  -- the thread's options and this message's, as they'll apply to a run acting for the sender, now
+  PERFORM agentsql.check_run_options(t.tenant_id, t.agent_name, coalesce(t.options, '{}') || coalesce(p_opts, '{}'));
   rid := agentsql.start_run(t.agent_name, to_jsonb(content), coalesce(t.options, '{}') || coalesce(p_opts, '{}') || jsonb_build_object('thread_id', p_thread),
                             agentsql.principal());
   UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = rid WHERE message_id = mid;
@@ -250,7 +251,9 @@ BEGIN
     FROM agentsql.messages WHERE thread_id = p_thread AND role = 'user' AND consumed_at IS NULL;
   IF txt IS NULL OR t.status <> 'open' THEN RETURN NULL; END IF;
   PERFORM set_config('agentsql.tenant_id', t.tenant_id, true);
-  -- the run acts as whoever wrote the waiting messages, not whoever finished the run before it
+  -- the run acts as whoever wrote the waiting messages, not whoever finished the run before it; the
+  -- thread's options are checked for them, now
+  PERFORM agentsql.check_run_options(t.tenant_id, t.agent_name, coalesce(t.options, '{}'), coalesce(who, t.created_by));
   rid := agentsql.start_run(t.agent_name, to_jsonb(txt), coalesce(t.options, '{}') || jsonb_build_object('thread_id', p_thread),
                             coalesce(who, t.created_by));
   UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = rid WHERE message_id = ANY (ids);

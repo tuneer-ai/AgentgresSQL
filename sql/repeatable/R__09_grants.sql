@@ -129,7 +129,9 @@ BEGIN
     SELECT 1 FROM agentsql.grants g
     WHERE g.tenant_id = p_tenant AND g.grantee = ANY (who) AND g.object_kind = p_kind AND g.object_name IN (p_name, '*')
       AND (g.privilege = p_priv OR (g.privilege = 'ALL' AND p_kind <> 'tenant' AND p_priv <> 'RUN AS OWNER')
-           OR (p_priv LIKE 'CREATE TOOL:%' AND g.privilege = 'CREATE TOOL'))
+           -- CREATE TOOL covers the kinds that act through the executor's own controls; SQL tools (the
+           -- executor's database rights) and function tools (Lambda, endpoints) need their own grant
+           OR (p_priv LIKE 'CREATE TOOL:%' AND p_priv NOT IN ('CREATE TOOL:sql', 'CREATE TOOL:function') AND g.privilege = 'CREATE TOOL'))
       AND (NOT p_grant_option OR g.grant_option));
 END $$;
 
@@ -412,9 +414,15 @@ BEGIN
       PERFORM agentsql.require('agent', a.name, 'RUN AS OWNER', me, t, false, 'only an ADMIN, or a holder of RUN AS OWNER, can make an agent run with its owner''s rights');
     END IF;
     -- SQL checks in the definition are SQL its author writes, run with the executor's rights (read-only)
-    IF jsonb_typeof(a.options->'checks') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.options->'checks') k WHERE k->>'kind' = 'sql') THEN
+    IF jsonb_typeof(a.options->'checks') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.options->'checks') k
+                                                               WHERE k->>'kind' = 'sql' OR k ? 'sql') THEN
       PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:sql', me, t, false, format('agent %s has SQL checks, which run SQL you write', a.name));
     END IF;
+  END IF;
+  -- the eval gate: a new version keeps the one before it unless someone who may MANAGE the agent changes it
+  IF p_check AND agentsql.enforced(t) AND a.version > 1 AND a.required_eval IS DISTINCT FROM
+     (SELECT x.required_eval FROM agentsql.agents x WHERE x.tenant_id = t AND x.name = a.name AND x.version = a.version - 1) THEN
+    PERFORM agentsql.require('agent', a.name, 'MANAGE', me, t, false, 'to change the eval a new version must pass');
   END IF;
   IF NOT a.is_current THEN RETURN; END IF;   -- a candidate version is checked; its grants are made when it becomes current
   FOREACH x IN ARRAY a.tools LOOP
@@ -467,6 +475,13 @@ BEGIN
       PERFORM agentsql.require(p_row->>'target_kind', p_row->>'target_name', 'MANAGE', NULL, t, false, 'a policy restricts what it applies to');
     END IF;
   ELSIF p_kind = 'tool' THEN
+    -- a SQL tool that writes runs its author's statements with the executor's database rights: that is
+    -- write access to the whole database, AgentSQL's own tables included, so only an ADMIN makes one
+    IF p_row->>'kind' = 'sql' AND p_row->>'side_effect' = 'write'
+       AND (p_prev IS NULL OR p_prev->>'kind' IS DISTINCT FROM 'sql' OR p_prev->>'side_effect' IS DISTINCT FROM 'write'
+            OR p_row->>'body' IS DISTINCT FROM p_prev->>'body') THEN
+      PERFORM agentsql.require('tenant', '*', 'ADMIN', NULL, t, false, format('SQL tool %s writes, with the executor''s database rights', nm));
+    END IF;
     IF p_prev IS NOT NULL AND p_row->>'kind' IS DISTINCT FROM p_prev->>'kind' THEN
       PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:' || (p_row->>'kind'), NULL, t, false, format('to make tool %s a %s tool', nm, p_row->>'kind'));
     END IF;
@@ -475,7 +490,9 @@ BEGIN
       PERFORM agentsql.require('agent', p_row->'target'->>'agent', 'INVOKE', NULL, t, true, format('tool %s calls it', nm));
     END IF;
   ELSIF p_kind = 'skill' AND jsonb_typeof(p_row->'tools') = 'array'
-        AND (p_prev IS NULL OR p_row->'tools' IS DISTINCT FROM p_prev->'tools') THEN
+        AND (p_prev IS NULL OR p_row->'tools' IS DISTINCT FROM p_prev->'tools'
+             -- publishing an older version makes its tools the skill's again
+             OR (coalesce((p_row->>'is_current')::boolean, false) AND NOT coalesce((p_prev->>'is_current')::boolean, false))) THEN
     FOR x IN SELECT jsonb_array_elements_text(p_row->'tools') LOOP
       PERFORM agentsql.require('tool', x, 'EXECUTE', NULL, t, true, format('skill %s unlocks it', nm));
     END LOOP;

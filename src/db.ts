@@ -44,9 +44,11 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
       const r = await pg.query(sql, params as any[]);
       return { rows: r.rows as any[] };
     },
+    // read-only work ends in ROLLBACK: nothing to keep, and session settings it changed are undone
     queryReadOnly: async (sql, params) => pg.transaction(async (tx) => {
       await tx.exec('SET TRANSACTION READ ONLY');
       const r = await tx.query(sql, params as any[]);
+      await tx.rollback();
       return { rows: r.rows as any[] };
     }),
     exec: async (sql) => {
@@ -135,18 +137,21 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       catch (e) { if (connectionLost(e)) gone = e; throw e; }
       finally { c.release(gone as any); }
     },
+    // One statement (the extended protocol, so "COMMIT; …" can't end the read-only transaction), ended
+    // with ROLLBACK, which also undoes any session setting the statement changed.
     queryReadOnly: async (sql, params) => {
       const c = await pool.connect();
+      let gone: unknown;
       try {
         await c.query('BEGIN READ ONLY');
-        const r = await c.query(sql, params as any[]);
-        await c.query('COMMIT');
+        const r = await c.query({ text: sql, values: (params ?? []) as any[], queryMode: 'extended' } as any);
+        await c.query('ROLLBACK');
         return { rows: r.rows };
       } catch (e) {
-        await c.query('ROLLBACK').catch(() => {});
+        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
         throw e;
       } finally {
-        c.release();
+        c.release(gone as any);
       }
     },
     exec: async (sql) => {

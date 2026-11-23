@@ -107,7 +107,7 @@ describe('attacks that must fail', () => {
   it('A2: a new tool version can\'t change the kind without CREATE TOOL for that kind', async () => {
     await as('mal');
     await c.createTool({ name: 'mt', kind: 'http', description: 'x', target: { url: 'http://example.invalid' } });
-    await expect(c.createTool({ name: 'mt', kind: 'sql', description: 'x', body: 'SELECT 1', side_effect: 'write' })).rejects.toThrow(/CREATE TOOL:sql/);
+    await expect(c.createTool({ name: 'mt', kind: 'sql', description: 'x', body: 'SELECT 1', side_effect: 'read' })).rejects.toThrow(/CREATE TOOL:sql/);
     await as(null);
   });
 
