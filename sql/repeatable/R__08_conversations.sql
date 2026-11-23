@@ -59,13 +59,23 @@ BEGIN
   RETURN tid;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.close_thread(p_thread uuid) RETURNS void LANGUAGE sql AS $$
-  UPDATE agentsql.threads SET status = 'closed', updated_at = clock_timestamp() WHERE thread_id = p_thread AND tenant_id = agentsql.tenant()
-$$;
+CREATE OR REPLACE FUNCTION agentsql.close_thread(p_thread uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require_thread_access(p_thread, 'OPERATE');
+  UPDATE agentsql.threads SET status = 'closed', updated_at = clock_timestamp() WHERE thread_id = p_thread AND tenant_id = agentsql.tenant();
+END $$;
 
 -- Answer an ask_user question on a run: completes the question step and resumes the run when
 -- nothing else holds it. Returns false when the run has no open question.
 CREATE OR REPLACE FUNCTION agentsql.answer_question(p_run uuid, content text, p_message uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  -- the person who started the run, or OPERATE on its agent
+  PERFORM agentsql.require_run_operator(p_run, 'answer questions on', true);
+  RETURN agentsql.deliver_answer(p_run, content, p_message);
+END $$;
+
+-- The answer itself, for callers already allowed to give it (send_message: the thread's own messages).
+CREATE OR REPLACE FUNCTION agentsql.deliver_answer(p_run uuid, content text, p_message uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE w agentsql.waits;
 BEGIN
   -- lock the run first: the executor parks it (exec_yield_user) under the same lock, so an answer
@@ -101,7 +111,7 @@ BEGIN
    WHERE r.thread_id = p_thread AND w.kind = 'user_reply' AND NOT w.resolved AND NOT agentsql.is_terminal(r.status)
    ORDER BY w.created_at LIMIT 1;
   IF q.run_id IS NOT NULL THEN
-    PERFORM agentsql.answer_question(q.run_id, content, mid);
+    PERFORM agentsql.deliver_answer(q.run_id, content, mid);   -- the message trigger checked who may write here
     UPDATE agentsql.messages SET consumed_at = clock_timestamp(), run_id = q.run_id, meta = meta || '{"answers":true}' WHERE message_id = mid;
     RETURN jsonb_build_object('message_id', mid, 'delivered', 'answer', 'run_id', q.run_id);
   END IF;
@@ -119,13 +129,17 @@ BEGIN
   RETURN jsonb_build_object('message_id', mid, 'delivered', 'new_run', 'run_id', rid);
 END $$;
 
+DROP FUNCTION IF EXISTS agentsql.thread_messages(uuid, int);
 CREATE OR REPLACE FUNCTION agentsql.thread_messages(p_thread uuid, after_seq int DEFAULT 0)
 RETURNS TABLE (seq int, role text, content text, run_id uuid, meta jsonb, created_at timestamptz, message_id uuid)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM agentsql.require_thread_access(p_thread, 'VIEW TRACE');
+  RETURN QUERY
   SELECT m.seq, m.role, m.content, m.run_id, m.meta, m.created_at, m.message_id FROM agentsql.messages m
   JOIN agentsql.threads t ON t.thread_id = m.thread_id
-  WHERE m.thread_id = p_thread AND t.tenant_id = agentsql.tenant() AND m.seq > after_seq ORDER BY m.seq
-$$;
+  WHERE m.thread_id = p_thread AND t.tenant_id = agentsql.tenant() AND m.seq > after_seq ORDER BY m.seq;
+END $$;
 
 -- ---------------------------------------------------------------- executor side
 

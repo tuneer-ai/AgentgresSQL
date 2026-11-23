@@ -88,7 +88,7 @@ describe('studio API', () => {
     const failed: string[] = [];
     for (const name of Object.keys(QUERIES)) {
       const r = await call('GET', `/api/q/${name}?${new URLSearchParams(args[name] ?? {})}`);
-      if (r.status !== 200 && !(name === 'template' && r.status === 404)) failed.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+      if (r.status !== 200 && !((name === 'template' || name === 'thread') && r.status === 404)) failed.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
     }
     expect(failed).toEqual([]);
     expect((await q('memory_plan', { id: plan.plan_id })).provenance.length).toBeGreaterThan(0);

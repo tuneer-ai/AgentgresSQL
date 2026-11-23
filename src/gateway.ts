@@ -83,8 +83,9 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       }
       if (req.method === 'GET' && (m = p.match(new RegExp(`^/v1/threads/${UUID}/events$`)))) {
         const thread = m[1];
-        const exists = (await client.sql('SELECT 1 FROM agentsql.threads WHERE thread_id = $1 AND tenant_id = agentsql.tenant()', [thread])).rows.length;
-        if (!exists) throw new HttpError(404, 'thread not found');
+        // whoever started it, or VIEW TRACE on its agent (AS101 if it isn't there, AS450 if not allowed)
+        const allowed = () => client.sql('SELECT agentsql.require_thread_access($1, $2)', [thread, 'VIEW TRACE']);
+        await allowed();
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', ...cors() });
         const emit = (e: any) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
         // subscribe first, then replay, so nothing falls between; replayed seqs are skipped if they arrive live
@@ -106,7 +107,10 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
           if (e.type === 'message') { if (e.seq <= lastSeq) continue; lastSeq = e.seq; res.write(`id: ${e.seq}\n`); }
           emit(e);
         }
-        const hb = setInterval(() => res.write(': ping\n\n'), o.heartbeatMs ?? 15000);
+        // a revoke ends the stream at the next heartbeat
+        const hb = setInterval(() => {
+          allowed().then(() => res.write(': ping\n\n'), () => { res.write('event: closed\ndata: {"reason":"access revoked"}\n\n'); res.end(); });
+        }, o.heartbeatMs ?? 15000);
         req.on('close', () => { clearInterval(hb); void unsubscribe(); });
         return;
       }
@@ -126,7 +130,7 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       if (res.headersSent) { res.end(); return; }
       const err = e as Error & { status?: number };
       const code = /AS\d{3}/.exec(err.message)?.[0];
-      const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code ? 400 : 500;
+      const status = err instanceof HttpError ? err.status : code === 'AS101' ? 404 : code === 'AS450' ? 403 : code ? 400 : 500;
       send(res, status, { error: err.message, ...(code ? { code } : {}) });
     }
   };

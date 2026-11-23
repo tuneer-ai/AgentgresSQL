@@ -92,10 +92,16 @@ BEGIN
   RETURN coalesce(v, 0);
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.eval_report(p_eval_run uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION agentsql.eval_report(p_eval_run uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE e text; out jsonb;
+BEGIN
+  SELECT er.eval_name INTO e FROM agentsql.eval_runs er WHERE er.eval_run_id = p_eval_run AND er.tenant_id = agentsql.tenant();
+  IF e IS NULL THEN RETURN NULL; END IF;
+  PERFORM agentsql.require('eval', e, 'VIEW');
   SELECT to_jsonb(er) || jsonb_build_object('cases', (
     SELECT coalesce(jsonb_agg(jsonb_build_object('case_id', cr.case_id, 'repeat', cr.repeat, 'run_id', cr.run_id,
              'score', cr.score, 'passed', cr.passed, 'scores', cr.scores, 'notes', cr.notes, 'input', c.input) ORDER BY c.created_at), '[]')
     FROM agentsql.eval_case_results cr JOIN agentsql.eval_cases c ON c.case_id = cr.case_id WHERE cr.eval_run_id = er.eval_run_id))
-  FROM agentsql.eval_runs er WHERE er.eval_run_id = p_eval_run
-$$;
+  INTO out FROM agentsql.eval_runs er WHERE er.eval_run_id = p_eval_run;
+  RETURN out;
+END $$;

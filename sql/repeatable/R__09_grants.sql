@@ -555,6 +555,106 @@ BEGIN
   RETURN r;
 END $$;
 
+-- ---------------------------------------------------------------- reading runs, conversations, memory
+-- How much of a run the caller may see: 'trace' (every step, arguments and results), 'summary' (status,
+-- cost, timings, the answer and the decisions) or NULL. Subagent runs follow their root run: whoever
+-- started the root sees it all; otherwise VIEW TRACE, or VIEW SUMMARY / OPERATE, on the root's agent.
+CREATE OR REPLACE FUNCTION agentsql.run_access(p_run uuid, p_principal text DEFAULT NULL) RETURNS text LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs; root agentsql.runs; me text;
+BEGIN
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
+  IF r.run_id IS NULL THEN RETURN NULL; END IF;
+  IF NOT agentsql.enforced(r.tenant_id) THEN RETURN 'trace'; END IF;
+  me := coalesce(p_principal, agentsql.principal());
+  SELECT * INTO root FROM agentsql.runs WHERE run_id = coalesce(r.root_run_id, r.run_id);
+  IF me = root.invoker OR agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW TRACE') THEN RETURN 'trace'; END IF;
+  IF agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'VIEW SUMMARY')
+     OR agentsql.has_privilege(r.tenant_id, me, 'agent', root.agent_name, 'OPERATE') THEN RETURN 'summary'; END IF;
+  RETURN NULL;
+END $$;
+
+-- Raise AS450 unless the caller may see the run at this level; AS101 for a run that doesn't exist (or
+-- belongs to another tenant).
+CREATE OR REPLACE FUNCTION agentsql.require_run_access(p_run uuid, p_level text DEFAULT 'summary') RETURNS agentsql.runs LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; root_agent text; got text;
+BEGIN
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
+  IF r.run_id IS NULL OR (agentsql.enforced(r.tenant_id) AND r.tenant_id <> agentsql.tenant()) THEN
+    PERFORM agentsql.raise('AS101', 'run not found');
+  END IF;
+  got := agentsql.run_access(p_run);
+  IF got IS NULL OR (p_level = 'trace' AND got <> 'trace') THEN
+    SELECT x.agent_name INTO root_agent FROM agentsql.runs x WHERE x.run_id = coalesce(r.root_run_id, r.run_id);
+    PERFORM agentsql.raise('AS450', format('permission denied: %s needs %s on agent %s to see this run', agentsql.principal(),
+      CASE WHEN p_level = 'trace' THEN 'VIEW TRACE' ELSE 'VIEW SUMMARY' END, root_agent));
+  END IF;
+  RETURN r;
+END $$;
+
+-- A conversation: whoever started it, or VIEW TRACE (to read) / OPERATE (to act) on its agent.
+CREATE OR REPLACE FUNCTION agentsql.require_thread_access(p_thread uuid, p_priv text DEFAULT 'VIEW TRACE') RETURNS agentsql.threads LANGUAGE plpgsql AS $$
+DECLARE th agentsql.threads; me text;
+BEGIN
+  SELECT * INTO th FROM agentsql.threads WHERE thread_id = p_thread AND tenant_id = agentsql.tenant();
+  IF th.thread_id IS NULL THEN PERFORM agentsql.raise('AS101', format('thread %s not found', p_thread)); END IF;
+  IF NOT agentsql.enforced(th.tenant_id) THEN RETURN th; END IF;
+  me := agentsql.principal();
+  IF me IS DISTINCT FROM th.created_by THEN
+    PERFORM agentsql.require('agent', th.agent_name, p_priv, me, th.tenant_id, false, format('the conversation was started by %s', th.created_by));
+  END IF;
+  RETURN th;
+END $$;
+
+-- Memory: READ or WRITE on the scope; a run's own agent may use its scope (checked when it was saved).
+CREATE OR REPLACE FUNCTION memory.require_scope(p_scope text, p_priv text, p_run uuid DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs;
+BEGIN
+  IF p_run IS NOT NULL THEN
+    SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
+    IF r.run_id IS NOT NULL AND EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = r.tenant_id AND a.name = r.agent_name
+                                        AND a.version = r.agent_version AND a.memory_scope = p_scope) THEN
+      RETURN;
+    END IF;
+  END IF;
+  PERFORM agentsql.require('memory_scope', p_scope, p_priv, NULL, coalesce(r.tenant_id, agentsql.tenant()));
+END $$;
+
+-- Who may see the grants: on an object, its owner, MANAGE or an ADMIN; of a principal, itself or an ADMIN.
+CREATE OR REPLACE FUNCTION agentsql.require_grants_view(p_kind text, p_name text, p_principal text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE me text;
+BEGIN
+  IF NOT agentsql.enforced() THEN RETURN; END IF;
+  me := agentsql.principal();
+  IF p_principal IS NOT NULL THEN
+    IF p_principal <> me AND NOT agentsql.is_admin(agentsql.tenant(), me) THEN
+      PERFORM agentsql.raise('AS450', format('permission denied: %s can see only their own grants (an ADMIN sees everyone''s)', me));
+    END IF;
+  ELSIF p_kind = 'tenant' OR p_name = '*' THEN
+    PERFORM agentsql.require_admin('see grants on the whole tenant');
+  ELSE
+    PERFORM agentsql.require(p_kind, p_name, 'MANAGE', me, NULL, false, 'to see who holds what on it');
+  END IF;
+END $$;
+
+-- Pending approvals the caller may decide or follow: APPROVE on the policy (APPROVE PLAN for plan
+-- sign-off), or sight of the run.
+CREATE OR REPLACE FUNCTION agentsql.my_approvals(p_run uuid DEFAULT NULL)
+RETURNS TABLE (approval_id uuid, run_id uuid, step_id uuid, policy_name text, approver_role text, request jsonb, expires_at timestamptz,
+               created_at timestamptz, can_decide boolean) LANGUAGE plpgsql STABLE AS $$
+DECLARE me text := agentsql.principal(); t text := agentsql.tenant();
+BEGIN
+  RETURN QUERY
+  SELECT a.approval_id, a.run_id, a.step_id, a.policy_name, a.approver_role, a.request, a.expires_at, a.created_at, x.decide
+  FROM agentsql.approvals a JOIN agentsql.runs r ON r.run_id = a.run_id
+  JOIN agentsql.runs root ON root.run_id = coalesce(r.root_run_id, r.run_id)
+  CROSS JOIN LATERAL (SELECT CASE WHEN a.policy_name = 'plan_approval'
+                                  THEN agentsql.has_privilege(t, me, 'agent', root.agent_name, 'APPROVE PLAN')
+                                  ELSE agentsql.has_privilege(t, me, 'policy', a.policy_name, 'APPROVE') END AS decide) x
+  WHERE a.status = 'pending' AND r.tenant_id = t AND (p_run IS NULL OR a.run_id = p_run)
+    AND (x.decide OR agentsql.run_access(a.run_id, me) IS NOT NULL)
+  ORDER BY a.created_at;
+END $$;
+
 -- ---------------------------------------------------------------- the step gate
 -- Tool calls, subagents and skills need the agent's grant and, unless it runs as its owner, the
 -- caller's too. NULL when allowed; otherwise why not, for the step's policy_result.
@@ -636,7 +736,10 @@ END $$;
 -- What a principal can do: its own grants, PUBLIC's and its groups'; plus what it owns.
 CREATE OR REPLACE FUNCTION agentsql.show_grants_for(p_principal text)
 RETURNS TABLE (object_kind text, object_name text, privilege text, grant_option boolean, through text, granted_by text, via text)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM agentsql.require_grants_view(NULL, NULL, p_principal);
+  RETURN QUERY
   SELECT g.object_kind, g.object_name, g.privilege, g.grant_option,
          CASE WHEN g.grantee = p_principal THEN 'directly' WHEN g.grantee = 'PUBLIC' THEN 'PUBLIC' ELSE 'group ' || g.grantee END,
          g.granted_by, g.via
@@ -652,18 +755,23 @@ LANGUAGE sql STABLE AS $$
     UNION SELECT 'model', name, owner FROM agentsql.models WHERE tenant_id = agentsql.tenant()
     UNION SELECT 'memory_scope', name, owner FROM memory.scopes WHERE tenant_id = agentsql.tenant()
   ) o WHERE o.owner = ANY (ARRAY[p_principal] || agentsql.principal_groups(agentsql.tenant(), p_principal))
-  ORDER BY 1, 2, 3
-$$;
+  ORDER BY 1, 2, 3;
+END $$;
 
 -- Who holds privileges on an object.
+
+-- Who holds privileges on an object (owner, MANAGE or ADMIN may look).
 CREATE OR REPLACE FUNCTION agentsql.show_grants_on(p_kind text, p_name text)
 RETURNS TABLE (grantee text, privilege text, grant_option boolean, granted_by text, via text, bundle_id uuid, created_at timestamptz)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM agentsql.require_grants_view(p_kind, p_name, NULL);
+  RETURN QUERY
   SELECT g.grantee, g.privilege, g.grant_option, g.granted_by, g.via, g.bundle_id, g.created_at
   FROM agentsql.grants g
   WHERE g.tenant_id = agentsql.tenant() AND g.object_kind = p_kind AND g.object_name IN (p_name, '*')
   UNION ALL
-  SELECT agentsql.object_owner(agentsql.tenant(), p_kind, p_name), 'OWNER', true, NULL, 'owner', NULL, NULL
+  SELECT agentsql.object_owner(agentsql.tenant(), p_kind, p_name), 'OWNER', true, NULL::text, 'owner', NULL::uuid, NULL::timestamptz
   WHERE agentsql.object_owner(agentsql.tenant(), p_kind, p_name) IS NOT NULL
-  ORDER BY 2, 1
-$$;
+  ORDER BY 2, 1;
+END $$;

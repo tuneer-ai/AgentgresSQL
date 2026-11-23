@@ -120,7 +120,8 @@ export class AgentSQL {
     throw new Error(`timed out waiting for run ${runId}`);
   }
   async pendingApprovals(runId?: string) {
-    return (await this.sql(`SELECT * FROM agentsql.v_approvals_pending WHERE $1::uuid IS NULL OR run_id = $1::uuid ORDER BY created_at`, [runId ?? null])).rows;
+    // the ones the caller may decide or whose run they may see (all of them in an open tenant)
+    return (await this.sql(`SELECT * FROM agentsql.my_approvals($1::uuid)`, [runId ?? null])).rows;
   }
   decideApproval(approvalId: string, decision: 'approve' | 'deny', reason?: string, decidedBy?: string) {
     return this.sql('SELECT agentsql.decide_approval($1, $2, $3, $4)', [approvalId, decision, reason ?? null, decidedBy ?? null]);

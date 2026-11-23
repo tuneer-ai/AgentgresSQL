@@ -553,6 +553,7 @@ CREATE OR REPLACE FUNCTION agentsql.replay_run(p_run uuid, overrides jsonb DEFAU
 DECLARE r agentsql.runs;
 BEGIN
   r := agentsql.require_run_operator(p_run, 'replay');
+  PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
   RETURN agentsql.run_agent(r.agent_name, r.input, jsonb_build_object(
     'agent_version', coalesce((overrides->>'agent_version')::int, r.agent_version),
     'model', coalesce(overrides->>'model', r.model_name),
@@ -563,7 +564,11 @@ BEGIN
     'tags', jsonb_build_object('replay_of', p_run)));
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs; out jsonb;
+BEGIN
+  r := agentsql.require_run_access(p_replay, 'trace');
+  IF r.replay_of IS NOT NULL THEN PERFORM agentsql.require_run_access(r.replay_of, 'trace'); END IF;
   WITH orig AS (
     SELECT row_number() OVER (ORDER BY seq, group_seq) AS i, tool_name, args, result, status FROM agentsql.steps
     WHERE run_id = (SELECT replay_of FROM agentsql.runs WHERE run_id = p_replay) AND kind IN ('tool','subagent','output')
@@ -579,17 +584,36 @@ CREATE OR REPLACE FUNCTION agentsql.replay_diff(p_replay uuid) RETURNS jsonb LAN
        'original', CASE WHEN o.i IS NULL THEN NULL ELSE jsonb_build_object('tool', o.tool_name, 'args', o.args, 'status', o.status) END,
        'replay',   CASE WHEN p.i IS NULL THEN NULL ELSE jsonb_build_object('tool', p.tool_name, 'args', p.args, 'status', p.status) END,
        'same', o.tool_name IS NOT DISTINCT FROM p.tool_name AND o.args IS NOT DISTINCT FROM p.args) ORDER BY coalesce(o.i, p.i)))
-  FROM orig o FULL OUTER JOIN rep p ON o.i = p.i
-$$;
+  INTO out
+  FROM orig o FULL OUTER JOIN rep p ON o.i = p.i;
+  RETURN out;
+END $$;
 
 -- ---------------------------------------------------------------- read API and views
-CREATE OR REPLACE FUNCTION agentsql.get_run(p_run uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
+-- A run with its steps, approvals and children. With VIEW SUMMARY only (see agentsql.run_access), steps
+-- keep what happened and what decided it, without arguments, results, thoughts or errors.
+CREATE OR REPLACE FUNCTION agentsql.get_run(p_run uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs; lvl text; out jsonb;
+BEGIN
+  SELECT * INTO r FROM agentsql.runs x WHERE x.run_id = p_run;
+  IF r.run_id IS NULL THEN RETURN NULL; END IF;
+  IF agentsql.enforced(r.tenant_id) THEN
+    r := agentsql.require_run_access(p_run, 'summary');
+    lvl := agentsql.run_access(p_run);
+  ELSE
+    lvl := 'trace';
+  END IF;
   SELECT to_jsonb(r) || jsonb_build_object(
-    'steps', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') FROM agentsql.steps s WHERE s.run_id = r.run_id),
-    'approvals', (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.created_at), '[]') FROM agentsql.approvals a WHERE a.run_id = r.run_id),
+    'access', lvl,
+    'steps', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(s)
+                                             ELSE to_jsonb(s) - 'args' - 'result' - 'thought' - 'error' - 'model_request' - 'model_response' END
+                                        ORDER BY s.seq, s.group_seq), '[]') FROM agentsql.steps s WHERE s.run_id = r.run_id),
+    'approvals', (SELECT coalesce(jsonb_agg(CASE WHEN lvl = 'trace' THEN to_jsonb(a) ELSE to_jsonb(a) - 'request' END ORDER BY a.created_at), '[]')
+                  FROM agentsql.approvals a WHERE a.run_id = r.run_id),
     'children', (SELECT coalesce(jsonb_agg(c.run_id ORDER BY c.created_at), '[]') FROM agentsql.runs c WHERE c.parent_run_id = r.run_id))
-  FROM agentsql.runs r WHERE r.run_id = p_run
-$$;
+  INTO out;
+  RETURN out;
+END $$;
 
 CREATE OR REPLACE VIEW agentsql.v_runs AS
 SELECT run_id, agent_name, agent_version, status, status_reason, sandbox_mode, plan_source, depth, parent_run_id,

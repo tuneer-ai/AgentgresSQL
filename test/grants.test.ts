@@ -9,6 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
+import { createGateway } from '../src/gateway.js';
+import type { AddressInfo } from 'node:net';
 
 let c: AgentSQL;
 let ex: Executor;
@@ -260,6 +262,115 @@ describe('operating runs', () => {
     await c.cancel(id);
     await as(null);
     expect((await c.getRun(id)).status).toBe('cancelled');
+  });
+});
+
+describe('reading', () => {
+  it('shows a run to whoever started it; others need VIEW SUMMARY or VIEW TRACE, and summary hides the details', async () => {
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'helper', 'alice', false, true)`);
+    const r = await run('helper', 'alice');
+    await as('alice');
+    expect((await c.getRun(r.run_id)).access).toBe('trace');
+    await as('bob');
+    await denied(c.getRun(r.run_id), /bob needs VIEW SUMMARY on agent helper/);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW SUMMARY'], 'agent', 'helper', 'bob')`);
+    await as('bob');
+    const summary = await c.getRun(r.run_id);
+    expect(summary.access).toBe('summary');
+    const step = summary.steps.find((s: any) => s.tool_name === 'lookup');
+    expect(step.status).toBe('committed');
+    expect(step.args).toBeUndefined();
+    expect(step.result).toBeUndefined();
+    await denied(c.replay(r.run_id), /OPERATE|VIEW TRACE/);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW TRACE'], 'agent', 'helper', 'bob')`);
+    await as('bob');
+    expect((await c.getRun(r.run_id)).steps.find((s: any) => s.tool_name === 'lookup').args).toEqual({ q: 'x' });
+    await as(null);
+    await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['VIEW SUMMARY', 'VIEW TRACE'], 'agent', 'helper', 'bob')`);
+    // subagent runs follow their root: carol started delegator, so she sees helper's child run too
+    const d = await run('delegator', 'carol');
+    await as('carol');
+    expect((await c.getRun(d.children[0])).access).toBe('trace');
+    await as(null);
+  });
+
+  it('keeps conversations to whoever started them, or VIEW TRACE / OPERATE on the agent', async () => {
+    await as('alice');
+    const tid = await c.startThread('helper');
+    await c.sendMessage(tid, 'hello');
+    expect((await c.threadMessages(tid)).length).toBe(1);
+    await as('bob');
+    await denied(c.threadMessages(tid), /bob needs VIEW TRACE on agent helper/);
+    await denied(c.sendMessage(tid, 'me too'), /bob needs OPERATE on agent helper/);
+    await denied(c.closeThread(tid), /bob needs OPERATE on agent helper/);
+    await as(null);
+
+    // the gateway's event stream is checked the same way, and answers with 403
+    const gw = createGateway({ client: c, heartbeatMs: 60000 });
+    await new Promise<void>((done) => gw.listen(0, '127.0.0.1', done));
+    const url = `http://127.0.0.1:${(gw.address() as AddressInfo).port}/v1/threads/${tid}`;
+    try {
+      await as('bob');
+      expect((await fetch(`${url}/events`)).status).toBe(403);
+      expect((await fetch(`${url}/messages`)).status).toBe(403);
+      await as('alice');
+      const ok = await fetch(`${url}/messages`);
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).messages.length).toBe(1);
+    } finally { await as(null); gw.close(); }
+  });
+
+  it('needs READ on a memory scope to look into it and WRITE to add to it; the agent itself uses its own scope', async () => {
+    await c.createAgent({ name: 'rememberer', model: 'scripted', tools: ['lookup'], instructions: 'x', memory_scope: 'notes' } as any);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'rememberer', 'alice', false, true)`);
+    const exm = new Executor({ db: c.db, model: new ScriptedModel({ rememberer: useLookup }) });
+    await as('alice');
+    const id = await c.run('rememberer', 'look up x');
+    await as(null);
+    await exm.runUntilIdle();
+    await exm.stop();
+    expect((await c.getRun(id)).status).toBe('succeeded');   // alice holds no READ on notes; the run still uses memory
+    await as('alice');
+    await denied(c.matchPlan('look up x', 'notes'), /alice needs READ on memory scope notes/);
+    await denied(c.memoryStats('notes'), /READ on memory scope notes/);
+    await denied(c.queryFacts('notes', 'x'), /READ on memory scope notes/);
+    await denied(c.upsertFact('notes', 'x', 'y', 1), /WRITE on memory scope notes/);
+    await as(null);
+    await c.sql(`SELECT agentsql.grant_privilege(ARRAY['READ'], 'memory_scope', 'notes', 'alice')`);
+    await as('alice');
+    expect(Array.isArray(await c.matchPlan('look up x', 'notes'))).toBe(true);
+    expect((await c.memoryStats('notes')).runs).toBeGreaterThanOrEqual(1);
+    await denied(c.upsertFact('notes', 'x', 'y', 1), /WRITE/);
+    await as('bob');
+    await denied(c.forgetRun(id), /bob needs OPERATE on agent rememberer/);
+    await as('alice');
+    expect(await c.forgetRun(id)).toMatchObject({ plans_deleted: expect.any(Number) });   // her own run
+    await as(null);
+  });
+
+  it('shows grants only to those who may manage them', async () => {
+    await as('bob');
+    expect(Array.isArray(await c.showGrantsFor('bob'))).toBe(true);               // your own
+    await denied(c.showGrantsFor('alice'), /bob can see only their own grants/);
+    await denied(c.showGrantsOn('agent', 'helper'), /bob needs MANAGE on agent helper/);
+    await as('alice');
+    expect((await c.showGrantsOn('agent', 'alice_agent')).length).toBeGreaterThan(0);   // she owns it
+    await as(null);
+  });
+
+  it('lists only the approvals the caller may decide or follow', async () => {
+    const payer = new Executor({ db: c.db, model: new ScriptedModel({ payer: (x) => x.done('pay') ? { final: { answer: 'paid' } } : { toolCalls: [{ name: 'pay', args: { amount: 900 } }] } }) });
+    await as('carol');
+    const id = await c.run('payer', 'pay 900');
+    await as(null);
+    await payer.runUntilIdle();
+    await payer.stop();
+    const mine = async (who: string) => { await as(who); try { return (await c.pendingApprovals(id)).map((a: any) => a.can_decide); } finally { await as(null); } };
+    expect(await mine('bob')).toEqual([true]);     // holds APPROVE on big_payments
+    expect(await mine('carol')).toEqual([false]);  // started the run: sees it, can't decide
+    expect(await mine('alice')).toEqual([]);       // neither
   });
 });
 

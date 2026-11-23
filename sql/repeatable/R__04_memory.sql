@@ -28,6 +28,7 @@ $$;
 CREATE OR REPLACE FUNCTION memory.queue_extraction(p_scope text) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE extractor text := memory.scope_text(p_scope, 'extractor_model'); n int;
 BEGIN
+  PERFORM agentsql.require('memory_scope', p_scope, 'ALTER');
   IF extractor IS NULL THEN
     PERFORM agentsql.raise('MEM102', format('memory scope %s has no extractor_model; set one first', p_scope));
   END IF;
@@ -383,6 +384,7 @@ CREATE OR REPLACE FUNCTION memory.upsert_fact(p_scope text, subject text, predic
                                               p_tenant text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE tn text := coalesce(p_tenant, agentsql.tenant()); cur memory.facts; fid uuid;
 BEGIN
+  PERFORM memory.require_scope(p_scope, 'WRITE', p_run);
   IF agentsql.contains_pii(object::text) OR agentsql.contains_secret(object::text) OR agentsql.contains_pii(subject) THEN
     PERFORM agentsql.raise('MEM201', 'facts must not contain personal data or secrets');
   END IF;
@@ -399,9 +401,13 @@ BEGIN
   RETURN fid;
 END $$;
 
+DROP FUNCTION IF EXISTS memory.query_facts(text, text, text, timestamptz);
 CREATE OR REPLACE FUNCTION memory.query_facts(p_scope text, p_subject text, p_predicate text DEFAULT NULL, as_of timestamptz DEFAULT NULL)
 RETURNS TABLE (subject text, predicate text, object jsonb, confidence numeric, source text, valid_from timestamptz, valid_to timestamptz, source_run_id uuid)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM memory.require_scope(p_scope, 'READ');
+  RETURN QUERY
   SELECT f.subject, f.predicate, f.object, f.confidence, f.source, f.valid_from, f.valid_to, f.source_run_id
   FROM memory.facts f
   WHERE f.tenant_id = agentsql.tenant() AND f.scope = p_scope AND f.subject = p_subject
@@ -409,8 +415,8 @@ LANGUAGE sql STABLE AS $$
     AND CASE WHEN as_of IS NULL THEN f.valid_to IS NULL ELSE f.valid_from <= as_of AND (f.valid_to IS NULL OR f.valid_to > as_of) END
     AND (memory.scope_opt(p_scope, 'fact_ttl_days', NULL) IS NULL
          OR f.valid_from > coalesce(as_of, now()) - make_interval(days => memory.scope_opt(p_scope, 'fact_ttl_days', NULL)::int))
-  ORDER BY f.predicate
-$$;
+  ORDER BY f.predicate;
+END $$;
 
 -- Facts from a finished run's read results (scope option facts: true). Subject = the call's arguments,
 -- predicate = tool.field; personal data and secrets are skipped (scope option allow_pii lifts the PII check).
@@ -518,6 +524,7 @@ END $$;
 CREATE OR REPLACE FUNCTION memory.forget_run(p_run uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE pid uuid; nf int; np int := 0; g record;
 BEGIN
+  PERFORM agentsql.require_run_operator(p_run, 'forget', true);
   DELETE FROM memory.facts WHERE source_run_id = p_run;
   GET DIAGNOSTICS nf = ROW_COUNT;
   DELETE FROM memory.extraction_jobs WHERE run_id = p_run;
@@ -654,6 +661,7 @@ DECLARE g text := memory.normalize_goal(goal); e float8[] := memory.embed(goal);
   tn text := coalesce((SELECT r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run), agentsql.tenant());
   smin float8 := memory.scope_opt(p_scope, 'structural_min_similarity', 0.3, tn);
 BEGIN
+  PERFORM memory.require_scope(p_scope, 'READ', p_run);
   IF mode IN ('identical','identical_then_closest','auto') THEN
     FOR rec IN SELECT p.plan_id, p.score, p.uses, p.plan, p.gherkin, gg.graph, p.structure_sig
       FROM memory.plans p LEFT JOIN memory.goal_graphs gg ON gg.tenant_id = p.tenant_id AND gg.scope = p.scope AND gg.goal_hash = p.goal_hash
@@ -699,9 +707,13 @@ END $$;
 
 -- How a tool was used successfully in contexts like this one: argument sources ranked by
 -- goal similarity × pooled success.
+DROP FUNCTION IF EXISTS memory.match_procedure(text, text, text, int);
 CREATE OR REPLACE FUNCTION memory.match_procedure(p_tool text, context text, p_scope text, k int DEFAULT 3)
 RETURNS TABLE (args jsonb, after_tool text, uses int, success_rate numeric, similarity float8, example_goal text)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM memory.require_scope(p_scope, 'READ');
+  RETURN QUERY
   WITH n AS (
     SELECT q.nd->'args' AS a,
            (SELECT string_agg(DISTINCT x->>'tool', '+') FROM jsonb_array_elements(p.plan->'nodes') x
@@ -713,11 +725,11 @@ LANGUAGE sql STABLE AS $$
          (array_agg(n.goal_text ORDER BY n.sim DESC))[1]
   FROM n GROUP BY n.a, n.prev
   ORDER BY max(n.sim) * (sum(n.successes) + 1)::numeric / (sum(n.uses) + 2) DESC
-  LIMIT k
-$$;
+  LIMIT k;
+END $$;
 
 -- A plan as callers see it: no storage details.
-CREATE OR REPLACE FUNCTION memory.get_plan(p_plan uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION memory.plan_json(p_plan uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object('plan_id', p.plan_id, 'scope', p.scope, 'goal', p.goal_text, 'title', p.title, 'status', p.status,
            'score', p.score, 'uses', p.uses, 'successes', p.successes, 'avg_cost_usd', p.avg_cost_usd, 'avg_steps', p.avg_steps,
            'extracted_by', p.extracted_by, 'structure', p.structure_sig, 'plan', p.plan, 'gherkin', p.gherkin,
@@ -725,6 +737,15 @@ CREATE OR REPLACE FUNCTION memory.get_plan(p_plan uuid) RETURNS jsonb LANGUAGE s
   FROM memory.plans p LEFT JOIN memory.goal_graphs gg ON gg.tenant_id = p.tenant_id AND gg.scope = p.scope AND gg.goal_hash = p.goal_hash
   WHERE p.plan_id = p_plan AND p.tenant_id = agentsql.tenant()
 $$;
+
+CREATE OR REPLACE FUNCTION memory.get_plan(p_plan uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE sc text;
+BEGIN
+  SELECT p.scope INTO sc FROM memory.plans p WHERE p.plan_id = p_plan AND p.tenant_id = agentsql.tenant();
+  IF sc IS NULL THEN RETURN NULL; END IF;
+  PERFORM memory.require_scope(sc, 'READ');
+  RETURN memory.plan_json(p_plan);
+END $$;
 
 -- ---------------------------------------------------------------- measuring memory
 
@@ -738,7 +759,12 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 DROP FUNCTION IF EXISTS memory.stats(text);
-CREATE OR REPLACE FUNCTION memory.stats(p_scope text) RETURNS jsonb LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION memory.stats(p_scope text) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM memory.require_scope(p_scope, 'READ');
+  RETURN memory.stats_json(p_scope);
+END $$;
+CREATE OR REPLACE FUNCTION memory.stats_json(p_scope text) RETURNS jsonb LANGUAGE sql STABLE AS $$
   WITH r AS (SELECT * FROM memory.scope_runs(p_scope)),
   by_src AS (
     SELECT plan_source AS src, count(*) AS n, count(*) FILTER (WHERE status = 'succeeded') AS ok,
@@ -766,14 +792,18 @@ CREATE OR REPLACE FUNCTION memory.stats(p_scope text) RETURNS jsonb LANGUAGE sql
 $$;
 
 -- Reuse rate and cost per success over time: finished top-level runs in creation order, in batches.
+DROP FUNCTION IF EXISTS memory.stats_series(text, int);
 CREATE OR REPLACE FUNCTION memory.stats_series(p_scope text, batch int DEFAULT 10)
 RETURNS TABLE (batch_no int, runs int, reuse_rate numeric, success_rate numeric, cost_per_success numeric, avg_model_calls numeric, avg_steps numeric)
-LANGUAGE sql STABLE AS $$
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  PERFORM memory.require_scope(p_scope, 'READ');
+  RETURN QUERY
   SELECT b::int, count(*)::int,
          round(count(*) FILTER (WHERE plan_source IN ('identical','closest','structural'))::numeric / count(*), 4),
          round(count(*) FILTER (WHERE status = 'succeeded')::numeric / count(*), 4),
          round(sum(cost_usd) / nullif(count(*) FILTER (WHERE status = 'succeeded'), 0), 6),
          round(avg(model_calls), 2), round(avg(step_count), 2)
   FROM (SELECT *, (row_number() OVER (ORDER BY created_at, run_id) - 1) / greatest(batch, 1) + 1 AS b FROM memory.scope_runs(p_scope)) x
-  GROUP BY b ORDER BY b
-$$;
+  GROUP BY b ORDER BY b;
+END $$;

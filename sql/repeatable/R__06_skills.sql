@@ -85,8 +85,9 @@ $$;
 CREATE OR REPLACE FUNCTION memory.draft_skill_from_plan(p_plan uuid, skill_name text) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE p memory.plans; steps text; tools text; body text; descr text;
 BEGIN
-  SELECT * INTO p FROM memory.plans WHERE plan_id = p_plan;
+  SELECT * INTO p FROM memory.plans WHERE plan_id = p_plan AND tenant_id = agentsql.tenant();
   IF p.plan_id IS NULL THEN PERFORM agentsql.raise('AS101', 'plan not found'); END IF;
+  PERFORM memory.require_scope(p.scope, 'READ');
   SELECT string_agg(format('%s. Call `%s`%s.', o, e->>'tool',
            CASE WHEN jsonb_array_length(e->'args') > 0
                 THEN ' with ' || (SELECT string_agg(a, ', ') FROM jsonb_array_elements_text(e->'args') a) ELSE '' END), E'\n' ORDER BY o),
