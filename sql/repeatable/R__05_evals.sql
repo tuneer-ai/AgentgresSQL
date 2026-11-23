@@ -68,6 +68,12 @@ BEGIN
   SELECT * INTO e FROM agentsql.evals WHERE tenant_id = agentsql.tenant() AND name = p_eval;
   IF e.name IS NULL THEN PERFORM agentsql.raise('AS101', format('eval "%s" not found', p_eval)); END IF;
   PERFORM agentsql.require('eval', e.name, 'RUN', NULL, e.tenant_id);
+  -- the eval shows its dataset's cases: its owner must still hold VIEW on the dataset (a revoke since it
+  -- was saved stops it) and INVOKE on its agent
+  IF agentsql.enforced(e.tenant_id) THEN
+    PERFORM agentsql.require('dataset', e.dataset, 'VIEW', coalesce(e.owner, agentsql.principal()), e.tenant_id, false, format('eval %s runs its cases', e.name));
+    PERFORM agentsql.require('agent', e.agent_name, 'INVOKE', coalesce(e.owner, agentsql.principal()), e.tenant_id, false, format('eval %s runs it', e.name));
+  END IF;
   v := coalesce(p_version, (SELECT version FROM agentsql.agents WHERE tenant_id = e.tenant_id AND name = e.agent_name AND is_current));
   INSERT INTO agentsql.eval_runs (eval_name, agent_name, agent_version, status, started_by) VALUES (e.name, e.agent_name, v, 'running', agentsql.principal())
   RETURNING eval_run_id INTO id;
@@ -168,6 +174,12 @@ DECLARE sc agentsql.scorers; v numeric;
 BEGIN
   SELECT * INTO sc FROM agentsql.scorers x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_scorer;
   IF sc.name IS NULL OR sc.kind <> 'sql' THEN PERFORM agentsql.raise('AS101', format('sql scorer "%s" not found', p_scorer)); END IF;
+  -- a saved scorer is run by those who may see it, or who run an eval that scores with it
+  IF agentsql.enforced() AND NOT agentsql.trusted() AND NOT agentsql.has_privilege(agentsql.tenant(), agentsql.principal(), 'scorer', p_scorer, 'VIEW')
+     AND NOT EXISTS (SELECT 1 FROM agentsql.evals e WHERE e.tenant_id = agentsql.tenant() AND e.scorers @> jsonb_build_array(jsonb_build_object('scorer', p_scorer))
+                       AND agentsql.has_privilege(e.tenant_id, agentsql.principal(), 'eval', e.name, 'RUN')) THEN
+    PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on scorer %s', agentsql.principal(), p_scorer));
+  END IF;
   IF score_scorer.run_id IS NOT NULL AND agentsql.enforced() THEN PERFORM agentsql.require_run_access(score_scorer.run_id, 'trace'); END IF;
   BEGIN
     SET LOCAL transaction_read_only = on;

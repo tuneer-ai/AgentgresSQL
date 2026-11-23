@@ -87,7 +87,7 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
   - Open tenants keep the old behaviour. Every run still gets its own Python process.
 - **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
 - **The eval gate** a version must pass is the previous version's, unless someone who may `MANAGE` the agent changes it. **Budgets** someone set can be changed by them or an ADMIN.
-- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. The same holds for everything an agent definition names: its tools, its subagents, its skills' tools, its model and reviewer model, its memory scope and its required eval. The author must hold the matching privilege when saving, and the agent gets its own grant, which goes when the object goes. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
+- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. A deleted memory scope takes its plans, facts and goal graphs with it, and a deleted dataset takes its cases. The same holds for everything an agent definition names: its tools, its subagents, its skills' tools, its model and reviewer model, its memory scope and its required eval. The author must hold the matching privilege when saving, and the agent gets its own grant, which goes when the object goes. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
 - **Below a `RUN AS OWNER` agent,** subagents act with the owner's grants (caller rights, with the owner as the caller). Changing the agent's owner turns `RUN AS OWNER` off until it is granted again.
 - **Reading memory.** `READ` on a scope shows the plans learned there, including the normalized requests they were learned from: grant it as you would `VIEW SUMMARY` on the agents that use the scope.
 - **Open mode is open.** While a tenant is open, anyone can switch it to enforced and become its ADMIN. Agents saved while it was open get their grants recorded unchecked when it is enforced: enforce before letting other people in.
@@ -528,3 +528,15 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **Only an ADMIN gives an object to someone else.** An owner who could hand a skill to an ADMIN would make whatever it unlocks look backed by that ADMIN. Grants an owner made before losing an object stay, as in Postgres: an ADMIN who takes an object away revokes them too if they should go.
 - **An eval needs VIEW on its dataset and INVOKE on its agent,** checked when it's saved or retargeted. The eval shows the dataset's cases to whoever runs it.
 - **Deleting an agent removes the WITH TOOLS bundles granted with INVOKE on it,** EXECUTE grants included.
+
+### Memory, evals and bundles, from the eleventh review
+
+- **An agent that remembers in a scope needs its author to hold READ there,** plus WRITE for `read_write`. The agent reads what's remembered either way.
+- **Evals:**
+  - An eval run starts only while the eval's owner still holds VIEW on its dataset and INVOKE on its agent, so revoking VIEW stops the evals built on it.
+  - Saving an eval needs VIEW on each scorer it names.
+  - A saved SQL scorer runs for those who may VIEW it, or who may RUN an eval that scores with it.
+- **WITH TOOLS bundles:**
+  - A bundle exists for its INVOKE grant. Revoking that grant, or deleting the agent, takes the bundle's other grants too.
+  - A caller can't add grants to a bundle someone else made, or make grants with any `via` other than `grant` or `bundle`.
+- **Revoking ADMIN leaves the grants the ex-ADMIN made,** including any to themselves, as in Postgres. When demoting someone, an ADMIN should revoke those too if they should go (`SHOW GRANTS` lists them by grantor).

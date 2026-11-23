@@ -85,7 +85,7 @@ describe('attacks that must fail', () => {
     await as('mal');
     expect(await c.createAgent({ name: 'mal_a', model: 'scripted', tools: [], instructions: 'x', require_eval: { eval: 'none', threshold: 1 } } as any)).toBe(1);
     await expect(c.createAgent({ name: 'mal_a', model: 'scripted', tools: [], instructions: 'x', memory_scope: 'vault', memory_mode: 'read_write',
-      require_eval: { eval: 'none', threshold: 1 } } as any)).rejects.toThrow(/WRITE on memory scope vault/);
+      require_eval: { eval: 'none', threshold: 1 } } as any)).rejects.toThrow(/(READ|WRITE) on memory scope vault/);
     await expect(c.createAgent({ name: 'mal_a', model: 'expensive', tools: [], instructions: 'x', require_eval: { eval: 'none', threshold: 1 } } as any))
       .rejects.toThrow(/USE on model expensive/);
     await expect(c.createAgent({ name: 'mal_a', model: 'scripted', tools: [], instructions: 'x', run_as: 'owner', require_eval: { eval: 'none', threshold: 1 } } as any))

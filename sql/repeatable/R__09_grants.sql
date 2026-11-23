@@ -275,6 +275,16 @@ CREATE OR REPLACE FUNCTION agentsql.grant_one(p_tenant text, p_kind text, p_name
 DECLARE me text := agentsql.principal(); parent uuid; gid uuid;
 BEGIN
   IF p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_trusted('granting in another tenant'); END IF;
+  -- a grant is a plain grant or part of the caller's own bundle to that grantee (a bundle someone else
+  -- made isn't theirs to add to: revoking it WITH TOOLS would take the other grants with it)
+  IF NOT agentsql.trusted() THEN
+    IF p_via IS DISTINCT FROM 'grant' AND p_via IS DISTINCT FROM 'bundle' THEN PERFORM agentsql.raise('AS100', 'a grant is made via grant or bundle'); END IF;
+    IF (p_via = 'bundle') <> (p_bundle IS NOT NULL) THEN PERFORM agentsql.raise('AS100', 'a bundle grant needs its bundle'); END IF;
+    IF p_bundle IS NOT NULL AND EXISTS (SELECT 1 FROM agentsql.grants g WHERE g.bundle_id = p_bundle
+                                          AND (g.tenant_id <> p_tenant OR g.granted_by <> me OR g.grantee <> p_grantee)) THEN
+      PERFORM agentsql.raise('AS100', 'that bundle is not yours to add to');
+    END IF;
+  END IF;
   IF p_kind = 'tenant' OR p_name = '*' OR p_priv = 'RUN AS OWNER' THEN
     IF agentsql.enforced(p_tenant) AND NOT agentsql.is_admin(p_tenant, me) THEN
       PERFORM agentsql.raise('AS450', format('permission denied: %s needs ADMIN to grant %s on %s', me, p_priv, CASE WHEN p_name = '*' THEN 'all ' || p_kind || 's' ELSE p_kind || ' ' || p_name END));
@@ -386,6 +396,7 @@ BEGIN
   END IF;
   DELETE FROM agentsql.grants g WHERE g.grant_id = ANY (ids);   -- dependent grants go with them (ON DELETE CASCADE)
   GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM agentsql.drop_orphan_bundles(t);   -- a bundle whose INVOKE was revoked goes with it
   INSERT INTO agentsql.grant_log (tenant_id, action, actor, detail) VALUES (t, 'revoke', agentsql.principal(), jsonb_build_object('privileges', privileges, 'object_kind', object_kind, 'object_name', object_name,
     'grantee', grantee, 'cascade', cascade, 'with_tools', with_tools, 'revoked', n, 'dependents', deps));
   RETURN n;
@@ -470,8 +481,11 @@ BEGIN
       PERFORM agentsql.require('model', a.options->>'reviewer_model', 'USE', me, t, false, format('agent %s uses it to review', a.name));
     END IF;
     IF a.memory_scope IS NOT NULL AND a.memory_mode <> 'off' THEN
-      PERFORM agentsql.require('memory_scope', a.memory_scope, CASE WHEN a.memory_mode = 'read' THEN 'READ' ELSE 'WRITE' END, me, t, false,
-                               format('agent %s remembers there', a.name));
+      -- an agent that remembers there also reads what is remembered: READ always, WRITE for read_write
+      PERFORM agentsql.require('memory_scope', a.memory_scope, 'READ', me, t, false, format('agent %s remembers there', a.name));
+      IF a.memory_mode = 'read_write' THEN
+        PERFORM agentsql.require('memory_scope', a.memory_scope, 'WRITE', me, t, false, format('agent %s remembers there', a.name));
+      END IF;
     END IF;
     IF a.options->>'run_as' = 'owner' THEN
       PERFORM agentsql.require('agent', a.name, 'RUN AS OWNER', me, t, false, 'only an ADMIN, or a holder of RUN AS OWNER, can make an agent run with its owner''s rights');
@@ -583,6 +597,16 @@ BEGIN
     -- an eval shows its dataset's cases to whoever runs it, and runs its agent
     PERFORM agentsql.require('dataset', p_row->>'dataset', 'VIEW', NULL, t, false, format('eval %s runs its cases', nm));
     PERFORM agentsql.require('agent', p_row->>'agent_name', 'INVOKE', NULL, t, false, format('eval %s runs it', nm));
+  END IF;
+  IF p_kind = 'eval' AND (p_prev IS NULL OR p_row->'scorers' IS DISTINCT FROM p_prev->'scorers') AND jsonb_typeof(p_row->'scorers') = 'array' THEN
+    -- its scorers run on its cases for whoever runs it
+    FOR x IN SELECT DISTINCT k->>'scorer' FROM jsonb_array_elements(p_row->'scorers') k WHERE k->>'scorer' IS NOT NULL LOOP
+      IF agentsql.object_exists(t, 'scorer', x) THEN
+        PERFORM agentsql.require('scorer', x, 'VIEW', NULL, t, false, format('eval %s scores with it', nm));
+      END IF;
+    END LOOP;
+  END IF;
+  IF false THEN NULL;
   ELSIF p_kind = 'memory_scope' AND p_row->'options'->>'extractor_model' IS NOT NULL
         AND p_row->'options'->>'extractor_model' IS DISTINCT FROM p_prev->'options'->>'extractor_model' THEN
     -- the scope's extractor runs on that model, at the model's cost
@@ -708,6 +732,14 @@ END $$;
 
 -- When the last version of an object is deleted, so are the grants on it (and an agent's own grants):
 -- otherwise whoever creates something of the same name later would inherit them.
+-- A WITH TOOLS bundle exists for its INVOKE grant: once that grant is gone (revoked, or the agent
+-- deleted), the bundle's other grants go too.
+CREATE OR REPLACE FUNCTION agentsql.drop_orphan_bundles(p_tenant text) RETURNS void LANGUAGE sql AS $$
+  DELETE FROM agentsql.grants g WHERE g.tenant_id = p_tenant AND g.bundle_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM agentsql.grants i WHERE i.tenant_id = p_tenant AND i.bundle_id = g.bundle_id
+                      AND i.object_kind = 'agent' AND i.privilege = 'INVOKE')
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.catalog_after_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE kind text := TG_ARGV[0]; still boolean;
 BEGIN
@@ -719,6 +751,17 @@ BEGIN
         SELECT b.bundle_id FROM agentsql.grants b WHERE b.tenant_id = OLD.tenant_id AND b.object_kind = 'agent' AND b.object_name = OLD.name AND b.bundle_id IS NOT NULL);
     END IF;
     DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.object_kind = kind AND g.object_name = OLD.name;
+    -- names are reused safely: whoever creates the name again gets an empty object, not the old contents
+    IF kind = 'memory_scope' THEN
+      DELETE FROM memory.facts x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
+      DELETE FROM memory.plans x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
+      DELETE FROM memory.goal_graphs x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
+      DELETE FROM memory.extraction_jobs x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
+      DELETE FROM memory.match_log x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
+    ELSIF kind = 'dataset' THEN
+      DELETE FROM agentsql.eval_cases x WHERE x.tenant_id = OLD.tenant_id AND x.dataset = OLD.name;
+    END IF;
+    PERFORM agentsql.drop_orphan_bundles(OLD.tenant_id);
     IF kind = 'agent' THEN
       DELETE FROM agentsql.grants g WHERE g.tenant_id = OLD.tenant_id AND g.grantee = 'agent:' || OLD.name;
       DELETE FROM agentsql.principals p WHERE p.tenant_id = OLD.tenant_id AND p.name = 'agent:' || OLD.name;
