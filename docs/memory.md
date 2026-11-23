@@ -70,7 +70,7 @@ Separators, in order of preference: one categorical value per branch (`tier = 'g
 
 ### 3. Gherkin, written by a cheap model (optional, in the background)
 
-Every plan gets template Gherkin immediately. With `extractor_model` set, a job is queued, and an executor runs it when idle (or `agentsql memory extract --db …`). The model sees the plan nodes, the trace (args and results), the answer and the policies on those tools, and writes one scenario per node plus a title.
+Every plan gets template Gherkin immediately. With `extractor_model` set, a job is queued, and an executor runs it when idle (or `agentsql memory extract --db …`). Without `extractor_model` no jobs are queued and plans keep the template wording. Plans learned before you set it are not reworded automatically: run `SELECT memory.queue_extraction('scope')`, or in the studio use Memory → Scope settings, then *Write wording*. The model sees the plan nodes, the trace (args and results), the answer and the policies on those tools, and writes one scenario per node plus a title.
 
 Before the wording is used, values from the run are replaced with placeholders named after their argument (`A-1042` → `<ORDER_ID>`, `42` → `<AMOUNT>`, emails → `<EMAIL>`), and the database checks that:
 

@@ -287,7 +287,9 @@
   "memory_scopes": [
     {
       "name": "refund_memory",
-      "options": {}
+      "options": {
+        "extractor_model": "claude"
+      }
     }
   ]
 }

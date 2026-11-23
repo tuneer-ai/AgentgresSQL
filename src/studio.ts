@@ -198,6 +198,9 @@ export const QUERIES: Record<string, Handler> = {
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name) AS plans,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status = 'active') AS active,
       (SELECT count(*)::int FROM memory.facts f WHERE f.tenant_id = x.tenant_id AND f.scope = x.name AND f.valid_to IS NULL) AS facts,
+      (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status <> 'retired'
+         AND coalesce(p.extracted_by, 'template') = 'template') AS template_plans,
+      (SELECT count(*)::int FROM memory.extraction_jobs j WHERE j.tenant_id = x.tenant_id AND j.scope = x.name AND j.status IN ('pending', 'running')) AS pending_jobs,
       (SELECT coalesce(jsonb_agg(a.name ORDER BY a.name), '[]') FROM agentsql.agents a WHERE a.tenant_id = x.tenant_id AND a.is_current AND a.memory_scope = x.name) AS agents
     FROM memory.scopes x WHERE x.${T} ORDER BY x.name`),
   memory_stats: async (a, c) => (await rows(c, 'SELECT memory.stats($1) AS s', [req(a, 'scope')]))[0].s,
@@ -309,6 +312,7 @@ export const ACTIONS: Record<string, Handler> = {
   start_thread: async (a, c) => ({ thread_id: await c.client.startThread(req(a, 'agent'), a.title || undefined) }),
   send_message: async (a, c) => c.client.sendMessage(req(a, 'thread_id'), req(a, 'text')),
 
+  queue_extraction: async (a, c) => ({ queued: (await rows(c, 'SELECT memory.queue_extraction($1) AS n', [req(a, 'scope')]))[0].n }),
   create_scope: async (a, c) => { await c.client.createMemoryScope(req(a, 'name'), a.options ?? {}); return { ok: true }; },
   retire_plan: async (a, c) => { await c.client.sql('SELECT memory.retire_plan($1)', [req(a, 'plan_id')]); return { ok: true }; },
   promote_plan: async (a, c) => { await c.client.sql('SELECT memory.promote_plan($1)', [req(a, 'plan_id')]); return { ok: true }; },

@@ -97,6 +97,25 @@ describe('studio API', () => {
     expect(overview.counts.agents).toBeGreaterThan(0);
   }, 60000);
 
+  it('turns on plan extraction for a scope and writes wording for plans learned before', async () => {
+    const before = (await q('memory_scopes')).find((x: any) => x.name === 'refund_memory');
+    expect(before.options.extractor_model).toBeUndefined();
+    expect(before.template_plans).toBeGreaterThan(0);
+    const off = await call('POST', '/api/a/queue_extraction', { scope: 'refund_memory' });
+    expect(off.status).toBe(400);
+    expect(off.body.code).toBe('MEM102');
+    await a('create_scope', { name: 'refund_memory', options: { ...before.options, extractor_model: 'scripted' } });
+    const { queued } = await a('queue_extraction', { scope: 'refund_memory' });
+    expect(queued).toBe(before.template_plans);
+    expect((await a('queue_extraction', { scope: 'refund_memory' })).queued).toBe(0);   // already queued
+    expect((await q('memory_scopes')).find((x: any) => x.name === 'refund_memory').pending_jobs).toBe(queued);
+    await env.executor.extractMemory();
+    const after = (await q('memory_scopes')).find((x: any) => x.name === 'refund_memory');
+    expect(after.pending_jobs).toBe(0);
+    expect(after.template_plans).toBeLessThan(before.template_plans);
+    expect((await q('memory_jobs', { scope: 'refund_memory' })).some((j: any) => j.status === 'done')).toBe(true);
+  }, 60000);
+
   it('creates and deletes models, refusing to delete one in use', async () => {
     await a('create_model', { name: 'spare', provider: 'anthropic', options: { name: 'claude-haiku-5-5' }, secret_ref: 'env:ANTHROPIC_API_KEY' });
     expect((await q('models')).find((m: any) => m.name === 'spare')).toMatchObject({ used_by: [] });

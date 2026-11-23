@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Brain, GitBranch, Search, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Drawer, Empty, ErrorBox, Field, Json, LineChart, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, pct, short, useAction, useQuery } from '../ui';
+import { Badge, Btn, Code, Drawer, Empty, ErrorBox, Field, Json, LineChart, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, pct, short, useAction, useInfo, useQuery } from '../ui';
 
 export function Memory({ scope: scopeIn }: { scope?: string }) {
   const scopes = useQuery<any[]>('memory_scopes');
@@ -15,19 +15,31 @@ export function Memory({ scope: scopeIn }: { scope?: string }) {
     <ErrorBox error={scopes.error} />
     {scopes.loading && !scopes.data ? <Spinner /> : !scopes.data?.length ? <Empty title="No memory yet">Give an agent a memory scope (in its settings) and run it live; each finished run teaches memory.</Empty> : <>
       <div className="row wrap mb">{scopes.data.map((s) => <a key={s.name} href={href(`memory/${s.name}`)}><span className={`badge ${s.name === scope ? 'info' : ''}`} style={{ padding: '4px 10px', fontSize: 13 }}><Brain size={13} />{s.name}<span className="muted">· {s.plans} plans</span></span></a>)}</div>
-      {scope && <Scope key={scope} name={scope} meta={scopes.data.find((s) => s.name === scope)} />}
+      {scope && <Scope key={scope} name={scope} meta={scopes.data.find((s) => s.name === scope)} onChanged={() => void scopes.reload()} />}
     </>}
     {creating && <ScopeDialog onClose={() => setCreating(false)} onDone={(n) => { setCreating(false); void scopes.reload(); go(`memory/${n}`); }} />}
   </div>;
 }
 
-function Scope({ name, meta }: { name: string; meta: any }) {
+function Scope({ name, meta, onChanged }: { name: string; meta: any; onChanged: () => void }) {
   const stats = useQuery<any>('memory_stats', { scope: name }, { poll: 15000 });
+  const [editing, setEditing] = useState(false);
+  const extractor = meta?.options?.extractor_model as string | undefined;
   const series = useQuery<any[]>('memory_series', { scope: name, batch: 5 });
   const [tab, setTab] = useState<'plans' | 'branches' | 'match' | 'facts' | 'jobs' | 'log'>('plans');
   const s = stats.data ?? {};
   const bySource = s.runs_by_plan_source ?? {};
   return <div>
+    <div className="row mb small">
+      <span className="muted">Plan wording:</span>
+      {extractor ? <Badge kind="good">written by {extractor}</Badge> : <Badge>template only (no extractor model)</Badge>}
+      {meta?.options?.facts && <Badge kind="info">facts on</Badge>}
+      {meta?.pending_jobs > 0 && <span className="muted">{meta.pending_jobs} extraction job{meta.pending_jobs === 1 ? '' : 's'} waiting for an idle executor</span>}
+      <span className="grow" /><Btn sm onClick={() => setEditing(true)}>Scope settings</Btn>
+    </div>
+    {!extractor && meta?.plans > 0 && <div className="info-box mb">Plans in this scope have template wording only. Set an extractor model in <a href="#" onClick={(e) => { e.preventDefault(); setEditing(true); }}>scope settings</a> and a cheap model will write a readable title and steps for each plan, in the background.</div>}
+    {extractor && meta?.template_plans > 0 && <QueueExtraction scope={name} n={meta.template_plans} onDone={onChanged} />}
+    {editing && <ScopeDialog init={{ name, options: meta?.options ?? {} }} onClose={() => setEditing(false)} onDone={() => { setEditing(false); onChanged(); }} />}
     <div className="grid g4 mb">
       <div className="stat"><div className="label">Runs that used memory</div><div className="value">{s.runs ?? '—'}</div><div className="note">agents: {(meta?.agents ?? []).join(', ') || 'none'}</div></div>
       <div className="stat"><div className="label">Reuse rate</div><div className="value">{pct(s.reuse_rate)}</div><div className="note">runs that started from a remembered plan</div></div>
@@ -45,6 +57,17 @@ function Scope({ name, meta }: { name: string; meta: any }) {
     {tab === 'facts' && <Facts scope={name} />}
     {tab === 'jobs' && <Jobs scope={name} />}
     {tab === 'log' && <Lookups scope={name} />}
+  </div>;
+}
+
+function QueueExtraction({ scope, n, onDone }: { scope: string; n: number; onDone: () => void }) {
+  const info = useInfo();
+  const { busy, run } = useAction();
+  const go2 = async () => { const r = await run(() => api.a('queue_extraction', { scope })); if (r) { onDone(); } };
+  return <div className="info-box mb row">
+    <span className="grow">{n} plan{n === 1 ? ' has' : 's have'} template wording only (learned before the extractor was set, or the job failed).
+      {!info?.executor && ' Jobs run in an executor when it is idle, or with agentsql memory extract.'}</span>
+    <Btn sm kind="primary" disabled={busy} onClick={() => void go2()}>Write wording for {n === 1 ? 'it' : `all ${n}`}</Btn>
   </div>;
 }
 
@@ -149,17 +172,20 @@ function Lookups({ scope }: { scope: string }) {
         <td>{x.match_kind ? <Badge kind="info">{x.match_kind}</Badge> : <span className="muted">nothing</span>}</td><td>{x.run_id && <a href={href(`runs/${x.run_id}`)}>{short(x.run_id)}</a>}</td></tr>)}</tbody></table>}</div>;
 }
 
-function ScopeDialog({ onClose, onDone }: { onClose: () => void; onDone: (name: string) => void }) {
+function ScopeDialog({ init, onClose, onDone }: { init?: { name: string; options: Record<string, any> }; onClose: () => void; onDone: (name: string) => void }) {
   const models = useQuery<any[]>('models').data ?? [];
-  const [name, setName] = useState('');
-  const [extractor, setExtractor] = useState('');
-  const [facts, setFacts] = useState(false);
-  const [decay, setDecay] = useState('90');
-  const options = { ...(extractor ? { extractor_model: extractor } : {}), ...(facts ? { facts: true } : {}), ...(decay && decay !== '90' ? { decay_days: Number(decay) } : {}) };
+  const o0 = init?.options ?? {};
+  const [name, setName] = useState(init?.name ?? '');
+  const [extractor, setExtractor] = useState<string>(o0.extractor_model ?? '');
+  const [facts, setFacts] = useState(!!o0.facts);
+  const [decay, setDecay] = useState(String(o0.decay_days ?? 90));
+  // keep options this dialog doesn't show (thresholds, allow_pii, ...)
+  const { extractor_model: _e, facts: _f, decay_days: _d, ...rest } = o0;
+  const options = { ...rest, ...(extractor ? { extractor_model: extractor } : {}), ...(facts ? { facts: true } : {}), ...(decay && decay !== '90' ? { decay_days: Number(decay) } : {}) };
   const { busy, run } = useAction();
-  const save = async () => { if (await run(() => api.a('create_scope', { name, options }), 'Scope created')) onDone(name); };
-  return <Modal title="New memory scope" onClose={onClose} foot={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !name} onClick={() => void save()}>Create</Btn></>}>
-    <Field label="Name"><input className="input mono" value={name} onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_'))} placeholder="oncall_memory" /></Field>
+  const save = async () => { if (await run(() => api.a('create_scope', { name, options }), init ? 'Scope settings saved' : 'Scope created')) onDone(name); };
+  return <Modal title={init ? `Settings for ${init.name}` : 'New memory scope'} onClose={onClose} foot={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !name} onClick={() => void save()}>{init ? 'Save' : 'Create'}</Btn></>}>
+    {!init && <Field label="Name"><input className="input mono" value={name} onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_'))} placeholder="oncall_memory" /></Field>}
     <Field label="Extractor model" hint="optional: a cheap model writes readable wording for each plan"><select className="select" value={extractor} onChange={(e) => setExtractor(e.target.value)}><option value="">None (template wording)</option>{models.map((m) => <option key={m.name}>{m.name}</option>)}</select></Field>
     <label className="check"><input type="checkbox" checked={facts} onChange={(e) => setFacts(e.target.checked)} /><span>Remember facts<div className="h">What read tools returned, as subject–predicate–value; newer values supersede older ones.</div></span></label>
     <Field label="Evidence half-life" hint="days; older runs count less"><input className="input" value={decay} onChange={(e) => setDecay(e.target.value)} /></Field>
