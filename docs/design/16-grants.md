@@ -1,0 +1,405 @@
+# GRANT and REVOKE for agents: design and plan
+
+Status: proposal. Decisions marked **[decide]** need a call before the phase that depends on them.
+
+## Contents
+
+- [Goal](#goal)
+- [Open source and managed](#open-source-and-managed)
+- [Where we are today](#where-we-are-today)
+- [Principals and identity](#principals-and-identity)
+- [Objects and privileges](#objects-and-privileges)
+- [Rules](#rules)
+- [Where each check happens](#where-each-check-happens)
+- [Tools that run outside Postgres](#tools-that-run-outside-postgres)
+- [Grammar](#grammar)
+- [Data model](#data-model)
+- [Seeing who can do what](#seeing-who-can-do-what)
+- [Studio](#studio)
+- [Compatibility](#compatibility)
+- [Plan](#plan)
+- [Testing](#testing)
+- [Decisions](#decisions)
+
+Related: `agentsql-managed/docs/identity-and-access.md` covers SSO, external identity providers, per-user OAuth for tools and the hosted broker.
+
+## Goal
+
+Every AgentSQL object gets owners and grants, and the database enforces them, so the rules hold for psql, the SDK, the proxy, the gateway and the studio alike. The model covers:
+
+- who can create, change and drop agents, tools, skills, policies, models, memory scopes, evals and connections;
+- who can invoke an agent, and which agents it may call;
+- which tools an agent may use;
+- who can see a run: its summary, or the full trace with arguments and results;
+- who can read or write a memory scope;
+- who can approve which actions.
+
+Every decision is recorded. And "who can cause a refund, by any route through agents" is answerable with one query.
+
+The claim must stay honest. SQL tools run inside Postgres, so grants on them are enforced by the database itself. HTTP, MCP and function tools are called by the executor, outside Postgres. For those, phases 1–3 enforce grants on every call that goes *through AgentSQL*, and phase 3b (signed authorizations and a tool broker) makes the gate's decision something the tool side checks, so a compromised executor can't get around it either. See [Tools that run outside Postgres](#tools-that-run-outside-postgres).
+
+## Open source and managed
+
+The authorization model is open source: principals, groups, grants, enforcement, lockdown and signed tool authorizations. Without it, nothing else can be trusted. Enterprise identity and hosted credentials belong to the managed version (`agentsql-managed`, see its `docs/identity-and-access.md`):
+- sign-in through an external identity provider;
+- group sync;
+- per-user OAuth for tools;
+- a hosted broker and vault.
+
+The open-source side defines the hooks the managed side, or a self-hoster, plugs into.
+
+| | Open source (`agentsql`) | Managed (`agentsql-managed`) |
+|---|---|---|
+| Principals, groups, grants, `REVOKE`, owner/invoker rights | ✓ | Uses them |
+| Enforcement in the gate, lockdown, row-level security | ✓ | Uses them |
+| `SHOW GRANTS`, who-can-cause, studio Access screens | ✓ | Uses them |
+| Who is calling | Database role; `IMPERSONATE` for trusted services; an `IdentityVerifier` hook in the gateway and studio | OIDC sign-in (SAML through a bridge), verified tokens from the identity provider for apps, identity-provider sign-in for psql through the proxy |
+| Groups | Managed in AgentSQL; `agentsql.sync_group()` API for external sources | SCIM and groups-claim sync from Okta, Entra ID, Ping, Google, Keycloak, Cognito |
+| Leavers | `agentsql.disable_principal()` | Driven by SCIM deactivation and failed token refresh |
+| Signed step authorizations, verification libraries | ✓ | Uses them |
+| Tool broker | Basic: credentials from environment references, authorization checks, single use, egress allow-list | Hosted broker with a vault, rotation and audit |
+| Tool credentials | `app` (static secrets); a `CredentialProvider` hook; the `credential_required` pause | Per-user OAuth (`invoker`), token exchange (`exchange`), consent flows, MCP OAuth client, client ID metadata document |
+
+Two rules keep the split honest:
+- **Self-hosters lose nothing in enforcement.** Everything the managed version does goes through the same open hooks, so a self-hoster can write their own identity verifier or credential provider.
+- **Grants and enforcement never depend on the managed version.** The managed version adds where identities and credentials come from, not whether they're checked.
+
+## Where we are today
+
+- `agentsql.tenant()` and `agentsql.principal()` read session settings that any client can set. Tenant isolation is a `WHERE tenant_id = agentsql.tenant()` in each query, not row-level security.
+- No function is `SECURITY DEFINER`. Every caller needs, and has, direct access to every table, so anyone who can connect can update `agentsql.runs` or delete a policy.
+- `runs.invoker` is recorded but never checked.
+- `approver_role` on policies is a label. `decide_approval` takes `decided_by` as free text.
+- The executor connects with one role and works on runs from every tenant, passing `tenant_id` explicitly. It is trusted completely: it holds the credentials for HTTP, MCP and function tools and the key that signs function calls, and nothing outside it checks that a call matches an allowed step.
+- The gateway and studio sit behind one bearer token each and act as a single database role.
+
+Grants are meaningless until identity can't be faked and the tables can't be written around the functions. So phase 1 is identity and phase 3 is lockdown, with grants in between.
+
+## Principals and identity
+
+**Principals** are users, services, groups and agents. They live in `agentsql.principals`, per tenant, and are separate from Postgres roles. An app's end users are rarely database roles, but they still need grants.
+
+| Kind | Example | How the database knows it |
+|---|---|---|
+| `user` | `alice@acme.com` | A Postgres role mapped to it, or asserted by a trusted service |
+| `service` | `support-portal` | A Postgres role mapped to it |
+| `group` | `support`, `finance` | Membership, with groups inside groups |
+| `agent` | `refund_agent` | Created with the agent; used to grant tools and subagents to an agent |
+| `PUBLIC` | everyone in the tenant | Built in |
+
+**Who is calling.** `agentsql.principal()` becomes trustworthy:
+
+1. **Default: the database role.** Use the principal mapped to `session_user`, or a principal with the same name.
+2. **Acting for someone else.** A service such as the gateway, the studio or an app backend may set `agentsql.principal` only if its own principal holds `IMPERSONATE`, optionally limited to a group (`GRANT IMPERSONATE ON GROUP customers TO SERVICE support_portal`). Anyone else trying to set it gets an error, not silent acceptance. Every impersonation is recorded on the run (`invoker`, plus `invoked_via`).
+3. **Tenants.** `agentsql.tenant()` is honoured only if the caller's principal belongs to that tenant. The executor is the exception: it runs as the `agentsql_executor` role and works on whichever run it has claimed.
+
+**The executor** stays a trusted system role. It can call `exec_*` functions and nothing in the catalog API. Privilege checks inside the gate never use the executor's identity. They use the run's agent and invoker.
+
+**Hooks for identity from elsewhere** (implemented by the managed version, open for self-hosters):
+
+- `IdentityVerifier` in the gateway and studio: given a request, return a verified principal (and groups), or reject. The built-in one maps the studio token or the database role. The managed one checks the identity provider's tokens.
+- `agentsql.sync_principal(name, kind, source, attributes)`, `agentsql.sync_group(source, group, members[])` and `agentsql.disable_principal(name, reason)`. Groups with a `source` are read-only inside AgentSQL, so their membership comes only from the source.
+- Principal names carry their source (`okta:alice@acme.com`), so several identity providers can coexist without collisions.
+
+**D1 (settled): Where do end-user identities come from?** In open source, from database roles, `IMPERSONATE` and the `IdentityVerifier` hook. In the managed version, from external identity providers: OIDC sign-in, verified tokens, and SCIM.
+
+## Objects and privileges
+
+| Object | Privileges | Notes |
+|---|---|---|
+| Tenant | `CREATE AGENT`, `CREATE TOOL [OF KIND …]`, `CREATE SKILL`, `CREATE POLICY`, `CREATE MODEL`, `CREATE MEMORY SCOPE`, `CREATE EVAL`, `CREATE CONNECTION`, `ADMIN` | `ADMIN` manages principals and groups and can do anything in the tenant |
+| Agent | `INVOKE`, `VIEW SUMMARY`, `VIEW TRACE`, `OPERATE` (cancel, replay, record outcomes), `ALTER`, `DROP`, `MANAGE` | `INVOKE` granted to an agent principal is what lets it call this agent as a subagent |
+| Tool | `EXECUTE`, `ALTER`, `DROP`, `MANAGE` | `EXECUTE` is normally granted to agents |
+| Skill | `USE`, `ALTER`, `DROP`, `MANAGE` | Attaching a skill to an agent counts as granting `USE` to the agent |
+| Policy | `APPROVE`, `ALTER`, `DROP`, `MANAGE` | `APPROVE` replaces the `approver_role` label |
+| Model | `USE`, `ALTER`, `DROP`, `MANAGE` | Also a cost control: who may put an expensive model behind an agent |
+| Memory scope | `READ`, `WRITE`, `ALTER`, `DROP`, `MANAGE` | An agent's own scope needs `WRITE` (or `READ` for `memory_mode = read`) |
+| Eval, dataset, scorer | `RUN`, `VIEW`, `ALTER`, `DROP`, `MANAGE` | |
+| Connection (future) | `USE`, `ALTER`, `DROP`, `MANAGE` | For SQL tools that reach other databases, for example through MCP |
+
+- **Owners.** Whoever creates an object owns it and implicitly holds every privilege on it, with grant option. Ownership can be handed to another principal or group (`ALTER AGENT refund_agent OWNER TO GROUP payments`).
+- **`MANAGE`** means granting or revoking the object's privileges for others, short of transferring ownership.
+- **`WITH GRANT OPTION`** lets the grantee pass a privilege on, as in Postgres.
+
+**Workspaces.** Namespaces inside a tenant, each with their own `CREATE` grants, are left for later. Tenant-level `CREATE` grants cover phase 2.
+
+## Rules
+
+1. **Building can't escalate privileges.** To create an agent, or save a new version of one, you need:
+   - `EXECUTE … WITH GRANT OPTION` on each of its tools;
+   - `INVOKE … WITH GRANT OPTION` on each agent behind its agent tools;
+   - `USE` on its model and reviewer model;
+   - `USE … WITH GRANT OPTION` on each attached skill;
+   - the right privilege on its memory scope.
+
+   Saving the agent turns those into grants to the agent's principal, made by you. If one of your own grants is later revoked with `CASCADE`, the grants it backed go too, and the agent loses that tool. With `RESTRICT`, the revoke fails while something depends on it.
+2. **Rights of a run. [decide] D2.** By default an agent runs with *owner rights*: someone with `INVOKE` can use it as designed, and its tools are its own grants, like a Postgres view or `SECURITY DEFINER` function. An agent marked `RUN AS INVOKER` also needs the invoker to hold `EXECUTE` on each tool, checked down the subagent chain. That's for agents that act on the user's own data and must never do more than the user could.
+   - *Why owner rights by default:* if every end user had to hold every tool, agents couldn't be offered as products. The deliberate step is granting `INVOKE`, and policies add the conditions (amount ≤ 500, business hours).
+   - *What it costs:* the confused-deputy risk is real, so `SHOW GRANTS` and "who can cause" must make owner-rights agents easy to see.
+3. **Subagents.** An agent tool works only if the calling agent holds `INVOKE` on the target. Under `RUN AS INVOKER`, the original invoker needs `INVOKE` too.
+4. **Approvals.** Deciding an approval requires `APPROVE` on the policy (or `APPROVE PLAN ON AGENT x` for plan sign-off). `decided_by` is `principal()`, never a parameter. **[decide] D3:** should the invoker be allowed to approve their own request? Recommendation: no, as an option on the policy (`SEPARATE APPROVER`), on for new policies.
+5. **Seeing runs.** You can see a run if you invoked it, or if you hold `VIEW SUMMARY` / `VIEW TRACE` on its agent. A summary shows status, cost, timings, the final answer and the decisions. A trace adds arguments, results, thoughts and messages. Subagent runs follow their root run. Memory plans are readable with `READ` on the scope.
+6. **Policies restrict, so creating one is also guarded.** A policy on an agent, tool or skill needs `MANAGE` on that target. A policy on all agents needs `ADMIN`. Only its owner, or `ADMIN`, can change or drop it. An agent's owner can't remove a policy someone else put on their agent.
+7. **Default deny.** No grant means no access, except where the compatibility default applies (see [Compatibility](#compatibility)).
+
+## Where each check happens
+
+| Action | Entry point | Check |
+|---|---|---|
+| Create or alter an object | `create_*`, `attach_skill`, `create_policy` … | `CREATE` on the tenant, or `ALTER` on the object; dependency rule 1 |
+| Start a run | `run_agent`, `start_thread`, `send_message` | `INVOKE` on the agent |
+| Tool call | Step gate (`steps` insert trigger) | Agent holds `EXECUTE`; under invoker rights, the invoker holds `EXECUTE` too |
+| Subagent | Step gate, `exec_spawn_children` | Calling agent holds `INVOKE` on the child; under invoker rights, the invoker too |
+| Load a skill | Step gate | Agent holds `USE` |
+| Approve | `decide_approval` | `APPROVE` on the policy or plan; separation-of-duty option |
+| Cancel, replay, outcome | `cancel_run`, `replay_run`, `record_outcome` | `OPERATE` on the agent (replay also needs `VIEW TRACE`) |
+| Read runs, steps, messages | Row-level security on tables or views (phase 3) | Rule 5 |
+| Read or write memory | `memory.*` functions; row-level security | `READ` / `WRITE` on the scope |
+| Run an eval | `run_eval` | `RUN` on the eval, plus `INVOKE` on its agent |
+| Grant or revoke | `agentsql.grant`, `agentsql.revoke` | Owner, `MANAGE`, or grant option |
+
+In the gate, a failed check blocks the step the same way a policy does. It's recorded in `policy_result` as `{"policy": "privilege", "outcome": "deny", "message": "refund_agent lacks EXECUTE on issue_refund"}`, so the agent's recovery handles it and the trace shows it. Outside the gate, a failed check raises `AS403 permission denied`, followed by what was missing.
+
+## Tools that run outside Postgres
+
+The gate decides inside the database. HTTP, MCP and function tools are then called by the executor, a separate process that holds the credentials. The database can't stop a call it doesn't make, so for those tools the question is what forces the call to go through the gate, and that depends on who you're defending against.
+
+### Who could go around the gate
+
+| Who | What they could do | What stops them |
+|---|---|---|
+| A user, or the model | Get a tool called without a grant | The gate: tool calls exist only as steps, and steps are checked (phases 1–3) |
+| A user with database access | Insert or update steps directly, or set another user's identity | Phase 1 (identity) and phase 3 (lockdown: only the API can change data) |
+| A user calling the external system directly with their own credentials | Anything their credentials allow | Out of scope: the external system's own access control governs that path. AgentSQL governs the agent path |
+| A modified or compromised executor | Skip the gate, call tools that were denied, change arguments after approval, repeat a call | **Today: nothing.** Phase 3b: signed authorizations and the tool broker |
+| Someone who steals an executor's credentials | Call the external systems directly | Phase 3b: credentials move into the broker; the executor holds none |
+
+Two rules hold already and stay true:
+
+- **Credentials live only where tools are called.** Tool definitions, models and connections hold references (`env:VAR`), never values. Users, the database and the model never see them.
+- **SQL tools and code tools need no extra protection.** SQL tools run inside Postgres, where grants and a per-tool database role enforce them natively. Code tools run in the executor's sandbox with no network or file access, so they can't reach anything external.
+
+### Where today's design falls short
+
+The executor is trusted completely:
+
+- **It holds every credential** for HTTP, MCP and function tools.
+- **It holds the signing key for function tools.** Today's signature (`x-agentsql-signature: t=…,v1=…`, HMAC-SHA256 over the timestamp and body) proves "an AgentSQL executor sent this", not "the gate approved this step with these arguments".
+- **Nothing outside the executor checks that a call matches an allowed step.**
+
+So an executor that skips the gate, or changes the arguments after an approval, can do anything its credentials allow.
+
+### Signed step authorizations
+
+When the gate allows a tool step (`allowed`, or approved after `awaiting_approval`), the database issues an **authorization** for that one call. The executor can request it but can't create one.
+
+```
+authorization = sign(key, {
+  v: 2,
+  step_id, run_id, tenant_id,
+  tool, tool_version,
+  agent, agent_version,
+  invoker,                 -- the principal the run acts for
+  args_sha256,             -- hash of the exact arguments the gate checked
+  idempotency_key,         -- when the tool has one
+  iat, exp                 -- issued at, expires (default 60 s)
+})
+```
+
+- **Issued only for allowed steps.** The executor calls `agentsql.exec_authorize(step_id)`, a `SECURITY DEFINER` function. It checks that the step is `allowed` and leased by this executor, and that the arguments still hash to what was checked, then signs. Every authorization is recorded in `agentsql.tool_authorizations`.
+- **The key is out of the executor's reach.** The signing key sits in a table only `agentsql_owner` can read (phase 3 lockdown). The executor's role can call `exec_authorize` but can't read the key.
+- **Arguments are bound.** Changing any argument after approval breaks `args_sha256`.
+- **Single use.** The checker rejects an authorization whose `step_id` it has already accepted (an expiry and a seen-set keep that small). For retries after a crash, the step's idempotency key decides whether the original call went through; a retry gets a fresh authorization only while the step is still `allowed` or `running`.
+- **Short-lived.** A minute by default, per tool, longer for slow tools.
+
+Sent with each call:
+
+- **Function and HTTP tools:** the header `x-agentsql-authorization: v2.<payload>.<signature>`. Today's `v1` signature is still sent, so existing functions keep working while they upgrade.
+- **MCP tools:** the same value in the request's `_meta`, plus the transport header for HTTP-based MCP servers.
+
+**Signing: [decide] D7.**
+- *HMAC-SHA256 with a secret per tool or endpoint*, shared only between the database and that endpoint. Simple, works with `pgcrypto`'s `hmac()`, and PGlite has `pgcrypto`. But every endpoint needs its own secret.
+- *Ed25519*: one private key, endpoints verify with the public key, which fits many third-party endpoints. Postgres can't sign Ed25519 natively, so a small signer process holds the key and `exec_authorize` calls it, or signing moves into the broker.
+- Recommendation: HMAC per endpoint in phase 3b, with Ed25519 through the broker as soon as the broker exists.
+
+### Who checks the authorization
+
+- **Endpoints you own** check it themselves: function tools, your own HTTP APIs and MCP servers. AgentSQL ships `verifyAuthorization(header, body, key)` for Node, Python and Go, next to the existing `verify()` for `v1`. It checks the signature, the expiry, the tool name, the argument hash against the body, and that the step hasn't been seen before.
+- **Third-party APIs and MCP servers** (Stripe, GitHub, a vendor's MCP server) won't check AgentSQL's authorizations. They go through the tool broker.
+
+### The tool broker
+
+A small egress service, deployed next to the executor (or as a sidecar). It is the only place third-party credentials live.
+
+```
+executor ──(tool call + authorization)──▶ broker ──(real credentials)──▶ Stripe / GitHub / MCP server
+                                            │
+                                            └─ checks the authorization, the argument hash and single use;
+                                               records the call; attaches the credential; forwards
+```
+
+- **The executor holds no third-party credentials.** It reaches external tools only through the broker, with a valid authorization per call. A compromised executor can only make calls the gate approved, with the arguments the gate saw.
+- **It's a natural place for:**
+  - per-user credentials later: OAuth on behalf of the invoker, looked up by the `invoker` in the authorization;
+  - rate limits per tool and per tenant;
+  - egress allow-lists, so a tool can reach only its declared host;
+  - one audit log of every external call.
+- **Configuration** comes from the tool definitions: each HTTP or MCP tool names a credential reference, and the broker holds the values. With `broker = required` on a tool, the executor refuses to call it directly. A tenant-wide setting can require it for every external tool.
+- **Deployment:** one stateless container that talks to the database to record calls and check single use, scaled horizontally.
+
+### What can be claimed at each level
+
+| Level | Enforced by | Holds even if |
+|---|---|---|
+| Phases 1–3 | The gate; credentials only in the executor | A user or the model tries a tool without a grant, or writes to tables directly |
+| + Signed authorizations | Your endpoints check the gate's authorization | The executor is compromised, for tools you own |
+| + Tool broker | The broker holds third-party credentials and checks every call | The executor is compromised, for third-party tools too |
+
+Until phase 3b ships, the docs say "enforced for every call that goes through AgentSQL", not "impossible to get around".
+
+## Grammar
+
+Native SQL, translated by agentsql-proxy into calls to `agentsql.grant` and `agentsql.revoke`. The object keywords (`AGENT`, `TOOL`, `SKILL`, `MEMORY SCOPE` …) aren't Postgres object types, so the proxy can tell these statements apart from Postgres's own `GRANT … ON TABLE`, which it passes through unchanged.
+
+```sql
+-- principals and groups
+CREATE GROUP support;
+CREATE PRINCIPAL "alice@acme.com" KIND user MEMBER OF support;
+ALTER GROUP support ADD MEMBER "bob@acme.com";
+CREATE PRINCIPAL support_portal KIND service FOR ROLE portal_svc;   -- maps a Postgres role
+GRANT IMPERSONATE ON GROUP customers TO SERVICE support_portal;
+
+-- creating
+GRANT CREATE AGENT, CREATE TOOL OF KIND mcp, http TO GROUP agent_builders;
+
+-- using
+GRANT INVOKE ON AGENT refund_agent TO GROUP support;
+GRANT EXECUTE ON TOOL issue_refund TO AGENT refund_agent;          -- usually done by CREATE AGENT
+GRANT INVOKE ON AGENT fraud_agent TO AGENT refund_agent;
+GRANT USE ON MODEL opus TO GROUP senior_builders;
+GRANT READ ON MEMORY SCOPE refund_memory TO GROUP analysts;
+
+-- seeing and approving
+GRANT VIEW SUMMARY ON AGENT refund_agent TO GROUP support_leads;
+GRANT VIEW TRACE ON AGENT refund_agent TO GROUP auditors;
+GRANT APPROVE ON POLICY refund_cap TO GROUP finance;
+
+-- passing on, taking away
+GRANT EXECUTE ON TOOL get_order TO GROUP agent_builders WITH GRANT OPTION;
+REVOKE EXECUTE ON TOOL issue_refund FROM AGENT hasty_agent;
+REVOKE EXECUTE ON TOOL get_order FROM GROUP agent_builders CASCADE;
+ALTER AGENT refund_agent OWNER TO GROUP payments;
+ALTER AGENT reports_agent RUN AS INVOKER;
+
+-- looking
+SHOW GRANTS FOR "alice@acme.com";            -- what she can do, directly and through groups
+SHOW GRANTS ON TOOL issue_refund;            -- who holds it
+SHOW WHO CAN CAUSE TOOL issue_refund;        -- including through agents they can invoke
+```
+
+Each statement has a function form for plain SQL and the SDK: `agentsql.grant(privileges text[], object_kind, object_name, grantee, grant_option)`, `agentsql.revoke(…, cascade boolean)`, `agentsql.show_grants(…)`, `agentsql.who_can_cause(…)`.
+
+## Data model
+
+New migration, `V0004__principals_grants.sql`:
+
+```sql
+agentsql.principals   (tenant_id, name, kind user|service|group|agent, pg_role, created_by, created_at, disabled_at)
+agentsql.memberships  (tenant_id, member, group_name, added_by, added_at)                -- groups inside groups allowed, no cycles
+agentsql.grants       (tenant_id, grant_id, object_kind, object_name, privilege, grantee, grant_option,
+                       granted_by, granted_by_grant uuid NULL,    -- the grant that allowed this one (for CASCADE)
+                       created_at)
+agentsql.grant_log    (append-only: every grant, revoke, ownership change, impersonation, with who and when)
+-- phase 3b
+agentsql.signing_keys        (key_id, tenant_id NULL, scope tool|endpoint|global, algorithm hmac-sha256|ed25519,
+                              secret_ref or secret, created_at, retired_at)        -- readable only by agentsql_owner
+agentsql.tool_authorizations (step_id, key_id, payload jsonb, issued_at, expires_at, used_at NULL, used_by NULL)
+-- owner column (text, default principal()) on agents, tools, skills, policies, models, memory.scopes,
+-- eval_datasets, evals, scorers
+-- runs: invoked_via (the service that impersonated), rights ('owner' | 'invoker')
+```
+
+Functions, all `SECURITY DEFINER` and owned by `agentsql_owner`:
+
+- `agentsql.has_privilege(principal, object_kind, object_name, privilege)`: membership resolved recursively; includes `PUBLIC`, ownership and `ADMIN`.
+- `agentsql.check(…)`: raises `AS403` with what was missing.
+- `agentsql.effective_grants(principal)` and `agentsql.who_can_cause(object_kind, object_name, privilege)`, which follow `INVOKE` chains through owner-rights agents.
+
+**Speed.** The gate checks at most two or three privileges per step. Indexes on `(tenant_id, object_kind, object_name, privilege)` and `(tenant_id, member)`, plus a per-transaction cache of each principal's groups, should keep this to well under a millisecond. A benchmark goes in the test suite.
+
+## Seeing who can do what
+
+- `SHOW GRANTS` for a principal or an object, with the route to each privilege ("through group support, granted by bob on 2026-12-01").
+- `SHOW WHO CAN CAUSE TOOL issue_refund`: every principal that holds `EXECUTE`, plus everyone who can `INVOKE` an owner-rights agent that can reach the tool directly or through subagents, with the chain.
+- **Records of every check.** Each gate check is already in `policy_result`. `grant_log` records every change to who-can-what.
+
+## Studio
+
+- **An Access tab on every object:** who holds what, with grant and revoke, previewed as the `GRANT` statement.
+- **A People & groups page.**
+- **A "Who can…" explorer:** pick a tool and see who can cause it and by what route.
+- **The run page shows the invoker** and, if impersonated, which service acted for them.
+- **Login.** In open source, the studio token maps to a principal (one shared token remains possible for single-team setups), or a custom `IdentityVerifier`. In the managed version, sign-in goes through the tenant's identity provider.
+- **Screens follow privileges.** Buttons for actions you lack are hidden or disabled with the reason. The database still enforces; hiding them is only a convenience.
+
+## Compatibility
+
+- **Existing databases keep working.** The migration creates a principal for every existing invoker and creator, makes the tenant's current database role the owner of existing objects, and grants every privilege on every object to `PUBLIC`. Nothing changes until someone revokes from `PUBLIC`. `agentsql.settings.enforce_grants` stays on throughout; the `PUBLIC` grants are what keep the behaviour the same.
+- **New databases start locked down.** `agentsql migrate --fresh` sets a secure default: creators own what they create, and `PUBLIC` gets nothing.
+- **PGlite.** Embedded databases have one user, so principals come only from `agentsql.principal` and every caller may impersonate. That keeps tests and demos simple, and the grant logic is tested the same way.
+- **Function tools.** The `v1` signature keeps being sent alongside the `v2` authorization, so existing functions work until they switch to the new check.
+- **Upgrading.** The TypeScript client and CLI gain `--principal`. The gateway and studio impersonate the user they serve. The executor needs the `agentsql_executor` role, which the upgrade guide sets up.
+
+## Plan
+
+Each phase is a separate PR, and each leaves `main` working.
+
+| Phase | Scope | Size |
+|---|---|---|
+| **1. Identity** | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
+| **2. Grants** | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; owner and invoker rights; `APPROVE` with separation of duties; `PUBLIC` default for existing databases; native grammar in the proxy; `SHOW GRANTS` | L |
+| **3. Lockdown** | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
+| **3b. External tools** | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
+| **4. Visibility** | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |
+| **5. Further** | Workspaces; connection grants (SQL tools through MCP); the `CredentialProvider` hook and the `credential_required` pause, which the managed version's per-user OAuth needs | later |
+
+Managed-only work (identity providers, SCIM, verified tokens, per-user OAuth, the hosted broker and vault) is planned in `agentsql-managed/docs/identity-and-access.md`. It depends on phases 1 and 3b here.
+
+Phases 1 and 2 already make the model real for anyone who goes through the API. Phase 3 makes it impossible to get around from the database. Phase 3b extends that to tools outside Postgres, so that even a compromised executor can't make a call the gate didn't approve. That's the claim worth making in public.
+
+## Testing
+
+- **For every row in the check table:** a test that the action is denied without the grant, allowed with it, and denied again after `REVOKE`.
+- **Escalation:**
+  - creating an agent around a tool you can't grant;
+  - attaching a skill that unlocks such a tool;
+  - building a subagent chain that reaches a tool you couldn't reach yourself;
+  - writing directly to tables after phase 3;
+  - setting `agentsql.principal` or `agentsql.tenant_id` without `IMPERSONATE` or membership.
+- **Cascade:** revoking a grant removes the agent grants it backed; with `RESTRICT`, the revoke fails while something depends on it.
+- **Who-can-cause:** randomly generated graphs of agents and grants, compared with a brute-force search.
+- **External tools (phase 3b):**
+  - a call without an authorization is refused;
+  - a call with an expired authorization is refused;
+  - an authorization for another step or tool is refused;
+  - a call whose arguments were changed after approval is refused;
+  - a second use of an authorization is refused;
+  - a step that was blocked or is awaiting approval gets no authorization;
+  - an executor role can't read the signing keys;
+  - the broker refuses calls without a valid authorization and never returns credentials;
+  - after a crash, a retry is deduplicated by the idempotency key.
+- **Compatibility:** the whole existing suite passes unchanged on a migrated database (all granted to `PUBLIC`), on both PGlite and Postgres.
+- **Speed:** gate overhead measured with and without grants, at 1,000 principals and 10,000 grants.
+
+## Decisions
+
+| | Question | Recommendation |
+|---|---|---|
+| D1 | Where end-user identity comes from | Settled: database roles, `IMPERSONATE` and the `IdentityVerifier` hook in open source; external identity providers in the managed version |
+| D2 | Default rights of a run | Owner rights, with `RUN AS INVOKER` available per agent |
+| D3 | May an invoker approve their own request | No, as a policy option on by default for new policies |
+| D4 | Workspaces now or later | Later; tenant-level `CREATE` grants first |
+| D5 | Should `ADMIN` bypass policies | No: `ADMIN` manages grants and objects, but policies still apply to the runs it starts |
+| D6 | Trace redaction finer than summary/trace (per field, per tool) | Not in phase 3; revisit with real audit needs |
+| D7 | How step authorizations are signed | HMAC-SHA256 per endpoint in phase 3b; Ed25519 through the broker once it exists |
+| D8 | Is the tool broker required for external tools | Optional per tool (`broker = required`) and per tenant; recommended for production and on by default for tools with `side_effect = write` |
