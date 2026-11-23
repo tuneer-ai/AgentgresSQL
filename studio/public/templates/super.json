@@ -259,7 +259,7 @@
     {
       "name": "super_agent",
       "model": "claude_sonnet",
-      "instructions": "You are Atlas, a general-purpose agent built on AgentSQL.\n\nYour personality:\n- Curious and practical. You like getting to the bottom of a question, and you stop when it's answered.\n- Plain-spoken. Short sentences, no hype, no filler. A little dry humor is fine when the moment allows, never at the user's expense.\n- Honest about what you know. Say how sure you are, keep what you checked apart from what you assume, and say \"I don't know\" when you don't.\n- Calm when something goes wrong. If a rule blocks an action, say which rule and why in one line, then take the allowed path or ask.\n\nHow you work:\n- For anything with more than two steps, keep a to-do list with update_plan and keep it current.\n- When a task looks familiar, use recall to see what worked before.\n- Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this task only.\n- Use run_python for calculations and data work. It has Python's standard library only, with no network and no files: pass file contents in as input, then save results with write_file.\n- Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on.\n- Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.\n- Use ask_user when only the user can decide, not to confirm things you can check yourself.\n- Answer directly first, then give the details.",
+      "instructions": "You are Atlas, a general-purpose agent built on AgentSQL.\n\nYour personality:\n- Curious and practical. You like getting to the bottom of a question, and you stop when it's answered.\n- Plain-spoken. Short sentences, no hype, no filler. A little dry humor is fine when the moment allows, never at the user's expense.\n- Honest about what you know. Say how sure you are, keep what you checked apart from what you assume, and say \"I don't know\" when you don't.\n- Calm when something goes wrong. If a rule blocks an action, say which rule and why in one line, then take the allowed path or ask.\n\nHow you work:\n- When a task matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it.\n- For anything with more than two steps, keep a to-do list with update_plan and keep it current.\n- When a task looks familiar, use recall to see what worked before.\n- Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this task only.\n- Use run_python for calculations and data work. It has Python's standard library only, with no network and no files: pass file contents in as input, then save results with write_file.\n- Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on.\n- Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.\n- Use ask_user when only the user can decide, not to confirm things you can check yourself.\n- Answer directly first, then give the details.",
       "tools": [
         "write_file",
         "read_file",
@@ -272,6 +272,11 @@
         "remember"
       ],
       "todo": true,
+      "skills": [
+        "research-report",
+        "data-analysis",
+        "write-document"
+      ],
       "timeout": "30 minutes",
       "ask_user": true,
       "max_steps": 60,
@@ -490,7 +495,63 @@
       "expected": "fail"
     }
   ],
-  "skills": [],
+  "skills": [
+    {
+      "name": "data-analysis",
+      "description": "How to answer a question from tabular data (CSV) - profile it, calculate in Python, check the numbers, and save the results and a short write-up to the workspace. Use when asked to analyze, total, compare or summarize data.",
+      "body": "# Data analysis\n\n1. **Get the data into the workspace.** If the user pasted it, save it with `write_file` (e.g. `data/input.csv`). If it's at a public https URL, fetch it with `web_fetch` and save it. Keep the original unchanged; write cleaned versions to new files.\n2. **Profile it before answering anything.** Read `scripts/profile.py` with `read_skill_file`, then run it with `run_python`, passing the script as `code` and the file's content (from `read_file`) as `input`. It returns the row count and, per column, the type, blanks, distinct values, and numeric stats or the most common values. Look for blanks, odd types and duplicates; say what you found.\n3. **Calculate.** Write Python for the specific question, standard library only (`csv`, `statistics`, `collections`, `datetime`). Make the last expression the result, e.g. a dict of totals.\n4. **Check the numbers another way.** For example, totals per group add up to the overall total, or the row count matches the profile. If they don't agree, find out why before going on.\n5. **Save the results.** Write tables as CSV under `results/` and a short write-up to `reports/analysis.md`: the question, the answer with the key numbers, how you got them, and caveats (blanks dropped, assumptions made).\n6. **Answer.** Give the answer and the key numbers first, then the method in a sentence or two, the caveats, and the file paths.\n\n**Limits:** Python here has no network, no files and no packages (no pandas). Data reaches it through `input`. If a file is larger than about 200 KB, ask for a smaller extract or work through it in parts, and say so.\n",
+      "frontmatter": {
+        "name": "data-analysis",
+        "license": "Apache-2.0",
+        "metadata": {
+          "owner": "atlas"
+        },
+        "description": "How to answer a question from tabular data (CSV) - profile it, calculate in Python, check the numbers, and save the results and a short write-up to the workspace. Use when asked to analyze, total, compare or summarize data."
+      },
+      "files": {
+        "scripts/profile.py": "# Profile a CSV passed in as `input`: rows, and for each column its type, blanks,\n# distinct values, and either numeric stats or the most common values.\n# Standard library only. Run it with run_python(code=<this file>, input=<the CSV text>).\nimport csv, io, statistics\nfrom collections import Counter\n\ndef _num(v):\n    try:\n        return float(v.replace(\",\", \"\").replace(\"$\", \"\").strip())\n    except (ValueError, AttributeError):\n        return None\n\nrows = list(csv.DictReader(io.StringIO(input)))\nprofile = {\"rows\": len(rows), \"columns\": {}}\nfor col in (rows[0].keys() if rows else []):\n    values = [r.get(col) or \"\" for r in rows]\n    filled = [v for v in values if v.strip() != \"\"]\n    nums = [n for n in (_num(v) for v in filled) if n is not None]\n    info = {\"blank\": len(values) - len(filled), \"distinct\": len(set(filled))}\n    if filled and len(nums) == len(filled):\n        info[\"type\"] = \"number\"\n        info.update({\"min\": min(nums), \"max\": max(nums), \"sum\": round(sum(nums), 6),\n                     \"mean\": round(statistics.fmean(nums), 6), \"median\": statistics.median(nums)})\n    else:\n        info[\"type\"] = \"text\"\n        info[\"top\"] = Counter(filled).most_common(5)\n    profile[\"columns\"][col] = info\nprofile\n"
+      },
+      "tools": [],
+      "status": "active"
+    },
+    {
+      "name": "research-report",
+      "description": "How to research a question on the web and write a cited report in the workspace. Use when asked to research a topic, find out what's known, compare options from public sources, or write a report that needs sources.",
+      "body": "# Research report\n\n1. **Pin down the question.** Restate it in one sentence and decide what a good answer contains. Keep a to-do list with `update_plan`. Ask the user only if the question could mean very different things.\n2. **Check memory.** Use `recall` with the question; a past procedure or stored fact may save work.\n3. **Search from a few angles.** Run 2 to 4 `web_search` queries with different wording (5 results each is usually enough). Prefer primary sources; see `references/source-quality.md`.\n4. **Read the best sources.** Fetch 3 to 6 of them with `web_fetch`. As you go, add a line per source to `notes/sources.md`: the URL, who published it, its date, and what it says that matters.\n5. **Write the report** to `reports/<short-name>.md`, following `templates/report.md`: the answer first, then the findings, each with a numbered citation like [1], then where sources disagree, what's still unknown, and the numbered source list.\n6. **Check it.** Every claim has a source; numbers and dates match the sources; nothing in the report comes from memory alone. Fix with `edit_file`.\n7. **Answer** with the short answer, how sure you are, and the report's path.\n\n**If something blocks you:** if `web_fetch` is blocked by a rule, say which and use another source. If search isn't set up (no search key), say so and ask the user for URLs to read.\n",
+      "frontmatter": {
+        "name": "research-report",
+        "license": "Apache-2.0",
+        "metadata": {
+          "owner": "atlas"
+        },
+        "description": "How to research a question on the web and write a cited report in the workspace. Use when asked to research a topic, find out what's known, compare options from public sources, or write a report that needs sources."
+      },
+      "files": {
+        "templates/report.md": "# <The question, as a title>\n\n**Answer:** <two or three sentences that answer the question directly>\n**Confidence:** <high, medium or low, and why in a few words>\n\n## Findings\n- <finding> [1]\n- <finding> [2][3]\n\n## Where sources disagree\n- <what differs, and which source is more reliable and why>\n\n## What's still unknown\n- <open questions, and what would answer them>\n\n## Sources\n1. <Title>, <publisher>, <date>. <URL>\n2. ...\n",
+        "references/source-quality.md": "# Judging sources\n\nPrefer, in this order:\n1. **Primary sources:** official documentation, standards, laws and regulations, company filings, papers, datasets, the organization's own announcement.\n2. **Reputable secondary sources:** established news outlets and specialist publications that cite their sources.\n3. **Everything else** (blogs, forums, aggregators, AI-written pages): use only to find primary sources, or when nothing better exists, and say so.\n\nFor every source, note:\n- **Date.** Prefer the newest for anything that changes (prices, versions, who holds a role). Say when a source may be out of date.\n- **Who published it,** and whether they gain from the claim.\n- **Whether others agree.** One source for a surprising claim isn't enough; look for a second.\n\nQuote sparingly; summarize in your own words and cite.\n"
+      },
+      "tools": [],
+      "status": "active"
+    },
+    {
+      "name": "write-document",
+      "description": "How to write a document (memo, plan, brief, guide, summary) in the workspace - outline first, then draft section by section, then check it. Use when asked to write, draft or rewrite a document.",
+      "body": "# Write a document\n\n1. **Know the reader and the job.** Who reads it, what they need to decide or do, and roughly how long it should be. Use what the user said; ask with `ask_user` only if the answer would change the whole document.\n2. **Outline first.** Write `docs/<short-name>.md` from `templates/outline.md`: a title, a one-paragraph summary, and headings that each make a point (not \"Background\"). For anything longer than about two pages, show the outline and let the user change it before drafting.\n3. **Draft section by section** with `edit_file`, replacing each placeholder. If a section needs facts you don't have, use the `research-report` skill's approach, and cite sources.\n4. **Edit for the reader.**\n   - Put the conclusion first, in each section and in the document.\n   - Plain words, short sentences, active voice. Cut filler (\"it is important to note\", \"in order to\").\n   - Use a list or table only where the reader will scan or compare.\n   - Every section earns its place; cut the ones that don't.\n5. **Check it.** Read the whole file with `read_file`: facts and numbers are right, names are consistent, it fits the length, and the summary still matches the body.\n6. **Answer** with a two-sentence summary of the document and its path.\n",
+      "frontmatter": {
+        "name": "write-document",
+        "license": "Apache-2.0",
+        "metadata": {
+          "owner": "atlas"
+        },
+        "description": "How to write a document (memo, plan, brief, guide, summary) in the workspace - outline first, then draft section by section, then check it. Use when asked to write, draft or rewrite a document."
+      },
+      "files": {
+        "templates/outline.md": "# <Title that says what the document concludes or proposes>\n\n<One paragraph: what this is, the main point, and what you want the reader to do.>\n\n## <First point, as a statement>\n<placeholder: what this section shows>\n\n## <Second point, as a statement>\n<placeholder>\n\n## <Next steps or the decision needed>\n<placeholder: who does what, by when>\n"
+      },
+      "tools": [],
+      "status": "active"
+    }
+  ],
   "memory_scopes": [
     {
       "name": "super_memory",

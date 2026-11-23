@@ -10,7 +10,7 @@ import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
 import { ExecutorCrash, HttpToolAdapter, SqlToolAdapter } from '../src/tools.js';
 import { importBundle } from '../src/bundles.js';
-import { SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_POLICY_TESTS, setupSuper, superScripts, superTemplate } from '../examples/super.js';
+import { SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_POLICY_TESTS, SUPER_SKILLS, setupSuper, superScripts, superTemplate } from '../examples/super.js';
 import { openTestDb } from './helpers.js';
 
 let c: AgentSQL;
@@ -79,6 +79,45 @@ describe('Atlas: built from AgentSQL primitives', () => {
     const r = await run('hi');
     expect(r.status).toBe('succeeded');
     expect(r.output.answer).toMatch(/I'm Atlas/);
+  }, 60000);
+});
+
+describe('skills', () => {
+  const file = (k: string, f: string) => fs.readFileSync(new URL(`../examples/skills/${k}/${f}`, import.meta.url), 'utf8');
+
+  it('has research, data analysis and writing skills attached, with their files', async () => {
+    const k = (await c.sql(`SELECT name, files, status FROM agentsql.skills WHERE is_current ORDER BY name`)).rows;
+    expect(k.map((x: any) => x.name)).toEqual(['data-analysis', 'research-report', 'write-document']);
+    expect(k.every((x: any) => x.status === 'active')).toBe(true);
+    expect(Object.keys(k.find((x: any) => x.name === 'data-analysis').files)).toEqual(['scripts/profile.py']);
+    expect(Object.keys(k.find((x: any) => x.name === 'research-report').files).sort()).toEqual(['references/source-quality.md', 'templates/report.md']);
+    expect(Object.keys(k.find((x: any) => x.name === 'write-document').files)).toEqual(['templates/outline.md']);
+    const a = (await c.sql(`SELECT skills FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
+    expect(a.skills).toEqual(SUPER_SKILLS);
+  });
+
+  it('loads each skill and reads its files', async () => {
+    for (const [k, f] of [['research-report', 'templates/report.md'], ['research-report', 'references/source-quality.md'],
+      ['data-analysis', 'scripts/profile.py'], ['write-document', 'templates/outline.md']]) {
+      const r = await run(`skill ${k}|${f}`);
+      expect(step(r, 'load_skill').status, k).toBe('committed');
+      expect(r.output.answer, `${k}/${f}`).toBe(file(k, f).split('\n')[0]);
+    }
+  }, 120000);
+
+  it('says when a skill file is missing', async () => {
+    const r = await run('skill write-document|templates/nope.md');
+    expect(step(r, 'read_skill_file')).toMatchObject({ status: 'failed', error: { class: 'not_found' } });
+    expect(r.output.answer).toMatch(/^Couldn't read templates\/nope.md: .*file templates\/nope.md not found in skill write-document/);
+  }, 60000);
+
+  it('profiles a CSV with the data-analysis skill\'s script', async () => {
+    const r = await run('analyze region,amount,note\\nnorth,"1,200",a\\nsouth,80,\\nnorth,30,b\\n');
+    expect(tools(r).map((s) => s.tool_name)).toEqual(['load_skill', 'read_skill_file', 'run_python']);
+    expect(JSON.parse(r.output.answer)).toEqual({ rows: 3, columns: {
+      region: { blank: 0, distinct: 2, type: 'text', top: [['north', 2], ['south', 1]] },
+      amount: { blank: 0, distinct: 3, type: 'number', min: 30, max: 1200, sum: 1310, mean: 436.666667, median: 80 },
+      note: { blank: 1, distinct: 2, type: 'text', top: [['a', 1], ['b', 1]] } } });
   }, 60000);
 });
 

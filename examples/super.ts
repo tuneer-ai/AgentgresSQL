@@ -11,11 +11,23 @@
  * Nothing here is special to the runtime: the same statements work for any agent. The shipped Studio
  * template (studio/public/templates/super.json) is this setup exported as a bundle.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentSQL } from '../src/client.js';
+import { importSkill } from '../src/skills.js';
 import type { Script, ScriptSet } from '../src/models.js';
 
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
+/** Skills Atlas can load when a task matches (examples/skills/<name>). */
+export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document'];
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+function skillsDir(): string {
+  for (const c of [path.join(here, 'skills'), path.join(here, '..', '..', 'examples', 'skills')]) if (fs.existsSync(c)) return c;
+  throw new Error('examples/skills not found');
+}
 
 /** Tables and functions the workspace tools use. Safe to run again. */
 export const SUPER_SETUP_SQL = String.raw`
@@ -120,6 +132,7 @@ Your personality:
 - Calm when something goes wrong. If a rule blocks an action, say which rule and why in one line, then take the allowed path or ask.
 
 How you work:
+- When a task matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it.
 - For anything with more than two steps, keep a to-do list with update_plan and keep it current.
 - When a task looks familiar, use recall to see what worked before.
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this task only.
@@ -244,8 +257,10 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'value', type: 'string' }],
     body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id')) AS fact_id` });
 
+  for (const k of SUPER_SKILLS) await importSkill(client, path.join(skillsDir(), k));
+
   await client.createAgent({
-    name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS,
+    name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember'],
     memory_scope: SUPER_MEMORY, todo: true, ask_user: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
   });
@@ -357,6 +372,27 @@ export function superScripts(): Record<string, Script | ScriptSet> {
       const l = c.last('run_python');
       if (!l) return { toolCalls: [{ name: 'run_python', args: { code: 'import socket\nsocket.create_connection(("example.com", 443))' } }] };
       return answer(l.status === 'committed' ? 'It connected.' : `Python failed. ${l.status}: ${l.message}`);
+    }
+
+    if (text.startsWith('skill ')) {
+      // load a skill and read one of its files: "skill <name>|<path>"
+      const [name, file] = text.slice(6).split('|');
+      const loaded = c.last('load_skill');
+      if (!loaded) return { toolCalls: [{ name: 'load_skill', args: { name } }] };
+      if (loaded.status !== 'committed') return answer(`Couldn't load ${name}: ${loaded.message}`);
+      const read = c.last('read_skill_file');
+      if (!read) return { toolCalls: [{ name: 'read_skill_file', args: { name, path: file } }] };
+      return answer(read.status === 'committed' ? String(read.result.content ?? read.result).split('\n')[0] : `Couldn't read ${file}: ${read.message}`);
+    }
+
+    if (text.startsWith('analyze ')) {
+      // the data-analysis skill: load it, read its profiler, run it on the CSV in the request
+      const csv = text.slice(8).replace(/\\n/g, '\n');
+      if (!c.done('load_skill')) return { toolCalls: [{ name: 'load_skill', args: { name: 'data-analysis' } }] };
+      if (!c.done('read_skill_file')) return { toolCalls: [{ name: 'read_skill_file', args: { name: 'data-analysis', path: 'scripts/profile.py' } }] };
+      const py = c.last('run_python');
+      if (!py) return { toolCalls: [{ name: 'run_python', args: { code: c.done('read_skill_file')!.result.content ?? c.done('read_skill_file')!.result, input: csv } }] };
+      return answer(py.status === 'committed' ? JSON.stringify(py.result.value) : `Profiling failed: ${py.message}`);
     }
 
     if (text === 'ask') {
