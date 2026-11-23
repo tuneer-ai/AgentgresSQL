@@ -1,0 +1,370 @@
+/**
+ * Atlas, the super agent: a general-purpose agent built only from AgentSQL primitives.
+ *
+ *   workspace files   SQL tools over a workspace table, one set of files per task (root run)
+ *   Python            a code tool (standard library, no network or files)
+ *   the web           HTTP tools: fetch a URL, search with Brave Search
+ *   memory            SQL tools over the memory tables: recall procedures and facts, remember facts
+ *   to-do list, asking the user    agent options (todo, ask_user)
+ *   guardrails        policies, with tests, and a spending limit
+ *
+ * Nothing here is special to the runtime: the same statements work for any agent. The shipped Studio
+ * template (studio/public/templates/super.json) is this setup exported as a bundle.
+ */
+import type { AgentSQL } from '../src/client.js';
+import type { Script, ScriptSet } from '../src/models.js';
+
+export const SUPER_AGENT = 'super_agent';
+export const SUPER_MEMORY = 'super_memory';
+
+/** Tables and functions the workspace tools use. Safe to run again. */
+export const SUPER_SETUP_SQL = String.raw`
+CREATE SCHEMA IF NOT EXISTS workspace;
+
+-- One set of files per task: keyed by the root run, so subagents share their parent's files.
+-- Deleting a run deletes its files.
+CREATE TABLE IF NOT EXISTS workspace.files (
+  tenant_id    text NOT NULL,
+  root_run_id  uuid NOT NULL REFERENCES agentsql.runs (run_id) ON DELETE CASCADE,
+  path         text NOT NULL,
+  content      text NOT NULL,
+  step_id      uuid,
+  updated_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (root_run_id, path)
+);
+
+CREATE OR REPLACE FUNCTION workspace.check_path(p_path text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF p_path IS NULL OR p_path !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' OR length(p_path) > 200 THEN
+    RAISE EXCEPTION 'bad path "%": use a relative path of letters, digits, _ . - and /, like notes/summary.md', p_path;
+  END IF;
+  RETURN p_path;
+END $$;
+
+CREATE OR REPLACE FUNCTION workspace.write(p_tenant text, p_root uuid, p_step uuid, p_path text, p_content text)
+RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
+#variable_conflict use_column
+DECLARE total bigint;
+BEGIN
+  PERFORM workspace.check_path(p_path);
+  IF octet_length(coalesce(p_content, '')) > 1000000 THEN
+    RAISE EXCEPTION 'file too large: % bytes (the limit is 1,000,000)', octet_length(p_content);
+  END IF;
+  SELECT coalesce(sum(octet_length(f.content)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> p_path;
+  IF total + octet_length(coalesce(p_content, '')) > 20000000 THEN
+    RAISE EXCEPTION 'workspace full: this task''s files would exceed 20 MB';
+  END IF;
+  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id)
+  VALUES (p_tenant, p_root, p_path, coalesce(p_content, ''), p_step)
+  ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, updated_at = clock_timestamp();
+  RETURN QUERY SELECT p_path, octet_length(coalesce(p_content, ''));
+END $$;
+
+CREATE OR REPLACE FUNCTION workspace.read(p_root uuid, p_path text)
+RETURNS TABLE (path text, content text, bytes int) LANGUAGE plpgsql STABLE AS $$
+#variable_conflict use_column
+DECLARE others text;
+BEGIN
+  RETURN QUERY SELECT f.path, f.content, octet_length(f.content) FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
+  IF NOT FOUND THEN
+    SELECT string_agg(f.path, ', ' ORDER BY f.path) INTO others FROM workspace.files f WHERE f.root_run_id = p_root;
+    RAISE EXCEPTION 'no file "%" in the workspace (files: %)', p_path, coalesce(others, 'none yet');
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION workspace.edit(p_root uuid, p_step uuid, p_path text, p_old text, p_new text)
+RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
+#variable_conflict use_column
+DECLARE cur text; n int;
+BEGIN
+  SELECT f.content INTO cur FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'no file "%" in the workspace', p_path; END IF;
+  IF coalesce(p_old, '') = '' THEN RAISE EXCEPTION 'old_text is empty: give the exact text to replace'; END IF;
+  n := (length(cur) - length(replace(cur, p_old, ''))) / length(p_old);
+  IF n <> 1 THEN
+    RAISE EXCEPTION 'old_text appears % times in %; it must appear exactly once (add surrounding text to make it unique)', n, p_path;
+  END IF;
+  UPDATE workspace.files f SET content = replace(cur, p_old, coalesce(p_new, '')), step_id = p_step, updated_at = clock_timestamp()
+  WHERE f.root_run_id = p_root AND f.path = p_path;
+  RETURN QUERY SELECT p_path, octet_length(replace(cur, p_old, coalesce(p_new, '')));
+END $$;
+`;
+
+/** Atlas's personality and working habits. */
+export const SUPER_INSTRUCTIONS = `You are Atlas, a general-purpose agent built on AgentSQL.
+
+Your personality:
+- Curious and practical. You like getting to the bottom of a question, and you stop when it's answered.
+- Plain-spoken. Short sentences, no hype, no filler. A little dry humor is fine when the moment allows, never at the user's expense.
+- Honest about what you know. Say how sure you are, keep what you checked apart from what you assume, and say "I don't know" when you don't.
+- Calm when something goes wrong. If a rule blocks an action, say which rule and why in one line, then take the allowed path or ask.
+
+How you work:
+- For anything with more than two steps, keep a to-do list with update_plan and keep it current.
+- When a task looks familiar, use recall to see what worked before.
+- Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this task only.
+- Use run_python for calculations and data work. It has Python's standard library only, with no network and no files: pass file contents in as input, then save results with write_file.
+- Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on.
+- Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
+- Use ask_user when only the user can decide, not to confirm things you can check yourself.
+- Answer directly first, then give the details.`;
+
+/** Guardrails, each with tests that must pass before it takes effect. */
+export const SUPER_POLICIES = [
+  {
+    name: 'web_fetch_public_https',
+    target: { kind: 'tool' as const, name: 'web_fetch' }, phase: 'before_tool' as const, phase_tool: 'web_fetch',
+    // https only; no local, private, link-local or cloud-metadata hosts, numeric hosts or IPv6 literals
+    check: String.raw`:url ~* '^https://[^/?#]+' AND NOT coalesce(substring(lower(:url) from '^https://(?:[^@/?#]*@)?([^:/?#]+)') ~ '^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|0\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|metadata\.|\[)|^[0-9.]+$|^0x|\.(internal|local|localhost|lan|home|corp)$', true)`,
+    on_fail: 'deny' as const,
+    message: 'web_fetch only reads public https:// addresses, never local, private or cloud-metadata hosts',
+  },
+  {
+    name: 'web_search_count',
+    target: { kind: 'tool' as const, name: 'web_search' }, phase: 'before_tool' as const, phase_tool: 'web_search',
+    check: ':count BETWEEN 1 AND 10', on_fail: 'deny' as const, message: 'web_search returns 1 to 10 results',
+  },
+  {
+    name: 'workspace_file_size',
+    target: { kind: 'tool' as const, name: 'write_file' }, phase: 'before_tool' as const, phase_tool: 'write_file',
+    check: 'octet_length(:content) <= 1000000', on_fail: 'deny' as const, message: 'Files in the workspace are limited to 1 MB',
+  },
+  {
+    name: 'remember_no_personal_data',
+    target: { kind: 'tool' as const, name: 'remember' }, phase: 'before_tool' as const, phase_tool: 'remember',
+    check: 'NOT contains_pii(:subject) AND NOT contains_pii(:value) AND NOT contains_secret(:value)',
+    on_fail: 'deny' as const, message: 'Memory never stores personal data or secrets',
+  },
+];
+
+export const SUPER_POLICY_TESTS: { policy: string; context: unknown; expected: 'pass' | 'fail' }[] = [
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://docs.python.org/3/library/csv.html' } }, expected: 'pass' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://user@en.wikipedia.org/wiki/SQL' } }, expected: 'pass' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'http://example.com/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://localhost:8080/admin' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://169.254.169.254/latest/meta-data/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://10.0.0.5/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://172.20.1.1/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://2130706433/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://[::1]/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'https://db.corp/' } }, expected: 'fail' },
+  { policy: 'web_fetch_public_https', context: { args: { url: 'file:///etc/passwd' } }, expected: 'fail' },
+  { policy: 'web_search_count', context: { args: { query: 'postgres', count: 5 } }, expected: 'pass' },
+  { policy: 'web_search_count', context: { args: { query: 'postgres', count: 50 } }, expected: 'fail' },
+  { policy: 'workspace_file_size', context: { args: { path: 'a.txt', content: 'hello' } }, expected: 'pass' },
+  { policy: 'remember_no_personal_data', context: { args: { subject: 'billing service', predicate: 'owner', value: 'payments team' } }, expected: 'pass' },
+  { policy: 'remember_no_personal_data', context: { args: { subject: 'customer', predicate: 'email', value: 'jane.doe@example.com' } }, expected: 'fail' },
+];
+
+/** Create Atlas and everything it uses. `model` names a model row (default: claude_sonnet, Anthropic). */
+export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}) {
+  const model = opts.model ?? 'claude_sonnet';
+  await client.db.exec(SUPER_SETUP_SQL);
+  if (model === 'claude_sonnet') await client.createModel('claude_sonnet', 'anthropic', { name: 'claude-sonnet-5-5' });
+  await client.createMemoryScope(SUPER_MEMORY, {});
+
+  // workspace: :root_run_id, :step_id and :tenant_id come from the calling run, never from the model
+  await client.createTool({ name: 'write_file', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Create or replace a file in this task\'s workspace.',
+    params: [{ name: 'path', type: 'string', description: 'Relative path, e.g. notes/summary.md' }, { name: 'content', type: 'string', description: 'The whole file' }],
+    body: 'SELECT * FROM workspace.write(:tenant_id, :root_run_id, :step_id, :path, :content)' });
+  await client.createTool({ name: 'read_file', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'Read a file from this task\'s workspace.',
+    params: [{ name: 'path', type: 'string' }],
+    body: 'SELECT * FROM workspace.read(:root_run_id, :path)', max_result_bytes: 131072 });
+  await client.createTool({ name: 'edit_file', kind: 'sql', side_effect: 'write', idempotency: 'none',
+    description: 'Replace one exact piece of text in a workspace file. old_text must appear exactly once.',
+    params: [{ name: 'path', type: 'string' }, { name: 'old_text', type: 'string' }, { name: 'new_text', type: 'string' }],
+    body: 'SELECT * FROM workspace.edit(:root_run_id, :step_id, :path, :old_text, :new_text)' });
+  await client.createTool({ name: 'list_files', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'List the files in this task\'s workspace, with sizes.', params: [],
+    body: 'SELECT path, octet_length(content) AS bytes, updated_at FROM workspace.files WHERE root_run_id = :root_run_id ORDER BY path' });
+
+  // Python: the model writes the code; input carries data (such as a file's content) in
+  await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
+    description: 'Run Python (standard library only; no network, no files). Data goes in through input, available as the variable input. '
+      + 'The value of the last expression is returned; print() output comes back as logs. Save results with write_file.',
+    params: [{ name: 'code', type: 'string' }, { name: 'input', type: 'string', required: false, description: 'Text or JSON to work on, e.g. a file\'s content' }],
+    sandbox: { timeout_ms: 20000, memory_mb: 128 } });
+
+  // the web: plain HTTP tools; the URL rule is a policy
+  await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
+    description: 'Fetch a public web page or file over https and return its content.',
+    params: [{ name: 'url', type: 'string', description: 'An https:// URL' }],
+    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' } },
+    timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 60000 });
+  await client.createTool({ name: 'web_search', kind: 'http', side_effect: 'read', idempotency: 'natural',
+    description: 'Search the web (Brave Search). Returns titles, URLs and descriptions.',
+    params: [{ name: 'query', type: 'string' }, { name: 'count', type: 'integer', description: 'How many results, 1 to 10 (5 is usually enough)' }],
+    target: { url: 'https://api.search.brave.com/res/v1/web/search?q={{query}}&count={{count}}', method: 'GET',
+      headers: { accept: 'application/json', 'x-subscription-token': '{{env:BRAVE_SEARCH_API_KEY}}' }, select: ['web.results'] },
+    timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 24000 });
+
+  // memory: procedures learned from successful runs, and facts
+  await client.createTool({ name: 'recall', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'Look up what worked before: procedures from successful past tasks with a similar goal, and stored facts that mention the subject.',
+    params: [{ name: 'question', type: 'string', description: 'The goal or situation, in words' },
+      { name: 'subject', type: 'string', required: false, description: 'A subject to look up facts about, e.g. a system or product name' }],
+    body: `SELECT jsonb_build_object(
+  'procedures', coalesce((SELECT jsonb_agg(p ORDER BY p.similarity DESC) FROM (
+      SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
+             round(memory.cosine(pl.goal_embedding, memory.embed(:question))::numeric, 2) AS similarity
+      FROM memory.plans pl
+      WHERE pl.tenant_id = :tenant_id AND pl.scope = '${SUPER_MEMORY}' AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
+        AND memory.cosine(pl.goal_embedding, memory.embed(:question)) >= 0.3
+      ORDER BY 6 DESC LIMIT 3) p), '[]'),
+  'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from) ORDER BY f.subject, f.predicate)
+      FROM memory.facts f
+      WHERE f.tenant_id = :tenant_id AND f.scope = '${SUPER_MEMORY}' AND f.valid_to IS NULL
+        AND (f.subject ILIKE '%' || coalesce(:subject, '') || '%' AND coalesce(:subject, '') <> ''
+             OR :question ILIKE '%' || f.subject || '%')), '[]')) AS memory` });
+  await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Store a lasting fact for future tasks, e.g. ("billing service", "owner", "payments team"). A newer value replaces the old one. Never personal data or secrets.',
+    params: [{ name: 'subject', type: 'string' }, { name: 'predicate', type: 'string', description: 'What about the subject, e.g. owner, limit, location' },
+      { name: 'value', type: 'string' }],
+    body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, :tenant_id) AS fact_id` });
+
+  await client.createAgent({
+    name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS,
+    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember'],
+    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
+  });
+
+  for (const p of SUPER_POLICIES) await client.createPolicy(p);
+  for (const t of SUPER_POLICY_TESTS) await client.createPolicyTest(t.policy, t.context, t.expected);
+}
+
+// ---------------------------------------------------------------- scripted behaviour for tests and demos
+
+const said = (c: Parameters<Script>[0]) => String(typeof c.input === 'string' ? c.input : JSON.stringify(c.input));
+
+/**
+ * Scripts standing in for a model. The request text picks a path:
+ *   "summarize sales"   workspace + Python: write a CSV, total it in Python, save and edit a report, list files
+ *   "research <topic>"  web: search, then fetch the first result
+ *   "remember <s>|<p>|<v>"   store a fact;   "recall <question>|<subject>"   look things up
+ *   "fetch <url>"       one web_fetch (for the URL policy)
+ *   "read <path>"       one read_file (for errors and isolation)
+ *   "edit <path>|<old>|<new>"   one edit_file
+ *   "ask"               ask the user, then answer with what they said
+ */
+export function superScripts(): Record<string, Script | ScriptSet> {
+  const act: Script = (c) => {
+    const text = said(c);
+    const answer = (s: string) => ({ final: { answer: s } });
+    const lastErr = (tool: string) => { const l = c.last(tool); return l && l.status !== 'committed' ? `${l.status}: ${l.message ?? ''}` : null; };
+
+    if (text.startsWith('summarize sales')) {
+      // a real model would adapt; the script stops at the first failed or blocked step
+      const bad = [...c.steps].reverse().find((s) => s.kind === 'tool');
+      if (bad && bad.status !== 'committed') return answer(`I stopped: ${bad.tool} ${bad.status}: ${bad.message ?? ''}`);
+      if (!c.done('update_plan')) return { toolCalls: [{ name: 'update_plan', args: { items: [
+        { task: 'Save the sales data', status: 'in_progress' }, { task: 'Total it in Python', status: 'pending' }, { task: 'Write the report', status: 'pending' }] } }] };
+      if (!c.done('write_file')) return { toolCalls: [{ name: 'write_file', args: { path: 'data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n' } }] };
+      if (!c.done('read_file')) return { toolCalls: [{ name: 'read_file', args: { path: 'data/sales.csv' } }] };
+      if (!c.done('run_python')) {
+        const csv = c.done('read_file')!.result[0].content;
+        return { toolCalls: [{ name: 'run_python', args: { input: csv, code: [
+          'import csv, io, json',
+          'totals = {}',
+          'for row in csv.DictReader(io.StringIO(input)):',
+          '    totals[row["region"]] = totals.get(row["region"], 0) + int(row["amount"])',
+          'print("rows read")',
+          'totals'].join('\n') } }] };
+      }
+      const totals = c.done('run_python')!.result.value as Record<string, number>;
+      const report = `# Sales\n\nnorth: ${totals.north}\nsouth: ${totals.south}\n`;
+      if (c.steps.filter((s) => s.tool === 'write_file' && s.status === 'committed').length < 2) {
+        return { toolCalls: [{ name: 'write_file', args: { path: 'reports/sales.md', content: report } }] };
+      }
+      if (!c.done('edit_file')) return { toolCalls: [{ name: 'edit_file', args: { path: 'reports/sales.md', old_text: '# Sales', new_text: '# Sales by region' } }] };
+      if (!c.done('list_files')) return { toolCalls: [{ name: 'list_files', args: {} }] };
+      return answer(`North sold ${totals.north}, south ${totals.south}. The report is in reports/sales.md (${c.done('list_files')!.result.length} files in the workspace).`);
+    }
+
+    if (text.startsWith('research ')) {
+      const err = lastErr('web_search') ?? lastErr('web_fetch');
+      if (err) return answer(`I couldn't finish the research: ${err}`);
+      if (!c.done('web_search')) return { toolCalls: [{ name: 'web_search', args: { query: text.slice(9), count: 3 } }] };
+      const results = (c.done('web_search')!.result?.['web.results'] ?? []) as { url: string; title: string }[];
+      if (!results.length) return answer('The search found nothing.');
+      if (!c.done('web_fetch')) return { toolCalls: [{ name: 'web_fetch', args: { url: results[0].url } }] };
+      return answer(`From ${results[0].title} (${results[0].url}): ${String(c.done('web_fetch')!.result).slice(0, 80)}`);
+    }
+
+    if (text.startsWith('fetch ')) {
+      const l = c.last('web_fetch');
+      if (!l) return { toolCalls: [{ name: 'web_fetch', args: { url: text.slice(6) } }] };
+      return answer(l.status === 'committed' ? `Fetched: ${String(l.result).slice(0, 60)}` : `Not fetched. ${l.status}: ${l.message}`);
+    }
+
+    if (text.startsWith('remember ')) {
+      const [subject, predicate, value] = text.slice(9).split('|');
+      const l = c.last('remember');
+      if (!l) return { toolCalls: [{ name: 'remember', args: { subject, predicate, value } }] };
+      return answer(l.status === 'committed' ? `Noted: ${subject} ${predicate} is ${value}.` : `I didn't store that. ${l.status}: ${l.message}`);
+    }
+
+    if (text.startsWith('recall ')) {
+      const [question, subject] = text.slice(7).split('|');
+      const l = c.done('recall');
+      if (!l) return { toolCalls: [{ name: 'recall', args: subject ? { question, subject } : { question } }] };
+      return answer(JSON.stringify(l.result[0].memory));
+    }
+
+    if (text.startsWith('read ')) {
+      const l = c.last('read_file');
+      if (!l) return { toolCalls: [{ name: 'read_file', args: { path: text.slice(5) } }] };
+      return answer(l.status === 'committed' ? `Read: ${l.result[0].content}` : `Can't read it. ${l.status}: ${l.message}`);
+    }
+
+    if (text.startsWith('write ')) {
+      const [path, content] = text.slice(6).split('|');
+      const l = c.last('write_file');
+      if (!l) return { toolCalls: [{ name: 'write_file', args: { path, content } }] };
+      return answer(l.status === 'committed' ? `Saved ${path}.` : `Not saved. ${l.status}: ${l.message}`);
+    }
+
+    if (text.startsWith('edit ')) {
+      const [path, old_text, new_text] = text.slice(5).split('|');
+      if (!c.last('write_file')) return { toolCalls: [{ name: 'write_file', args: { path, content: 'alpha beta alpha gamma' } }] };
+      const l = c.last('edit_file');
+      if (!l) return { toolCalls: [{ name: 'edit_file', args: { path, old_text, new_text } }] };
+      return answer(l.status === 'committed' ? `Edited ${path}.` : `Not edited. ${l.status}: ${l.message}`);
+    }
+
+    if (text === 'python error') {
+      const l = c.last('run_python');
+      if (!l) return { toolCalls: [{ name: 'run_python', args: { code: 'import socket\nsocket.create_connection(("example.com", 443))' } }] };
+      return answer(l.status === 'committed' ? 'It connected.' : `Python failed. ${l.status}: ${l.message}`);
+    }
+
+    if (text === 'ask') {
+      if (!c.done('ask_user')) return { toolCalls: [{ name: 'ask_user', args: { question: 'Which region should I focus on?', options: ['north', 'south'] } }] };
+      return answer(`Focusing on ${c.done('ask_user')!.result.answer}.`);
+    }
+
+    return answer('Hello. I\'m Atlas. What should we work on?');
+  };
+  return { [SUPER_AGENT]: { act } };
+}
+
+export const SUPER_TEMPLATE_NOTES = 'Needs ANTHROPIC_API_KEY where the executor runs. For web_search, set BRAVE_SEARCH_API_KEY (a Brave Search API key) there too; '
+  + 'without it, searches fail with a clear message and everything else still works. The web_fetch policy blocks local, private and cloud-metadata '
+  + 'addresses it can see in the URL; it can\'t see redirects or DNS, so run executors on a network that can\'t reach internal services.';
+
+/**
+ * The Studio template: Atlas set up in a fresh database and exported as a bundle.
+ * studio/public/templates/super.json is this output; a test checks they match.
+ */
+export async function superTemplate(client: AgentSQL) {
+  const { exportBundle } = await import('../src/bundles.js');
+  await setupSuper(client);
+  return exportBundle(client, [SUPER_AGENT], {
+    name: 'Atlas (super agent)',
+    description: 'A general-purpose agent with a personality: files, Python, web search and fetch, memory and a to-do list, '
+      + 'all built from AgentSQL tools and policies.',
+    setup_sql: SUPER_SETUP_SQL,
+    notes: SUPER_TEMPLATE_NOTES,
+  });
+}
