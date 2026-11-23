@@ -139,6 +139,10 @@ export class AgentSQL {
   async startThread(agent: string, title?: string, options: Record<string, unknown> = {}) {
     return (await this.sql('SELECT agentsql.start_thread($1, $2, $3) AS id', [agent, title ?? null, j(options)])).rows[0].id as string;
   }
+  /** The model a conversation's next runs use instead of the agent's own; null goes back to the agent's. */
+  async setThreadModel(threadId: string, model: string | null) {
+    await this.sql('SELECT agentsql.set_thread_model($1, $2)', [threadId, model]);
+  }
   /** Delivered as the answer to an open question, queued for the run in progress, or as a new run. */
   async sendMessage(threadId: string, text: string, options: Record<string, unknown> = {}) {
     return (await this.sql('SELECT agentsql.send_message($1, $2, $3) AS r', [threadId, text, j(options)])).rows[0].r as
