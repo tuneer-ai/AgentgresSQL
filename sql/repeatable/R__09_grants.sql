@@ -681,7 +681,7 @@ BEGIN
   END IF;
   -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
   -- by the gate (no grant checks) while the executor ran the tool
-  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'final_answer') THEN
+  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'final_answer') THEN
     PERFORM agentsql.raise('AS103', format('"%s" is the name of a built-in tool', nm));
   END IF;
   IF TG_OP = 'UPDATE' THEN
@@ -1130,7 +1130,7 @@ DECLARE t text := r.tenant_id; ag text := 'agent:' || r.agent_name; caller text 
         target text; skill text; via_skill boolean;
 BEGIN
   IF NOT agentsql.enforced(t) OR s.kind NOT IN ('tool', 'subagent') THEN RETURN NULL; END IF;
-  IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file') THEN RETURN NULL; END IF;
+  IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file', 'search_tools') THEN RETURN NULL; END IF;
   -- owner rights hold only while they would still be given: if RUN AS OWNER was turned off or its
   -- grant revoked since the run (or the owner run above it) started, the run falls back to its caller's
   IF caller IS DISTINCT FROM r.invoker AND NOT EXISTS (
@@ -1178,7 +1178,7 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
-  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools') THEN
     SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
     IF cur IS DISTINCT FROM s.tool_version THEN
       RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));
@@ -1268,4 +1268,21 @@ BEGIN
   SELECT agentsql.object_owner(agentsql.tenant(), p_kind, p_name), 'OWNER', true, NULL::text, 'owner', NULL::uuid, NULL::timestamptz
   WHERE agentsql.object_owner(agentsql.tenant(), p_kind, p_name) IS NOT NULL
   ORDER BY 2, 1;
+END $$;
+
+-- Of these tools, the ones this run may call, by the same privilege check the gate makes (the agent's
+-- grants and, for runs with the caller's rights, the caller's). Tool search uses it, so it never
+-- shows the model a tool the gate would refuse. Executor-only.
+CREATE OR REPLACE FUNCTION agentsql.exec_usable_tools(p_run uuid, executor text, p_names text[]) RETURNS text[] LANGUAGE plpgsql STABLE AS $$
+DECLARE r agentsql.runs;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_usable_tools');
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
+  IF r.run_id IS NULL OR NOT agentsql.enforced(r.tenant_id) THEN RETURN p_names; END IF;
+  RETURN ARRAY(
+    SELECT n FROM unnest(p_names) n
+    WHERE agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
+            jsonb_build_object('run_id', r.run_id, 'kind', CASE WHEN EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id
+                                 AND t.name = n AND t.is_current AND t.kind = 'agent') THEN 'subagent' ELSE 'tool' END,
+                               'tool_name', n, 'args', '{}'::jsonb))) IS NULL);
 END $$;

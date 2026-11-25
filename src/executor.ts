@@ -77,6 +77,20 @@ export const ASK_USER_TOOL: ToolDef = {
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' }, description: 'Suggested answers, if the choice is between a few options' } }, required: ['question'] },
 };
+/** Built-in tool search, offered when an agent has more tools (or skills) than fit comfortably (agent option tool_search). */
+export const SEARCH_TOOLS_TOOL: ToolDef = {
+  name: 'search_tools', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Find tools and skills for a task among those you have that are not shown yet. Describe what you want to do; the tools that fit '
+    + 'are loaded and you can call them from your next turn. Skills found are listed: load one with load_skill. Or pass names to load tools you know.',
+  params_schema: { type: 'object', properties: {
+    query: { type: 'string', description: 'What you want to do, in a sentence' },
+    names: { type: 'array', items: { type: 'string' }, description: 'Exact tool names to load' },
+    limit: { type: 'integer', description: 'How many to load, 1 to 10 (default 5)' } } },
+};
+const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'want', 'need', 'some', 'into', 'about', 'tool', 'tools', 'use', 'using']);
+/** How many tools (or skills) an agent can have before tool search turns on under tool_search: auto. */
+export const TOOL_SEARCH_THRESHOLD = 15;
+
 export const keepsPlan = (o: Record<string, any> = {}) => !!(o.plan_first || o.todo || o.plan_approval);
 const ACTION_KINDS = ['tool', 'subagent', 'output'];
 /** The planner's reply for a request that needs no tools (see the plan prompt in models.ts). */
@@ -117,6 +131,8 @@ export class Executor {
   private deadlines = new Map<string, number>();
   private memory: MemoryWorker;
   private embeddings?: EmbeddingWorker;
+  /** Vectors of tool and skill descriptions for tool search, per model and version. */
+  private toolVectors = new Map<string, number[]>();
 
   constructor(private opts: ExecutorOptions) {
     this.db = systemDb(opts.db);   // the executor acts as the system, whatever principal the connection carries
@@ -222,7 +238,106 @@ export class Executor {
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
+    this.applyToolSearch(ctx);
     return ctx;
+  }
+
+  /**
+   * Tool search (agent option tool_search: auto | always | off; tool_search_threshold, default 15;
+   * tool_search_core: tools always shown). With many tools, the model is sent only some of them and
+   * finds the rest with search_tools. What it may call doesn't change: every call still passes the
+   * gate, and search only returns tools this run may use.
+   */
+  private applyToolSearch(ctx: RunContext) {
+    const o = ctx.agent.options ?? {};
+    const mode = o.tool_search ?? 'auto';
+    if (mode === 'off') return;
+    const own = ctx.tools.filter((t) => t.kind !== 'builtin');
+    const limit = Number(o.tool_search_threshold ?? TOOL_SEARCH_THRESHOLD);
+    const manyTools = own.length > limit;
+    const manySkills = ctx.skills.length > limit;
+    if (mode !== 'always' && !manyTools && !manySkills) return;
+    ctx.tools.push(SEARCH_TOOLS_TOOL);
+    const shown = new Set<string>(Array.isArray(o.tool_search_core) ? o.tool_search_core : []);
+    if (mode !== 'always' && !manyTools) own.forEach((t) => shown.add(t.name));   // only the skills are many
+    for (const st of ctx.steps) {
+      if (st.tool_name) shown.add(st.tool_name);                                    // used in this run: keep it
+      if (st.status !== 'committed') continue;
+      if (st.tool_name === 'search_tools') for (const l of st.result?.loaded ?? []) shown.add(l.name);
+      if (st.tool_name === 'load_skill') for (const n of st.result?.unlocks_tools ?? []) shown.add(n);
+    }
+    // a remembered plan's tools: the model is about to follow it
+    for (const n of ctx.plan?.plan?.nodes ?? []) if (n.tool) shown.add(n.tool);
+    const offered = ctx.tools.filter((t) => t.kind === 'builtin' || shown.has(t.name));
+    ctx.toolSearch = {
+      offered,
+      hidden: own.length - offered.filter((t) => t.kind !== 'builtin').length,
+      hiddenSkills: manySkills ? ctx.skills.filter((k) => !k.loaded).length : 0,
+    };
+  }
+
+  /** search_tools: rank this run's own (and permitted) tools and skills by meaning and words; load the best. */
+  private async searchTools(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    const own = ctx.tools.filter((t) => t.kind !== 'builtin');
+    const usable = new Set<string>((await this.db.query('SELECT agentsql.exec_usable_tools($1, $2, $3) AS n',
+      [ctx.run.run_id, this.id, own.map((t) => t.name)])).rows[0].n ?? []);
+    const shown = new Set((ctx.toolSearch?.offered ?? []).map((t) => t.name));
+    const tools = own.filter((t) => usable.has(t.name));
+    const skills = (ctx.skills ?? []).filter((k) => !k.loaded);
+    const k = Math.min(10, Math.max(1, Number(args.limit) || 5));
+    const out = (picked: { type: string; name: string; description: string }[], by: string, missing: string[] = []) => {
+      const loaded = picked.filter((p) => p.type === 'tool').map((p) => ({ name: p.name, description: p.description, already_loaded: shown.has(p.name) || undefined }));
+      const sk = picked.filter((p) => p.type === 'skill').map((p) => ({ name: p.name, description: p.description }));
+      return { ok: true, result: { loaded, skills: sk, ...(missing.length ? { not_found: missing } : {}), matched_by: by,
+        note: loaded.length || sk.length ? 'Loaded tools can be called from your next turn; load a skill with load_skill.'
+          : 'Nothing fits. Try other words, or do without.' } } as ToolResult;
+    };
+    if (Array.isArray(args.names) && args.names.length) {
+      const picked = args.names.flatMap((n: string) => {
+        const t = tools.find((x) => x.name === n);
+        if (t) return [{ type: 'tool', name: t.name, description: t.description }];
+        const sk = skills.find((x) => x.name === n);
+        return sk ? [{ type: 'skill', name: sk.name, description: sk.description }] : [];
+      });
+      return out(picked, 'name', args.names.filter((n: string) => !picked.some((p: any) => p.name === n)));
+    }
+    const items = [
+      ...tools.map((t) => ({ type: 'tool', name: t.name, description: t.description, key: `tool|${t.name}|${t.description}` })),
+      ...skills.map((s) => ({ type: 'skill', name: s.name, description: s.description, key: `skill|${s.name}|${s.description}` })),
+    ];
+    const query = String(args.query ?? '');
+    const words = (t: string) => t.toLowerCase().replace(/_/g, ' ').split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w));
+    const q = [...new Set(words(query))];
+    const wordScore = (text: string) => {
+      if (!q.length) return 0;
+      const ws = words(text);
+      const hit = (w: string) => ws.some((x) => x === w || (w.length >= 4 && x.length >= 4 && (x.startsWith(w.slice(0, 4)) || w.startsWith(x.slice(0, 4)))));
+      return q.filter(hit).length / q.length;
+    };
+    const meaning = await this.meaningScores(query, items);
+    const ranked = items.map((it, i) => {
+      const w = wordScore(`${it.name} ${it.description}`);
+      const m = meaning?.[i];
+      return { it, score: m === undefined ? w : m + 0.5 * w, w, m };
+    }).filter((x) => x.w > 0 || (x.m ?? 0) >= 0.25).sort((a, b) => b.score - a.score).slice(0, k);
+    return out(ranked.map((r) => r.it), meaning ? 'meaning and words' : 'words');
+  }
+
+  /** Similarity of a query to each item's name and description, by the executor's embedding model (null without one). */
+  private async meaningScores(query: string, items: { name: string; description: string; key: string }[]): Promise<number[] | null> {
+    const w = this.embeddings;
+    if (!w || !query.trim()) return null;
+    const qv = await w.query(query);
+    if (!qv) return null;
+    const id = w.embedder.id;
+    const missing = items.filter((it) => !this.toolVectors.has(`${id}|${it.key}`));
+    if (missing.length) {
+      try {
+        const vs = await w.embedder.embed(missing.map((it) => `${it.name.replace(/_/g, ' ')}: ${it.description}`), 'document');
+        missing.forEach((it, i) => this.toolVectors.set(`${id}|${it.key}`, vs[i]));
+      } catch { return null; }
+    }
+    return items.map((it) => { const v = this.toolVectors.get(`${id}|${it.key}`)!; return v.reduce((s, x, i) => s + x * qv[i], 0); });
   }
 
   private model(ctx: RunContext): ModelProvider {
@@ -766,7 +881,9 @@ export class Executor {
 
     // built-in skill tools read from the database and are safe in every sandbox mode
     if (tool.kind === 'builtin') {
-      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {}) : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
+      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {})
+        : tool.name === 'search_tools' ? await this.searchTools(ctx, s.args ?? {})
+        : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       await this.record(s, res, Date.now() - t0);
       this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });
       return 'done';

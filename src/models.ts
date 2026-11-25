@@ -183,10 +183,16 @@ export class ScriptedModel implements ModelProvider {
 /** Agent instructions, the agent's own plan, and attached skills (first level of progressive disclosure). */
 export function systemPrompt(ctx: RunContext): string {
   let s = ctx.agent.instructions;
-  const skills = ctx.skills ?? [];
+  const ts = ctx.toolSearch;
+  // with tool search and many skills, only the loaded ones are listed; search_tools finds the rest
+  const skills = (ctx.skills ?? []).filter((k) => !ts?.hiddenSkills || k.loaded);
   if (skills.length) {
     const list = skills.map((k) => `- ${k.name}${k.loaded ? ' (loaded)' : ''}: ${k.description}`).join('\n');
     s += `\n\nSkills you can load with load_skill when a task matches:\n${list}`;
+  }
+  if (ts && (ts.hidden || ts.hiddenSkills)) {
+    const more = [ts.hidden ? `${ts.hidden} more tool${ts.hidden === 1 ? '' : 's'}` : '', ts.hiddenSkills ? `${ts.hiddenSkills} more skill${ts.hiddenSkills === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+    s += `\n\nYou have ${more} than shown. Before saying you can't do something, use search_tools: describe what you want to do, and the tools that fit are loaded for the rest of the task.`;
   }
   return s;
 }
@@ -333,7 +339,7 @@ export function buildMessages(ctx: RunContext): any[] {
 }
 
 export function toolSchemas(ctx: RunContext) {
-  const tools = ctx.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.params_schema }));
+  const tools = (ctx.toolSearch?.offered ?? ctx.tools).map((t) => ({ name: t.name, description: t.description, input_schema: t.params_schema }));
   tools.push({
     name: FINAL_TOOL,
     description: 'Return the final answer for this task. Call this once, when you are done.',

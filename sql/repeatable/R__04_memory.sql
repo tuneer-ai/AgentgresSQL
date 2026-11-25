@@ -158,6 +158,7 @@ BEGIN
   FOR st IN SELECT s.* FROM agentsql.steps s
             WHERE s.run_id = p_run AND s.kind IN ('tool','subagent') AND s.status = 'committed'
               AND s.tool_name IS DISTINCT FROM 'update_plan'      -- to-do bookkeeping is not part of the procedure
+              AND s.tool_name IS DISTINCT FROM 'search_tools'     -- nor is finding the tools
             ORDER BY s.seq, s.group_seq LOOP
     IF st.seq <> last_seq THEN
       g := g + 1; last_seq := st.seq;
