@@ -1,3 +1,4 @@
+import type { Embedder } from '../src/embeddings.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,3 +49,38 @@ export async function makeEnv(opts: { mcpAdapter?: ToolAdapter } = {}) {
     close: async () => { await executor.stop(); await client.close(); },
   };
 }
+
+/**
+ * A stand-in for a real model, deterministic and offline: words in the same group (invoices and
+ * billing, client and customer, Lisbon and Portugal) land in the same dimensions, so texts with no
+ * words in common can still be close, as with a real embedding model.
+ */
+const GROUPS = [
+  ['refund', 'refunds', 'reimburse', 'money', 'back', 'return'],
+  ['email', 'mail', 'message', 'notify', 'send', 'write'],
+  ['invoice', 'invoices', 'bill', 'bills', 'billing', 'payment', 'payments', 'charge', 'charges'],
+  ['customer', 'customers', 'client', 'clients', 'account', 'accounts'],
+  ['summarize', 'summary', 'total', 'totals', 'sum', 'add'],
+  ['owner', 'owns', 'handles', 'handle', 'responsible', 'team', 'runs', 'maintains'],
+  ['lisbon', 'portugal', 'trip', 'travel', 'vacation', 'holiday'],
+  ['budget', 'cost', 'costs', 'money', 'euros', 'spend', 'price'],
+  ['sales', 'revenue', 'region', 'regions'],
+];
+export class ConceptEmbedder implements Embedder {
+  calls = 0;
+  constructor(readonly id = 'test:concepts', private dims = 32) {}
+  async embed(texts: string[]) {
+    this.calls++;
+    return texts.map((t) => {
+      const v = new Array(this.dims).fill(0);
+      for (const w of t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)) {
+        const g = GROUPS.findIndex((x) => x.includes(w));
+        if (g >= 0) v[g] += 1;
+        else v[GROUPS.length + ([...w].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % (this.dims - GROUPS.length))] += 0.25;
+      }
+      const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+      return v.map((x) => x / n);
+    });
+  }
+}
+

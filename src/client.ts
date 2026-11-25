@@ -48,6 +48,8 @@ export class AgentSQL {
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
                            todo?: boolean; ask_user?: boolean; plan_approval?: boolean | 'new_only'; plan_approver_role?: string; plan_approval_ttl?: string; max_plan_revisions?: number;
                            review_every?: number; review_on_error?: boolean; max_progress_reviews?: number; reviewer_model?: string;
+                           /** Tool search: auto (on with more than tool_search_threshold tools or skills, default 15), always, off. */
+                           tool_search?: 'auto' | 'always' | 'off'; tool_search_threshold?: number; tool_search_core?: string[];
                            checks?: ({ name: string; message?: string } & ({ sql: string } | { code: string; timeout_ms?: number }))[]; max_revisions?: number;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
     const { name, model, instructions, tools, output_schema, ...options } = def;

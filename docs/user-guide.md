@@ -547,8 +547,13 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 | `compact_at_tokens`, `history_window` | 60% of context, 4 | Summarize older turns when the prompt gets large |
 | `memory_scope`, `memory_mode` | none | Learn from finished runs and reuse plans (section 13) |
 | `max_repeated_failures` | 3 | Stop calling a tool that keeps failing the same way |
+| `tool_search` | `auto` | With more tools (or skills) than `tool_search_threshold` (15), the model is sent only some and finds the rest with a built-in `search_tools`; `always` or `off` to choose. `tool_search_core` lists tools always sent |
 | `max_depth`, `max_fanout` | 3, 10 | Subagent tree limits |
 | `require_eval` | none | New versions stay candidates until an eval passes (section 12) |
+
+**Tool search.** An agent with many tools pays for every tool's description on every model call, and picks worse when similar tools crowd each other. With tool search on, the model is sent the built-ins, any `tool_search_core` tools and the tools it has already used or loaded; the prompt says how many more there are. It calls `search_tools(query)` (or `search_tools(names)`) and the matching tools are sent from its next turn on, for the rest of the run. Matching is by meaning when the executor has an embedding model, and by words otherwise. Skills work the same way when there are many: only loaded ones are listed, and search finds the rest (load one with `load_skill`). A remembered plan's tools are sent from the start.
+
+Search changes what the model is shown, never what it may do: it only returns tools this run may call (attached, unlocked by a loaded skill, and, with grants enforced, granted to the agent and the caller), and every call still passes the gate. `search_tools` steps are recorded like any other, so replays and the audit trail show what was loaded and when; they're left out of learned plans.
 
 Every `CREATE AGENT` makes a new version. Each run pins the version it started with.
 

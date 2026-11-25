@@ -661,7 +661,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -714,6 +714,12 @@ BEGIN
       ELSIF coalesce(NEW.args->>'question', '') = '' THEN
         err := 'ask_user needs a question';
       END IF;
+    ELSIF NEW.tool_name = 'search_tools' THEN   -- finds and loads the agent's own tools; adds no rights
+      IF a.options->>'tool_search' = 'off' THEN
+        err := format('agent %s has tool search turned off; use the tools you were given', a.name);
+      ELSIF coalesce(NEW.args->>'query', '') = '' AND jsonb_typeof(NEW.args->'names') IS DISTINCT FROM 'array' THEN
+        err := 'search_tools needs a query (what you want to do) or names';
+      END IF;
     ELSIF NEW.tool_name IN ('load_skill', 'read_skill_file') THEN
       err := CASE
         WHEN cardinality(a.skills) = 0 THEN format('agent %s has no skills', a.name)
@@ -732,7 +738,7 @@ BEGIN
     -- An agent with plan sign-off acts only once a plan is committed (approved, or reused from memory
     -- under 'new_only'). Asking the user and reading skills are not actions.
     IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
-       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file')
+       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools')
        -- only a plan that went through sign-off counts (a to-do list the agent wrote itself with
        -- update_plan, or a review's adjustment, doesn't), or under 'new_only' one reused from memory
        AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
@@ -744,7 +750,7 @@ BEGIN
     -- ... and acts within it: the tools the signed-off plan names (or, reused from memory, the remembered
     -- plan's own steps). A tool outside it needs a new plan and a new sign-off.
     IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
-       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
+       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools') THEN
       SELECT p.args INTO pargs FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
         AND (p.args->>'approval' = 'required'
              OR (a.options->>'plan_approval' = 'new_only' AND p.args->>'source' = 'memory'
@@ -782,7 +788,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN
