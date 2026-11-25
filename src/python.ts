@@ -110,6 +110,14 @@ for await (const line of rl) {
 }
 `;
 
+/** The line of a Node crash that says why (not the stack trace or the version line after it). */
+export function crashReason(stderr: string): string {
+  const lines = stderr.split('\n').map((l) => l.trim()).filter(Boolean);
+  const why = lines.find((l) => /^(\w*Error|Error \[|code: )/.test(l)) ?? lines.find((l) => /ERR_|denied|cannot|not found/i.test(l));
+  const code = lines.find((l) => /^code: /.test(l));
+  return [why, code && code !== why ? code : ''].filter(Boolean).join(' ') || lines.slice(-3).join(' ');
+}
+
 /** One sandbox process, reused across calls; restarted after a timeout or a crash. */
 export class PythonSandbox {
   private proc?: ChildProcessWithoutNullStreams;
@@ -121,8 +129,10 @@ export class PythonSandbox {
 
   private start() {
     const require = createRequire(import.meta.url);
-    const dir = path.dirname(require.resolve('pyodide/package.json'));
-    const runner = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-py-')), 'runner.mjs');
+    // real paths: Node's permission model checks the resolved path, and on macOS the temp folder
+    // (/var/folders/...) is a symlink to /private/var/folders/...; so is node_modules under pnpm
+    const dir = fs.realpathSync(path.dirname(require.resolve('pyodide/package.json')));
+    const runner = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-py-'))), 'runner.mjs');
     fs.writeFileSync(runner, RUNNER);
     const proc = spawn(process.execPath, [
       '--permission', `--allow-fs-read=${dir}`, `--allow-fs-read=${runner}`,
@@ -140,7 +150,7 @@ export class PythonSandbox {
         if (line.includes('"ready":true')) { clearTimeout(t); resolve(); }
       };
       this.lines(proc, onLine);
-      proc.once('exit', (code) => { clearTimeout(t); reject(new PythonError(`Python sandbox exited (${code}): ${stderr.trim().split('\n').slice(-3).join(' ')}`, 'sandbox_error')); });
+      proc.once('exit', (code) => { clearTimeout(t); reject(new PythonError(`Python sandbox exited (${code}): ${crashReason(stderr)}`, 'sandbox_error')); });
     });
     proc.once('exit', () => { if (this.proc === proc) { this.proc = undefined; this.ready = undefined; } });
   }
