@@ -16,6 +16,7 @@
  * Auth is a single bearer token (also accepted as ?token= for EventSource). Every request uses the
  * gateway's database session, so one gateway serves one tenant.
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { AgentSQL } from './client.js';
 
@@ -64,7 +65,7 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       if (p === '/health') return send(res, 200, { ok: true });
       if (o.token) {
         const got = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token');
-        if (got !== o.token) throw new HttpError(401, 'unauthorized');
+        if (!sameToken(got, o.token)) throw new HttpError(401, 'unauthorized');
       }
       let m: RegExpMatchArray | null;
 
@@ -135,4 +136,10 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       send(res, status, { error: status >= 500 ? 'internal error' : err.message, ...(code ? { code } : {}) });
     }
   };
+}
+
+/** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */
+function sameToken(got: string | null | undefined, want: string): boolean {
+  const a = createHash('sha256').update(got ?? '').digest(), b = createHash('sha256').update(want).digest();
+  return timingSafeEqual(a, b);
 }

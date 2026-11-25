@@ -428,7 +428,9 @@ describe('closing the side doors', () => {
     await as(null);
     const other = await run('delegator', 'carol');
     await as('alice');
-    await denied(c.run('helper', 'x', { replay_of: other.run_id, sandbox: 'stub' } as any), /VIEW TRACE on agent delegator/);
+    // replays go through replay_run, which checks the run replayed
+    await expect(c.run('helper', 'x', { replay_of: other.run_id, sandbox: 'stub' } as any)).rejects.toThrow(/replay a run with replay_run/);
+    await denied(c.replay(other.run_id, { sandbox: 'stub' }), /VIEW TRACE on agent delegator|OPERATE on agent delegator/);
     await as('carol');
     const tid = await c.startThread('delegator');
     await as('alice');

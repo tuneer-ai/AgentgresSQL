@@ -718,7 +718,8 @@ export class Executor {
       return 'done';
     }
 
-    // sandbox handling
+    // sandbox handling: a result made up here (a mock, a recording, a shadow write) is marked synthetic,
+    // so policies don't take it for a real call's
     let res: ToolResult | undefined;
     if (run.sandbox_mode === 'stub') {
       res = await resolveStub(this.db, run, tool.name, s.args);
@@ -731,6 +732,7 @@ export class Executor {
       this.emit('shadow_write', run.run_id, { tool: tool.name, args: s.args });
     }
 
+    const madeUp = !!res;
     if (!res && tool.kind === 'agent') {
       await this.db.query('SELECT agentsql.exec_spawn_children($1, $2, $3, $4, false)',
         [s.step_id, this.id, JSON.stringify([{ agent: tool.target.agent, input: s.args }]), 'all']);
@@ -740,13 +742,13 @@ export class Executor {
 
     if (!res) res = await this.callWithRetry(tool, s, run, key);
     if (res.ok) res = { ...res, result: limitResult(selectFields(res.result, tool.target?.select), tool.max_result_bytes) };
-    await this.record(s, res, Date.now() - t0);
+    await this.record(s, res, Date.now() - t0, madeUp);
     this.emit('tool', run.run_id, { tool: tool.name, ok: res.ok, error: res.ok ? undefined : res.error });
     return 'done';
   }
 
-  private async record(s: StepRow, res: ToolResult, latency: number) {
-    if (res.ok) await this.db.query('SELECT agentsql.exec_complete_step($1, $2, $3, 0, $4)', [s.step_id, this.id, JSON.stringify(res.result ?? null), latency]);
+  private async record(s: StepRow, res: ToolResult, latency: number, synthetic = false) {
+    if (res.ok) await this.db.query('SELECT agentsql.exec_complete_step($1, $2, $3, 0, $4, $5)', [s.step_id, this.id, JSON.stringify(res.result ?? null), latency, synthetic]);
     else await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify({ ...res.error, ...(res.result ? { result: res.result } : {}) })]);
   }
 

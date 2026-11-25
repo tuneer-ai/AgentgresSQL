@@ -408,6 +408,9 @@ BEGIN
     UPDATE memory.facts SET confidence = greatest(memory.facts.confidence, upsert_fact.confidence) WHERE fact_id = cur.fact_id;
     RETURN cur.fact_id;
   END IF;
+  -- what the extraction model read into a run (which the run's input can steer) doesn't replace a fact a
+  -- tool reported or someone set: it's skipped
+  IF FOUND AND upsert_fact.source = 'model' AND cur.source <> 'model' THEN RETURN cur.fact_id; END IF;
   IF FOUND THEN UPDATE memory.facts SET valid_to = now() WHERE fact_id = cur.fact_id; END IF;   -- newer value supersedes
   INSERT INTO memory.facts (tenant_id, scope, subject, predicate, object, confidence, source, source_run_id, source_step_id)
   VALUES (tn, p_scope, upsert_fact.subject, upsert_fact.predicate, upsert_fact.object, upsert_fact.confidence, upsert_fact.source, p_run, p_step)

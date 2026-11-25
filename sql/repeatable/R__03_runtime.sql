@@ -77,12 +77,12 @@ BEGIN
   IF p_opts ? 'budget_usd' AND (a.budget_usd IS NULL OR (p_opts->>'budget_usd')::numeric > a.budget_usd) THEN
     PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to raise its budget for a run');
   END IF;
-  -- made-up tool results are for testing the agent: policies that look at earlier results (step_exists)
-  -- would believe them, while real tools still run after them. Mocks, or a stub run that doesn't
-  -- replay a recorded run, need ALTER
-  IF jsonb_typeof(p_opts->'mocks') = 'array' AND jsonb_array_length(p_opts->'mocks') > 0
-     OR (p_opts->>'sandbox' = 'stub' AND p_opts->>'replay_of' IS NULL) THEN
-    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to run it with made-up tool results (mocks or stub mode)');
+  -- a replay is started with replay_run, which checks the run it replays (and passes replay_of on as
+  -- AgentSQL's own work). Made-up tool results (mocks, stub and shadow mode) need no privilege: steps
+  -- with them are marked synthetic, and policies count those only for runs whose starter may ALTER the
+  -- agent (V0006)
+  IF p_opts ? 'replay_of' AND NOT agentsql.trusted() THEN
+    PERFORM agentsql.raise('AS100', 'replay a run with replay_run');
   END IF;
   IF p_opts->>'memory' IS NOT NULL AND coalesce((rank_of->>(p_opts->>'memory'))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
     PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to give a run more memory access than the agent has');
@@ -303,7 +303,9 @@ BEGIN
   RETURN jsonb_build_object('idempotency_key', s.idempotency_key, 'attempt', s.attempt);
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.exec_complete_step(p_step uuid, executor text, p_result jsonb, p_cost numeric DEFAULT 0, p_latency int DEFAULT NULL)
+DROP FUNCTION IF EXISTS agentsql.exec_complete_step(uuid, text, jsonb, numeric, int);
+CREATE OR REPLACE FUNCTION agentsql.exec_complete_step(p_step uuid, executor text, p_result jsonb, p_cost numeric DEFAULT 0, p_latency int DEFAULT NULL,
+                                                       p_synthetic boolean DEFAULT false)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s agentsql.steps;
 BEGIN
@@ -311,7 +313,7 @@ BEGIN
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   PERFORM agentsql.fence(s.run_id, executor);
   UPDATE agentsql.steps SET status = 'committed', result = p_result, error = NULL, cost_usd = cost_usd + coalesce(p_cost, 0),
-         latency_ms = p_latency, ended_at = clock_timestamp() WHERE step_id = p_step;
+         latency_ms = p_latency, ended_at = clock_timestamp(), synthetic = coalesce(p_synthetic, false) WHERE step_id = p_step;
   IF coalesce(p_cost, 0) <> 0 THEN UPDATE agentsql.runs SET cost_usd = cost_usd + p_cost WHERE run_id = s.run_id; END IF;
 END $$;
 
@@ -434,8 +436,11 @@ BEGIN
   IF open_n > 0 THEN RETURN; END IF;
   UPDATE agentsql.waits SET resolved = true, resolved_at = clock_timestamp(), resolution = jsonb_build_object('children', errs) WHERE wait_id = w.wait_id;
   IF ok_n = array_length(ids, 1) OR (w.spec->>'mode' = 'any' AND ok_n > 0) THEN
-    UPDATE agentsql.steps SET status = 'committed', ended_at = clock_timestamp(),
-           result = CASE WHEN array_length(ids, 1) = 1 THEN outs->0 ELSE outs END WHERE step_id = p_step AND status = 'running';
+    UPDATE agentsql.steps st SET status = 'committed', ended_at = clock_timestamp(),
+           result = CASE WHEN array_length(ids, 1) = 1 THEN outs->0 ELSE outs END,
+           -- a subagent that ran with made-up results answered from them
+           synthetic = EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = ANY (ids) AND x.sandbox_mode <> 'live')
+    WHERE st.step_id = p_step AND st.status = 'running';
   ELSE
     UPDATE agentsql.steps SET status = 'failed', ended_at = clock_timestamp(),
            error = jsonb_build_object('class', 'subagent_failed', 'children', errs) WHERE step_id = p_step AND status = 'running';   -- not if the parent was cancelled
