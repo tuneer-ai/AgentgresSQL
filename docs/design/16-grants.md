@@ -565,7 +565,7 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 
 ### From the fourteenth review
 
-- **Steps whose results are made up are marked `synthetic`** (V0006). That covers a result from a mock, a saved mock (`tool_mocks`), a recording replayed in stub mode, or a shadow-mode write, and a subagent's result when the subagent didn't run live.
+- **Steps whose results are made up are marked `synthetic`** (V0007). That covers a result from a mock, a saved mock (`tool_mocks`), a recording replayed in stub mode, or a shadow-mode write, and a subagent's result when the subagent didn't run live.
   - `step_exists` and `step_count` count synthetic steps only when the run tree's starter may ALTER its root agent, meaning someone testing it (or in an open tenant). For everyone else, a made-up "verified: true" doesn't open a policy, however the run came to have it.
   - Mocks, stub mode and shadow mode need no privilege of their own, so an eval runner with only RUN on the eval can run its cases with their mocks.
 - **`replay_of` is set only by `replay_run`,** which checks the run it replays. Other entry points (`run_agent`, `start_thread`, `send_message`) refuse it.

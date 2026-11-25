@@ -80,7 +80,7 @@ BEGIN
   -- a replay is started with replay_run, which checks the run it replays (and passes replay_of on as
   -- AgentSQL's own work). Made-up tool results (mocks, stub and shadow mode) need no privilege: steps
   -- with them are marked synthetic, and policies count those only for runs whose starter may ALTER the
-  -- agent (V0006)
+  -- agent (V0007)
   IF p_opts ? 'replay_of' AND NOT agentsql.trusted() THEN
     PERFORM agentsql.raise('AS100', 'replay a run with replay_run');
   END IF;
