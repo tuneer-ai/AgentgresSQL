@@ -497,7 +497,7 @@ export class Executor {
     const feedback = rejected.length ? (rejected.at(-1)!.policy_result ?? []).map((p: any) => p.message).join('; ') : '';
     // a remembered plan stands in for sign-off only if a person once signed it off
     const fromMemory = ctx.plan?.source === 'identical' && !feedback && (o.plan_approval !== 'new_only'
-      || !!(await this.db.query('SELECT memory.plan_signed_off($1, $2) AS ok', [ctx.plan!.plan_id, ctx.run.tenant_id])).rows[0]?.ok);
+      || !!(await this.db.query('SELECT memory.plan_signed_off($1, $2, $3) AS ok', [ctx.plan!.plan_id, ctx.run.tenant_id, ctx.run.agent_name])).rows[0]?.ok);
     const needsSignoff = o.plan_approval === true || (o.plan_approval === 'new_only' && !fromMemory);
     let text: string | null;
     let source: string;

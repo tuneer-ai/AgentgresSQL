@@ -606,7 +606,9 @@ BEGIN
       IF appr.approval_id IS NULL THEN
         INSERT INTO agentsql.approvals (tenant_id, run_id, step_id, policy_name, policy_version, approver_role, request, expires_at)
         VALUES (p_run.tenant_id, p_run.run_id, p_step, p.name, p.version, p.approver_role,
-                jsonb_build_object('agent', p_run.agent_name, 'tool', p_tool, 'tool_version', tool_v, 'args', p_ctx->'args', 'message', msg, 'input', p_run.input),
+                -- the sandbox mode too: in a stub or shadow run, earlier results in the trace may be made up
+                jsonb_build_object('agent', p_run.agent_name, 'tool', p_tool, 'tool_version', tool_v, 'args', p_ctx->'args', 'message', msg, 'input', p_run.input,
+                                   'sandbox', p_run.sandbox_mode),
                 now() + p.approval_ttl);
       END IF;
       need_approval := true;
@@ -736,7 +738,7 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
                          AND (p.args->>'approval' = 'required'
                               OR (a.options->>'plan_approval' = 'new_only' AND p.args->>'source' = 'memory'
-                                  AND memory.plan_signed_off((p.args->>'plan_id')::uuid, r.tenant_id)))) THEN
+                                  AND memory.plan_signed_off((p.args->>'plan_id')::uuid, r.tenant_id, r.agent_name)))) THEN
       err := format('agent %s needs a signed-off plan before it uses tools; %s cannot run yet', a.name, NEW.tool_name);
     END IF;
     -- grants: the agent's, and the caller's (runs act with the caller's rights)

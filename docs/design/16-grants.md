@@ -580,3 +580,9 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **Function tools in shadow mode** receive `sandbox: 'shadow'`. A function that fakes a dry-run result then has it stored as a real one, so a verifier shouldn't do that.
 - **A policy names tools by name.** If a verifier tool is deleted and the name is made again, possibly by someone else, the policy trusts the new tool. Delete or change such policies with the tool.
 - **A thread's options can't hold mocks.** They would apply to the runs of whoever writes in the thread later.
+
+### From the sixteenth review
+
+- **A remembered plan counts as signed off only for the agent it was signed off for.** Under `plan_approval: 'new_only'` it must have been learned from a run of the same agent that succeeded with its plan approved, so under APPROVE PLAN on that agent. Another agent sharing the memory scope, signed off by its own approvers, doesn't count. Neither does a success flag set afterwards with `record_outcome`.
+- **Approval requests say the run's sandbox mode.** In a stub or shadow run, earlier results in the trace may be made up.
+- **Evals of agents gated by someone else's `step_exists` policy:** in stub mode, a case's mocks satisfy that policy only when whoever runs the eval may ALTER the policy. Otherwise the policy denies (fails closed). Give such evals to the policy's author, or let the gated tools run live.
