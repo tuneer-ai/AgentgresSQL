@@ -43,14 +43,9 @@ CREATE TABLE IF NOT EXISTS agentsql.grants (
   via          text NOT NULL DEFAULT 'grant' CHECK (via IN ('grant', 'definition', 'bundle')),
   parent_grant uuid REFERENCES agentsql.grants ON DELETE CASCADE,
   bundle_id    uuid,
-  bundle_root  boolean NOT NULL DEFAULT false,   -- the INVOKE a WITH TOOLS bundle was granted for
   created_at   timestamptz NOT NULL DEFAULT clock_timestamp()
 );
--- one row per grant; a bundle has its own rows, so two agents' bundles can share a tool and each be
--- revoked without taking it from the other
-CREATE UNIQUE INDEX IF NOT EXISTS grants_unique ON agentsql.grants
-  (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via, (coalesce(bundle_id, '00000000-0000-0000-0000-000000000000'::uuid)));
-CREATE INDEX IF NOT EXISTS grants_bundle ON agentsql.grants (bundle_id) WHERE bundle_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS grants_unique ON agentsql.grants (tenant_id, object_kind, object_name, privilege, grantee, granted_by, via);
 CREATE INDEX IF NOT EXISTS grants_lookup ON agentsql.grants (tenant_id, grantee, object_kind, object_name);
 CREATE INDEX IF NOT EXISTS grants_object ON agentsql.grants (tenant_id, object_kind, object_name);
 CREATE INDEX IF NOT EXISTS grants_parent ON agentsql.grants (parent_grant);
@@ -81,12 +76,4 @@ ALTER TABLE memory.scopes          ADD COLUMN IF NOT EXISTS owner text;
 -- acting_as is that principal; invoked_via is the session that acted for the caller, if any.
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS rights      text NOT NULL DEFAULT 'caller' CHECK (rights IN ('caller', 'owner'));
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS acting_as   text;
-ALTER TABLE agentsql.eval_runs ADD COLUMN IF NOT EXISTS started_by text;   -- who ran it: the eval gate counts runs by MANAGE holders
 ALTER TABLE agentsql.runs ADD COLUMN IF NOT EXISTS invoked_via text;
-
--- Who set a budget: changing it takes them, or an ADMIN.
-ALTER TABLE agentsql.budgets ADD COLUMN IF NOT EXISTS created_by text;
-
--- An idempotency key is the caller's own: the same key from someone else is a different run.
-ALTER TABLE agentsql.runs DROP CONSTRAINT IF EXISTS runs_tenant_id_idempotency_key_key;
-CREATE UNIQUE INDEX IF NOT EXISTS runs_idempotency ON agentsql.runs (tenant_id, invoker, idempotency_key) WHERE idempotency_key IS NOT NULL;

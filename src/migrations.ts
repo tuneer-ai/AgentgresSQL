@@ -57,6 +57,17 @@ const LOCK = `SELECT pg_advisory_xact_lock(hashtext('agentsql.migrate'));`;
 const VERSIONED = /^V(\d+)__(.+)\.sql$/;
 const REPEATABLE = /^R__(.+)\.sql$/;
 
+/**
+ * Versions of a versioned migration that shipped and were later replaced. A database that applied
+ * one of these is treated as having applied the file: what the replaced version added is redone,
+ * safely, by a later migration. Only for mistakes already released; never edit a migration on purpose.
+ */
+const REPLACED: Record<string, string[]> = {
+  // V0004 was edited after it shipped; the additions moved to V0006.
+  '0004': ['573469b052662f50cd25a3115fbd4b5f2ad8fcd9e6a852a679219248db22ea88'],
+};
+const isReplaced = (version: string, sum: string) => REPLACED[version]?.includes(sum) ?? false;
+
 const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
 const checksum = (sql: string) => crypto.createHash('sha256').update(sql.replace(/\r\n/g, '\n')).digest('hex');
 
@@ -114,7 +125,8 @@ export async function migrationStatus(db: Db, opts: Pick<MigrateOptions, 'dir'> 
   const done = await applied(db);
   return readMigrations(opts.dir ?? defaultDir()).map(({ sql: _sql, ...m }) => {
     const a = done.get(`${m.kind}:${m.version}`);
-    return { ...m, state: !a ? 'pending' : a.checksum === m.checksum ? 'applied' : 'changed', appliedAt: a?.applied_at };
+    const same = a && (a.checksum === m.checksum || (m.kind === 'versioned' && isReplaced(m.version, a.checksum)));
+    return { ...m, state: !a ? 'pending' : same ? 'applied' : 'changed', appliedAt: a?.applied_at };
   });
 }
 
@@ -138,6 +150,11 @@ export async function runMigrations(db: Db, opts: MigrateOptions = {}): Promise<
     let done = await applied(db);
     const a = done.get(`versioned:${m.version}`);
     if (a) {
+      if (a.checksum !== m.checksum && isReplaced(m.version, a.checksum)) {
+        await db.query(`UPDATE agentsql.schema_migrations SET checksum = $1 WHERE kind = 'versioned' AND version = $2`, [m.checksum, m.version]);
+        opts.log?.(`${m.file}: recorded the released version of this file`);
+        continue;
+      }
       if (a.checksum !== m.checksum) {
         throw new MigrationError(`${m.file} was changed after it was applied. Versioned migrations must not be edited: `
           + `restore the file and put the change in a new migration.`, m.file);

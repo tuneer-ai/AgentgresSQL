@@ -110,4 +110,74 @@ describe('migrations', () => {
     expect(await count(client.db, `SELECT count(*) AS n FROM agentsql.schema_migrations`)).toBe(2);
     await client.close();
   });
+
+  // Released versioned migrations are frozen: a database that applied one refuses to start if the
+  // file changes. To change the schema, add a new migration and its checksum here.
+  it('keeps released versioned migrations unchanged', () => {
+    const released: Record<string, string> = {
+      '0001': 'd0cbc6326e99f956f6f6797e7e8efa60a389aef101fbe5744c1d3ff75b89fcca',
+      '0002': 'db30aecc2d4a2b2eab5f61e2269392e23c5f01805d033d2900c016fb314e42e9',
+      '0003': 'f97c06f994efd338f921f0cf251b5f93114e51fae69ca4f86be5b838288d0232',
+      '0004': '128b434e39cbc79e969c4c3f06b68bc13777a3164103d8160b656a583d9ccbf4',
+      '0005': '2fa9fc93895c1feef70c6da0816f7f030ef33aa7ecd5fa0ad2acea57f08028be',
+      '0006': '53bcafffe691cc48adeb6002f099593d6fdbe5a569128d4c0be7de772595698a',
+    };
+    const files = readMigrations(sqlDir()).filter((m) => m.kind === 'versioned');
+    for (const m of files) {
+      expect(released[m.version], `${m.file} is new: add its checksum to this test`).toBeDefined();
+      expect(m.checksum, `${m.file} was edited after release; put the change in a new migration`).toBe(released[m.version]);
+    }
+  });
+
+  describe('V0004, edited after release', () => {
+    const versionedUpTo5 = (v4: string) => {
+      const files: Record<string, string> = {};
+      for (const m of readMigrations(sqlDir()).filter((m) => m.kind === 'versioned' && m.version <= '0005')) {
+        files[m.file] = m.version === '0004' ? v4 : m.sql;
+      }
+      return tmpDir(files);
+    };
+    const schemaHasFollowup = async (db: Db) => {
+      const cols = (await db.query(`SELECT table_name || '.' || column_name AS c FROM information_schema.columns
+        WHERE (table_name, column_name) IN (('grants','bundle_root'),('eval_runs','started_by'),('budgets','created_by'))`)).rows.map((r: any) => r.c).sort();
+      expect(cols).toEqual(['budgets.created_by', 'eval_runs.started_by', 'grants.bundle_root']);
+      const idx = (await db.query(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'agentsql'
+        AND indexname IN ('grants_unique','grants_bundle','runs_idempotency')`)).rows;
+      expect(idx.map((r: any) => r.indexname).sort()).toEqual(['grants_bundle', 'grants_unique', 'runs_idempotency']);
+      expect(idx.find((r: any) => r.indexname === 'grants_unique').indexdef).toMatch(/COALESCE\(bundle_id/i);
+      expect(await count(db, `SELECT count(*) AS n FROM pg_constraint WHERE conname = 'runs_tenant_id_idempotency_key_key'`)).toBe(0);
+      expect((await migrationStatus(db)).every((m) => m.state === 'applied')).toBe(true);
+      expect(await runMigrations(db)).toEqual([]);
+    };
+
+    it('a database that applied the released V0004 gets the later changes from V0006', async () => {
+      const db = await openPGlite();
+      const v4 = readMigrations(sqlDir()).find((m) => m.version === '0004')!.sql;
+      await runMigrations(db, { dir: versionedUpTo5(v4) });
+      const ran = await runMigrations(db);
+      expect(ran).toContain('migrations/V0006__grants_followup.sql');
+      await schemaHasFollowup(db);
+      await db.close();
+    });
+
+    it('a database that applied the edited V0004 starts, and V0006 changes nothing it lacks', async () => {
+      const db = await openPGlite();
+      const edited = fs.readFileSync(new URL('./fixtures/migrations/V0004-as-edited.sql', import.meta.url), 'utf8');
+      await runMigrations(db, { dir: versionedUpTo5(edited) });
+      const log: string[] = [];
+      const ran = await runMigrations(db, { log: (l) => log.push(l) });
+      expect(ran).toContain('migrations/V0006__grants_followup.sql');
+      expect(log).toContain('migrations/V0004__principals_grants.sql: recorded the released version of this file');
+      await schemaHasFollowup(db);
+      await db.close();
+    });
+
+    it('any other edit to V0004 is still refused', async () => {
+      const db = await openPGlite();
+      const v4 = readMigrations(sqlDir()).find((m) => m.version === '0004')!.sql;
+      await runMigrations(db, { dir: versionedUpTo5(v4 + '\n-- edited\n') });
+      await expect(runMigrations(db)).rejects.toThrow(/V0004__principals_grants.sql was changed after it was applied/);
+      await db.close();
+    });
+  });
 });
