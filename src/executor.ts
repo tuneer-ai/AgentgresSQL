@@ -88,6 +88,23 @@ export const SEARCH_TOOLS_TOOL: ToolDef = {
     limit: { type: 'integer', description: 'How many to load, 1 to 10 (default 5)' } } },
 };
 const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'want', 'need', 'some', 'into', 'about', 'tool', 'tools', 'use', 'using']);
+/** Built-in: the agent writes a code tool of its own (agent option build_tools). */
+export const BUILD_TOOL_TOOL: ToolDef = {
+  name: 'build_tool', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Write a tool of your own when none you have does what you need and you will use it more than once: a Python or JavaScript '
+    + 'function run in a sandbox (no network, no files, standard library only). It is kept: you can call it from your next turn and in later tasks. '
+    + 'Building one with the name of a tool you built before replaces it. The arguments are in input (a dict in Python, an object in '
+    + 'JavaScript), and the value of the last expression is the result: no return statement. Test it by calling it once.',
+  params_schema: { type: 'object', required: ['name', 'description', 'code'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. parse_invoice_lines' },
+    description: { type: 'string', description: 'What it does and returns, for whoever calls it' },
+    language: { type: 'string', enum: ['python', 'javascript'], description: 'Default python' },
+    params: { type: 'array', description: 'Its parameters', items: { type: 'object', required: ['name'], properties: {
+      name: { type: 'string' }, type: { type: 'string', enum: ['string', 'number', 'integer', 'boolean', 'object', 'array'] },
+      required: { type: 'boolean' }, description: { type: 'string' } } } },
+    code: { type: 'string', description: 'The source' } } },
+};
+
 /** How many tools (or skills) an agent can have before tool search turns on under tool_search: auto. */
 export const TOOL_SEARCH_THRESHOLD = 15;
 
@@ -238,6 +255,7 @@ export class Executor {
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
+    if (ctx.agent.options?.build_tools) ctx.tools.push(BUILD_TOOL_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
   }
@@ -264,6 +282,7 @@ export class Executor {
       if (st.tool_name) shown.add(st.tool_name);                                    // used in this run: keep it
       if (st.status !== 'committed') continue;
       if (st.tool_name === 'search_tools') for (const l of st.result?.loaded ?? []) shown.add(l.name);
+      if (st.tool_name === 'build_tool' && st.result?.name) shown.add(st.result.name);   // built in this run: in view
       if (st.tool_name === 'load_skill') for (const n of st.result?.unlocks_tools ?? []) shown.add(n);
     }
     // a remembered plan's tools: the model is about to follow it
@@ -274,6 +293,16 @@ export class Executor {
       hidden: own.length - offered.filter((t) => t.kind !== 'builtin').length,
       hiddenSkills: manySkills ? ctx.skills.filter((k) => !k.loaded).length : 0,
     };
+  }
+
+  /** build_tool: the database checks and creates it (agentsql.exec_build_tool); it is in the agent's tools from the next turn. */
+  private async buildTool(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    try {
+      const r = (await this.db.query('SELECT agentsql.exec_build_tool($1, $2, $3) AS r', [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
+      return { ok: true, result: { ...r, note: `Built. Call ${r.name} from your next turn; it is kept for later tasks too.` } };
+    } catch (e: any) {
+      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+    }
   }
 
   /** search_tools: rank this run's own (and permitted) tools and skills by meaning and words; load the best. */
@@ -883,6 +912,7 @@ export class Executor {
     if (tool.kind === 'builtin') {
       const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {})
         : tool.name === 'search_tools' ? await this.searchTools(ctx, s.args ?? {})
+        : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       await this.record(s, res, Date.now() - t0);
       this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });

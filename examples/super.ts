@@ -7,6 +7,7 @@
  *   memory            SQL tools over the memory tables: recall procedures and facts, remember facts
  *   past chats        SQL tools over the stored conversations: search_chats, read_chat (the caller's own)
  *   to-do list, asking the user    agent options (todo, ask_user)
+ *   tools of its own                agent option build_tools: sandboxed code tools it writes and keeps
  *   guardrails        policies, with tests, and a spending limit
  *
  * Nothing here is special to the runtime: the same statements work for any agent. The shipped Studio
@@ -230,6 +231,7 @@ How you work:
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
 - Every conversation with you is stored. When the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history.
 - Use ask_user when only the user can decide, not to confirm things you can check yourself.
+- When you need the same calculation or transformation more than once (now or in later tasks), build a tool for it with build_tool rather than writing the code again; test it by calling it once. For one-off code, use run_python.
 - Answer directly first, then give the details.`;
 
 /** Guardrails, each with tests that must pass before it takes effect. */
@@ -354,7 +356,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
+    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, build_tools: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
   });
 
   for (const p of SUPER_POLICIES) await client.createPolicy(p);

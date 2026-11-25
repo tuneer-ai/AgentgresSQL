@@ -661,7 +661,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -714,6 +714,8 @@ BEGIN
       ELSIF coalesce(NEW.args->>'question', '') = '' THEN
         err := 'ask_user needs a question';
       END IF;
+    ELSIF NEW.tool_name = 'build_tool' THEN     -- a code tool of its own (agent option build_tools)
+      err := agentsql.build_tool_error(r, a, NEW.args);
     ELSIF NEW.tool_name = 'search_tools' THEN   -- finds and loads the agent's own tools; adds no rights
       IF a.options->>'tool_search' = 'off' THEN
         err := format('agent %s has tool search turned off; use the tools you were given', a.name);
@@ -729,10 +731,12 @@ BEGIN
           THEN format('load skill "%s" before reading its files', NEW.args->>'name')
         END;
     ELSIF NOT (NEW.tool_name = ANY (a.tools))
-          AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))) THEN
+          AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))))
+          AND NOT (NEW.tool_name = ANY (agentsql.built_tools(r.tenant_id, a.name))) THEN
       SELECT format('tool "%s" is unlocked by skill %s; load it first with load_skill', NEW.tool_name, string_agg(s.name, ' or '))
         INTO err FROM agentsql.skills s
-        WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools);
+        WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools)
+        HAVING count(*) > 0;   -- no skill unlocks it: not "unlocked by skill <nothing>"
       err := coalesce(err, format('tool "%s" is not available to agent %s', NEW.tool_name, a.name));
     END IF;
     -- An agent with plan sign-off acts only once a plan is committed (approved, or reused from memory
@@ -788,7 +792,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'build_tool') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN

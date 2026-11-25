@@ -41,6 +41,9 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
     if (agents.has(name)) continue;
     const a = (await q(`SELECT *, timeout::text AS timeout FROM agentsql.agents WHERE ${T} AND name = $1 AND is_current`, [name]))[0];
     if (!a) throw new Error(`agent ${name} not found`);
+    // the code tools it built for itself go with it, as tools of its own: on import they are attached
+    const built = await q(`SELECT name FROM agentsql.tools WHERE ${T} AND is_current AND kind = 'code' AND built_by_agent = $1 ORDER BY name`, [name]);
+    a.tools = [...new Set([...(a.tools ?? []), ...built.map((b) => b.name)])];
     agents.set(name, a);
     const calls = await q(`SELECT target->>'agent' AS agent FROM agentsql.tools WHERE ${T} AND is_current AND kind = 'agent' AND name = ANY ($1)`, [a.tools]);
     queue.push(...calls.map((c) => c.agent).filter(Boolean));

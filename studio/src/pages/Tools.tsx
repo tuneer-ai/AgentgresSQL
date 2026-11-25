@@ -27,7 +27,8 @@ export function Tools() {
         <div className="t-head"><KindBox kind={t.kind} /><span className="mono ellipsis">{t.name}</span><span className="muted small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{t.version}</span></div>
         <div className="t-desc">{t.description}</div>
         <div className="t-foot"><Badge>{KIND_LABEL[t.kind]}</Badge>{t.side_effect === 'write' && <Badge kind="warn">write</Badge>}{t.idempotency === 'key' && <Badge>idempotent</Badge>}
-          <span style={{ marginLeft: 'auto' }}>{t.used_by?.length ? `used by ${t.used_by.join(', ')}` : t.unlocked_by?.length ? `via ${t.unlocked_by.join(', ')}` : 'unused'}</span></div>
+          {t.built_by_agent && <Badge kind="info">built by {t.built_by_agent}</Badge>}
+          <span style={{ marginLeft: 'auto' }}>{t.used_by?.length ? `used by ${t.used_by.join(', ')}` : t.unlocked_by?.length ? `via ${t.unlocked_by.join(', ')}` : t.built_by_agent ? '' : 'unused'}</span></div>
       </div>)}</div>}
   </div>;
 }
@@ -91,7 +92,8 @@ export function ToolBuilder({ name, kind: kindIn }: { name?: string; kind?: stri
   const k = f.kind;
   return <div className="page wide">
     <PageHead title={existing ? <span className="row"><KindBox kind={existing.kind} />{existing.name}<span className="muted" style={{ fontWeight: 400, fontSize: 15 }}>v{existing.version}</span></span> : 'New tool'}
-      sub={existing ? <>{existing.used_by?.length ? `Used by ${existing.used_by.join(', ')}. ` : 'Not used by any agent yet. '}{existing.unlocked_by?.length ? `Unlocked by skill ${existing.unlocked_by.join(', ')}. ` : ''}Saving makes a new version.</> : 'Pick what kind of tool it is, describe it for the model, and say what it changes.'} />
+      sub={existing ? <>{existing.built_by_agent && <>Built by agent <a href={href(`agents/${existing.built_by_agent}`)}>{existing.built_by_agent}</a>{existing.built_in_run && <> in <a href={href(`runs/${existing.built_in_run}`)}>run {String(existing.built_in_run).slice(0, 8)}</a></>}, and available to it. </>}
+        {existing.used_by?.length ? `Used by ${existing.used_by.join(', ')}. ` : existing.built_by_agent ? '' : 'Not used by any agent yet. '}{existing.unlocked_by?.length ? `Unlocked by skill ${existing.unlocked_by.join(', ')}. ` : ''}Saving makes a new version.</> : 'Pick what kind of tool it is, describe it for the model, and say what it changes.'} />
     {!existing && <div className="grid g3 mb">{KINDS.map((x) => <div key={x.kind} className="tile" style={{ minHeight: 0, borderColor: k === x.kind ? 'var(--accent-ring)' : undefined }} onClick={() => setF({ ...blank(x.kind), name: f.name, description: f.description, params: f.params })}>
       <div className="t-head"><KindBox kind={x.kind} />{x.title}</div><div className="t-desc">{x.desc}</div></div>)}</div>}
     <div className="split">

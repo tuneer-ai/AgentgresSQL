@@ -50,6 +50,8 @@ export class AgentSQL {
                            review_every?: number; review_on_error?: boolean; max_progress_reviews?: number; reviewer_model?: string;
                            /** Tool search: auto (on with more than tool_search_threshold tools or skills, default 15), always, off. */
                            tool_search?: 'auto' | 'always' | 'off'; tool_search_threshold?: number; tool_search_core?: string[];
+                           /** The agent may write sandboxed code tools of its own (build_tool); kept for it. Limits: max_built_tools (20), max_built_tool_bytes (20000). */
+                           build_tools?: boolean; max_built_tools?: number; max_built_tool_bytes?: number;
                            checks?: ({ name: string; message?: string } & ({ sql: string } | { code: string; timeout_ms?: number }))[]; max_revisions?: number;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
     const { name, model, instructions, tools, output_schema, ...options } = def;

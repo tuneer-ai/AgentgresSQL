@@ -681,8 +681,26 @@ BEGIN
   END IF;
   -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
   -- by the gate (no grant checks) while the executor ran the tool
-  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'final_answer') THEN
+  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool', 'final_answer') THEN
     PERFORM agentsql.raise('AS103', format('"%s" is the name of a built-in tool', nm));
+  END IF;
+  -- Which agent built a tool attaches it to that agent, so only exec_build_tool may say so (the executor,
+  -- for the run's agent, after checking the agent may create code tools). Anywhere else it is kept
+  -- from the version before (a person may change a built tool and it stays the agent's) or empty.
+  IF kind = 'tool' THEN
+    IF coalesce(current_setting('agentsql.building_tool_for', true), '') <> '' AND agentsql.trusted()
+       AND coalesce(current_setting('agentsql.principal', true), '') = '' THEN
+      NEW.owner := 'agent:' || current_setting('agentsql.building_tool_for', true);
+      NEW.built_by_agent := current_setting('agentsql.building_tool_for', true);
+      NEW.built_in_run := nullif(current_setting('agentsql.building_tool_run', true), '')::uuid;
+      RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+      NEW.built_by_agent := OLD.built_by_agent; NEW.built_in_run := OLD.built_in_run;
+    ELSE
+      SELECT x.built_by_agent, x.built_in_run INTO NEW.built_by_agent, NEW.built_in_run FROM agentsql.tools x
+        WHERE x.tenant_id = NEW.tenant_id AND x.name = NEW.name ORDER BY x.is_current DESC, x.version DESC LIMIT 1;
+    END IF;
   END IF;
   IF TG_OP = 'UPDATE' THEN
     IF coalesce(current_setting('agentsql.owner_change', true), '') <> 'on' THEN NEW.owner := OLD.owner; END IF;
@@ -1140,6 +1158,15 @@ BEGIN
        SELECT 1 FROM up WHERE up.rights = 'owner' AND up.acting_as = caller AND agentsql.owner_rights(t, up.agent_name, up.agent_version) = caller) THEN
     r.rights := 'caller'; caller := r.invoker;
   END IF;
+  IF s.tool_name = 'build_tool' THEN   -- creating a code tool: the agent may, and the caller when the run acts with theirs
+    IF NOT agentsql.has_privilege(t, ag, 'tenant', '*', 'CREATE TOOL:code') THEN
+      RETURN format('agent %s lacks CREATE TOOL:code, which building a tool needs', r.agent_name);
+    END IF;
+    IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'tenant', '*', 'CREATE TOOL:code') THEN
+      RETURN format('%s, who started this run, lacks CREATE TOOL:code (runs act with the caller''s rights)', caller);
+    END IF;
+    RETURN NULL;
+  END IF;
   IF s.tool_name = 'load_skill' THEN
     skill := s.args->>'name';
     IF NOT agentsql.has_privilege(t, ag, 'skill', skill, 'USE') THEN
@@ -1155,7 +1182,11 @@ BEGIN
   IF NOT agentsql.has_privilege(t, ag, 'tool', s.tool_name, 'EXECUTE') THEN
     RETURN format('agent %s lacks EXECUTE on tool %s', r.agent_name, s.tool_name);
   END IF;
-  IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'tool', s.tool_name, 'EXECUTE') THEN
+  -- a sandboxed code tool the agent built itself reaches nothing the caller could be kept from (no
+  -- network, no files, no database): building it already took the caller's CREATE TOOL:code
+  IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'tool', s.tool_name, 'EXECUTE')
+     AND NOT EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = t AND x.name = s.tool_name AND x.is_current
+                       AND x.kind = 'code' AND x.built_by_agent = r.agent_name) THEN
     RETURN format('%s, who started this run, lacks EXECUTE on tool %s (runs act with the caller''s rights)', caller, s.tool_name);
   END IF;
   IF s.kind = 'subagent' THEN
@@ -1178,7 +1209,7 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
-  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools') THEN
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool') THEN
     SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
     IF cur IS DISTINCT FROM s.tool_version THEN
       RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));
