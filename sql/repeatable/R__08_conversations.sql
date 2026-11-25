@@ -97,6 +97,12 @@ BEGIN
   PERFORM 1 FROM agentsql.threads WHERE thread_id = p_thread AND tenant_id = agentsql.tenant() FOR UPDATE;
   IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('thread %s not found', p_thread)); END IF;
   PERFORM agentsql.require_thread_access(p_thread, 'OPERATE');
+  -- the next runs act for (and are paid by) the conversation's starter: they choose its model, or
+  -- someone who may manage the agent
+  IF agentsql.enforced() AND agentsql.principal() IS DISTINCT FROM (SELECT th.created_by FROM agentsql.threads th WHERE th.thread_id = p_thread) THEN
+    PERFORM agentsql.require('agent', (SELECT th.agent_name FROM agentsql.threads th WHERE th.thread_id = p_thread), 'MANAGE', NULL, NULL, false,
+                             'to change the model of someone else''s conversation');
+  END IF;
   IF p_model IS NOT NULL THEN PERFORM agentsql.check_model_choice(p_model, 'to use it in this conversation'); END IF;
   UPDATE agentsql.threads
   SET options = CASE WHEN p_model IS NULL THEN options - 'model' ELSE options || jsonb_build_object('model', p_model) END,

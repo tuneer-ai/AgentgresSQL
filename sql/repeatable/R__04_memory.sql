@@ -437,6 +437,7 @@ END $$;
 CREATE OR REPLACE FUNCTION memory.extract_facts(p_run uuid, p_scope text) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; s record; subj text; row jsonb; l record; n int := 0; allow_pii boolean;
 BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_operator(p_run, 'learn from it'); END IF;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = p_run;
   allow_pii := coalesce(memory.scope_text(p_scope, 'allow_pii', r.tenant_id), 'false') = 'true';
   FOR s IN SELECT st.* FROM agentsql.steps st

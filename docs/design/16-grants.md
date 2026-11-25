@@ -553,3 +553,12 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **Trying a policy on contexts of one's choosing** (`eval_policy_fn`) needs ALTER on it, as `test_policies` does.
 - **An eval names only scorers that exist** and that its author may VIEW. A scorer runs through an eval only while the eval's owner may still VIEW it.
 - **`*` can't be an object's name;** it means "all of them" in grants.
+
+### From the thirteenth review
+
+- **Made-up tool results are for testing.** In an enforced tenant, running with `mocks`, or in stub mode without replaying a recorded run, needs ALTER on the agent. A policy that looks at earlier results (`step_exists`) would believe made-up ones, while the agent's real tools still run after them.
+- **A replay is of a run in the caller's own tenant.** A run from another tenant, even an open one, is not found.
+- **An idempotency key returns the earlier run only for the same agent in the same conversation.** Otherwise it's refused, so an old run can't become another thread's active run.
+- **Granting a subagent WITH TOOLS** refreshes only the bundle granted for that subagent, never one it sits inside.
+- **`memory.extract_facts`** needs OPERATE on the run, unless AgentSQL itself calls it.
+- **Changing a conversation's model** (`set_thread_model`) is for its starter, or someone who may MANAGE the agent. The next runs act for, and cost, the starter.

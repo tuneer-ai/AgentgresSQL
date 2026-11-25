@@ -348,6 +348,7 @@ BEGIN
     SELECT g.bundle_id INTO bundle FROM agentsql.grants g
     WHERE g.tenant_id = t AND g.object_kind = 'agent' AND g.object_name = grant_privilege.object_name AND g.privilege = 'INVOKE'
       AND g.grantee = grant_privilege.grantee AND g.granted_by = agentsql.principal() AND g.via = 'bundle' AND g.bundle_id IS NOT NULL
+      AND g.bundle_root   -- the bundle granted for this agent, not one it is a subagent in
     ORDER BY g.created_at LIMIT 1;
     bundle := coalesce(bundle, gen_random_uuid());
   END IF;
