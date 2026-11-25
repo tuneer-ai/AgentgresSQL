@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS workspace.files (
   PRIMARY KEY (root_run_id, path)
 );
 
+-- SQL tools get the calling run's IDs from the executor (AgentSQL after Nov 23, 2026). An older
+-- executor leaves them empty; say so instead of failing on a NOT NULL column.
+CREATE OR REPLACE FUNCTION workspace.need_run(p_value text, p_name text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF p_value IS NULL THEN
+    RAISE EXCEPTION 'the executor running this agent is out of date: it did not pass :% to SQL tools. Update AgentSQL where the executor runs (git pull && npm run build) and restart it.', p_name;
+  END IF;
+  RETURN p_value;
+END $$;
+
 CREATE OR REPLACE FUNCTION workspace.check_path(p_path text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
 BEGIN
   IF p_path IS NULL OR p_path !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' OR length(p_path) > 200 THEN
@@ -46,6 +56,7 @@ RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
 DECLARE total bigint;
 BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_root::text, 'root_run_id');
   PERFORM workspace.check_path(p_path);
   IF octet_length(coalesce(p_content, '')) > 1000000 THEN
     RAISE EXCEPTION 'file too large: % bytes (the limit is 1,000,000)', octet_length(p_content);
@@ -65,6 +76,7 @@ RETURNS TABLE (path text, content text, bytes int) LANGUAGE plpgsql STABLE AS $$
 #variable_conflict use_column
 DECLARE others text;
 BEGIN
+  PERFORM workspace.need_run(p_root::text, 'root_run_id');
   RETURN QUERY SELECT f.path, f.content, octet_length(f.content) FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
   IF NOT FOUND THEN
     SELECT string_agg(f.path, ', ' ORDER BY f.path) INTO others FROM workspace.files f WHERE f.root_run_id = p_root;
@@ -77,6 +89,7 @@ RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
 DECLARE cur text; n int;
 BEGIN
+  PERFORM workspace.need_run(p_root::text, 'root_run_id');
   SELECT f.content INTO cur FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'no file "%" in the workspace', p_path; END IF;
   IF coalesce(p_old, '') = '' THEN RAISE EXCEPTION 'old_text is empty: give the exact text to replace'; END IF;
@@ -87,6 +100,13 @@ BEGIN
   UPDATE workspace.files f SET content = replace(cur, p_old, coalesce(p_new, '')), step_id = p_step, updated_at = clock_timestamp()
   WHERE f.root_run_id = p_root AND f.path = p_path;
   RETURN QUERY SELECT p_path, octet_length(replace(cur, p_old, coalesce(p_new, '')));
+END $$;
+
+CREATE OR REPLACE FUNCTION workspace.list(p_root uuid) RETURNS TABLE (path text, bytes int, updated_at timestamptz) LANGUAGE plpgsql STABLE AS $$
+#variable_conflict use_column
+BEGIN
+  PERFORM workspace.need_run(p_root::text, 'root_run_id');
+  RETURN QUERY SELECT f.path, octet_length(f.content), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
 END $$;
 `;
 
@@ -178,7 +198,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     body: 'SELECT * FROM workspace.edit(:root_run_id, :step_id, :path, :old_text, :new_text)' });
   await client.createTool({ name: 'list_files', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'List the files in this task\'s workspace, with sizes.', params: [],
-    body: 'SELECT path, octet_length(content) AS bytes, updated_at FROM workspace.files WHERE root_run_id = :root_run_id ORDER BY path' });
+    body: 'SELECT * FROM workspace.list(:root_run_id)' });
 
   // Python: the model writes the code; input carries data (such as a file's content) in
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
@@ -210,19 +230,19 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
              round(memory.cosine(pl.goal_embedding, memory.embed(:question))::numeric, 2) AS similarity
       FROM memory.plans pl
-      WHERE pl.tenant_id = :tenant_id AND pl.scope = '${SUPER_MEMORY}' AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
+      WHERE pl.tenant_id = workspace.need_run(:tenant_id, 'tenant_id') AND pl.scope = '${SUPER_MEMORY}' AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
         AND memory.cosine(pl.goal_embedding, memory.embed(:question)) >= 0.3
       ORDER BY 6 DESC LIMIT 3) p), '[]'),
   'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from) ORDER BY f.subject, f.predicate)
       FROM memory.facts f
-      WHERE f.tenant_id = :tenant_id AND f.scope = '${SUPER_MEMORY}' AND f.valid_to IS NULL
+      WHERE f.tenant_id = workspace.need_run(:tenant_id, 'tenant_id') AND f.scope = '${SUPER_MEMORY}' AND f.valid_to IS NULL
         AND (f.subject ILIKE '%' || coalesce(:subject, '') || '%' AND coalesce(:subject, '') <> ''
              OR :question ILIKE '%' || f.subject || '%')), '[]')) AS memory` });
   await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
     description: 'Store a lasting fact for future tasks, e.g. ("billing service", "owner", "payments team"). A newer value replaces the old one. Never personal data or secrets.',
     params: [{ name: 'subject', type: 'string' }, { name: 'predicate', type: 'string', description: 'What about the subject, e.g. owner, limit, location' },
       { name: 'value', type: 'string' }],
-    body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, :tenant_id) AS fact_id` });
+    body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id')) AS fact_id` });
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS,
