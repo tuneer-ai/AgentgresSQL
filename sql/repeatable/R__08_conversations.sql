@@ -69,8 +69,9 @@ BEGIN
     PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent));
   END IF;
   -- the thread's options apply to every run on it: check them now, as for run_agent
-  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' THEN
-    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id or replay_of');
+  -- (and no mocks: they'd apply to the runs of whoever writes in the thread later, not just its starter)
+  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' OR options ? 'mocks' THEN
+    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id, replay_of or mocks');
   END IF;
   IF options ? 'model' THEN PERFORM agentsql.check_model_choice(options->>'model', 'to use it in this conversation'); END IF;
   PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(options, '{}'));

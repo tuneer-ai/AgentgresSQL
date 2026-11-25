@@ -566,9 +566,17 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 ### From the fourteenth review
 
 - **Steps whose results are made up are marked `synthetic`** (V0007). That covers a result from a mock, a saved mock (`tool_mocks`), a recording replayed in stub mode, or a shadow-mode write, and a subagent's result when the subagent didn't run live.
-  - `step_exists` and `step_count` count synthetic steps only when the run tree's starter may ALTER its root agent, meaning someone testing it (or in an open tenant). For everyone else, a made-up "verified: true" doesn't open a policy, however the run came to have it.
+  - `step_exists` and `step_count` count synthetic steps only for the policy being evaluated, and only when the run's starter may ALTER that policy (its author, testing it). In an open tenant they always count. ALTER on an agent isn't enough: an agent's policies, and its subagents' and tools' policies, are often someone else's, and the call they gate runs live. For everyone else a made-up "verified: true" doesn't open a policy, however the run came to have it (fifteenth review).
   - Mocks, stub mode and shadow mode need no privilege of their own, so an eval runner with only RUN on the eval can run its cases with their mocks.
 - **`replay_of` is set only by `replay_run`,** which checks the run it replays. Other entry points (`run_agent`, `start_thread`, `send_message`) refuse it.
 - **A tool name that isn't a tool** (made up by the model, or put in its mouth by content it read) is blocked with a message to the model, and the run goes on. It used to fail the run.
 - **The extraction model's facts don't replace facts a tool reported or someone set.** They're skipped, so run input can't steer a shared scope's facts.
 - **Bearer tokens** for the gateway and studio are compared in constant time.
+
+### Writing policies that gate on earlier steps
+
+- **Use `step_exists` and `step_count`.** They skip made-up results. A check that queries `agentsql.steps` directly should add `AND NOT synthetic` itself.
+- **What `step_exists('ask_user', …)` checks:** an `ask_user` answer is what the run's starter typed. It doesn't verify anything the starter claims.
+- **Function tools in shadow mode** receive `sandbox: 'shadow'`. A function that fakes a dry-run result then has it stored as a real one, so a verifier shouldn't do that.
+- **A policy names tools by name.** If a verifier tool is deleted and the name is made again, possibly by someone else, the policy trusts the new tool. Delete or change such policies with the tool.
+- **A thread's options can't hold mocks.** They would apply to the runs of whoever writes in the thread later.

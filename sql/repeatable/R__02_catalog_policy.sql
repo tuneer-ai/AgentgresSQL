@@ -266,15 +266,17 @@ END $$;
 -- A committed step in this run for `tool` whose row satisfies `predicate` (SQL over steps columns, e.g. result).
 -- The predicate is SQL, run read-only in a subtransaction that is always rolled back: called from a
 -- policy or directly, it can read but change nothing (not even a session setting).
--- Whether made-up step results (synthetic: mocks, stubs, shadow writes) count in this run's policies:
--- in an enforced tenant only when the run tree's starter may ALTER its root agent (testing it).
+-- Whether made-up step results (synthetic: mocks, stubs, shadow writes) count for the policy being
+-- evaluated: in an enforced tenant only when the run's starter may ALTER that policy, so could change or
+-- drop it anyway (its author testing it). ALTER on an agent isn't enough: an agent's policies, and its
+-- subagents' and tools' policies, are often someone else's, and the gated call they open runs live.
 CREATE OR REPLACE FUNCTION agentsql.made_up_counts(p_run uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 DECLARE ok boolean;
 BEGIN
-  SELECT NOT agentsql.enforced(r.tenant_id) OR agentsql.has_privilege(r.tenant_id, root.invoker, 'agent', root.agent_name, 'ALTER') INTO ok
-  FROM agentsql.runs r JOIN agentsql.runs root ON root.run_id = coalesce(r.root_run_id, r.run_id)
-  WHERE r.run_id = p_run;
-  RETURN ok;
+  SELECT NOT agentsql.enforced(r.tenant_id)
+      OR (agentsql.cur_policy() IS NOT NULL AND agentsql.has_privilege(r.tenant_id, r.invoker, 'policy', agentsql.cur_policy(), 'ALTER')) INTO ok
+  FROM agentsql.runs r WHERE r.run_id = p_run;
+  RETURN coalesce(ok, false);
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.step_exists(tool text, predicate text DEFAULT 'true') RETURNS boolean
