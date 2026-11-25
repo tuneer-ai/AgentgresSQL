@@ -290,3 +290,38 @@ fn access_errors() {
     assert!(translate("GRANT INVOKE ON TOOL x TO bob WITH TOOLS").unwrap_err().contains("WITH TOOLS applies to an agent"));
     assert!(translate("SET SECURITY MODE strict").unwrap_err().contains("open or enforced"));
 }
+
+#[test]
+fn create_if_not_exists_memory_scope_and_skill() {
+    assert_eq!(
+        tr("CREATE MODEL IF NOT EXISTS claude PROVIDER bedrock WITH (region = 'us-east-2')"),
+        "SELECT agentsql.create_model('claude', 'bedrock', '{\"region\":\"us-east-2\"}'::jsonb, NULL) WHERE NOT EXISTS (SELECT 1 FROM agentsql.models WHERE tenant_id = agentsql.tenant() AND name = 'claude')"
+    );
+    assert_eq!(tr("CREATE MEMORY SCOPE support_memory"), "SELECT memory.create_scope('support_memory', '{}'::jsonb)");
+    assert_eq!(
+        tr("CREATE MEMORY SCOPE IF NOT EXISTS support_memory WITH (min_success = 0.7, extractor_model = haiku)"),
+        "SELECT memory.create_scope('support_memory', '{\"extractor_model\":\"haiku\",\"min_success\":0.7}'::jsonb) WHERE NOT EXISTS (SELECT 1 FROM memory.scopes WHERE tenant_id = agentsql.tenant() AND name = 'support_memory')"
+    );
+    assert_eq!(
+        tr("CREATE SKILL \"data-analysis\" DESCRIPTION 'Analyse a CSV' TOOLS (run_python)\n  FILE 'scripts/profile.py' AS $$print('hi')$$\n  FILE 'notes.md' AS 'It''s fine'\n  FRONTMATTER JSON '{\"license\": \"MIT\"}' WITH (status = 'draft')\n  AS $$# Steps\n1. Profile$$"),
+        "SELECT agentsql.create_skill('data-analysis', 'Analyse a CSV', '# Steps\n1. Profile', jsonb_build_object('tools', '[\"run_python\"]'::jsonb, 'files', jsonb_build_object('scripts/profile.py', 'print(''hi'')', 'notes.md', 'It''s fine'), 'frontmatter', '{\"license\":\"MIT\"}'::jsonb) || '{\"status\":\"draft\"}'::jsonb) AS version"
+    );
+    // the smallest skill; a missing part says what is missing
+    assert_eq!(tr("CREATE SKILL tidy DESCRIPTION 'Tidy up' AS 'Do it.'"),
+        "SELECT agentsql.create_skill('tidy', 'Tidy up', 'Do it.', jsonb_build_object('tools', '[]'::jsonb, 'files', '{}'::jsonb, 'frontmatter', '{}'::jsonb) || '{}'::jsonb) AS version");
+    assert!(translate("CREATE SKILL tidy AS 'x'").unwrap_err().contains("needs DESCRIPTION"));
+    assert!(translate("CREATE SKILL tidy DESCRIPTION 'x'").unwrap_err().contains("needs AS"));
+    // Postgres has no CREATE SKILL or CREATE MEMORY; these stay ours, and Postgres's own CREATE still passes
+    unchanged("CREATE TABLE memory (id int)");
+    unchanged("CREATE INDEX skill_idx ON skills (name)");
+}
+
+#[test]
+fn code_tool_keeps_its_own_sandbox_timeout() {
+    let sql = tr("CREATE TOOL run_python KIND code PARAMS (code text) AS 'x' WITH (language = python, timeout_ms = 30000, sandbox = JSON '{\"timeout_ms\": 20000}')");
+    assert!(sql.contains("\"sandbox\":{\"language\":\"python\",\"timeout_ms\":20000}"), "{sql}");
+    assert!(sql.contains("\"timeout_ms\":30000"), "{sql}");
+    // one timeout: it is the sandbox's too
+    let one = tr("CREATE TOOL t KIND code PARAMS (x text) AS 'x' WITH (timeout_ms = 5000)");
+    assert!(one.contains("\"sandbox\":{\"timeout_ms\":5000}"), "{one}");
+}

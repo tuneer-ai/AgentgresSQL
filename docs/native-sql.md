@@ -1,4 +1,4 @@
-# Native SQL: `CREATE AGENT`, `RUN AGENT` and friends
+# AgentSQL statements: `CREATE AGENT`, `RUN AGENT` and friends
 
 `agentsql-proxy` lets any Postgres client (psql, DBeaver, JDBC, node-postgres, BI tools) use AgentSQL statements directly:
 
@@ -105,14 +105,27 @@ A field is `name type [OPTIONAL | REQUIRED | NOT NULL] [DESCRIPTION 'text'] [CHE
 ### Models
 
 ```sql
-CREATE [OR REPLACE] MODEL name PROVIDER provider [WITH (…)] [SECRET 'env:VAR']
+CREATE [OR REPLACE] MODEL [IF NOT EXISTS] name PROVIDER provider [WITH (…)] [SECRET 'env:VAR']
 ```
 
 ```sql
 CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5', max_tokens = 4096) SECRET 'env:ANTHROPIC_API_KEY';
+CREATE MODEL IF NOT EXISTS claude PROVIDER bedrock WITH (region = 'us-east-2', model_id = 'us.anthropic.claude-sonnet-4-5-v1');
 ```
 
-→ `agentsql.create_model(name, provider, options, secret_ref)`
+→ `agentsql.create_model(name, provider, options, secret_ref)`. With `IF NOT EXISTS` nothing happens when the tenant already has a model of that name (exports use it, so importing never replaces the target's own model).
+
+### Memory scopes
+
+```sql
+CREATE MEMORY SCOPE [IF NOT EXISTS] name [WITH (…)]
+```
+
+```sql
+CREATE MEMORY SCOPE IF NOT EXISTS refund_memory WITH (min_success = 0.7, extractor_model = haiku);
+```
+
+→ `memory.create_scope(name, options)`; the options are those of [docs/memory.md](memory.md).
 
 ### Tools
 
@@ -256,11 +269,33 @@ DENY PLAN FOR RUN 'run-id' BECAUSE 'use the staging database';
 ### Skills
 
 ```sql
+CREATE SKILL name DESCRIPTION '…' [TOOLS (tool, …)] [FILE 'path' AS $$…$$ …] [FRONTMATTER JSON '{…}'] [WITH (status = draft, …)]
+  AS $$instructions$$
+```
+
+Clauses go in any order. Skill names have hyphens, so quote them as identifiers. `TOOLS` are the tools the skill unlocks once loaded (its `allowed-tools`); each `FILE` is a file in the skill, read with `read_skill_file`.
+
+```sql
+CREATE SKILL "data-analysis"
+  DESCRIPTION 'How to answer a question from tabular data (CSV)'
+  TOOLS (run_python)
+  FILE 'scripts/profile.py' AS $$import csv, io
+profile = {"rows": len(list(csv.DictReader(io.StringIO(input))))}
+profile$$
+AS $$# Data analysis
+
+1. Profile the data with scripts/profile.py.
+2. Calculate, then check the numbers another way.$$;
+```
+
+→ `agentsql.create_skill(name, description, body, options)`. Every `CREATE SKILL` makes a new version.
+
+```sql
 ATTACH SKILL refund_procedure TO AGENT refund_agent;
 DETACH SKILL refund_procedure FROM AGENT refund_agent;
 ```
 
-Importing a skill folder stays a CLI step: `agentsql skill import <dir>`.
+A skill folder (SKILL.md and its files) can also be imported with `agentsql skill import <dir>`.
 
 ### Access
 

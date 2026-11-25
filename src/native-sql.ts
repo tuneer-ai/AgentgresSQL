@@ -54,8 +54,26 @@ function call(fn: string, args: unknown[]) {
 }
 
 export const nativeSql = {
-  model(name: string, provider: string, options: Record<string, unknown> = {}, secretRef?: string | null) {
-    return `CREATE MODEL ${ident(name)} PROVIDER ${ident(provider)}${withOpts(options)}${secretRef ? `\n  SECRET ${lit(secretRef)}` : ''};`;
+  model(name: string, provider: string, options: Record<string, unknown> = {}, secretRef?: string | null, o: { ifNotExists?: boolean } = {}) {
+    return `CREATE MODEL ${o.ifNotExists ? 'IF NOT EXISTS ' : ''}${ident(name)} PROVIDER ${ident(provider)}${withOpts(options)}${secretRef ? `\n  SECRET ${lit(secretRef)}` : ''};`;
+  },
+
+  memoryScope(name: string, options: Record<string, unknown> = {}, o: { ifNotExists?: boolean } = {}) {
+    return `CREATE MEMORY SCOPE ${o.ifNotExists ? 'IF NOT EXISTS ' : ''}${ident(name)}${withOpts(options)};`;
+  },
+
+  /** A skill: its instructions, files and tools. Names have hyphens, so they are quoted. */
+  skill(def: { name: string; description: string; body: string; tools?: string[]; files?: Record<string, string>; frontmatter?: Record<string, unknown>; [k: string]: any }) {
+    const { name, description, body, tools = [], files = {}, frontmatter = {}, ...rest } = def;
+    const opts = Object.fromEntries(Object.entries(rest).filter(([k, v]) => v !== undefined && v !== null && !(k === 'status' && v === 'active')));
+    const parts = [`CREATE SKILL ${ident(name)}\n  DESCRIPTION ${lit(description)}`];
+    if (tools.length) parts.push(`  TOOLS (${tools.map(ident).join(', ')})`);
+    if (Object.keys(frontmatter).length) parts.push(`  FRONTMATTER ${jsonLit(frontmatter)}`);
+    const w = withOpts(opts);
+    if (w) parts.push(w.slice(1));
+    for (const [path, content] of Object.entries(files)) parts.push(`  FILE ${lit(path)} AS ${dollar(content)}`);
+    parts.push(`AS ${dollar(body)};`);
+    return parts.join('\n');
   },
 
   tool(def: { name: string; kind: string; description?: string; params?: ParamLike[]; body?: string | null; target?: any; [k: string]: any }) {
@@ -87,8 +105,8 @@ export const nativeSql = {
         for (const k of ['cwd', 'env', 'inherit_env', 'select']) if (t[k] !== undefined) opts[k] = t[k];
       } else tgt = `TARGET ${jsonLit(t)}`;
     }
-    // Sandbox settings can be written flat. For code tools the proxy also copies a top-level timeout_ms
-    // into the sandbox, so a sandbox timeout on its own stays inside sandbox = JSON '…'.
+    // Sandbox settings can be written flat. For code tools the proxy also uses a top-level timeout_ms
+    // as the sandbox's, unless sandbox = JSON '…' gives its own: a different one stays in there.
     if (opts.sandbox && typeof opts.sandbox === 'object') {
       const sb = opts.sandbox as Record<string, unknown>;
       delete opts.sandbox;
@@ -99,9 +117,6 @@ export const nativeSql = {
         else rest2[k] = v;
       }
       if (Object.keys(rest2).length) opts.sandbox = rest2;
-    }
-    if (kind === 'code' && opts.timeout_ms !== undefined && (opts.sandbox as any)?.timeout_ms !== undefined) {
-      return call('agentsql.create_tool', [name, kind, params, description ?? name, body ?? null, target ?? null, rest]);   // two different timeouts: no native form
     }
     const lines = [`CREATE TOOL ${ident(name)} KIND ${kind}`];
     if (params.length) lines.push(`  PARAMS (${params.map((p) => field(p, p.required !== false)).join(', ')})`);
@@ -166,7 +181,6 @@ export const nativeSql = {
   },
 
   // no native statements for these: the SQL functions
-  memoryScope(name: string, options: Record<string, unknown>) { return call('memory.create_scope', [name, options]); },
   dataset(name: string, description?: string) { return call('agentsql.create_dataset', [name, description ?? null]); },
   evalCase(dataset: string, input: unknown, expected: unknown, options: Record<string, unknown>) { return call('agentsql.add_case', [dataset, input, expected, options]); },
   scorer(name: string, kind: string, spec: unknown) { return call('agentsql.create_scorer', [name, kind, spec]); },

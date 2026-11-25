@@ -6,13 +6,13 @@ import { bundleZip, download } from '../bundle';
 
 type Format = 'sql' | 'native' | 'zip';
 const FORMATS: { value: Format; label: string }[] = [
-  { value: 'sql', label: 'SQL script' },
-  { value: 'native', label: 'Native SQL' },
+  { value: 'sql', label: 'SQL' },
+  { value: 'native', label: 'AgentSQL' },
   { value: 'zip', label: 'Bundle (.zip)' },
 ];
 const ABOUT: Record<Format, string> = {
-  sql: 'Calls to the AgentSQL functions. Runs on any database with the AgentSQL schema: psql -f, the SQL console here, or agentsql import.',
-  native: 'CREATE AGENT, CREATE TOOL, CREATE POLICY: easiest to read and edit. Run it through agentsql-proxy.',
+  sql: 'Plain Postgres: calls to the AgentSQL functions. Runs on any database with the AgentSQL schema: psql -f, the SQL console here, or agentsql import.',
+  native: 'AgentSQL statements (CREATE MODEL, CREATE SKILL, CREATE TOOL, CREATE AGENT, CREATE POLICY): easiest to read and edit. Run it through agentsql-proxy.',
   zip: 'agentsql.json with each skill as a SKILL.md folder. Import it here with Import an agent, or with agentsql import.',
 };
 
@@ -39,8 +39,8 @@ export function ExportDialog({ agents: initial, onClose }: { agents?: string[]; 
   const save = () => {
     if (!out) return;
     if (format === 'zip') download(bundleZip(out), `${fileBase}.agentsql.zip`);
-    else download(new Blob([out.sql], { type: 'application/sql' }), `${fileBase}${format === 'native' ? '.native' : ''}.sql`);
-    toast(`Downloaded ${fileBase}${format === 'zip' ? '.agentsql.zip' : format === 'native' ? '.native.sql' : '.sql'}`, 'good');
+    else download(new Blob([out.sql], { type: 'application/sql' }), `${fileBase}${format === 'native' ? '.agentsql' : ''}.sql`);
+    toast(`Downloaded ${fileBase}${format === 'zip' ? '.agentsql.zip' : format === 'native' ? '.agentsql.sql' : '.sql'}`, 'good');
   };
   const counts = out && (format === 'zip'
     ? { agents: out.agents.length, tools: out.tools.length, policies: out.policies.length, skills: out.skills.length }
@@ -76,8 +76,8 @@ export function SqlImport({ sql, file, onClose }: { sql: string; file: string; o
     ? <><Btn onClick={onClose}>Close</Btn>{done.agents?.length > 0 && <Btn kind="primary" onClick={() => { onClose(); go(`agents/${done.agents.at(-1)}`); }}>Open {done.agents.at(-1)}</Btn>}</>
     : <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" icon={<Upload size={15} />} disabled={busy || (native && !info?.native_sql)} onClick={() => void go2()}>{busy ? 'Importing…' : 'Run the script'}</Btn></>}>
     {done ? <div className="ok-box">Imported{done.agents?.length ? `: ${done.agents.join(', ')}` : ''}. Tools, agents, policies and skills that already existed got a new version; existing models and memory scopes were kept.</div> : <>
-      <div className="row mb">{agents.map((a) => <Badge key={a}>{a}</Badge>)}{native ? <Badge kind="info">native SQL</Badge> : <Badge>plain SQL</Badge>}</div>
-      {native && !info?.native_sql && <div className="err">This script uses native statements, which need agentsql-proxy: start the studio with --proxy, or export it again as a plain SQL script.</div>}
+      <div className="row mb">{agents.map((a) => <Badge key={a}>{a}</Badge>)}{native ? <Badge kind="info">AgentSQL statements</Badge> : <Badge>SQL</Badge>}</div>
+      {native && !info?.native_sql && <div className="err">This script uses AgentSQL statements, which need agentsql-proxy: start the studio with --proxy, or export it again as SQL.</div>}
       <p className="muted small">The script runs as one transaction: if anything fails, nothing is changed. Read it first, it runs with the studio's database role.</p>
       <div style={{ maxHeight: '50vh', overflow: 'auto' }}><Code sql={sql} /></div>
     </>}
