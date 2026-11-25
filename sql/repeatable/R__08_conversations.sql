@@ -229,7 +229,10 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_take_messages');   -- executor-only
   r := agentsql.fence(p_run, executor);
   IF r.thread_id IS NULL OR r.parent_run_id IS NOT NULL THEN RETURN 0; END IF;
+  -- only the messages of the person the run acts for: someone else's waiting message (one whose own run
+  -- couldn't start, say) must not run with this run's rights
   FOR m IN SELECT * FROM agentsql.messages WHERE thread_id = r.thread_id AND role = 'user' AND consumed_at IS NULL
+             AND author IS NOT DISTINCT FROM r.invoker
              AND NOT coalesce((meta->>'next_run')::boolean, false) ORDER BY seq FOR UPDATE LOOP
     UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;
     INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, args)

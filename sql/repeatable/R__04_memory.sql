@@ -55,7 +55,7 @@ CREATE OR REPLACE FUNCTION memory.normalize_goal(t text) RETURNS text LANGUAGE s
     regexp_replace(
       regexp_replace(
         regexp_replace(
-          regexp_replace(lower(coalesce(t, '')), '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}', ' <email> ', 'g'),
+          regexp_replace(lower(coalesce(t, '')), '(?<![a-z0-9._%+-])[a-z0-9_%+-]{1,32}(\.[a-z0-9_%+-]{1,32}){0,2}@[a-z0-9.-]+\.[a-z]{2,}', ' <email> ', 'g'),
         '\m[a-z]{1,4}-\d+\M', ' <id> ', 'g'),
       '\$?\m\d+(\.\d+)?\M', ' <num> ', 'g'),
     -- ASCII punctuation and leftover digits go; letters of every script stay (text in another script, or

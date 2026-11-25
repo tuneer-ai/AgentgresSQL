@@ -544,11 +544,13 @@ export class Executor {
     if (o.plan_approval) {
       if (fromMemory) allowed = planToolNames(ctx.plan!.plan);
       else {
+        // only from what the approver is shown (the plan's items), not notes around them
+        const shown = items.length ? items.map((i) => i.task).join('\n') : text;
         const toolNames = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => t.name);
-        const skills = mentioned(text, ctx.agent.skills ?? []);
+        const skills = mentioned(shown, ctx.agent.skills ?? []);
         const skillTools = skills.length
           ? ((await this.db.query('SELECT agentsql.skill_tools($1, $2) AS t', [ctx.run.tenant_id, skills])).rows[0]?.t ?? []) : [];
-        allowed = [...new Set([...mentioned(text, toolNames), ...skillTools])];
+        allowed = [...new Set([...mentioned(shown, toolNames), ...skillTools])];
       }
     }
     await this.note(ctx, 'plan', items.length ? renderTodo(items) : text, {

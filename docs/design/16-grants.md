@@ -594,3 +594,9 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **Goals keep text in every script.** `normalize_goal` drops ASCII punctuation and digits only. Text in another script, or in full-width letters, stays part of the goal, so a request with instructions written that way no longer matches a signed-off one.
 - **With sign-off, a new message is a new request.** A message sent to a plan-gated agent's thread while a run is active doesn't join that run (`delivered: 'next_run'`). It starts the next run when this one ends, and that run gets its own sign-off.
 - **A sign-off belongs to the agent incarnation it was given to.** `plan_signed_off` ignores runs from before the agent was last created.
+
+### From the eighteenth review
+
+- **A sign-off's tools come only from what the approver sees.** `allowed_tools` is read from the plan's checklist items, not from notes the planner wrote around them ("pay is not needed" no longer unlocks `pay`). Studio's approval card lists the tools that approving unlocks.
+- **A run takes only its own person's messages.** A waiting message from someone else (one whose own run couldn't start, say because their access was revoked) no longer joins another person's run and runs with their rights.
+- **An email-shaped token is an address only if it looks like one.** `normalize_goal` replaces an email only when its local part has short parts and at most two dots. A long dotted "address" that hides an instruction stays in the goal as words.
