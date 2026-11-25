@@ -266,6 +266,17 @@ END $$;
 -- A committed step in this run for `tool` whose row satisfies `predicate` (SQL over steps columns, e.g. result).
 -- The predicate is SQL, run read-only in a subtransaction that is always rolled back: called from a
 -- policy or directly, it can read but change nothing (not even a session setting).
+-- Whether made-up step results (synthetic: mocks, stubs, shadow writes) count in this run's policies:
+-- in an enforced tenant only when the run tree's starter may ALTER its root agent (testing it).
+CREATE OR REPLACE FUNCTION agentsql.made_up_counts(p_run uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DECLARE ok boolean;
+BEGIN
+  SELECT NOT agentsql.enforced(r.tenant_id) OR agentsql.has_privilege(r.tenant_id, root.invoker, 'agent', root.agent_name, 'ALTER') INTO ok
+  FROM agentsql.runs r JOIN agentsql.runs root ON root.run_id = coalesce(r.root_run_id, r.run_id)
+  WHERE r.run_id = p_run;
+  RETURN ok;
+END $$;
+
 CREATE OR REPLACE FUNCTION agentsql.step_exists(tool text, predicate text DEFAULT 'true') RETURNS boolean
 LANGUAGE plpgsql AS $$
 DECLARE ok boolean;
@@ -286,8 +297,9 @@ BEGIN
   END IF;
   BEGIN
     SET LOCAL transaction_read_only = on;
-    EXECUTE format('SELECT EXISTS (SELECT 1 FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND status = ''committed'' AND (%s))', predicate)
-      INTO ok USING agentsql.cur_run(), tool;
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM agentsql.steps WHERE run_id = $1 AND tool_name = $2 AND status = ''committed''
+                      AND (NOT synthetic OR $3) AND (%s))', predicate)
+      INTO ok USING agentsql.cur_run(), tool, coalesce(agentsql.made_up_counts(agentsql.cur_run()), false);
     RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(ok, false)::text;
   EXCEPTION
     WHEN SQLSTATE 'AS998' THEN ok := SQLERRM = 'true';
@@ -296,9 +308,14 @@ BEGIN
   RETURN ok;
 END $$;
 
-CREATE OR REPLACE FUNCTION agentsql.step_count(tool text) RETURNS int LANGUAGE sql STABLE AS $$
-  SELECT count(*)::int FROM agentsql.steps WHERE run_id = agentsql.cur_run() AND tool_name = tool AND status = 'committed'
-$$;
+-- (plpgsql, so it can be created before the synthetic column exists: V0006 adds it)
+CREATE OR REPLACE FUNCTION agentsql.step_count(tool text) RETURNS int LANGUAGE plpgsql STABLE AS $$
+DECLARE n int;
+BEGIN
+  SELECT count(*)::int INTO n FROM agentsql.steps st WHERE st.run_id = agentsql.cur_run() AND st.tool_name = step_count.tool AND st.status = 'committed'
+    AND (NOT st.synthetic OR coalesce(agentsql.made_up_counts(agentsql.cur_run()), false));
+  RETURN n;
+END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.spent_usd(scope text DEFAULT 'run') RETURNS numeric LANGUAGE sql STABLE AS $$
   SELECT CASE scope
@@ -613,7 +630,7 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.steps_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   r agentsql.runs; a agentsql.agents; d jsonb; err text; phase text; spent numeric; b record;
-  lim int; n_fail int; n_msgs int; last_msg text;
+  lim int; n_fail int; n_msgs int; last_msg text; tv int; tk text;
 BEGIN
   IF TG_OP = 'UPDATE' AND NOT (OLD.status = 'awaiting_approval' AND NEW.status = 'proposed') THEN
     IF NEW.status = OLD.status THEN RETURN NEW; END IF;
@@ -641,8 +658,17 @@ BEGIN
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
   IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
-    SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO NEW.tool_version, NEW.kind
+    SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
+    IF tk IS NULL THEN
+      -- a name that isn't a tool (made up by the model, or put in its mouth by content it read): the
+      -- model is told, and the run goes on
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'unknown_tool', 'outcome', 'deny',
+        'message', format('There is no tool named %s. Use one of the tools you were given.', left(NEW.tool_name, 100))));
+      RETURN NEW;
+    END IF;
+    NEW.tool_version := tv; NEW.kind := tk;
   END IF;
 
   -- A plan that needs sign-off waits for a human before the agent acts (agent option plan_approval).

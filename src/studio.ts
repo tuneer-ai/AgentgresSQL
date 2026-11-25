@@ -12,6 +12,7 @@
  * console shows nothing the database doesn't hold and does nothing SQL can't. Auth is one bearer
  * token, like the gateway; the static files are public and hold no data.
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -441,7 +442,7 @@ export function createStudio(o: StudioOptions): http.Server {
       if (p.startsWith('/api/')) {
         if (o.token) {
           const got = (rq.headers.authorization ?? '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token');
-          if (got !== o.token) throw new HttpError(401, 'unauthorized');
+          if (!sameToken(got, o.token)) throw new HttpError(401, 'unauthorized');
         }
         let m: RegExpMatchArray | null;
         if (rq.method === 'GET' && p === '/api/info') {
@@ -489,4 +490,10 @@ export function createStudio(o: StudioOptions): http.Server {
       send(res, status, { error: status >= 500 ? 'internal error' : err.message.replace(/^error: /, ''), ...(code ? { code } : sqlstate ? { sqlstate } : {}) });
     }
   });
+}
+
+/** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */
+function sameToken(got: string | null | undefined, want: string): boolean {
+  const a = createHash('sha256').update(got ?? '').digest(), b = createHash('sha256').update(want).digest();
+  return timingSafeEqual(a, b);
 }
