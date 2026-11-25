@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportBundle } from '../src/bundles.js';
 import { bundleToSql, sqlText, usesNativeSql } from '../src/sql-export.js';
 import { makeEnv, openTestDb } from './helpers.js';
+import { setupSuper, SUPER_AGENT } from '../examples/super.js';
 
 let env: Awaited<ReturnType<typeof makeEnv>>;
 beforeAll(async () => { env = await makeEnv(); }, 60000);
@@ -72,4 +73,27 @@ describe('SQL export', () => {
       expect(strip(await exportBundle(target, source.agents.map((a: any) => a.name), { name: 'x' }))).toEqual(strip(source));
     } finally { await target.close(); }
   }, 60000);
+
+  it.skipIf(!haveProxy)('writes every object as an AgentSQL statement: models, memory scopes and skills with their files too', async () => {
+    const src = await openTestDb();
+    try {
+      await src.createModel('scripted', 'scripted');
+      await setupSuper(src, { model: 'scripted' });
+      const source = await exportBundle(src, [SUPER_AGENT], { name: 'atlas' });
+      const sql = bundleToSql(source, { format: 'native' });
+      expect(sql).toMatch(/^CREATE MODEL IF NOT EXISTS scripted PROVIDER scripted;$/m);
+      expect(sql).toMatch(/^CREATE MEMORY SCOPE IF NOT EXISTS super_memory/m);
+      expect(sql).toMatch(/^CREATE SKILL "data-analysis"$/m);
+      expect(sql).toMatch(/^  FILE 'scripts\/profile\.py' AS \$/m);
+      expect(sql).not.toMatch(/agentsql\.create_(model|skill|tool|agent|policy)\(|memory\.create_scope\(/);   // no function calls left
+      const translated = execFileSync(bin, ['translate'], { input: sql, encoding: 'utf8' });
+      const target = await openTestDb();
+      try {
+        await target.createModel('scripted', 'scripted', { kept: true });   // the target's own model is kept
+        await target.db.exec(translated);
+        expect(strip(await exportBundle(target, [SUPER_AGENT], { name: 'x' }))).toEqual(strip({ ...source, models: source.models.map((m: any) => ({ ...m, options: { kept: true } })) }));
+        await target.db.exec(translated);   // and again: new versions, nothing fails
+      } finally { await target.close(); }
+    } finally { await src.close(); }
+  }, 120000);
 });

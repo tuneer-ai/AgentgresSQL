@@ -22,7 +22,7 @@ export function Settings() {
       <span>Tenant</span><span className="mono">{info?.tenant}</span><span>Signed in as</span><span className="mono">{info?.principal}</span>
       <span>Schema version</span><span>{info?.schema_version ?? '—'}</span>
       <span>Executor</span><span>{info?.executor ? <Badge kind="good">running in the studio</Badge> : <Badge>none: start one with agentsql worker, or the studio with --executor</Badge>}</span>
-      <span>SQL console</span><span>{info?.native_sql ? <Badge kind="good">native statements via the proxy</Badge> : <Badge>plain SQL (start with --proxy for native statements)</Badge>}</span>
+      <span>SQL console</span><span>{info?.native_sql ? <Badge kind="good">SQL and AgentSQL statements, through the proxy</Badge> : <Badge>SQL only (start with --proxy for AgentSQL statements)</Badge>}</span>
     </div></div>
     <div className="card-head"><h2 style={{ margin: 0 }}>Models</h2><div className="right"><Btn kind="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>Add model</Btn></div></div>
     <p className="muted small">A model is a name agents refer to. Keys are never stored: a model points at an environment variable on the machine that runs agents.</p>

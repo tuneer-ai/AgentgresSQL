@@ -90,7 +90,8 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
         "CREATE" => {
             let i = if s(1) == "OR" && s(2) == "REPLACE" { 3 } else { 1 };
             match s(i) {
-                "MODEL" | "TOOL" | "AGENT" => true,
+                "MODEL" | "TOOL" | "AGENT" | "SKILL" => true,
+                "MEMORY" => s(i + 1) == "SCOPE",
                 // AgentSQL: CREATE POLICY p ON TOOL t …   Postgres RLS: CREATE POLICY p ON table [AS|FOR|TO|USING|WITH …]
                 "POLICY" => match s(i + 3) {
                     "TOOL" | "AGENT" | "SKILL" => {
@@ -487,7 +488,9 @@ impl<'a> P<'a> {
                     Some("TOOL") => self.create_tool()?,
                     Some("AGENT") => self.create_agent()?,
                     Some("POLICY") => self.create_policy()?,
-                    _ => return self.err("MODEL, TOOL, AGENT or POLICY"),
+                    Some("SKILL") => self.create_skill()?,
+                    Some("MEMORY") => self.create_memory_scope()?,
+                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL or MEMORY SCOPE"),
                 }
             }
             "GRANT" | "REVOKE" => self.grant_or_revoke()?,
@@ -551,8 +554,19 @@ impl<'a> P<'a> {
         Ok(sql)
     }
 
+    /// IF NOT EXISTS: the statement does nothing when the tenant already has an object of that name.
+    fn if_not_exists(&mut self) -> R<bool> {
+        if !self.eat("IF") {
+            return Ok(false);
+        }
+        self.expect("NOT")?;
+        self.expect("EXISTS")?;
+        Ok(true)
+    }
+
     fn create_model(&mut self) -> R<String> {
         self.expect("MODEL")?;
+        let keep = self.if_not_exists()?;
         let name = self.ident("a model name")?;
         let (mut provider, mut opts, mut secret) = (None, Map::new(), None);
         while !self.at_end() {
@@ -570,7 +584,74 @@ impl<'a> P<'a> {
             }
         }
         let provider = provider.ok_or("AgentSQL: CREATE MODEL needs PROVIDER")?;
-        Ok(format!("SELECT agentsql.create_model({}, {}, {}, {})", lit(&name), lit(&provider), jsonb(&Value::Object(opts)), opt_text(&secret)))
+        let call = format!("SELECT agentsql.create_model({}, {}, {}, {})", lit(&name), lit(&provider), jsonb(&Value::Object(opts)), opt_text(&secret));
+        Ok(if keep {
+            format!("{call} WHERE NOT EXISTS (SELECT 1 FROM agentsql.models WHERE tenant_id = agentsql.tenant() AND name = {})", lit(&name))
+        } else {
+            call
+        })
+    }
+
+    /// CREATE MEMORY SCOPE [IF NOT EXISTS] name [WITH (option = value, …)]
+    fn create_memory_scope(&mut self) -> R<String> {
+        self.expect("MEMORY")?;
+        self.expect("SCOPE")?;
+        let keep = self.if_not_exists()?;
+        let name = self.ident("a memory scope name")?;
+        let opts = if self.eat("WITH") { self.options()? } else { Map::new() };
+        let call = format!("SELECT memory.create_scope({}, {})", lit(&name), jsonb(&Value::Object(opts)));
+        Ok(if keep {
+            format!("{call} WHERE NOT EXISTS (SELECT 1 FROM memory.scopes WHERE tenant_id = agentsql.tenant() AND name = {})", lit(&name))
+        } else {
+            call
+        })
+    }
+
+    /// CREATE SKILL name DESCRIPTION '…' [TOOLS (a, b)] [FILE 'path' AS $$…$$ …] [FRONTMATTER JSON '{…}'] [WITH (…)] AS $$body$$
+    /// (clauses in any order; skill names have hyphens, so write them quoted: "data-analysis").
+    fn create_skill(&mut self) -> R<String> {
+        self.expect("SKILL")?;
+        let name = match self.peek() {
+            Token::SingleQuotedString(_) => self.literal("a skill name")?,
+            _ => self.ident("a skill name")?,
+        };
+        let (mut desc, mut body, mut tools, mut files, mut front, mut opts) = (None, None, Vec::new(), Vec::new(), None, Map::new());
+        while !self.at_end() {
+            if self.eat("DESCRIPTION") {
+                desc = Some(self.text("a description")?);
+            } else if self.eat("TOOLS") {
+                tools = self.ident_list("a tool name")?;
+            } else if self.eat("FILE") {
+                let path = self.literal("a file path such as 'templates/report.md'")?;
+                self.expect("AS")?;
+                files.push((path, self.text("the file's content")?));
+            } else if self.eat("FRONTMATTER") {
+                front = Some(self.value()?);
+            } else if self.eat("WITH") {
+                opts.extend(self.options()?);
+            } else if self.eat("AS") {
+                body = Some(self.text("the skill's instructions")?);
+            } else {
+                return self.err("DESCRIPTION, TOOLS, FILE, FRONTMATTER, WITH or AS");
+            }
+        }
+        let desc = desc.ok_or("AgentSQL: CREATE SKILL needs DESCRIPTION")?;
+        let body = body.ok_or("AgentSQL: CREATE SKILL needs AS $$instructions$$")?;
+        let files_sql = if files.is_empty() {
+            "'{}'::jsonb".to_string()
+        } else {
+            format!("jsonb_build_object({})", files.iter().map(|(p, t)| format!("{}, {}", lit(p), t.sql())).collect::<Vec<_>>().join(", "))
+        };
+        Ok(format!(
+            "SELECT agentsql.create_skill({}, {}, {}, jsonb_build_object('tools', {}, 'files', {}, 'frontmatter', {}) || {}) AS version",
+            lit(&name),
+            desc.sql(),
+            body.sql(),
+            jsonb(&json!(tools)),
+            files_sql,
+            jsonb(&front.unwrap_or_else(|| json!({}))),
+            jsonb(&Value::Object(opts))
+        ))
     }
 
     fn create_tool(&mut self) -> R<String> {
@@ -637,9 +718,10 @@ impl<'a> P<'a> {
                 sandbox.insert(k.into(), v);
             }
         }
+        // a code tool's timeout_ms is also its sandbox's, unless the sandbox gives its own
         if kind == "code" {
             if let Some(v) = opts.get("timeout_ms") {
-                sandbox.insert("timeout_ms".into(), v.clone());
+                sandbox.entry("timeout_ms").or_insert_with(|| v.clone());
             }
         }
         if !sandbox.is_empty() {

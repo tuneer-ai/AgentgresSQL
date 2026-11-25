@@ -417,7 +417,7 @@ export const ACTIONS: Record<string, Handler> = {
   import_sql: async (a, c) => {
     const sql = String(req(a, 'sql'));
     const native = usesNativeSql(sql);
-    if (native && !c.opts.consoleDb) throw new HttpError(400, 'this script uses native statements (CREATE AGENT …): start the studio with --proxy, or export it as plain SQL');
+    if (native && !c.opts.consoleDb) throw new HttpError(400, 'this script uses AgentSQL statements (CREATE AGENT …): start the studio with --proxy, or export it as SQL');
     const db = native ? c.opts.consoleDb! : c.client.db;
     try { await db.exec(sql); }
     catch (e: any) { throw new HttpError(400, `the script failed and was rolled back: ${String(e.message).replace(/^error: /, '')}`); }

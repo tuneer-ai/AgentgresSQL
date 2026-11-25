@@ -53,11 +53,11 @@ Usage:
                                                         HTTP gateway for conversations with Server-Sent Events
   agentsql studio --db <spec> [--port 7700] [--token t] [--executor] [--mcp f.json] [--proxy <postgres url via agentsql-proxy>]
                                                         Web console: build, run, chat, approve, memory, evals, SQL
-  agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]
+  agentsql export <agent>... --db <spec> [--format sql|agentsql|json] [--out file]
                                                         An agent with its subagents, tools, skills, policies, tests, models
                                                         and memory scope, as a SQL script (default) or a JSON bundle
   agentsql import <file.sql|file.json> --db <spec> [--proxy <url>] [--overwrite]
-                                                        Recreate exported agents on this database (native SQL needs --proxy)
+                                                        Recreate exported agents on this database (AgentSQL statements need --proxy)
   agentsql grant <privs> <kind> <name> <grantee> --db <spec> [--grant-option] [--with-tools]
                                                         Grant privileges (comma-separated, e.g. INVOKE or "EXECUTE,USE")
   agentsql revoke <privs> <kind> <name> <grantee> --db <spec> [--cascade] [--with-tools]
@@ -203,11 +203,11 @@ async function main() {
     }
     case 'export': {
       const agents = pos.slice(1);
-      if (!agents.length) throw new Error('usage: agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]');
+      if (!agents.length) throw new Error('usage: agentsql export <agent>... --db <spec> [--format sql|agentsql|json] [--out file]');
       const c = await open(flags);
       const b = await exportBundle(c, agents, { name: flags.name ?? agents.join('+') });
-      const fmt = flags.format ?? 'sql';
-      if (!['sql', 'native', 'json'].includes(fmt)) throw new Error('--format must be sql, native or json');
+      const fmt = flags.format === 'agentsql' ? 'native' : flags.format ?? 'sql';   // native: the earlier name, still accepted
+      if (!['sql', 'native', 'json'].includes(fmt)) throw new Error('--format must be sql, agentsql or json');
       const text = fmt === 'json' ? JSON.stringify(b, null, 2) + '\n' : bundleToSql(b, { format: fmt as SqlFormat });
       if (flags.out) { fs.writeFileSync(flags.out, text); console.error(`wrote ${flags.out}: ${b.agents.length} agents, ${b.tools.length} tools, ${b.policies.length} policies, ${b.skills.length} skills`); }
       else process.stdout.write(text);

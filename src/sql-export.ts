@@ -4,7 +4,7 @@
  * and their tests, models and memory scope.
  *
  * - format 'sql' (default): calls to the AgentSQL SQL functions. Runs on plain Postgres.
- * - format 'native': CREATE TOOL / CREATE AGENT / CREATE POLICY statements, easier to read and edit.
+ * - format 'native': AgentSQL statements (CREATE MODEL / MEMORY SCOPE / SKILL / TOOL / AGENT / POLICY), easier to read and edit.
  *   Needs agentsql-proxy. Skills, models, memory scopes and tests stay as function calls, which the
  *   proxy passes through.
  *
@@ -39,7 +39,7 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
     `-- AgentSQL export: ${b.name}${b.description ? ` (${b.description.replace(/\s+/g, ' ').slice(0, 200)})` : ''}`,
     `-- Agents: ${names}. Exported ${(opts.exportedAt ?? new Date()).toISOString()}.`,
     native
-      ? '-- Native SQL: run it through agentsql-proxy: agentsql import this.sql --db … --proxy postgres://…@proxy-host:6432/db,\n--   or psql "postgres://…@proxy-host:6432/db" -v ON_ERROR_STOP=1 -o /dev/null -f this.sql'
+      ? '-- AgentSQL statements (CREATE AGENT, CREATE SKILL, …): run it through agentsql-proxy: agentsql import this.sql --db … --proxy postgres://…@proxy-host:6432/db,\n--   or psql "postgres://…@proxy-host:6432/db" -v ON_ERROR_STOP=1 -o /dev/null -f this.sql'
       : '-- Run it on a database with the AgentSQL schema (agentsql migrate): agentsql import this.sql --db …,\n--   or psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -o /dev/null -f this.sql, or paste it in the studio\'s SQL console',
     '-- One transaction. Running it again adds new versions of tools, agents, policies and skills; existing models and',
     '-- memory scopes are kept. Secrets are references (env:VAR): set them where the executor runs.',
@@ -54,6 +54,7 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
   if (b.models?.length) {
     section('models (kept if the target already has one with the same name)');
     for (const m of b.models) {
+      if (native) { out.push(nativeSql.model(m.name, m.provider, m.options ?? {}, m.secret_ref ?? null, { ifNotExists: true })); continue; }
       out.push(`SELECT agentsql.create_model(${sqlText(m.name)}, ${sqlText(m.provider)}, ${json(m.options ?? {})}, ${sqlText(m.secret_ref ?? null)})`
         + `\n  WHERE NOT EXISTS (SELECT 1 FROM agentsql.models WHERE ${T} AND name = ${sqlText(m.name)});`);
     }
@@ -61,6 +62,7 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
   if (b.memory_scopes?.length) {
     section('memory scopes (kept if they exist)');
     for (const s of b.memory_scopes) {
+      if (native) { out.push(nativeSql.memoryScope(s.name, s.options ?? {}, { ifNotExists: true })); continue; }
       out.push(`SELECT memory.create_scope(${sqlText(s.name)}, ${json(s.options ?? {})})`
         + `\n  WHERE NOT EXISTS (SELECT 1 FROM memory.scopes WHERE ${T} AND name = ${sqlText(s.name)});`);
     }
@@ -69,6 +71,7 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
     section('skills');
     for (const s of b.skills) {
       const o: Record<string, unknown> = { tools: s.tools ?? [], files: s.files ?? {}, frontmatter: s.frontmatter ?? {}, status: s.status === 'draft' ? 'draft' : 'active', source: 'imported' };
+      if (native) { out.push(nativeSql.skill({ name: s.name, description: s.description, body: s.body, tools: s.tools ?? [], files: s.files ?? {}, frontmatter: s.frontmatter ?? {}, status: o.status, source: 'imported' })); continue; }
       out.push(`SELECT agentsql.create_skill(${sqlText(s.name)}, ${sqlText(s.description)},\n${sqlText(s.body)},\n${json(o)});`);
     }
   }
@@ -112,4 +115,4 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
 }
 
 /** Whether a script uses native statements (and so must run through agentsql-proxy). */
-export const usesNativeSql = (sql: string) => /^\s*(CREATE\s+(OR\s+REPLACE\s+)?(MODEL|TOOL|AGENT|POLICY|SKILL)|ADD\s+TEST|RUN\s+AGENT|ATTACH\s+SKILL)\b/im.test(sql);
+export const usesNativeSql = (sql: string) => /^\s*(CREATE\s+(OR\s+REPLACE\s+)?(MODEL|TOOL|AGENT|POLICY|SKILL|MEMORY\s+SCOPE)|ADD\s+TEST|RUN\s+AGENT|ATTACH\s+SKILL)\b/im.test(sql);
