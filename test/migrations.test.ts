@@ -123,6 +123,7 @@ describe('migrations', () => {
       '0006': '53bcafffe691cc48adeb6002f099593d6fdbe5a569128d4c0be7de772595698a',
       '0007': 'dc29a762d5ce4876c979cbb06d851f9cd70cb295bc40618bca1ce422502a77ae',
       '0008': '9e85af64b656c295ff08fda8fe46488820808288e47a7cb70111dee3302cfae9',
+      '0009': '7f2ed0a9046c9bfe498909075135c8304cae7a7e2536ed9277e8c9241401cd77',
     };
     const files = readMigrations(sqlDir()).filter((m) => m.kind === 'versioned');
     for (const m of files) {

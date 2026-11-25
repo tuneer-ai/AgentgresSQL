@@ -240,7 +240,8 @@ BEGIN
            'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox,
            'max_result_bytes', t.max_result_bytes)), '[]')
     INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
-      AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))));
+      AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))
+           OR t.name = ANY (agentsql.built_tools(r.tenant_id, a.name)));   -- and the code tools it built itself
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
   IF r.plan_id IS NOT NULL THEN
     -- the goal's merged graph comes along for identical matches with more than one remembered path

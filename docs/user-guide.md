@@ -547,9 +547,17 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 | `compact_at_tokens`, `history_window` | 60% of context, 4 | Summarize older turns when the prompt gets large |
 | `memory_scope`, `memory_mode` | none | Learn from finished runs and reuse plans (section 13) |
 | `max_repeated_failures` | 3 | Stop calling a tool that keeps failing the same way |
+| `build_tools` | off | The agent can write sandboxed code tools of its own with a built-in `build_tool` (see below). Limits: `max_built_tools` (20), `max_built_tool_bytes` (20000) |
 | `tool_search` | `auto` | With more tools (or skills) than `tool_search_threshold` (15), the model is sent only some and finds the rest with a built-in `search_tools`; `always` or `off` to choose. `tool_search_core` lists tools always sent |
 | `max_depth`, `max_fanout` | 3, 10 | Subagent tree limits |
 | `require_eval` | none | New versions stay candidates until an eval passes (section 12) |
+
+**Tools an agent builds.** With `build_tools`, an agent that needs something none of its tools does (parse a format, compute a metric, reshape data) can write a tool for it with `build_tool(name, description, language, params, code)`. Only code tools: Python or JavaScript in the sandbox, with no network, no files and no database, so a built tool can compute but not reach anything. The arguments are in `input`, and the value of the last expression is the result.
+
+- **Kept for the agent.** It can call the tool from its next turn and in later runs. Building again with the same name makes a new version. Another agent can't call it or take its name, and a person's tool's name is never taken.
+- **Visible and yours to change.** Studio marks it "built by <agent>", with the run that built it. A person can change it (it stays the agent's), attach it to other agents, or delete it. An export of the agent includes it as one of its tools.
+- **Same rules as any tool.** Every call passes the gate and the policies. With grants enforced, building needs `CREATE TOOL:code` for the agent, and for the caller when the run acts with the caller's rights. Python code tools also need the executor to allow Python in enforced tenants. Building isn't part of learned plans; the tool simply exists next time.
+- **Only through `build_tool`.** Which agent built a tool can't be set by hand, since that would attach a tool to someone else's agent.
 
 **Tool search.** An agent with many tools pays for every tool's description on every model call, and picks worse when similar tools crowd each other. With tool search on, the model is sent the built-ins, any `tool_search_core` tools and the tools it has already used or loaded; the prompt says how many more there are. It calls `search_tools(query)` (or `search_tools(names)`) and the matching tools are sent from its next turn on, for the rest of the run. Matching is by meaning when the executor has an embedding model, and by words otherwise. Skills work the same way when there are many: only loaded ones are listed, and search finds the rest (load one with `load_skill`). A remembered plan's tools are sent from the start.
 
