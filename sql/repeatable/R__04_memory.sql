@@ -125,12 +125,17 @@ BEGIN
 END $$;
 
 -- The plan graph of one finished run, and the step behind each node (for branch conditions).
--- Whether a remembered plan was ever signed off: one of the successful runs it was learned from had
--- its plan approved. Under plan_approval 'new_only' only such a plan is reused without sign-off.
-CREATE OR REPLACE FUNCTION memory.plan_signed_off(p_plan uuid, p_tenant text) RETURNS boolean LANGUAGE sql STABLE AS $$
+-- Whether a remembered plan was signed off for this agent: one of the runs it was learned from was a run
+-- of the same agent that succeeded with its plan approved (so under APPROVE PLAN on this agent). Under
+-- plan_approval 'new_only' only such a plan is reused without sign-off. Another agent sharing the
+-- memory scope, signed off by its own approvers, doesn't count.
+DROP FUNCTION IF EXISTS memory.plan_signed_off(uuid, text);
+CREATE OR REPLACE FUNCTION memory.plan_signed_off(p_plan uuid, p_tenant text, p_agent text) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT CASE WHEN p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN false ELSE (SELECT EXISTS (SELECT 1 FROM memory.plans p JOIN memory.plan_provenance pp ON pp.plan_id = p.plan_id
+                 JOIN agentsql.runs r ON r.run_id = pp.run_id
                  JOIN agentsql.steps s ON s.run_id = pp.run_id
                  WHERE p.plan_id = p_plan AND p.tenant_id = p_tenant AND pp.success
+                   AND r.tenant_id = p_tenant AND r.agent_name = p_agent AND r.status = 'succeeded'   -- the outcome itself, not a flag set afterwards
                    AND s.kind = 'plan' AND s.status = 'committed' AND s.args->>'approval' = 'required')) END
 $$;
 
