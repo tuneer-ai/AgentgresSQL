@@ -77,6 +77,13 @@ BEGIN
   IF p_opts ? 'budget_usd' AND (a.budget_usd IS NULL OR (p_opts->>'budget_usd')::numeric > a.budget_usd) THEN
     PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to raise its budget for a run');
   END IF;
+  -- made-up tool results are for testing the agent: policies that look at earlier results (step_exists)
+  -- would believe them, while real tools still run after them. Mocks, or a stub run that doesn't
+  -- replay a recorded run, need ALTER
+  IF jsonb_typeof(p_opts->'mocks') = 'array' AND jsonb_array_length(p_opts->'mocks') > 0
+     OR (p_opts->>'sandbox' = 'stub' AND p_opts->>'replay_of' IS NULL) THEN
+    PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to run it with made-up tool results (mocks or stub mode)');
+  END IF;
   IF p_opts->>'memory' IS NOT NULL AND coalesce((rank_of->>(p_opts->>'memory'))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
     PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to give a run more memory access than the agent has');
   END IF;
@@ -101,7 +108,14 @@ BEGIN
     -- the same key from the same person is the same run; nobody else's run is found this way
     SELECT x.run_id INTO rid FROM agentsql.runs x WHERE x.tenant_id = agentsql.tenant() AND x.idempotency_key = p_opts->>'idempotency_key'
       AND x.invoker IS NOT DISTINCT FROM p_invoker;
-    IF rid IS NOT NULL THEN RETURN rid; END IF;
+    IF rid IS NOT NULL THEN
+      -- ... and for the same agent and conversation: an old run doesn't become another thread's run
+      IF NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = rid AND x.agent_name = agent
+                     AND x.thread_id IS NOT DISTINCT FROM (p_opts->>'thread_id')::uuid) THEN
+        PERFORM agentsql.raise('AS100', 'that idempotency key was used for another run');
+      END IF;
+      RETURN rid;
+    END IF;
   END IF;
   IF p_opts ? 'parent_run_id' THEN
     SELECT * INTO parent FROM agentsql.runs WHERE run_id = (p_opts->>'parent_run_id')::uuid;
@@ -668,6 +682,11 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.replay_run(p_run uuid, overrides jsonb DEFAULT '{}') RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE r agentsql.runs; prev text; rid uuid;
 BEGIN
+  -- a replay is of a run in this tenant: one from another tenant (even an open one, where anyone may
+  -- claim anything) would have its options checked there, not here
+  IF NOT EXISTS (SELECT 1 FROM agentsql.runs x WHERE x.run_id = p_run AND x.tenant_id = agentsql.tenant()) THEN
+    PERFORM agentsql.raise('AS101', format('run %s not found', p_run));
+  END IF;
   r := agentsql.require_run_operator(p_run, 'replay');
   PERFORM agentsql.require_run_access(p_run, 'trace');   -- a replay repeats every step, so it shows them all
   -- checked like run options, with the version and model the replay will really use (replaying an old
