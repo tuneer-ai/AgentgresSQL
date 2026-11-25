@@ -358,6 +358,7 @@ export function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDon
     <div className="title"><Hand size={16} color="var(--warn)" />Approval needed{ap.approver_role && <Badge kind="warn">{ap.approver_role}</Badge>}<span className="muted small" style={{ fontWeight: 400 }}>· {ap.policy_name}</span></div>
     <div className="small" style={{ marginBottom: 8 }}>{req.message ?? (ap.policy_name === 'plan_approval' ? 'The agent wants sign-off on its plan before acting.' : `${ap.agent_name ?? 'The agent'} wants to call ${ap.tool_name ?? req.tool ?? 'a tool'}.`)}</div>
     {req.plan ? <Markdown className="plan-md" text={Array.isArray(req.plan) ? req.plan.map((p: string, i: number) => `${i + 1}. ${p}`).join('\n') : text(req.plan)} /> : <Json v={req.args ?? req} max={1200} />}
+    {Array.isArray(req.allowed_tools) && <p className="muted">Approving lets the agent use: {req.allowed_tools.length ? req.allowed_tools.join(', ') : 'no tools'}</p>}
     <div className="row mt wrap">
       <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
       <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />

@@ -69,8 +69,9 @@ BEGIN
     PERFORM agentsql.raise('AS101', format('agent "%s" not found', agent));
   END IF;
   -- the thread's options apply to every run on it: check them now, as for run_agent
-  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' THEN
-    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id or replay_of');
+  -- (and no mocks: they'd apply to the runs of whoever writes in the thread later, not just its starter)
+  IF options ? 'parent_run_id' OR options ? 'parent_step_id' OR options ? 'thread_id' OR options ? 'replay_of' OR options ? 'mocks' THEN
+    PERFORM agentsql.raise('AS100', 'a thread''s options can''t set parent_run_id, parent_step_id, thread_id, replay_of or mocks');
   END IF;
   IF options ? 'model' THEN PERFORM agentsql.check_model_choice(options->>'model', 'to use it in this conversation'); END IF;
   PERFORM agentsql.check_run_options(agentsql.tenant(), agent, coalesce(options, '{}'));
@@ -177,6 +178,13 @@ BEGIN
   SELECT * INTO act FROM agentsql.runs WHERE run_id = t.active_run_id;
   IF act.run_id IS NOT NULL AND NOT agentsql.is_terminal(act.status) THEN
     PERFORM agentsql.require_run_starter(act.run_id, 'add to it while it runs');
+    -- with plan sign-off, a new message is a new request: it waits for a run of its own (and its own
+    -- sign-off) instead of joining a run whose plan was approved without it
+    IF (SELECT a.options->>'plan_approval' FROM agentsql.agents a WHERE a.tenant_id = act.tenant_id AND a.name = act.agent_name
+        AND a.version = act.agent_version) IN ('true', 'new_only') THEN
+      UPDATE agentsql.messages SET meta = meta || '{"next_run": true}' WHERE message_id = mid;
+      RETURN jsonb_build_object('message_id', mid, 'delivered', 'next_run', 'run_id', NULL);
+    END IF;
     RETURN jsonb_build_object('message_id', mid, 'delivered', 'queued', 'run_id', act.run_id);
   END IF;
 
@@ -221,7 +229,11 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_take_messages');   -- executor-only
   r := agentsql.fence(p_run, executor);
   IF r.thread_id IS NULL OR r.parent_run_id IS NOT NULL THEN RETURN 0; END IF;
-  FOR m IN SELECT * FROM agentsql.messages WHERE thread_id = r.thread_id AND role = 'user' AND consumed_at IS NULL ORDER BY seq FOR UPDATE LOOP
+  -- only the messages of the person the run acts for: someone else's waiting message (one whose own run
+  -- couldn't start, say) must not run with this run's rights
+  FOR m IN SELECT * FROM agentsql.messages WHERE thread_id = r.thread_id AND role = 'user' AND consumed_at IS NULL
+             AND author IS NOT DISTINCT FROM r.invoker
+             AND NOT coalesce((meta->>'next_run')::boolean, false) ORDER BY seq FOR UPDATE LOOP
     UPDATE agentsql.runs SET step_count = step_count + 1 WHERE run_id = p_run RETURNING step_count INTO nseq;
     INSERT INTO agentsql.steps (tenant_id, run_id, seq, group_seq, kind, thought, args)
     VALUES (r.tenant_id, p_run, nseq, 0, 'message', m.content, jsonb_build_object('message_id', m.message_id, 'role', 'user'));

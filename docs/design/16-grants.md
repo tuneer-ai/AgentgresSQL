@@ -566,9 +566,37 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 ### From the fourteenth review
 
 - **Steps whose results are made up are marked `synthetic`** (V0007). That covers a result from a mock, a saved mock (`tool_mocks`), a recording replayed in stub mode, or a shadow-mode write, and a subagent's result when the subagent didn't run live.
-  - `step_exists` and `step_count` count synthetic steps only when the run tree's starter may ALTER its root agent, meaning someone testing it (or in an open tenant). For everyone else, a made-up "verified: true" doesn't open a policy, however the run came to have it.
+  - `step_exists` and `step_count` count synthetic steps only for the policy being evaluated, and only when the run's starter may ALTER that policy (its author, testing it). In an open tenant they always count. ALTER on an agent isn't enough: an agent's policies, and its subagents' and tools' policies, are often someone else's, and the call they gate runs live. For everyone else a made-up "verified: true" doesn't open a policy, however the run came to have it (fifteenth review).
   - Mocks, stub mode and shadow mode need no privilege of their own, so an eval runner with only RUN on the eval can run its cases with their mocks.
 - **`replay_of` is set only by `replay_run`,** which checks the run it replays. Other entry points (`run_agent`, `start_thread`, `send_message`) refuse it.
 - **A tool name that isn't a tool** (made up by the model, or put in its mouth by content it read) is blocked with a message to the model, and the run goes on. It used to fail the run.
 - **The extraction model's facts don't replace facts a tool reported or someone set.** They're skipped, so run input can't steer a shared scope's facts.
 - **Bearer tokens** for the gateway and studio are compared in constant time.
+
+### Writing policies that gate on earlier steps
+
+- **Use `step_exists` and `step_count`.** They skip made-up results. A check that queries `agentsql.steps` directly should add `AND NOT synthetic` itself.
+- **What `step_exists('ask_user', …)` checks:** an `ask_user` answer is what the run's starter typed. It doesn't verify anything the starter claims.
+- **Function tools in shadow mode** receive `sandbox: 'shadow'`. A function that fakes a dry-run result then has it stored as a real one, so a verifier shouldn't do that.
+- **A policy names tools by name.** If a verifier tool is deleted and the name is made again, possibly by someone else, the policy trusts the new tool. Delete or change such policies with the tool.
+- **A thread's options can't hold mocks.** They would apply to the runs of whoever writes in the thread later.
+
+### From the sixteenth review
+
+- **A remembered plan counts as signed off only for the agent it was signed off for.** Under `plan_approval: 'new_only'` it must have been learned from a run of the same agent that succeeded with its plan approved, so under APPROVE PLAN on that agent. Another agent sharing the memory scope, signed off by its own approvers, doesn't count. Neither does a success flag set afterwards with `record_outcome`.
+- **Approval requests say the run's sandbox mode.** In a stub or shadow run, earlier results in the trace may be made up.
+- **Evals of agents gated by someone else's `step_exists` policy:** in stub mode, a case's mocks satisfy that policy only when whoever runs the eval may ALTER the policy. Otherwise the policy denies (fails closed). Give such evals to the policy's author, or let the gated tools run live.
+
+### From the seventeenth review
+
+- **A sign-off covers the tools its plan names.** The plan step records `allowed_tools`: the agent's tools the plan text names, plus the tools of any skills it names. A plan reused from memory records the tools its own steps called. The approval request shows the list, and the planning prompt asks the model to name every tool by its exact name. After sign-off, the gate blocks any other tool ("not in the signed-off plan"), and the executor writes a new plan that needs a new sign-off. Built-ins (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`) stay allowed.
+- **A reused plan shows only itself.** With sign-off, the plan step for a remembered plan is that plan's checklist, not the goal's merged graph, which also holds paths nobody approved.
+- **Goals keep text in every script.** `normalize_goal` drops ASCII punctuation and digits only. Text in another script, or in full-width letters, stays part of the goal, so a request with instructions written that way no longer matches a signed-off one.
+- **With sign-off, a new message is a new request.** A message sent to a plan-gated agent's thread while a run is active doesn't join that run (`delivered: 'next_run'`). It starts the next run when this one ends, and that run gets its own sign-off.
+- **A sign-off belongs to the agent incarnation it was given to.** `plan_signed_off` ignores runs from before the agent was last created.
+
+### From the eighteenth review
+
+- **A sign-off's tools come only from what the approver sees.** `allowed_tools` is read from the plan's checklist items, not from notes the planner wrote around them ("pay is not needed" no longer unlocks `pay`). Studio's approval card lists the tools that approving unlocks.
+- **A run takes only its own person's messages.** A waiting message from someone else (one whose own run couldn't start, say because their access was revoked) no longer joins another person's run and runs with their rights.
+- **An email-shaped token is an address only if it looks like one.** `normalize_goal` replaces an email only when its local part has short parts and at most two dots. A long dotted "address" that hides an instruction stays in the goal as words.

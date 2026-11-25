@@ -80,6 +80,14 @@ const mentionsAny = (text: string, names: string[]) => names.some((n) => {
   return words.length > 0 && new RegExp(`\\b${words.join('[_\\-\\s]+')}\\b`, 'i').test(text);
 });
 
+/** The tools and skills text names (as mentionsAny matches them). */
+const mentioned = (text: string, names: string[]) => names.filter((n) => mentionsAny(text, [n]));
+/** The tools a remembered plan calls (its own steps, not the goal's merged graph). */
+const planToolNames = (plan: any): string[] => [...new Set<string>(
+  (plan?.version === 2 && Array.isArray(plan.nodes) ? plan.nodes.filter((n: any) => n.kind !== 'answer' && n.kind !== 'stop') : plan?.steps ?? [])
+    .map((n: any) => n.tool).filter((t: any) => typeof t === 'string'))];
+const OUTSIDE_PLAN = 'is not in the signed-off plan';
+
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -481,7 +489,12 @@ export class Executor {
     // with sign-off, only a plan that went through it (or a remembered one, under 'new_only') counts;
     // a to-do list written with update_plan doesn't stand in for it
     const counts = (s: any) => !o.plan_approval || s.args?.approval === 'required' || (o.plan_approval === 'new_only' && s.args?.source === 'memory');
-    if (plans.some((s) => (s.status === 'committed' || s.status === 'awaiting_approval') && counts(s))) return 'ok';
+    const current = [...plans].reverse().find((s) => (s.status === 'committed' || s.status === 'awaiting_approval') && counts(s));
+    // with sign-off, the agent acts within the signed-off plan: reaching for a tool outside it means a new
+    // plan, signed off again (the gate blocks the call and says so)
+    const outside = current && o.plan_approval ? ctx.steps.find((s) => s.seq > current.seq && s.status === 'blocked'
+      && (s.policy_result ?? []).some((p: any) => String(p.message ?? '').includes(OUTSIDE_PLAN))) : undefined;
+    if (current && !outside) return 'ok';
     // A request that needs no tools (a greeting, say) gets no plan. If the agent then reaches for a
     // tool anyway, the gate blocks it and it plans now, without the no-plan option.
     const skipped = [...ctx.steps].reverse().find((s) => s.kind === 'note' && s.args?.plan === 'none');
@@ -494,21 +507,24 @@ export class Executor {
       await this.finish(ctx.run.run_id, 'failed', `plan rejected ${rejected.length} times`);
       return 'stop';
     }
-    const feedback = rejected.length ? (rejected.at(-1)!.policy_result ?? []).map((p: any) => p.message).join('; ') : '';
+    const feedback = outside ? `The agent needs ${outside.tool_name}, which the signed-off plan doesn't include. Write a new plan for the rest of the task that includes it.`
+      : rejected.length ? (rejected.at(-1)!.policy_result ?? []).map((p: any) => p.message).join('; ') : '';
     // a remembered plan stands in for sign-off only if a person once signed it off
     const fromMemory = ctx.plan?.source === 'identical' && !feedback && (o.plan_approval !== 'new_only'
-      || !!(await this.db.query('SELECT memory.plan_signed_off($1, $2) AS ok', [ctx.plan!.plan_id, ctx.run.tenant_id])).rows[0]?.ok);
+      || !!(await this.db.query('SELECT memory.plan_signed_off($1, $2, $3) AS ok', [ctx.plan!.plan_id, ctx.run.tenant_id, ctx.run.agent_name])).rows[0]?.ok);
     const needsSignoff = o.plan_approval === true || (o.plan_approval === 'new_only' && !fromMemory);
     let text: string | null;
     let source: string;
     if (fromMemory) {
-      text = (ctx.plan!.graph ? graphChecklist(ctx.plan!.graph) : planChecklist(ctx.plan!.plan)) || ctx.plan!.gherkin;
+      // with sign-off, only the plan that was signed off: the goal's merged graph also holds paths nobody approved
+      text = (o.plan_approval ? planChecklist(ctx.plan!.plan) : (ctx.plan!.graph ? graphChecklist(ctx.plan!.graph) : planChecklist(ctx.plan!.plan)))
+        || ctx.plan!.gherkin;
       source = 'memory';
     } else {
       // the planning prompt lets a request that needs no tools reply NO_PLAN; that is honoured only on a first plan
       const mayPass = !feedback && !skipped;
-      text = await this.complete(ctx, 'plan', feedback
-        ? `Your previous plan was rejected at sign-off. Reviewer feedback: ${feedback}\nWrite a new plan that addresses it.`
+      text = await this.complete(ctx, 'plan', outside ? feedback
+        : feedback ? `Your previous plan was rejected at sign-off. Reviewer feedback: ${feedback}\nWrite a new plan that addresses it.`
         : skipped ? 'You started to act without a plan, but this request needs tools. Write the plan; NO_PLAN is not an option now.' : '');
       source = 'model';
       // No plan is needed when the planner says so, or (for plans that need sign-off) writes a "plan"
@@ -522,8 +538,23 @@ export class Executor {
     }
     if (!text) return 'ok';
     const items = parsePlanItems(text);
+    // what this plan lets the agent call once signed off: the tools it names, and the tools of the skills
+    // it names (a remembered plan: its own steps)
+    let allowed: string[] | undefined;
+    if (o.plan_approval) {
+      if (fromMemory) allowed = planToolNames(ctx.plan!.plan);
+      else {
+        // only from what the approver is shown (the plan's items), not notes around them
+        const shown = items.length ? items.map((i) => i.task).join('\n') : text;
+        const toolNames = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => t.name);
+        const skills = mentioned(shown, ctx.agent.skills ?? []);
+        const skillTools = skills.length
+          ? ((await this.db.query('SELECT agentsql.skill_tools($1, $2) AS t', [ctx.run.tenant_id, skills])).rows[0]?.t ?? []) : [];
+        allowed = [...new Set([...mentioned(shown, toolNames), ...skillTools])];
+      }
+    }
     await this.note(ctx, 'plan', items.length ? renderTodo(items) : text, {
-      source, items, revision: rejected.length,
+      source, items, revision: rejected.length, ...(allowed ? { allowed_tools: allowed } : {}),
       ...(fromMemory ? { plan_id: ctx.plan!.plan_id } : {}),
       ...(needsSignoff ? { approval: 'required' } : {}),
     });
