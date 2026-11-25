@@ -58,7 +58,9 @@ CREATE OR REPLACE FUNCTION memory.normalize_goal(t text) RETURNS text LANGUAGE s
           regexp_replace(lower(coalesce(t, '')), '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}', ' <email> ', 'g'),
         '\m[a-z]{1,4}-\d+\M', ' <id> ', 'g'),
       '\$?\m\d+(\.\d+)?\M', ' <num> ', 'g'),
-    '[^a-z<>\s]', ' ', 'g'),
+    -- ASCII punctuation and leftover digits go; letters of every script stay (text in another script, or
+    -- full-width letters, is part of the request: stripping it let different requests match one goal)
+    '[\x01-\x3b\x3d\x3f-\x40\x5b-\x60\x7b-\x7f]', ' ', 'g'),
   '\s+', ' ', 'g'))
 $$;
 
@@ -130,14 +132,18 @@ END $$;
 -- plan_approval 'new_only' only such a plan is reused without sign-off. Another agent sharing the
 -- memory scope, signed off by its own approvers, doesn't count.
 DROP FUNCTION IF EXISTS memory.plan_signed_off(uuid, text);
-CREATE OR REPLACE FUNCTION memory.plan_signed_off(p_plan uuid, p_tenant text, p_agent text) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT CASE WHEN p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN false ELSE (SELECT EXISTS (SELECT 1 FROM memory.plans p JOIN memory.plan_provenance pp ON pp.plan_id = p.plan_id
+CREATE OR REPLACE FUNCTION memory.plan_signed_off(p_plan uuid, p_tenant text, p_agent text) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF p_tenant IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN false; END IF;
+  RETURN EXISTS (SELECT 1 FROM memory.plans p JOIN memory.plan_provenance pp ON pp.plan_id = p.plan_id
                  JOIN agentsql.runs r ON r.run_id = pp.run_id
                  JOIN agentsql.steps s ON s.run_id = pp.run_id
                  WHERE p.plan_id = p_plan AND p.tenant_id = p_tenant AND pp.success
                    AND r.tenant_id = p_tenant AND r.agent_name = p_agent AND r.status = 'succeeded'   -- the outcome itself, not a flag set afterwards
-                   AND s.kind = 'plan' AND s.status = 'committed' AND s.args->>'approval' = 'required')) END
-$$;
+                   -- by this incarnation of the agent: a sign-off for a dropped agent of the same name doesn't carry over
+                   AND r.created_at >= coalesce(agentsql.agent_since(p_tenant, p_agent), '-infinity')
+                   AND s.kind = 'plan' AND s.status = 'committed' AND s.args->>'approval' = 'required');
+END $$;
 
 CREATE OR REPLACE FUNCTION memory.build_plan(p_run uuid, OUT plan jsonb, OUT node_steps uuid[]) LANGUAGE plpgsql STABLE AS $$
 DECLARE r agentsql.runs; a agentsql.agents; inp text; st record; nodes jsonb := '[]'; edges jsonb := '[]'; prior jsonb := '[]';

@@ -634,7 +634,7 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.steps_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   r agentsql.runs; a agentsql.agents; d jsonb; err text; phase text; spent numeric; b record;
-  lim int; n_fail int; n_msgs int; last_msg text; tv int; tk text;
+  lim int; n_fail int; n_msgs int; last_msg text; tv int; tk text; pargs jsonb;
 BEGIN
   IF TG_OP = 'UPDATE' AND NOT (OLD.status = 'awaiting_approval' AND NEW.status = 'proposed') THEN
     IF NEW.status = OLD.status THEN RETURN NEW; END IF;
@@ -681,7 +681,7 @@ BEGIN
     IF b.approval_id IS NULL THEN
       INSERT INTO agentsql.approvals (tenant_id, run_id, step_id, policy_name, policy_version, approver_role, request, expires_at)
       VALUES (r.tenant_id, r.run_id, NEW.step_id, 'plan_approval', 0, a.options->>'plan_approver_role',
-              jsonb_build_object('agent', r.agent_name, 'kind', 'plan', 'plan', NEW.thought, 'items', NEW.args->'items', 'input', r.input),
+              jsonb_build_object('agent', r.agent_name, 'kind', 'plan', 'plan', NEW.thought, 'items', NEW.args->'items', 'allowed_tools', coalesce(NEW.args->'allowed_tools', '[]'::jsonb), 'input', r.input),
               now() + coalesce((a.options->>'plan_approval_ttl')::interval, interval '7 days'));
       NEW.status := 'awaiting_approval';
       NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'plan_approval', 'outcome', 'require_approval', 'message', 'Plan needs sign-off before the agent acts'));
@@ -740,6 +740,19 @@ BEGIN
                               OR (a.options->>'plan_approval' = 'new_only' AND p.args->>'source' = 'memory'
                                   AND memory.plan_signed_off((p.args->>'plan_id')::uuid, r.tenant_id, r.agent_name)))) THEN
       err := format('agent %s needs a signed-off plan before it uses tools; %s cannot run yet', a.name, NEW.tool_name);
+    END IF;
+    -- ... and acts within it: the tools the signed-off plan names (or, reused from memory, the remembered
+    -- plan's own steps). A tool outside it needs a new plan and a new sign-off.
+    IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
+       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file') THEN
+      SELECT p.args INTO pargs FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
+        AND (p.args->>'approval' = 'required'
+             OR (a.options->>'plan_approval' = 'new_only' AND p.args->>'source' = 'memory'
+                 AND memory.plan_signed_off((p.args->>'plan_id')::uuid, r.tenant_id, r.agent_name)))
+      ORDER BY p.seq DESC LIMIT 1;
+      IF NOT (coalesce(pargs->'allowed_tools', '[]'::jsonb) ? NEW.tool_name) THEN
+        err := format('%s is not in the signed-off plan; a plan that includes it needs a new sign-off', NEW.tool_name);
+      END IF;
     END IF;
     -- grants: the agent's, and the caller's (runs act with the caller's rights)
     IF err IS NULL AND agentsql.enforced(r.tenant_id) THEN
