@@ -14,7 +14,7 @@ describe('studio Markdown and highlighting', () => {
     expect(out).toMatch(/<table>.*<th>a<\/th>.*<td>2<\/td>/s);
     expect(out).toMatch(/<input[^>]*checked/);
     expect(out).toContain('<span class="hljs-keyword">import</span> os');
-    expect(out).toContain('<span class="lang">python</span>');
+    expect(out).toContain('<div class="code-head"><span>python</span>');
   });
 
   it("doesn't let model output run in the page", () => {
@@ -49,7 +49,7 @@ describe('studio Markdown and highlighting', () => {
     expect(out).toContain('&quot;path&quot;');
     expect(out).toContain('<span class="hljs-keyword">def</span>');
     const py = html(h(Value, { v: { code: 'xs = [1, 2]\nsum(xs)' }, tool: 'run_python' }));
-    expect(py).toContain('<span class="lang">python</span>');
+    expect(py).toContain('<div class="code-head"><span>python</span>');
   });
 
   it('takes the prose out of an answer and keeps its short fields', () => {

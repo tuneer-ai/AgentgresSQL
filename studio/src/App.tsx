@@ -18,6 +18,9 @@ import { SqlConsole } from './pages/Sql';
 import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
 
+// pages laid out as a conversation (the default route is the home page)
+const KNOWN = new Set(['inbox', 'feed', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'evals', 'policies', 'sql', 'usage', 'settings']);
+
 export function App() {
   const [info, setInfo] = useState<any>();
   const [error, setError] = useState<string>();
@@ -74,7 +77,7 @@ function Shell() {
   }
   return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'mobile-open' : ''}`}>
     <Sidebar page={page} onCollapse={() => setCollapsed(true)} onSearch={() => setPalette(true)} onZip={() => setZip(true)} />
-    <main className="main">
+    <main className={`main ${['home', 'chat'].includes(page) || !KNOWN.has(page) ? 'convo' : ''}`}>
       <div className="topbar">
         {(collapsed) && <button className="icon-btn" onClick={() => setCollapsed(false)} title="Show sidebar"><PanelLeft size={18} /></button>}
         <button className="icon-btn mobile-only" onClick={() => setMobile((m) => !m)} title="Menu"><Menu size={20} /></button>
