@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, Bot, ExternalLink, Hand, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Zap } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Empty, ErrorBox, PageHead, Seg, Spinner, ago, dur, go, href, money, useAction, useQuery } from '../ui';
+import { Badge, Btn, Empty, ErrorBox, Markdown, PageHead, Seg, Spinner, ago, dur, go, href, money, useAction, useQuery } from '../ui';
+import { Highlighted, answerText } from '../rich';
 
 /**
  * The feed: one post per finished run, newest first, like a timeline. New posts collect behind a
@@ -106,30 +107,6 @@ export function Feed() {
 const COLORS = ['#4f56c9', '#1f7a55', '#b4532a', '#8a3fb8', '#2a72b4', '#a3366a', '#5c7a1f', '#a17a12'];
 const colorOf = (s: string) => COLORS[[...s].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % COLORS.length];
 
-/**
- * What to show from a run's output. A string is the post. For an object, a prose field (answer, reason,
- * …) is the post and its other short fields (decision: approve · amount: 42) go on a line under it; an
- * object with nothing like that is shown as JSON.
- */
-const PROSE = ['answer', 'text', 'message', 'summary', 'reply', 'response', 'result', 'reason', 'explanation'];
-function answerText(out?: string | null): { text: string; json: boolean; fields: [string, string][] } | null {
-  if (!out) return null;
-  const s = out.trim();
-  const plain = (text: string) => ({ text, json: false, fields: [] as [string, string][] });
-  if (!s.startsWith('{') && !s.startsWith('[')) return plain(s);
-  let v: any;
-  try { v = JSON.parse(s); } catch { return plain(s); }
-  if (typeof v === 'string') return plain(v);
-  if (v && typeof v === 'object' && !Array.isArray(v)) {
-    const key = PROSE.find((k) => typeof v[k] === 'string' && v[k].trim());
-    const fields = Object.entries(v).filter(([k, x]) => k !== key && (typeof x === 'number' || typeof x === 'boolean' || (typeof x === 'string' && x.length <= 40)))
-      .map(([k, x]) => [k.replace(/_/g, ' '), String(x)] as [string, string]);
-    const rest = Object.keys(v).length - fields.length - (key ? 1 : 0);
-    if (key && rest === 0) return { text: v[key], json: false, fields };
-  }
-  return { text: JSON.stringify(v, null, 2), json: true, fields: [] };
-}
-
 const PROBLEM: Record<string, string> = { failed: 'Failed', cancelled: 'Cancelled', budget_exceeded: 'Over budget', timed_out: 'Timed out' };
 
 function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
@@ -162,7 +139,8 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
         {PROBLEM[p.status] && <Badge kind={p.status === 'cancelled' ? '' : 'bad'}>{PROBLEM[p.status]}</Badge>}
       </div>
       {p.input && <div className="post-ask"><span className="muted">{p.invoker} asked</span> {p.input}</div>}
-      {ans && <div className={`post-body ${ans.json ? 'json' : ''} ${long && !open ? 'clamp' : ''}`}>{ans.text}</div>}
+      {ans && (ans.json ? <div className={`post-body json ${long && !open ? 'clamp' : ''}`}><Highlighted code={ans.text} lang="json" /></div>
+        : <Markdown className={`post-body ${long && !open ? 'clamp' : ''}`} text={ans.text} />)}
       {long && <button className="link-btn" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
       {ans && ans.fields.length > 0 && <div className="post-fields">{ans.fields.map(([k, v]) => <span key={k}><span className="muted">{k}</span> {v}</span>)}</div>}
       {PROBLEM[p.status] && p.status_reason && <div className="post-reason">{p.status_reason}</div>}
@@ -184,7 +162,7 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
       </div>
       {p.replies.length > 0 && <div className="post-replies">{p.replies.map((r: any, i: number) => <div key={i} className="reply">
         <div className="reply-avatar">{String(r.by).slice(0, 1).toUpperCase()}</div>
-        <div><div className="small"><b>{r.by}</b> <span className="muted">· {ago(r.at)}</span></div><div className="reply-text">{r.text}</div></div>
+        <div><div className="small"><b>{r.by}</b> <span className="muted">· {ago(r.at)}</span></div><Markdown className="reply-text" text={String(r.text ?? '')} /></div>
       </div>)}</div>}
       {replying && <div className="reply-box">
         <textarea className="textarea" autoFocus rows={2} value={reply} placeholder="Add a note on this run…" onChange={(e) => setReply(e.target.value)}

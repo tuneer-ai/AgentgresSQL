@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { FlaskConical, Play, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, parseJson, short, text, useAction, useInfo, useQuery } from '../ui';
+import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, parseJson, short, text, useAction, useInfo, useQuery } from '../ui';
 
 const SCORER_KINDS: Record<string, { label: string; spec: string }> = {
   exact: { label: 'A field equals the expected value', spec: '{"field": "action"}' },
@@ -127,11 +127,11 @@ function CaseDialog({ dataset, tools, onClose, onDone }: { dataset: string; tool
     <ErrorBox error={err} />
     <div className="grid g2"><div>
       <Field label="Input"><textarea className="textarea" value={input} onChange={(e) => setInput(e.target.value)} placeholder="checkout-api is returning 500s" /></Field>
-      <Field label="Expected answer" hint="JSON; scorers compare fields of it"><textarea className="textarea code" value={expected} onChange={(e) => setExpected(e.target.value)} /></Field>
+      <Field label="Expected answer" hint="JSON; scorers compare fields of it"><CodeEditor lang="json" value={expected} onChange={(v) => setExpected(v)} /></Field>
       <Field label="Must call" hint="tools, comma separated"><input className="input mono" value={mustCall} onChange={(e) => setMustCall(e.target.value)} /></Field>
       <Field label="Must not call"><input className="input mono" value={mustNot} onChange={(e) => setMustNot(e.target.value)} /></Field>
     </div><div>
-      <Field label="Mocks" hint="every external and write tool the agent might call; a call with no mock fails the case (AS700)"><textarea className="textarea code" style={{ minHeight: 300 }} value={mocks} onChange={(e) => setMocks(e.target.value)} /></Field>
+      <Field label="Mocks" hint="every external and write tool the agent might call; a call with no mock fails the case (AS700)"><CodeEditor lang="json" style={{ minHeight: 300 }} value={mocks} onChange={(v) => setMocks(v)} /></Field>
     </div></div>
     {preview && <Code sql={preview} wrap />}
   </Modal>;
@@ -150,7 +150,7 @@ function Scorers() {
     {creating && <Modal title="New scorer" onClose={() => setCreating(false)} foot={<><Btn onClick={() => setCreating(false)}>Cancel</Btn><Btn kind="primary" disabled={busy || !f.name} onClick={() => void save()}>Save</Btn></>}>
       <Field label="Name"><input className="input mono" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_') })} /></Field>
       <Field label="Kind"><select className="select" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, spec: SCORER_KINDS[e.target.value].spec })}>{Object.entries(SCORER_KINDS).map(([k, v]) => <option key={k} value={k}>{k}: {v.label}</option>)}</select></Field>
-      <Field label="Spec" hint="JSON"><textarea className="textarea code" value={f.spec} onChange={(e) => setF({ ...f, spec: e.target.value })} /></Field>
+      <Field label="Spec" hint="JSON"><CodeEditor lang="json" value={f.spec} onChange={(v) => setF({ ...f, spec: v })} /></Field>
       <Code sql={nativeSql.scorer(f.name || '…', f.kind, (() => { try { return JSON.parse(f.spec); } catch { return {}; } })())} />
     </Modal>}
   </div>;

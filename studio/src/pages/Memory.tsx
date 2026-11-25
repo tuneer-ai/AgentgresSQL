@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Brain, GitBranch, Search, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Drawer, Empty, ErrorBox, Field, Json, LineChart, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, pct, short, useAction, useInfo, useQuery } from '../ui';
+import { Badge, Btn, CodeBlock, Code, Drawer, Empty, ErrorBox, Field, Json, LineChart, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, pct, short, useAction, useInfo, useQuery } from '../ui';
 
 export function Memory({ scope: scopeIn }: { scope?: string }) {
   const scopes = useQuery<any[]>('memory_scopes');
@@ -96,8 +96,8 @@ function PlanDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
     {!p ? <Spinner /> : <div className="stack">
       <div className="row wrap"><Status s={p.status} /><Badge>{p.uses} uses</Badge><Badge>score {Number(p.score).toFixed(2)}</Badge>{p.extracted_by && <Badge kind="info">wording by {p.extracted_by}</Badge>}</div>
       <div><h3>Goal</h3><div className="mono small">{p.goal}</div></div>
-      {p.goal_gherkin && p.goal_gherkin !== p.gherkin && <div><h3>All paths for this goal</h3><pre className="code wrap">{p.goal_gherkin}</pre></div>}
-      <div><h3>Gherkin</h3><pre className="code wrap">{p.gherkin}</pre></div>
+      {p.goal_gherkin && p.goal_gherkin !== p.gherkin && <div><h3>All paths for this goal</h3><CodeBlock code={p.goal_gherkin} lang="gherkin" wrap /></div>}
+      <div><h3>Gherkin</h3><CodeBlock code={p.gherkin} lang="gherkin" wrap /></div>
       <div><h3>Steps and where arguments came from</h3><Json v={p.plan} max={8000} /></div>
       {p.provenance?.length > 0 && <div><h3>Learned from</h3>{p.provenance.map((r: any) => <a key={r.run_id} className="row small" href={href(`runs/${r.run_id}`)} style={{ marginBottom: 4 }}>
         <span className="mono">{short(r.run_id)}</span>{r.success ? <Badge kind="good">ok</Badge> : <Badge kind="bad">failed</Badge>}<span className="muted">{money(r.cost_usd)} · {r.steps} steps</span></a>)}</div>}
@@ -122,7 +122,7 @@ function Branches({ scope }: { scope: string }) {
   if (!g.data?.length) return <Empty title="No goals yet" />;
   return <div className="stack">{g.data.map((x) => <div key={x.goal_hash} className="card">
     <div className="card-head"><GitBranch size={16} /><h3 style={{ margin: 0 }}>{x.goal_text}</h3><div className="right">{x.paths > 1 ? <Badge kind="info">{x.paths} paths</Badge> : <Badge>1 path</Badge>}<span className="muted small">{ago(x.updated_at)}</span></div></div>
-    <pre className="code wrap">{x.gherkin}</pre></div>)}</div>;
+    <CodeBlock code={x.gherkin} lang="gherkin" wrap /></div>)}</div>;
 }
 
 function Match({ scope }: { scope: string }) {
@@ -138,7 +138,7 @@ function Match({ scope }: { scope: string }) {
       <Btn kind="primary" icon={<Search size={15} />} disabled={busy || !goal.trim()} onClick={() => void go2()}>Look up</Btn></div>
     {res && (!res.length ? <div className="info-box">Nothing would be handed over: the agent plans from scratch.</div> : res.map((m) => <div key={m.plan_id} className="card">
       <div className="row mb"><Badge kind="info">{m.match_kind}</Badge><span className="muted small">similarity {m.similarity} · score {Number(m.score).toFixed(2)} · {m.uses} uses</span></div>
-      <pre className="code wrap">{m.gherkin}</pre></div>))}
+      <CodeBlock code={m.gherkin} lang="gherkin" wrap /></div>))}
     <div className="mt"><Code sql={`SELECT plan_id, match_kind, similarity, score, gherkin\nFROM memory.match_plan('${goal.replace(/'/g, "''") || '…'}', '${scope}', '${mode}');`} /></div>
   </div>;
 }

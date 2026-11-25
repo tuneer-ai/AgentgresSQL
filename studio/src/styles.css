@@ -357,3 +357,60 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .reply-box { margin-top: 8px; }
 .reply-box .textarea { min-height: 60px; }
 .post-fields { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
+
+/* ---------------------------------------------------------------- syntax highlighting (one palette for SQL, code, JSON, files) */
+.code, .json, .editor > pre { font-family: var(--mono); font-size: 12.5px; }
+.code .kw, .json .kw, .editor .kw, .hl-inline .kw,
+.hljs-keyword, .hljs-built_in, .hljs-type, .hljs-selector-tag, .hljs-section, .hljs-title, .hljs-title.function_ { color: #82aaff; }
+.code .str, .json .str, .editor .str, .hl-inline .str, .hljs-string, .hljs-code, .hljs-addition, .hljs-regexp { color: #c3e88d; }
+.code .num, .json .num, .editor .num, .hl-inline .num, .hljs-number, .hljs-literal, .hljs-bullet, .hljs-symbol { color: #f78c6c; }
+.code .cm, .json .cm, .editor .cm, .hl-inline .cm, .hljs-comment, .hljs-quote { color: #6b7896; font-style: italic; }
+.code .var, .editor .var, .hl-inline .var, .hljs-variable, .hljs-template-variable, .hljs-tag, .hljs-name, .hljs-selector-id, .hljs-selector-class { color: #f07178; }
+.hljs-attr, .hljs-attribute, .hljs-property { color: #89ddff; }
+.hljs-meta, .hljs-doctag, .hljs-title.class_ { color: #c792ea; }
+.hljs-link { color: var(--accent); text-decoration: underline; }
+.hljs-deletion { color: #f07070; }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong, .hljs-section { font-weight: 600; }
+.code-box .lang { position: absolute; top: 12px; right: 38px; font-size: 11px; line-height: 1; color: var(--faint); pointer-events: none; user-select: none; }
+.code.has-copy { padding-right: 40px; }
+.code.has-lang { padding-right: 84px; }
+.hl-inline { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.stack-sm { display: grid; gap: 8px; }
+
+/* ---------------------------------------------------------------- an editor that highlights as you type */
+.editor { display: grid; width: 100%; min-height: 90px; max-height: 560px; overflow: auto; background: var(--bg); border: 1px solid var(--border-2); border-radius: 0; }
+.editor:focus-within { border-color: var(--accent-ring); box-shadow: 0 0 0 3px rgba(76, 143, 232, .15); }
+.editor > pre, .editor > textarea { grid-area: 1 / 1; margin: 0; padding: 8px 10px; border: 0; background: transparent; font: 12.5px/1.5 var(--mono);
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; tab-size: 2; letter-spacing: normal; }
+.editor > pre { pointer-events: none; color: #cdd6ea; }
+.editor > textarea { color: transparent; caret-color: var(--text); resize: none; overflow: hidden; outline: none; min-height: 100%; }
+.editor > textarea::placeholder { color: var(--faint); }
+.editor > textarea::selection { background: rgba(91, 156, 246, .35); color: transparent; }
+
+/* ---------------------------------------------------------------- Markdown */
+.md { white-space: normal; word-break: break-word; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md .md-table, .md .code-box { margin: 0 0 .75em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.1em 0 .45em; line-height: 1.3; font-weight: 600; }
+.md h1 { font-size: 1.45em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.1em; } .md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { padding-left: 1.5em; }
+.md li { margin: .2em 0; }
+.md li > p { margin: 0 0 .3em; }
+.md li input[type=checkbox] { margin: 0 6px 0 -1.3em; vertical-align: -1px; }
+.md blockquote { border-left: 3px solid var(--border-2); padding: 2px 0 2px 12px; color: var(--text-2); }
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
+.md .md-code { font-family: var(--mono); font-size: .88em; background: var(--panel-2); border: 1px solid var(--border); padding: .05em .35em; }
+.md .md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: .93em; }
+.md th, .md td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }
+.md th { background: var(--panel-2); font-weight: 600; }
+.md img { max-width: 100%; }
+.md .code { max-height: 480px; }
+.msg.agent .text.md, .post-body.md, .thought.md, .reply-text.md, .instructions.md { white-space: normal; }
+.thought.md p, .thought.md ul, .thought.md ol { margin-bottom: .5em; }
+.cursor.md > :last-child::after { content: '▍'; color: var(--accent); animation: blink 1s steps(2) infinite; margin-left: 1px; }
+.cursor.md::after { content: none; }
+.tl-step .thought { margin-top: 8px; }
+.skill-md { max-height: 640px; overflow: auto; }

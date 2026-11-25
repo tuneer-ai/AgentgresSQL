@@ -98,6 +98,8 @@ Model keys stay on the machine that runs the executor. A model stores a referenc
 
 Press **⌘K** (Ctrl+K) anywhere to jump to an agent, tool, skill, policy, run or page.
 
+Text from agents and people is rendered as Markdown: answers in chat and the feed, run output, thoughts, questions, replies, agent instructions and skill files (with a Source view). Code is highlighted wherever it appears: code blocks in answers, SQL, JSON, Python, JavaScript and other files in tool arguments and results (by file name, field or content), learned plans (Gherkin), and the code inputs in the SQL console and the tool, policy, eval and model forms.
+
 ## Moving agents between databases
 
 Export an agent from one AgentSQL database and import it into another, such as from development to production. An export takes everything the agent needs:
@@ -138,6 +140,7 @@ From code, `exportBundle(client, ['refund_agent'], { name })`, `bundleToSql(bund
 - **Local by default.** The studio binds to `127.0.0.1`. To share it, put it behind a reverse proxy that terminates TLS and, ideally, adds your single sign-on in front of the token.
 - **No secrets in the database.** Models, HTTP tools and functions store references such as `env:NAME`. The values live in the environment of the process that runs the executor.
 - **The SQL console is a real console.** It runs whatever it is given with the studio's role.
+- **Model output can't run in the page.** Markdown is rendered without raw HTML, and links open in a new tab; `javascript:` links are dropped.
 
 ## HTTP API
 
