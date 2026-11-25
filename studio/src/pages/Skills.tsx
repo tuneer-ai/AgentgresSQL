@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { FileCode2, Plus, Sparkles, Upload } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Empty, ErrorBox, Field, Modal, PageHead, Spinner, Status, Tabs, go, href, useAction, useQuery } from '../ui';
+import { Badge, Btn, Code, CodeBlock, CodeEditor, Empty, ErrorBox, Field, Markdown, Modal, PageHead, Seg, Spinner, Status, Tabs, go, href, useAction, useQuery } from '../ui';
+import { langOfPath } from '../rich';
 import { readUpload } from '../bundle';
 
 export function Skills({ name }: { name?: string }) {
@@ -44,7 +45,7 @@ function SkillDetail({ name, onChanged }: { name: string; onChanged: () => void 
     <div className="split">
       <div className="card">
         <Tabs value={tab} onChange={setTab} tabs={[{ value: 'SKILL.md', label: 'SKILL.md' }, ...files.map((f) => ({ value: f, label: f }))]} />
-        <pre className="code wrap" style={{ maxHeight: 640 }}>{tab === 'SKILL.md' ? s.body : s.files[tab]}</pre>
+        <SkillFile path={tab} text={(tab === 'SKILL.md' ? s.body : s.files[tab]) ?? ''} />
       </div>
       <div className="sticky stack">
         <div className="card"><h3>Unlocks tools</h3>{s.tools?.length ? <div className="row wrap">{s.tools.map((t: string) => <a key={t} href={href(`tools/${t}`)}><Badge mono>{t}</Badge></a>)}</div> : <div className="muted small">None.</div>}
@@ -78,7 +79,17 @@ export function SkillImport({ onClose, onDone, initial }: { onClose: () => void;
     <div className="row mb"><label className="btn"><Upload size={15} />Upload a skill folder (.zip)<input type="file" accept=".zip" hidden onChange={(e) => void upload(e.target.files?.[0])} /></label>
       <span className="muted small">or paste SKILL.md below. <span className="mono">allowed-tools</span> lists tools the skill unlocks.</span></div>
     <ErrorBox error={err} />
-    <Field label="SKILL.md"><textarea className="textarea code" style={{ minHeight: 300 }} value={md} onChange={(e) => setMd(e.target.value)} /></Field>
+    <Field label="SKILL.md"><CodeEditor lang="markdown" style={{ minHeight: 300 }} value={md} onChange={setMd} /></Field>
     {Object.keys(files).length > 0 && <div><h3>Bundled files</h3><div className="row wrap">{Object.keys(files).map((f) => <Badge key={f} mono><FileCode2 size={11} />{f}</Badge>)}</div></div>}
   </Modal>;
+}
+
+/** A skill's file: Markdown shown rendered (or as source), anything else highlighted by its extension. */
+function SkillFile({ path, text }: { path: string; text: string }) {
+  const [view, setView] = useState<'preview' | 'source'>('preview');
+  const md = langOfPath(path) === 'markdown';
+  return <div>
+    {md && <div className="row mb"><Seg value={view} onChange={setView} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} /></div>}
+    {md && view === 'preview' ? <Markdown className="skill-md" text={text} /> : <CodeBlock code={text} lang={langOfPath(path) ?? 'plaintext'} wrap maxHeight={640} />}
+  </div>;
 }

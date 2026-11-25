@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { FlaskConical, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, go, href, parseJson, useAction, useQuery } from '../ui';
+import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, go, href, parseJson, useAction, useQuery } from '../ui';
 
 const PHASE_LABEL: Record<string, string> = { on_run_start: 'When a run starts', before_tool: 'Before a tool call', before_output: 'Before the final answer' };
 const CONTEXT_HINT: Record<string, string> = {
@@ -78,7 +78,7 @@ function TestDialog({ policy, onClose, onDone }: { policy: any; onClose: () => v
   let preview = ''; try { preview = nativeSql.policyTest(policy.name, JSON.parse(ctx), expected); } catch { /* invalid JSON */ }
   return <Modal title={`Add a test to ${policy.name}`} onClose={onClose} foot={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy} onClick={() => void save()}>Add</Btn></>}>
     <ErrorBox error={err} />
-    <Field label="Context" hint={CONTEXT_HINT[policy.phase]}><textarea className="textarea code" value={ctx} onChange={(e) => setCtx(e.target.value)} /></Field>
+    <Field label="Context" hint={CONTEXT_HINT[policy.phase]}><CodeEditor lang="json" value={ctx} onChange={(v) => setCtx(v)} /></Field>
     <div className="row mb"><Btn kind={expected === 'pass' ? 'good' : undefined} onClick={() => setExpected('pass')}>Should pass</Btn><Btn kind={expected === 'fail' ? 'danger' : undefined} onClick={() => setExpected('fail')}>Should fail</Btn></div>
     {preview && <Code sql={preview} wrap />}
   </Modal>;
@@ -112,7 +112,7 @@ function PolicyBuilder({ init, onClose, onDone }: { init: any; onClose: () => vo
         {f.targetKind !== 'all_agents' && <Field label="Which"><select className="select" value={f.targetName} onChange={(e) => set('targetName', e.target.value)}><option value="">Choose…</option>{targets.map((n) => <option key={n}>{n}</option>)}</select></Field>}</div>
       <Field label="When"><select className="select" value={f.phase} onChange={(e) => set('phase', e.target.value)}>{Object.entries(PHASE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
       {f.phase === 'before_tool' && f.targetKind !== 'tool' && <Field label="Only calls of" hint="optional; otherwise every tool call"><select className="select" value={f.phaseTool} onChange={(e) => set('phaseTool', e.target.value)}><option value="">any tool</option>{tools.map((t) => <option key={t.name}>{t.name}</option>)}</select></Field>}
-      <Field label="Check" hint={<>a SQL boolean; it can read your own tables. Context: {CONTEXT_HINT[f.phase]}</>}><textarea className="textarea code" style={{ minHeight: 110 }} value={f.check} onChange={(e) => set('check', e.target.value)} /></Field>
+      <Field label="Check" hint={<>a SQL boolean; it can read your own tables. Context: {CONTEXT_HINT[f.phase]}</>}><CodeEditor lang="sql" style={{ minHeight: 110 }} value={f.check} onChange={(v) => set('check', v)} /></Field>
       <Field label="If it fails"><select className="select" value={f.onFail} onChange={(e) => set('onFail', e.target.value)}><option value="deny">Deny the action</option><option value="require_approval">Ask a person to approve</option><option value="warn">Allow, but record a warning</option></select></Field>
       {f.onFail === 'require_approval' && <div className="grid g2"><Field label="Approver role" hint="optional"><input className="input" value={f.approver} onChange={(e) => set('approver', e.target.value)} placeholder="sre_lead" /></Field>
         <Field label="Expires after" hint="optional"><input className="input" value={f.ttl} onChange={(e) => set('ttl', e.target.value)} placeholder="1 hour" /></Field></div>}

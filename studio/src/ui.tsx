@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Bot, Check, CircleAlert, CircleCheck, CircleX, Clock, Code2, Copy, Database, Globe, Hand, LoaderCircle, Plug, Server, Sparkles, Wrench, X } from 'lucide-react';
 import { api } from './api';
+import { CodeBlock, Highlighted } from './rich';
+export { Answer, CodeBlock, CodeEditor, InlineSql, Markdown, Value } from './rich';
 
 // ---------------------------------------------------------------- routing (hash based)
 export function useRoute(): string[] {
@@ -112,31 +114,12 @@ export function Json({ v, max }: { v: unknown; max?: number }) {
   if (v === undefined) return null;
   let s = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
   if (max && s.length > max) s = s.slice(0, max) + '\n…';
-  return <pre className="json">{s}</pre>;
+  return <pre className="json"><Highlighted code={s} lang={typeof v === 'string' ? undefined : 'json'} /></pre>;
 }
 
-const SQL_KW = /\b(CREATE|TOOL|AGENT|AGENTS|MODEL|POLICY|PROVIDER|KIND|PARAMS|DESCRIPTION|AS|TARGET|HTTP|MCP|LAMBDA|COMMAND|WITH|TOOLS|SKILLS|SKILL|INSTRUCTIONS|OUTPUT|OPTIONAL|CHECK|IN|ON|ALL|BEFORE|CALL|OF|OUTPUT|RUN|START|ELSE|DENY|WARN|REQUIRE|APPROVAL|FROM|WITHIN|MESSAGE|PRIORITY|SECRET|ADD|TEST|TO|CONTEXT|EXPECT|PASS|FAIL|INPUT|APPROVE|BECAUSE|BY|ATTACH|DETACH|CANCEL|REPLAY|SELECT|JSON|GET|POST|PUT|PATCH|DELETE|NOT|AND|OR|NULL|ARRAY|SHOW|RUNS|APPROVALS|WHERE|ORDER|LIMIT|JOIN|GROUP)\b/g;
-function highlight(sql: string) {
-  const out: ReactNode[] = [];
-  const re = /(--[^\n]*)|('(?:[^']|'')*')|(\$[a-z0-9]*\$[\s\S]*?\$[a-z0-9]*\$)|\b(\d+(?:\.\d+)?)\b/gi;
-  let last = 0; let m: RegExpExecArray | null; let i = 0;
-  const kw = (s: string) => s.split(SQL_KW).map((part, k) => (k % 2 ? <span key={`${i}-${k}`} className="kw">{part}</span> : part));
-  while ((m = re.exec(sql))) {
-    out.push(...kw(sql.slice(last, m.index)));
-    i++;
-    out.push(<span key={`m${i}`} className={m[1] ? 'cm' : m[4] ? 'num' : 'str'}>{m[0]}</span>);
-    last = m.index + m[0].length;
-  }
-  out.push(...kw(sql.slice(last)));
-  return out;
-}
-export function Code({ sql, wrap, copy = true, title }: { sql: string; wrap?: boolean; copy?: boolean; title?: string }) {
-  const [done, setDone] = useState(false);
-  return <div className="code-box">
-    {title && <div className="row small muted" style={{ marginBottom: 6 }}>{title}</div>}
-    <pre className={`code ${wrap ? 'wrap' : ''}`}>{highlight(sql)}</pre>
-    {copy && <button className="icon-btn copy" style={title ? { top: 30 } : undefined} title="Copy" onClick={() => { void navigator.clipboard?.writeText(sql); setDone(true); setTimeout(() => setDone(false), 1200); }}>{done ? <Check size={14} /> : <Copy size={14} />}</button>}
-  </div>;
+/** Highlighted code (SQL unless `lang` says otherwise) with a copy button. */
+export function Code({ sql, lang = 'sql', wrap, copy = true, title }: { sql: string; lang?: string; wrap?: boolean; copy?: boolean; title?: string }) {
+  return <CodeBlock code={sql} lang={lang} wrap={wrap} copy={copy} title={title} />;
 }
 
 export function Modal({ title, onClose, children, foot, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {

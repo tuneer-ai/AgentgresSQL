@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleX, Cpu, Hand, HelpCircle, LoaderCircle, Plus, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Code, Json, KIND_LABEL, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
+import { Badge, Btn, Code, Json, KIND_LABEL, Markdown, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 
 const LAST = 'agentsql.studio.agent';
@@ -218,7 +218,7 @@ export function Thread({ id }: { id: string }) {
         </div>)}
         {live.map((r) => <div key={r}>
           <RunSteps runId={r} live={byRun[r]} open />
-          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><div className="who"><Bot size={13} />{agentName}</div><div className="text cursor">{stream[r]}</div></div>}
+          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><div className="who"><Bot size={13} />{agentName}</div><Markdown className="text cursor" text={stream[r]} /></div>}
           {['running', 'runnable'].includes(runs[r] ?? '') && !stream[r] && <div className="muted small row" style={{ margin: '8px 0' }}><LoaderCircle size={14} className="spin" />Working…</div>}
         </div>)}
         {approvals.filter((x) => x.status === 'pending').map((ap) => <ApprovalCard key={ap.approval_id} ap={ap} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />)}
@@ -243,7 +243,7 @@ function Message({ m }: { m: any }) {
   return <div className="msg agent">
     <div className="who"><Bot size={13} />{m.meta?.kind === 'question' ? <Badge kind="info"><HelpCircle size={11} />question</Badge> : null}
       {m.run_id && <a href={href(`runs/${m.run_id}`)} className="small">run {short(m.run_id)}</a>}</div>
-    <div className="text">{m.content}</div>
+    <Markdown className="text" text={m.content ?? ''} />
     {m.meta?.output && Object.keys(m.meta.output).length > 1 && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
   </div>;
 }
@@ -267,7 +267,8 @@ function RunSteps({ runId, live, open: openIn }: { runId: string; live?: Step[];
         <span>{s.tool}</span><span className="args">({argText(s.args)})</span>
         {(s.message || s.error) && <span className="muted ellipsis" style={{ maxWidth: 360 }}>— {s.message ?? s.error}</span>}
       </div>
-      {detail === s.step_id && <div className="step-detail"><Json v={{ args: s.args, status: s.status, ...(s.message ? { message: s.message } : {}), ...(s.error ? { error: s.error } : {}) }} /></div>}
+      {detail === s.step_id && <div className="step-detail"><div className="muted small">arguments · {s.status.replace(/_/g, ' ')}</div><Value v={s.args ?? {}} tool={s.tool ?? undefined} />
+        {(s.message || s.error) && <div className="small mt" style={{ color: s.error ? 'var(--bad)' : undefined }}>{s.message ?? s.error}</div>}</div>}
     </div>)}
   </div>;
 }
@@ -283,7 +284,7 @@ export function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDon
   return <div className="action-card approval">
     <div className="title"><Hand size={16} color="var(--warn)" />Approval needed{ap.approver_role && <Badge kind="warn">{ap.approver_role}</Badge>}<span className="muted small" style={{ fontWeight: 400 }}>· {ap.policy_name}</span></div>
     <div className="small" style={{ marginBottom: 8 }}>{req.message ?? (ap.policy_name === 'plan_approval' ? 'The agent wants sign-off on its plan before acting.' : `${ap.agent_name ?? 'The agent'} wants to call ${ap.tool_name ?? req.tool ?? 'a tool'}.`)}</div>
-    {req.plan ? <pre className="json">{Array.isArray(req.plan) ? req.plan.map((p: string, i: number) => `${i + 1}. ${p}`).join('\n') : text(req.plan)}</pre> : <Json v={req.args ?? req} max={1200} />}
+    {req.plan ? <Markdown className="plan-md" text={Array.isArray(req.plan) ? req.plan.map((p: string, i: number) => `${i + 1}. ${p}`).join('\n') : text(req.plan)} /> : <Json v={req.args ?? req} max={1200} />}
     <div className="row mt wrap">
       <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
       <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
@@ -299,7 +300,7 @@ function QuestionCard({ q, onAnswer }: { q: any; onAnswer: (t: string) => void }
   const opts: string[] = Array.isArray(q.options) ? q.options : [];
   return <div className="action-card question">
     <div className="title"><HelpCircle size={16} color="var(--accent)" />The agent is asking</div>
-    <div style={{ marginBottom: opts.length ? 10 : 0 }}>{q.question}</div>
+    <div style={{ marginBottom: opts.length ? 10 : 0 }}><Markdown text={q.question ?? ''} /></div>
     {opts.length > 0 && <div className="row wrap">{opts.map((o) => <Btn key={o} sm onClick={() => onAnswer(o)}>{o}</Btn>)}</div>}
   </div>;
 }

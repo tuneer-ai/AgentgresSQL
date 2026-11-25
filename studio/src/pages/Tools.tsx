@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Empty, ErrorBox, Field, FieldsEditor, KindBox, KIND_LABEL, PageHead, Seg, Spinner, fromParams, go, href, parseJson, toParams, useAction, useQuery, type FieldRow } from '../ui';
+import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, FieldsEditor, KindBox, KIND_LABEL, PageHead, Seg, Spinner, fromParams, go, href, parseJson, toParams, useAction, useQuery, type FieldRow } from '../ui';
 
 const KINDS: { kind: string; title: string; desc: string }[] = [
   { kind: 'sql', title: 'SQL query', desc: 'Read or write your tables. Runs inside Postgres; :name binds an argument.' },
@@ -106,12 +106,12 @@ export function ToolBuilder({ name, kind: kindIn }: { name?: string; kind?: stri
 
         <div className="card">
           <h2>{k === 'sql' ? 'Query' : k === 'code' ? 'Code' : k === 'agent' ? 'Agent' : k === 'mcp' ? 'MCP server' : 'Endpoint'}</h2>
-          {k === 'sql' && <Field label="SQL" hint=":name binds the parameter of that name"><textarea className="textarea code" style={{ minHeight: 140 }} value={f.body} onChange={(e) => set({ body: e.target.value })} placeholder="SELECT name, tier, runbook FROM services WHERE name = :name" /></Field>}
+          {k === 'sql' && <Field label="SQL" hint=":name binds the parameter of that name"><CodeEditor lang="sql" style={{ minHeight: 140 }} value={f.body} onChange={(v) => set({ body: v })} placeholder="SELECT name, tier, runbook FROM services WHERE name = :name" /></Field>}
           {k === 'code' && <>
             <div className="row mb"><Seg value={f.language} onChange={(language) => set({ language })} options={[{ value: 'python', label: 'Python' }, { value: 'javascript', label: 'JavaScript' }]} />
               <Seg value={f.codeMode} onChange={(codeMode) => set({ codeMode })} options={[{ value: 'model', label: 'The model writes the code' }, { value: 'fixed', label: 'Fixed code' }]} /></div>
             {f.codeMode === 'fixed' ? <Field label="Code" hint={f.language === 'python' ? 'arguments in args (and input); the last expression is the result' : 'arguments in input; the last expression is the result'}>
-              <textarea className="textarea code" style={{ minHeight: 140 }} value={f.body} onChange={(e) => set({ body: e.target.value })} placeholder={f.language === 'python' ? 'import statistics\nstatistics.mean(args["xs"])' : 'input.xs.reduce((a, b) => a + b, 0)'} /></Field>
+              <CodeEditor lang={f.language === 'python' ? 'python' : 'javascript'} style={{ minHeight: 140 }} value={f.body} onChange={(v) => set({ body: v })} placeholder={f.language === 'python' ? 'import statistics\nstatistics.mean(args["xs"])' : 'input.xs.reduce((a, b) => a + b, 0)'} /></Field>
               : <div className="muted small">The model passes its code in the <span className="mono">code</span> parameter. No network, files or processes; time and memory are limited.</div>}
           </>}
           {k === 'function' && <>
@@ -122,14 +122,14 @@ export function ToolBuilder({ name, kind: kindIn }: { name?: string; kind?: stri
             {f.fnTarget === 'lambda' && <Field label="Function name or ARN"><input className="input mono" value={f.lambda} onChange={(e) => set({ lambda: e.target.value })} placeholder="arn:aws:lambda:us-east-1:123456789012:function:agentsql-tool-…" /></Field>}
             {f.fnTarget === 'command' && <><div className="grid g2"><Field label="Command"><input className="input mono" value={f.command} onChange={(e) => set({ command: e.target.value })} placeholder="python3 handler.py" /></Field>
               <Field label="Working directory"><input className="input mono" value={f.cwd} onChange={(e) => set({ cwd: e.target.value })} /></Field></div>
-              <Field label="Environment" hint='JSON; values may be "env:VAR" references'><textarea className="textarea code" value={f.env} onChange={(e) => set({ env: e.target.value })} placeholder={'{"CRM_TOKEN": "env:CRM_TOKEN"}'} /></Field>
+              <Field label="Environment" hint='JSON; values may be "env:VAR" references'><CodeEditor lang="json" value={f.env} onChange={(v) => set({ env: v })} placeholder={'{"CRM_TOKEN": "env:CRM_TOKEN"}'} /></Field>
               <div className="info-box small">Development only: the executor must be started with <span className="mono">--allow-local-functions</span>. The process gets PATH, HOME and the variables above, not the executor's keys.</div></>}
           </>}
           {k === 'http' && <>
             <div className="grid" style={{ gridTemplateColumns: '120px 1fr' }}><Field label="Method"><select className="select" value={f.method} onChange={(e) => set({ method: e.target.value })}>{['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => <option key={m}>{m}</option>)}</select></Field>
               <Field label="URL" hint="{{name}} fills in an argument (URL-encoded)"><input className="input mono" value={f.url} onChange={(e) => set({ url: e.target.value })} placeholder="https://api.github.com/repos/{{owner}}/{{repo}}" /></Field></div>
-            <Field label="Headers" hint="JSON; {{env:VAR}} fills in a secret from the executor's environment (headers only)"><textarea className="textarea code" value={f.headers} onChange={(e) => set({ headers: e.target.value })} placeholder={'{"authorization": "Bearer {{env:GITHUB_TOKEN}}"}'} /></Field>
-            {f.method !== 'GET' && <Field label="Body" hint="JSON template; empty sends the arguments"><textarea className="textarea code" value={f.reqBody} onChange={(e) => set({ reqBody: e.target.value })} /></Field>}
+            <Field label="Headers" hint="JSON; {{env:VAR}} fills in a secret from the executor's environment (headers only)"><CodeEditor lang="json" value={f.headers} onChange={(v) => set({ headers: v })} placeholder={'{"authorization": "Bearer {{env:GITHUB_TOKEN}}"}'} /></Field>
+            {f.method !== 'GET' && <Field label="Body" hint="JSON template; empty sends the arguments"><CodeEditor lang="json" value={f.reqBody} onChange={(v) => set({ reqBody: v })} /></Field>}
           </>}
           {k === 'mcp' && <><div className="grid g3"><Field label="Server" hint="a name in the executor's MCP config"><input className="input mono" value={f.server} onChange={(e) => set({ server: e.target.value })} placeholder="notify" /></Field>
             <Field label="Tool on the server"><input className="input mono" value={f.mcpTool} onChange={(e) => set({ mcpTool: e.target.value })} placeholder={f.name || 'post_message'} /></Field>

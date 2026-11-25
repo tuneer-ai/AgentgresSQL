@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Bot, Download, MessageSquare, Pencil, Play, Plus, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Check2, Code, Empty, ErrorBox, Field, FieldsEditor, Json, KindBox, KIND_LABEL, Modal, PageHead, Spinner, Status, Tabs, ago, emptyField,
+import { Badge, Btn, InlineSql, Markdown, Check2, Code, Empty, ErrorBox, Field, FieldsEditor, Json, KindBox, KIND_LABEL, Modal, PageHead, Spinner, Status, Tabs, ago, emptyField,
   fromSchema, go, href, money, pct, toSchema, useAction, useQuery, type FieldRow } from '../ui';
 import { RunsTable } from './Runs';
 import { ExportDialog } from './Transfer';
@@ -52,7 +52,7 @@ export function AgentDetail({ name }: { name: string }) {
       { value: 'versions', label: `Versions (${versions.data?.length ?? 0})` }, { value: 'sql', label: 'SQL' }]} />
     {tab === 'overview' && <div className="split">
       <div className="stack">
-        <div className="card"><h3>Instructions</h3><div style={{ whiteSpace: 'pre-wrap' }}>{a.instructions}</div></div>
+        <div className="card"><h3>Instructions</h3><Markdown className="instructions" text={a.instructions ?? ''} /></div>
         <div className="card"><div className="card-head"><h3>Tools</h3><div className="right"><Btn sm onClick={() => go('tools/new')}>New tool</Btn></div></div>
           {!myTools.length ? <div className="muted">No tools.</div> : <div className="grid g2">{myTools.map((t) => <a key={t.name} className="tile" style={{ minHeight: 0 }} href={href(`tools/${t.name}`)}>
             <div className="t-head" style={{ fontSize: 14 }}><KindBox kind={t.kind} size={15} /><span className="mono ellipsis">{t.name}</span>{t.side_effect === 'write' && <Badge kind="warn">write</Badge>}</div>
@@ -76,7 +76,7 @@ export function AgentDetail({ name }: { name: string }) {
     {tab === 'policies' && <div className="card flush">{!policies.data?.length ? <Empty title="No policies apply to this agent" /> :
       <table className="t"><thead><tr><th>Policy</th><th>Applies to</th><th>When</th><th>Check</th><th>If false</th></tr></thead><tbody>
         {policies.data.map((p) => <tr key={p.name} className="click" onClick={() => go(`policies/${p.name}`)}><td>{p.name}</td><td className="muted">{p.target_kind}{p.target_name ? ` ${p.target_name}` : ''}</td>
-          <td className="muted">{p.phase.replace(/_/g, ' ')}{p.phase_tool && p.phase_tool !== '*' ? ` ${p.phase_tool}` : ''}</td><td className="mono small">{p.check_sql}</td><td><Status s={p.on_fail} /></td></tr>)}</tbody></table>}</div>}
+          <td className="muted">{p.phase.replace(/_/g, ' ')}{p.phase_tool && p.phase_tool !== '*' ? ` ${p.phase_tool}` : ''}</td><td className="small"><InlineSql sql={p.check_sql ?? ''} /></td><td><Status s={p.on_fail} /></td></tr>)}</tbody></table>}</div>}
     {tab === 'versions' && <Versions name={name} rows={versions.data ?? []} reload={() => { void versions.reload(); void agents.reload(); }} />}
     {tab === 'sql' && <Code sql={nativeSql.agent({ name: a.name, model: a.model, instructions: a.instructions, tools: a.tools, output_schema: a.output_schema, ...opts })} />}
     {runOpen && <RunDialog agent={name} onClose={() => setRunOpen(false)} />}

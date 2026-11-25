@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Cpu, LogOut, Plus, Trash2 } from 'lucide-react';
 import { api, auth } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Empty, Field, Modal, PageHead, parseJson, useAction, useInfo, useQuery } from '../ui';
+import { Badge, Btn, CodeEditor, Code, Empty, Field, Modal, PageHead, parseJson, useAction, useInfo, useQuery } from '../ui';
 
 const PROVIDERS: Record<string, { model: string; secret: string }> = {
   anthropic: { model: 'claude-sonnet-5-5', secret: 'env:ANTHROPIC_API_KEY' },
@@ -48,7 +48,7 @@ function ModelDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
       <Field label="Provider"><select className="select" value={f.provider} onChange={(e) => setF({ ...f, provider: e.target.value, model: PROVIDERS[e.target.value].model, secret: PROVIDERS[e.target.value].secret })}>{Object.keys(PROVIDERS).map((p) => <option key={p}>{p}</option>)}</select></Field></div>
     <Field label="Provider model id"><input className="input mono" value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} /></Field>
     <Field label="Key" hint="a reference like env:ANTHROPIC_API_KEY, never the key itself"><input className="input mono" value={f.secret} onChange={(e) => setF({ ...f, secret: e.target.value })} /></Field>
-    <Field label="More options" hint="JSON: max_tokens, temperature, price_in, price_out, …"><textarea className="textarea code" value={f.extra} onChange={(e) => setF({ ...f, extra: e.target.value })} /></Field>
+    <Field label="More options" hint="JSON: max_tokens, temperature, price_in, price_out, …"><CodeEditor lang="json" value={f.extra} onChange={(v) => setF({ ...f, extra: v })} /></Field>
     {preview && <Code sql={preview} wrap />}
   </Modal>;
 }

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Bot, ChevronDown, ChevronRight, CircleCheck, CircleX, GitBranch, ListChecks, MessageSquare, NotebookPen, RotateCcw, ShieldAlert, Square, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, Code, Empty, ErrorBox, Json, KindIcon, Modal, PageHead, Spinner, Status, ago, dur, go, href, money, short, text, useAction, useInfo, useQuery } from '../ui';
+import { Answer, Badge, Btn, Code, Empty, ErrorBox, Json, Markdown, Value, KindIcon, Modal, PageHead, Spinner, Status, ago, dur, go, href, money, short, text, useAction, useInfo, useQuery } from '../ui';
 import { ApprovalCard } from './Chat';
 
 export function RunsTable({ rows, compact }: { rows: any[]; compact?: boolean }) {
@@ -66,15 +66,15 @@ export function RunDetail({ id }: { id: string }) {
         <h2>Timeline</h2>
         <div className="tl">{turns.map(([seq, steps]) => <div key={seq} className="tl-turn"><div className="marker">{seq}</div>
           <div className="tl-head">turn {seq}{steps.length > 1 && <span>· {steps.length} calls in parallel</span>}<span>· {ago(steps[0].created_at)}</span></div>
-          {steps[0].thought && !['plan', 'check', 'note', 'compaction', 'message'].includes(steps[0].kind) && <div className="thought">{steps[0].thought}</div>}
+          {steps[0].thought && !['plan', 'check', 'note', 'compaction', 'message'].includes(steps[0].kind) && <Markdown className="thought" text={steps[0].thought} />}
           {steps.map((s: any) => <StepCard key={s.step_id} s={s} kind={kindOf(s.tool_name)} children_={r.children} />)}
         </div>)}
           {active && <div className="tl-turn"><div className="marker">…</div><div className="muted small">{r.status === 'waiting' ? (pending.length ? 'Waiting for approval' : 'Waiting (subagents, or a question for the user)') : 'Working…'}</div></div>}
         </div>
       </div>
       <div className="sticky stack">
-        <div className="card"><h3>Input</h3><Json v={r.input} /></div>
-        {r.output && <div className="card"><h3>Output</h3><Json v={r.output} /></div>}
+        <div className="card"><h3>Input</h3>{typeof r.input === 'string' ? <Markdown text={r.input} /> : <Json v={r.input} />}</div>
+        {r.output && <div className="card"><h3>Output</h3><Answer v={r.output} /><details className="small muted mt"><summary>JSON</summary><Json v={r.output} /></details></div>}
         {r.children?.length > 0 && <div className="card"><h3>Subagent runs</h3>{r.children.map((c: any) => <a key={c.run_id} className="row" href={href(`runs/${c.run_id}`)} style={{ marginBottom: 6 }}>
           <GitBranch size={14} /><span className="grow">{c.agent_name} <span className="muted mono">{short(c.run_id)}</span></span><Status s={c.status} /><span className="muted small">{money(c.cost_usd)}</span></a>)}</div>}
         {(r.approvals ?? []).length > 0 && <div className="card"><h3>Approvals</h3>{r.approvals.map((a: any) => <div key={a.approval_id} className="row small" style={{ marginBottom: 6 }}>
@@ -95,10 +95,10 @@ function StepCard({ s, kind, children_ }: { s: any; kind: string; children_: any
     const items = s.args?.items ?? [];
     return <div className="tl-step"><div className="head" onClick={() => setOpen(!open)}><ListChecks size={15} /><span className="name">plan</span><span className="muted small">{s.args?.source ?? ''}</span>{s.status !== 'committed' && <Status s={s.status} />}</div>
       {items.length ? <div className="body">{items.map((i: any, k: number) => <div key={k} className="todo-item"><span className="mono muted">{i.status === 'done' ? '[x]' : i.status === 'in_progress' ? '[~]' : i.status === 'dropped' ? '[-]' : '[ ]'}</span><span style={{ textDecoration: i.status === 'dropped' ? 'line-through' : undefined }}>{i.task}</span></div>)}</div>
-        : <div className="thought" style={{ marginTop: 8 }}>{s.thought}</div>}</div>;
+        : <Markdown className="thought" text={s.thought ?? ''} />}</div>;
   }
-  if (s.kind === 'check') return <div className="tl-step"><div className="head"><ShieldAlert size={15} /><span className="name">{s.args?.phase ?? 'check'} review</span><Status s={s.args?.verdict === 'approve' || s.args?.verdict === 'continue' ? 'pass' : 'warn'} /><span className="muted small">{s.args?.verdict}</span></div><div className="thought" style={{ marginTop: 8 }}>{s.thought}</div></div>;
-  if (s.kind === 'note' || s.kind === 'compaction' || s.kind === 'message') return <div className="tl-step"><div className="head"><NotebookPen size={15} /><span className="name">{s.kind === 'message' ? 'user message' : s.kind}</span></div><div className="thought" style={{ marginTop: 8 }}>{s.thought}</div></div>;
+  if (s.kind === 'check') return <div className="tl-step"><div className="head"><ShieldAlert size={15} /><span className="name">{s.args?.phase ?? 'check'} review</span><Status s={s.args?.verdict === 'approve' || s.args?.verdict === 'continue' ? 'pass' : 'warn'} /><span className="muted small">{s.args?.verdict}</span></div><Markdown className="thought" text={s.thought ?? ''} /></div>;
+  if (s.kind === 'note' || s.kind === 'compaction' || s.kind === 'message') return <div className="tl-step"><div className="head"><NotebookPen size={15} /><span className="name">{s.kind === 'message' ? 'user message' : s.kind}</span></div><Markdown className="thought" text={s.thought ?? ''} /></div>;
   const child = s.kind === 'subagent' ? children_?.find((c: any) => c.parent_step_id === s.step_id) : undefined;
   return <div className={`tl-step ${s.status}`}>
     <div className="head" onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -109,8 +109,8 @@ function StepCard({ s, kind, children_ }: { s: any; kind: string; children_: any
       {s.error && <span className="small ellipsis" style={{ color: 'var(--bad)' }}>{s.error.message}</span>}
     </div>
     {open && <div className="body">
-      <div><div className="muted small">{s.kind === 'output' ? 'answer' : 'arguments'}</div><Json v={s.args} /></div>
-      {s.result !== null && s.result !== undefined && <div><div className="muted small">result</div><Json v={s.result} max={6000} /></div>}
+      <div><div className="muted small">{s.kind === 'output' ? 'answer' : 'arguments'}</div>{s.kind === 'output' ? <Answer v={s.args} /> : <Value v={s.args} tool={s.tool_name} />}</div>
+      {s.result !== null && s.result !== undefined && <div><div className="muted small">result</div><Value v={s.result} tool={s.tool_name} /></div>}
       {s.error && <div><div className="muted small">error</div><Json v={s.error} /></div>}
       {(s.policy_result ?? []).length > 0 && <div><div className="muted small">policy decisions</div>{s.policy_result.map((p: any, i: number) => <div key={i} className="row small" style={{ marginBottom: 3 }}>
         {p.outcome === 'pass' ? <CircleCheck size={13} color="var(--good)" /> : <CircleX size={13} color={p.outcome === 'warn' ? 'var(--warn)' : 'var(--bad)'} />}<span className="mono">{p.policy}</span><span className="muted">{p.outcome}{p.message ? ` · ${p.message}` : ''}</span></div>)}</div>}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
 import { api } from '../api';
-import { Btn, ErrorBox, PageHead, useInfo } from '../ui';
+import { Btn, CodeEditor, ErrorBox, PageHead, useInfo } from '../ui';
 
 const EXAMPLES: [string, string][] = [
   ['Recent runs', "SELECT run_id, agent_name, status, round(cost_usd, 4) AS cost, created_at\nFROM agentsql.runs ORDER BY created_at DESC LIMIT 20;"],
@@ -35,7 +35,7 @@ export function SqlConsole() {
       actions={<select className="select" style={{ width: 220 }} value="" onChange={(e) => e.target.value && setSql(EXAMPLES[Number(e.target.value)][1])}>
         <option value="">Examples…</option>{EXAMPLES.map(([l], i) => <option key={l} value={i}>{l}</option>)}</select>} />
     <div className="card">
-      <textarea ref={ta} className="textarea code" style={{ minHeight: 200 }} spellCheck={false} value={sql} onChange={(e) => setSql(e.target.value)}
+      <CodeEditor ref={ta} lang="sql" style={{ minHeight: 200 }} value={sql} onChange={(v) => setSql(v)}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void exec(); } }} />
       <div className="row mt"><Btn kind="primary" icon={<Play size={14} />} disabled={busy || !sql.trim()} onClick={() => void exec()}>{busy ? 'Running…' : 'Run'}</Btn>
         <span className="muted small">⌘/Ctrl + Enter · runs the selection if there is one</span>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bot, CloudUpload, LayoutTemplate, Shield, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Code, Empty, ErrorBox, KindIcon, Modal, PageHead, Spinner, go, useAction, useQuery } from '../ui';
+import { Badge, Btn, Markdown, Code, Empty, ErrorBox, KindIcon, Modal, PageHead, Spinner, go, useAction, useQuery } from '../ui';
 import { readUpload, type ZipContent } from '../bundle';
 import { SkillImport } from './Skills';
 import { SqlImport } from './Transfer';
@@ -47,7 +47,7 @@ export function BundleImport({ source, onClose }: { source: { template?: string;
     {!b ? <Spinner /> : result ? <div className="stack">
       <div className="ok-box">Created {result.created.filter((c: any) => c.kind !== 'setup').length} objects{result.skipped.filter((c: any) => c.kind !== 'setup').length ? `; kept ${result.skipped.filter((c: any) => c.kind !== 'setup').length} that already existed` : ''}.</div>
       {result.skipped.some((c: any) => c.kind === 'setup') && <div className="info-box">The setup SQL was skipped: its tables are already in this database (from an earlier import). Your existing data was left as it is.</div>}
-      {result.notes && <div className="info-box"><b>Before you run it:</b> {result.notes}</div>}
+      {result.notes && <div className="info-box"><b>Before you run it:</b> <Markdown text={result.notes} /></div>}
       <table className="t"><tbody>{result.created.map((c: any, i: number) => <tr key={i}><td className="muted">{c.kind}</td><td className="mono">{c.name}</td><td className="muted">{c.version ? `v${c.version}` : ''}</td></tr>)}
         {result.skipped.map((c: any, i: number) => <tr key={`s${i}`}><td className="muted">{c.kind}</td><td className="mono">{c.name}</td><td className="muted">kept ({c.reason})</td></tr>)}</tbody></table>
     </div> : <div className="stack">
