@@ -83,11 +83,16 @@ function CopyBtn({ text, style }: { text: string; style?: CSSProperties }) {
 
 /** A highlighted block of code with a copy button and, optionally, the language shown. */
 export function CodeBlock({ code, lang, wrap, copy = true, title, label, maxHeight }: { code: string; lang?: string; wrap?: boolean; copy?: boolean; title?: ReactNode; label?: boolean; maxHeight?: number }) {
-  const showLang = !!(label && lang && lang !== 'plaintext');
+  const pre = (cls: string) => <pre className={`code hl ${wrap ? 'wrap' : ''} ${cls}`} style={maxHeight ? { maxHeight } : undefined}><Highlighted code={code} lang={lang} /></pre>;
+  // labelled blocks (code in answers and tool values) get a header with the language and the copy button
+  if (label) return <div className="code-box labeled">
+    {title && <div className="row small muted" style={{ marginBottom: 6 }}>{title}</div>}
+    <div className="code-head"><span>{lang && lang !== 'plaintext' ? lang : 'text'}</span>{copy && <CopyBtn text={code} />}</div>
+    {pre('')}
+  </div>;
   return <div className="code-box">
     {title && <div className="row small muted" style={{ marginBottom: 6 }}>{title}</div>}
-    <pre className={`code hl ${wrap ? 'wrap' : ''} ${copy ? 'has-copy' : ''} ${showLang ? 'has-lang' : ''}`} style={maxHeight ? { maxHeight } : undefined}><Highlighted code={code} lang={lang} /></pre>
-    {showLang && <span className="lang" style={title ? { top: 36 } : undefined}>{lang}</span>}
+    {pre(copy ? 'has-copy' : '')}
     {copy && <CopyBtn text={code} style={title ? { top: 30 } : undefined} />}
   </div>;
 }

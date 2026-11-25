@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { QUERIES } from '../src/studio.js';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
@@ -133,6 +134,27 @@ describe('workspace and Python', () => {
       { path: 'data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n' },
       { path: 'reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n' }]);
     expect(step(r, 'list_files').result.map((f: any) => f.path)).toEqual(['data/sales.csv', 'reports/sales.md']);
+  }, 120000);
+
+  it('shows Studio the files a task wrote, latest content, and none for another task', async () => {
+    const r = await run('summarize sales');
+    const studioFiles = (id: string) => QUERIES.run_files({ id }, { client: c, opts: {} } as any) as Promise<any[]>;
+    expect((await studioFiles(r.run_id)).map((f) => ({ path: f.path, content: f.content, bytes: f.bytes }))).toEqual([
+      { path: 'data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n', bytes: 42 },
+      { path: 'reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n', bytes: 40 }]);   // after the edit, not as first written
+    expect(await studioFiles((await run('hello')).run_id)).toEqual([]);
+    await expect(studioFiles('00000000-0000-0000-0000-000000000000')).rejects.toThrow(/run not found/);
+  }, 120000);
+
+  it('without a workspace table, shows Studio the files from the run\'s write steps', async () => {
+    const r = await run('summarize sales');
+    await c.sql('ALTER TABLE workspace.files RENAME TO files_away');
+    try {
+      const f = await (QUERIES.run_files({ id: r.run_id }, { client: c, opts: {} } as any) as Promise<any[]>);
+      // the steps hold what was written; the later edit isn't a write, so the report is as first written
+      expect(f.map((x) => x.path)).toEqual(['data/sales.csv', 'reports/sales.md']);
+      expect(f[1].content).toBe('# Sales\n\nnorth: 150\nsouth: 80\n');
+    } finally { await c.sql('ALTER TABLE workspace.files_away RENAME TO files'); }
   }, 120000);
 
   it('reports a missing file, listing what exists', async () => {

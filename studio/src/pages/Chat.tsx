@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleX, Cpu, Hand, HelpCircle, LoaderCircle, Plus, Sparkles } from 'lucide-react';
+import { ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, CircleCheck, CircleX, Copy, Cpu, Download, ExternalLink, FileCode2, FileText, Hand, HelpCircle, LoaderCircle, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Code, Json, KIND_LABEL, Markdown, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
+import { Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
+import { langOfPath } from '../rich';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -15,14 +16,14 @@ export const lastModel = {
 };
 
 /** Picks one of the registered models. Shows the agent's own model until another is picked. */
-export function ModelPicker({ models, agentModel, value, onChange }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void }) {
+export function ModelPicker({ models, agentModel, value, onChange, right }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void; right?: boolean }) {
   const [open, setOpen] = useState(false);
   const current = value ?? agentModel;
   // picking the agent's own model clears the choice
   const pick = (m: string) => { setOpen(false); lastModel.set(m); if (m !== current) onChange(m === agentModel ? undefined : m); };
   return <div style={{ position: 'relative' }}>
-    <button className="chip-btn" onClick={() => setOpen(!open)} title="Model"><Cpu size={17} className="muted" />{current ?? 'Model'}<ChevronDown size={15} className="muted" /></button>
-    {open && <div className="palette" style={{ position: 'absolute', bottom: 44, left: 0, width: 280, zIndex: 20 }}><div className="list">
+    <button className="chip-btn" onClick={() => setOpen(!open)} title="Model">{!right && <Cpu size={17} className="muted" />}{current ?? 'Model'}<ChevronDown size={15} className="muted" /></button>
+    {open && <div className="palette" style={{ position: 'absolute', bottom: 44, ...(right ? { right: 0 } : { left: 0 }), width: 280, zIndex: 20 }}><div className="list">
       {models.map((m) => <div key={m.name} className={`item ${m.name === current ? 'sel' : ''}`} onClick={() => pick(m.name)}>
         <div className="grow">{m.name}</div>{m.name === current && <Check size={15} />}
       </div>)}
@@ -93,13 +94,9 @@ export function Home() {
     </div>
   </div>;
   return <div className="home">
-    <h1>Ask anything</h1>
-    <div className="kind-row">
-      {kinds.map(({ k, on, n }) => <span key={k} className={`k ${on ? '' : 'dim'}`} title={on ? `${KIND_LABEL[k]} tools: ${n.join(', ')}` : `No ${KIND_LABEL[k]} tools`}><KindIcon kind={k} size={28} /></span>)}
-      {(a?.skills ?? []).length > 0 && <span className="k" title={`Skills: ${a.skills.join(', ')}`}><Sparkles size={28} /></span>}
-    </div>
+    <h1><Sparkles size={30} className="home-mark" />Ask anything</h1>
     <div className="composer">
-      <textarea autoFocus value={msg} placeholder="Write your message…" onChange={(e) => setMsg(e.target.value)}
+      <textarea autoFocus value={msg} placeholder="How can I help you today?" onChange={(e) => setMsg(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
       <div className="composer-bar">
         <div style={{ position: 'relative' }}>
@@ -110,13 +107,16 @@ export function Home() {
           </div></div>}
         </div>
         {agents && <AgentPicker agents={agents} value={agent} onChange={setAgent} />}
-        {a && <ModelPicker models={models} agentModel={a.model} value={model} onChange={setModel} />}
         {shadow && <Badge kind="warn">shadow</Badge>}
-        <button className="send" disabled={!msg.trim() || busy || !agent} onClick={() => void send()}>{busy ? <LoaderCircle size={18} className="spin" /> : <ArrowUp size={20} />}</button>
+        <span className="grow" />
+        {a && <ModelPicker models={models} agentModel={a.model} value={model} onChange={setModel} right />}
+        <button className="send" disabled={!msg.trim() || busy || !agent} onClick={() => void send()} title="Send">{busy ? <LoaderCircle size={18} className="spin" /> : <ArrowUp size={20} />}</button>
       </div>
     </div>
     {a && <div className="home-hints">
-      <span className="muted small">{model ?? a.model} · {a.tools?.length ?? 0} tool{a.tools?.length === 1 ? '' : 's'}{a.skills?.length ? ` · ${a.skills.length} skill${a.skills.length === 1 ? '' : 's'}` : ''}{a.memory_scope ? ` · memory ${a.memory_scope}` : ''}</span>
+      {kinds.filter((x) => x.on).map(({ k, n }) => <span key={k} className="hint-chip" title={n.join(', ')}><KindIcon kind={k} size={15} />{KIND_LABEL[k]}</span>)}
+      {(a.skills ?? []).length > 0 && <span className="hint-chip" title={a.skills.join(', ')}><Sparkles size={15} />{a.skills.length} skill{a.skills.length === 1 ? '' : 's'}</span>}
+      {a.memory_scope && <span className="hint-chip" title={`memory scope ${a.memory_scope}`}><Brain size={15} />Memory</span>}
     </div>}
   </div>;
 }
@@ -135,6 +135,8 @@ export function Thread({ id }: { id: string }) {
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
+  const [file, setFile] = useState<RunFile | null>(null);
+  useEffect(() => setFile(null), [id]);
   const end = useRef<HTMLDivElement>(null);
   const { run: act } = useAction();
   const models = useQuery<any[]>('models').data ?? [];
@@ -208,17 +210,24 @@ export function Thread({ id }: { id: string }) {
   const live = [...runIds.current].filter((r) => !answered.has(r) && (byRun[r]?.length || stream[r] !== undefined || ['running', 'runnable', 'waiting'].includes(runs[r] ?? '')));
   const agentName = data?.thread?.agent_name;
 
-  return <div className="chat">
+  const lastAnswer = [...messages].reverse().find((m) => m.role !== 'user' && m.run_id)?.seq;
+  const retry = (m: any) => {   // ask again: the user message that started this answer's run
+    const q = [...messages].reverse().find((u) => u.role === 'user' && u.seq < m.seq);
+    if (q) void act(() => api.a('send_message', { thread_id: id, text: q.content }));
+  };
+  return <div className={`chat ${file ? 'with-panel' : ''}`}>
+   <div className="chat-col">
     <div className="chat-scroll">
       <div className="chat-inner">
-        <div className="row mb"><Bot size={18} className="muted" /><b>{agentName}</b><a className="small" href={href(`agents/${agentName}`)}>agent</a><span className="muted small">· thread {short(id)}</span></div>
+        <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span><a className="muted small" href={href(`agents/${agentName}`)}><Bot size={13} />{agentName}</a></div>
         {messages.map((m, i) => <div key={m.seq}>
           {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && <RunSteps runId={m.run_id} live={byRun[m.run_id]} />}
-          {!(data?.open_question && m.role !== 'user' && m.run_id === data.open_question.run_id && m.content?.trim() === data.open_question.question?.trim()) && <Message m={m} />}
+          {!(data?.open_question && m.role !== 'user' && m.run_id === data.open_question.run_id && m.content?.trim() === data.open_question.question?.trim())
+            && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
         </div>)}
         {live.map((r) => <div key={r}>
           <RunSteps runId={r} live={byRun[r]} open />
-          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><div className="who"><Bot size={13} />{agentName}</div><Markdown className="text cursor" text={stream[r]} /></div>}
+          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><Markdown className="text answer cursor" text={stream[r]} /></div>}
           {['running', 'runnable'].includes(runs[r] ?? '') && !stream[r] && <div className="muted small row" style={{ margin: '8px 0' }}><LoaderCircle size={14} className="spin" />Working…</div>}
         </div>)}
         {approvals.filter((x) => x.status === 'pending').map((ap) => <ApprovalCard key={ap.approval_id} ap={ap} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />)}
@@ -228,24 +237,88 @@ export function Thread({ id }: { id: string }) {
     </div>
     <div className="chat-foot">
       <div className="composer small">
-        <textarea value={msg} placeholder={data?.open_question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44, fontSize: 15 }}
+        <textarea value={msg} placeholder={data?.open_question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44 }}
+          title="Messages sent while the agent works are queued for it"
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
-        <div className="composer-bar"><ModelPicker models={models} agentModel={agentRow?.model} value={data?.thread?.options?.model} onChange={(m) => void chooseModel(m)} />
-          <span className="muted small grow">Messages sent while the agent works are queued for it.</span><button className="send" disabled={!msg.trim()} onClick={() => void send()}><ArrowUp size={20} /></button></div>
+        <div className="composer-bar">
+          <a className="icon-btn" href={href(`agents/${agentName}`)} title={`Open ${agentName}`}><Bot size={18} /></a>
+          <span className="grow" />
+          <ModelPicker models={models} agentModel={agentRow?.model} value={data?.thread?.options?.model} onChange={(m) => void chooseModel(m)} right />
+          <button className="send" disabled={!msg.trim()} onClick={() => void send()} title="Send"><ArrowUp size={20} /></button></div>
       </div>
     </div>
+   </div>
+   {file && <FilePanel file={file} onClose={() => setFile(null)} />}
   </div>;
 }
 
-function Message({ m }: { m: any }) {
-  if (m.role === 'user') return <div className="msg user"><div className="who">You</div><div className="bubble">{m.content}</div></div>;
+type RunFile = { path: string; content: string; bytes: number };
+
+function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
+  if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.content}</div></div>;
   if (m.role === 'system') return <div className="msg system"><div className="text">{m.content}</div></div>;
   return <div className="msg agent">
-    <div className="who"><Bot size={13} />{m.meta?.kind === 'question' ? <Badge kind="info"><HelpCircle size={11} />question</Badge> : null}
-      {m.run_id && <a href={href(`runs/${m.run_id}`)} className="small">run {short(m.run_id)}</a>}</div>
-    <Markdown className="text" text={m.content ?? ''} />
+    {m.meta?.kind === 'question' && <div className="who"><Badge kind="info"><HelpCircle size={11} />question</Badge></div>}
+    <Markdown className="text answer" text={m.content ?? ''} />
     {m.meta?.output && Object.keys(m.meta.output).length > 1 && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
+    {m.run_id && <RunFiles runId={m.run_id} onOpen={onOpen} open={open} />}
+    {m.run_id && <MsgActions m={m} last={last} onRetry={onRetry} />}
   </div>;
+}
+
+/** Copy, 👍/👎 (recorded as the run's outcome), ask again, and open the run. */
+function MsgActions({ m, last, onRetry }: { m: any; last?: boolean; onRetry: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const [vote, setVote] = useState<boolean | null>(null);
+  const { busy, run } = useAction();
+  const rate = (success: boolean) => run(async () => { await api.a('record_outcome', { run_id: m.run_id, success, score: success ? 1 : 0 }); setVote(success); }, success ? 'Marked as a good answer' : 'Marked as a bad answer');
+  return <div className={`msg-actions ${last ? 'last' : ''}`}>
+    <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(m.content ?? ''); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
+    <button className={`icon-btn ${vote === true ? 'on' : ''}`} disabled={busy} title="Good answer (scores the learned plans this run used)" onClick={() => void rate(true)}><ThumbsUp size={16} /></button>
+    <button className={`icon-btn ${vote === false ? 'on' : ''}`} disabled={busy} title="Bad answer" onClick={() => void rate(false)}><ThumbsDown size={16} /></button>
+    <button className="icon-btn" title="Ask again" onClick={onRetry}><RotateCcw size={16} /></button>
+    <a className="icon-btn" href={href(`runs/${m.run_id}`)} title={`Open run ${short(m.run_id)}`}><ExternalLink size={15} /></a>
+  </div>;
+}
+
+/** Cards for the files a run wrote; one opens in the side panel. */
+function RunFiles({ runId, onOpen, open }: { runId: string; onOpen: (f: RunFile) => void; open: RunFile | null }) {
+  const files = useQuery<RunFile[]>('run_files', { id: runId }).data ?? [];
+  if (!files.length) return null;
+  return <div className="file-cards">{files.map((f) => {
+    const ext = f.path.split('.').pop()?.toUpperCase() ?? '';
+    return <button key={f.path} className={`file-card ${open?.path === f.path && open.content === f.content ? 'on' : ''}`} onClick={() => onOpen(f)}>
+      <span className="fc-icon">{langOfPath(f.path) === 'markdown' || !langOfPath(f.path) ? <FileText size={18} /> : <FileCode2 size={18} />}</span>
+      <span className="fc-text"><span className="fc-name ellipsis">{f.path.split('/').pop()}</span><span className="fc-meta ellipsis">{[f.path.includes('.') ? ext : '', f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '', fmtBytes(f.bytes)].filter(Boolean).join(' · ')}</span></span>
+    </button>;
+  })}</div>;
+}
+const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+/** A file the agent wrote, beside the conversation: Markdown as a preview (or source), other files highlighted. */
+function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
+  const md = langOfPath(file.path) === 'markdown';
+  const [view, setView] = useState<'preview' | 'source'>('preview');
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([file.content], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = file.path.split('/').pop() || 'file'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return <aside className="file-panel">
+    <div className="fp-head">
+      <span className="fp-name ellipsis" title={file.path}>{file.path}</span>
+      {md && <Seg value={view} onChange={setView} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />}
+      <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(file.content); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
+      <button className="icon-btn" title="Download" onClick={download}><Download size={16} /></button>
+      <button className="icon-btn" title="Close" onClick={onClose}><X size={17} /></button>
+    </div>
+    <div className="fp-body">
+      {md && view === 'preview' ? <Markdown className="answer" text={file.content} /> : <CodeBlock code={file.content} lang={langOfPath(file.path) ?? 'plaintext'} wrap copy={false} />}
+      {file.bytes > file.content.length && <div className="muted small mt">Showing the first {fmtBytes(file.content.length)} of {fmtBytes(file.bytes)}.</div>}
+    </div>
+  </aside>;
 }
 
 function RunSteps({ runId, live, open: openIn }: { runId: string; live?: Step[]; open?: boolean }) {
