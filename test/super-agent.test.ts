@@ -65,8 +65,8 @@ afterAll(async () => { await ex?.stop(); await c?.close(); });
 describe('Atlas: built from AgentSQL primitives', () => {
   it('uses only SQL, code and HTTP tools, policies with passing tests, and a personality', async () => {
     const t = (await c.sql(`SELECT name, kind, side_effect, idempotency FROM agentsql.tools WHERE is_current ORDER BY name`)).rows;
-    expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'list_files:sql', 'read_file:sql', 'recall:sql', 'remember:sql',
-      'run_python:code', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
+    expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'list_files:sql', 'read_chat:sql', 'read_file:sql', 'recall:sql', 'remember:sql',
+      'run_python:code', 'search_chats:sql', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
     expect(t.find((x: any) => x.name === 'edit_file')).toMatchObject({ side_effect: 'write', idempotency: 'none' });
     expect(await c.testPolicies()).toMatchObject({ tests: SUPER_POLICY_TESTS.length, failed: 0, passed: true });
     const a = (await c.sql(`SELECT instructions, memory_scope, budget_usd::float8 AS budget, max_steps, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
@@ -264,6 +264,63 @@ describe('the web', () => {
       expect(r.output.answer).toMatch(/^Not fetched. blocked: web_fetch_public_https/);
     }
   }, 180000);
+});
+
+describe('past conversations', () => {
+  const as = async (who: string | null) => { await c.sql(`SELECT set_config('agentsql.principal', $1, false)`, [who ?? '']); };
+  const say = async (thread: string, text: string) => { await c.sendMessage(thread, text); await ex.runUntilIdle(); };
+  const answerIn = async (thread: string) => {
+    const m = (await c.threadMessages(thread)).filter((x: any) => x.role === 'agent').at(-1);
+    return JSON.parse(m.content);
+  };
+
+  it("finds the caller's earlier conversations by their words and reads one, and never another person's", async () => {
+    await as('ana');
+    const trip = await c.startThread(SUPER_AGENT, 'Lisbon trip');
+    await say(trip, 'recall lisbon trip budget is 1200 euros');   // a read-only path: leaves memory as it was
+    await as('bo');
+    const theirs = await c.startThread(SUPER_AGENT, 'Bo plans Lisbon');
+    await say(theirs, 'recall bo lisbon hotel in alfama');
+
+    await as('ana');
+    const now = await c.startThread(SUPER_AGENT, 'Asking about before');
+    await say(now, 'chats lisbon budget');
+    const a = await answerIn(now);
+    expect(a.found).toEqual(['Lisbon trip']);                       // not Bo's, not this one (no match)
+    expect(a.read[0]).toBe('user: recall lisbon trip budget is 1200 euros');
+    expect(a.read[1]).toMatch(/^agent: \{"facts":\[\]/);
+
+    // stems and any word: "budgets" finds "budget", and an unrelated extra word doesn't hide it
+    await say(now, 'chats budgets portugal');
+    expect((await answerIn(now)).found).toEqual(['Lisbon trip']);
+    // only stop words is no query: recent conversations
+    await say(now, 'chats what was the');
+    expect((await answerIn(now)).found[0]).toBe('Asking about before');
+
+    // no words: recent conversations, this one marked
+    await say(now, 'chats');
+    const r = await c.sql(`SELECT s.result FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.thread_id = $1 AND s.tool_name = 'search_chats' ORDER BY s.created_at DESC LIMIT 1`, [now]);
+    const rows = r.rows[0].result as any[];
+    expect(rows.map((x) => x.title)).toEqual(['Asking about before', 'Lisbon trip']);
+    expect(rows.map((x) => x.this_conversation)).toEqual([true, false]);
+    await as(null);
+  }, 120000);
+
+  it("refuses to read someone else's conversation, or one in another tenant, even by its id", async () => {
+    await as('bo');
+    const theirs = await c.startThread(SUPER_AGENT, 'Bo private');
+    await say(theirs, 'recall bo secret code blue');
+    await as('ana');
+    const read = (id: string) => c.sql(`SELECT * FROM workspace.read_chat(agentsql.tenant(), 'ana', $1, 0)`, [id]);
+    await expect(read(theirs)).rejects.toThrow(/no conversation .* of yours/);
+    await expect(read('not-an-id')).rejects.toThrow(/no conversation not-an-id of yours/);
+    expect((await c.sql(`SELECT * FROM workspace.read_chat('other_tenant', 'bo', $1, 0)`, [theirs]).catch((e) => e)).message).toMatch(/of yours/);
+    const found = await c.sql(`SELECT title FROM workspace.search_chats(agentsql.tenant(), 'ana', NULL, 'secret blue', 20)`);
+    expect(found.rows).toEqual([]);
+    // an executor that doesn't pass :invoker gets told to update
+    await expect(c.sql(`SELECT * FROM workspace.search_chats(agentsql.tenant(), NULL, NULL, 'x', 5)`)).rejects.toThrow(/did not pass :invoker/);
+    await as(null);
+  }, 120000);
 });
 
 describe('memory', () => {

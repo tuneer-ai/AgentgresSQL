@@ -267,6 +267,7 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 | Search the web and read pages | HTTP tools: Brave Search (`BRAVE_SEARCH_API_KEY`) and a fetch that takes the URL as its argument |
 | Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`) |
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
+| Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |
 | Follow a method for research reports, data analysis and writing documents | Three skills ([research-report](examples/skills/research-report), [data-analysis](examples/skills/data-analysis), [write-document](examples/skills/write-document)) it loads when a task matches: steps, a report and outline template, a guide to judging sources, and a Python script that profiles a CSV |
 
 **Guardrails:** policies (with 16 tests) let `web_fetch` reach only public `https://` addresses, keep search to 10 results, cap files at 1 MB, and keep personal data and secrets out of memory. A task's files are capped at 20 MB, and the agent's spending at $2 a task. Writing a file is safe to repeat after a crash; an edit isn't, so after a crash the agent is told its outcome is unknown.
