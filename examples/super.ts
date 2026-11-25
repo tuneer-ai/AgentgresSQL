@@ -5,6 +5,7 @@
  *   Python            a code tool (standard library, no network or files)
  *   the web           HTTP tools: fetch a URL, search with Brave Search
  *   memory            SQL tools over the memory tables: recall procedures and facts, remember facts
+ *   past chats        SQL tools over the stored conversations: search_chats, read_chat (the caller's own)
  *   to-do list, asking the user    agent options (todo, ask_user)
  *   guardrails        policies, with tests, and a spending limit
  *
@@ -120,6 +121,62 @@ BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
   RETURN QUERY SELECT f.path, octet_length(f.content), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
 END $$;
+
+-- Past conversations: the caller's own threads with this tenant's agents (AgentSQL stores every
+-- message). A query is full-text search (English stemming: "budgets" finds "budget"); messages with
+-- any of its words match, the best first, in other conversations. No query lists recent conversations,
+-- this one included and marked.
+CREATE OR REPLACE FUNCTION workspace.search_chats(p_tenant text, p_invoker text, p_run uuid, p_query text, p_limit int)
+RETURNS TABLE (thread_id uuid, title text, agent text, updated_at timestamptz, this_conversation boolean, messages jsonb) LANGUAGE plpgsql STABLE AS $$
+#variable_conflict use_column
+DECLARE
+  q tsquery := websearch_to_tsquery('english', array_to_string(ARRAY(
+    SELECT w FROM regexp_split_to_table(lower(coalesce(p_query, '')), '[^[:alnum:]]+') w WHERE length(w) >= 2 LIMIT 12), ' or '));
+  any_words boolean;
+  cur uuid;
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_invoker, 'invoker');
+  any_words := numnode(q) > 0;   -- only stop words ("the", "what") counts as no query
+  SELECT r.thread_id INTO cur FROM agentsql.runs r WHERE r.run_id = p_run;
+  RETURN QUERY
+  WITH hits AS (
+    SELECT m.thread_id, m.seq, m.role, m.created_at, m.content,
+           CASE WHEN any_words THEN ts_rank(to_tsvector('english', m.content), q) ELSE 0 END AS rank
+    FROM agentsql.messages m JOIN agentsql.threads t USING (thread_id)
+    WHERE t.tenant_id = p_tenant AND t.created_by = p_invoker AND m.tenant_id = p_tenant
+      -- a search skips this conversation (the agent already has it, and its question would match itself)
+      AND (NOT any_words OR (to_tsvector('english', m.content) @@ q AND m.thread_id IS DISTINCT FROM cur))),
+  ranked AS (
+    SELECT h.*, row_number() OVER (PARTITION BY h.thread_id ORDER BY h.rank DESC, h.seq DESC) AS n,
+           max(h.rank) OVER (PARTITION BY h.thread_id) AS best
+    FROM hits h)
+  SELECT t.thread_id, t.title, t.agent_name, t.updated_at, t.thread_id IS NOT DISTINCT FROM cur,
+         (SELECT jsonb_agg(jsonb_build_object('seq', r.seq, 'from', r.role, 'at', r.created_at,
+                  'text', CASE WHEN length(r.content) <= 400 OR NOT any_words THEN left(r.content, 400)
+                               ELSE '…' || ts_headline('english', r.content, q, 'StartSel=**, StopSel=**, MaxWords=60, MinWords=25, MaxFragments=2') || '…' END)
+                  ORDER BY r.seq)
+          FROM ranked r WHERE r.thread_id = t.thread_id AND r.n <= 3)
+  FROM agentsql.threads t
+  JOIN (SELECT DISTINCT r.thread_id, r.best FROM ranked r) b ON b.thread_id = t.thread_id
+  ORDER BY b.best DESC, t.updated_at DESC
+  LIMIT least(greatest(coalesce(p_limit, 5), 1), 20);
+END $$;
+
+-- One of the caller's conversations, message by message (from a seq on, up to 50 at a time).
+CREATE OR REPLACE FUNCTION workspace.read_chat(p_tenant text, p_invoker text, p_thread text, p_from int)
+RETURNS TABLE (seq int, from_role text, at timestamptz, text text) LANGUAGE plpgsql STABLE AS $$
+#variable_conflict use_column
+DECLARE
+  tid uuid;
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_invoker, 'invoker');
+  IF p_thread ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN tid := p_thread::uuid; END IF;
+  IF tid IS NULL OR NOT EXISTS (SELECT 1 FROM agentsql.threads t WHERE t.thread_id = tid AND t.tenant_id = p_tenant AND t.created_by = p_invoker) THEN
+    RAISE EXCEPTION 'no conversation % of yours; use search_chats to find one', coalesce(p_thread, 'null');
+  END IF;
+  RETURN QUERY SELECT m.seq, m.role, m.created_at, m.content FROM agentsql.messages m
+    WHERE m.thread_id = tid AND m.seq >= coalesce(p_from, 0) ORDER BY m.seq LIMIT 50;
+END $$;
 `;
 
 /** Atlas's personality and working habits. */
@@ -139,6 +196,7 @@ How you work:
 - Use run_python for calculations and data work. It has Python's standard library only, with no network and no files: pass file contents in as input, then save results with write_file.
 - Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on.
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
+- Every conversation with you is stored. When the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history.
 - Use ask_user when only the user can decide, not to confirm things you can check yourself.
 - Answer directly first, then give the details.`;
 
@@ -257,11 +315,24 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'value', type: 'string' }],
     body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id')) AS fact_id` });
 
+  // past conversations: the caller's own, found through :invoker and :tenant_id, never through the model
+  await client.createTool({ name: 'search_chats', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'Search the user\'s past conversations (every message is stored). Full-text search: messages with any of the words in query match, best first, '
+      + 'in other conversations. It matches words, not meaning: if nothing turns up, try other words (synonyms, names, the likely wording). '
+      + 'Leave query empty to list recent conversations (this_conversation marks the current one). Returns each with up to 3 messages.',
+    params: [{ name: 'query', type: 'string', required: false, description: 'Words that likely appeared in the conversation: a topic, a name, a term' },
+      { name: 'limit', type: 'integer', required: false, description: 'How many conversations, 1 to 20 (default 5)' }],
+    body: 'SELECT * FROM workspace.search_chats(:tenant_id, :invoker, :run_id, :query, :limit)', max_result_bytes: 32000 });
+  await client.createTool({ name: 'read_chat', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'Read one of the user\'s past conversations, message by message, from message number from_seq (50 at a time).',
+    params: [{ name: 'thread_id', type: 'string', description: 'From search_chats' }, { name: 'from_seq', type: 'integer', required: false }],
+    body: 'SELECT * FROM workspace.read_chat(:tenant_id, :invoker, :thread_id, :from_seq)', max_result_bytes: 64000 });
+
   for (const k of SUPER_SKILLS) await importSkill(client, path.join(skillsDir(), k));
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
-    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember'],
+    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
     memory_scope: SUPER_MEMORY, todo: true, ask_user: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
   });
 
@@ -281,6 +352,7 @@ const said = (c: Parameters<Script>[0]) => String(typeof c.input === 'string' ? 
  *   "fetch <url>"       one web_fetch (for the URL policy)
  *   "read <path>"       one read_file (for errors and isolation)
  *   "edit <path>|<old>|<new>"   one edit_file
+ *   "chats <words>"     search past conversations, then read the first other one found
  *   "ask"               ask the user, then answer with what they said
  */
 export function superScripts(): Record<string, Script | ScriptSet> {
@@ -345,6 +417,15 @@ export function superScripts(): Record<string, Script | ScriptSet> {
       const l = c.done('recall');
       if (!l) return { toolCalls: [{ name: 'recall', args: subject ? { question, subject } : { question } }] };
       return answer(JSON.stringify(l.result[0].memory));
+    }
+
+    if (text.startsWith('chats')) {   // "chats <words>": search past conversations, then read the first other one found
+      const found = c.done('search_chats');
+      if (!found) return { toolCalls: [{ name: 'search_chats', args: text.slice(6).trim() ? { query: text.slice(6).trim() } : {} }] };
+      const other = (found.result as any[]).find((t) => !t.this_conversation);
+      if (other && !c.last('read_chat')) return { toolCalls: [{ name: 'read_chat', args: { thread_id: other.thread_id } }] };
+      const read = c.last('read_chat');
+      return answer(JSON.stringify({ found: (found.result as any[]).map((t) => t.title), read: read?.result?.map((m: any) => `${m.from_role}: ${m.text}`) ?? [] }));
     }
 
     if (text.startsWith('read ')) {
