@@ -122,6 +122,38 @@ SELECT * FROM memory.match_procedure('issue_refund', 'Order B-9 arrived broken',
 -- after_tool: fraud_check · uses: 12 · success_rate: 0.93
 ```
 
+## Search by meaning
+
+Out of the box, goals and facts are compared by their words (a hashing embedding: "who owns billing?" finds "billing service owner", but "who handles invoices?" doesn't). With an **embedding model**, executors also compare them by meaning:
+
+- **In the background,** each executor embeds what memory holds and has no vector yet from its model: current facts, learned plans' goals, and conversation messages from users and agents, newest first. Vectors live in `memory.embeddings`, one row per item and model.
+- **Learned plans** are matched by meaning at run start (`closest` and `structural`), for plans that have a vector from the executor's model; others still match by words.
+- **SQL tools** can search by meaning: in a tool's body, `:embed_<param>` is the vector of argument `<param>` (a `float8[]`) and `:embed_model` the model's name; both are null without an embedder, so the SQL can fall back to words. `memory.nearest(tenant, kind, model, vector, k, min_similarity)` returns the closest items. Atlas's `recall` and `search_chats` use both meaning and words, so names and codes still match exactly.
+
+Choose the model with `--embedder` (or `AGENTSQL_EMBEDDER`) on `agentsql executor` and `agentsql studio --executor`:
+
+| `--embedder` | What runs | Needs |
+|---|---|---|
+| `local` (default) | `Xenova/all-MiniLM-L6-v2` in the executor's process (ONNX, CPU) | Nothing: downloaded once (about 25 MB), then offline |
+| `local:<model>` | Another model in Hugging Face layout, e.g. `local:Xenova/bge-small-en-v1.5` | As above |
+| `ollama:<model>` | An Ollama server, e.g. `ollama:nomic-embed-text` | `OLLAMA_HOST` (default `http://127.0.0.1:11434`) |
+| `openai:<model>` | Any OpenAI-compatible `/embeddings` endpoint | `OPENAI_BASE_URL`, `OPENAI_API_KEY` |
+| `bedrock:<model id>` | Amazon Titan Text Embeddings (`amazon.titan-embed-text-v2:0`) or Cohere Embed | AWS credentials, `AWS_REGION` |
+| `off` | Nothing: words only | |
+
+The local model needs the optional dependency `@huggingface/transformers` (installed by `npm install`; `--omit=optional` leaves it out). `AGENTSQL_EMBED_MODEL_DIR` points at models already on disk (no download); `AGENTSQL_EMBED_CACHE_DIR` sets where downloads go.
+
+**pgvector** is used when the database has it: AgentSQL creates the extension if the server offers it, keeps a `vector` copy of each embedding and compares in C. Without it the same search runs in plain SQL, which is fine for thousands of items. PGlite always uses plain SQL.
+
+**Changing model** embeds everything again in the background; vectors from different models (or of different sizes) are never compared. Delete the old ones when you're done: `DELETE FROM memory.embeddings WHERE model = '<old model>'`. A deleted fact, plan or message takes its vectors with it.
+
+If the model fails (the server is down, the download failed), the executor says so once, keeps working, and searches by words until it's back.
+
+```bash
+agentsql embeddings status --db <spec>     # models, items embedded, whether pgvector is used
+agentsql embeddings backfill --db <spec>   # embed everything now instead of in the background
+```
+
 ## Scoring and lifecycle
 
 - **Score** = (Σ w·success + 1) / (Σ w + 2), where w = exp(−age in days / `decay_days`). Evidence from long ago counts less, so a plan that stopped being used drifts back to 0.5.
@@ -160,7 +192,8 @@ Each case reports `coverage`, `tool_named`, `no_leaks`, `placeholders` and `rule
 
 ## Limits in v1
 
-- Goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms. pgvector and model embeddings come next.
+- Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).
+- pgvector search is exact (no approximate index yet): fast enough for agent memory up to hundreds of thousands of items.
 - Branch conditions are only looked for in the branch point's own results.
 - Facts are a SQL API; agents don't read them during runs yet.
 - The log-mining agent and memory as a separate service are later phases.

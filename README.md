@@ -556,6 +556,8 @@ SELECT memory.stats('refund_memory');                -- reuse rate, cost per suc
 SELECT * FROM memory.stats_series('refund_memory', 10);   -- the same, per batch of runs
 ```
 
+**Search by meaning.** Executors embed facts, learned plans and conversation messages with an embedding model (a small local model by default; Ollama, OpenAI-compatible or Bedrock as options), so "who handles invoices?" finds "billing service · owner · payments team". Plans are matched by meaning at run start, SQL tools can search by meaning (`:embed_<param>`), and pgvector does the comparing when the database has it. See [Search by meaning](docs/memory.md#search-by-meaning).
+
 On a fixed workload of 48 refund requests, memory reuses a plan in 96% of runs ([benchmark](docs/memory-benchmark.md)). The extractor model can be scored on the bundled extraction eval set: `agentsql memory eval-extraction --provider anthropic --model <id>`. Full guide: [docs/memory.md](docs/memory.md).
 
 ### Evals and policy tests
@@ -1003,7 +1005,7 @@ This is an alpha. The important gaps:
 - **Policy versions are not pinned per run.** Runs use current versions; each step records the versions that decided it.
 - **Native SQL needs the proxy.** `CREATE AGENT …` statements work through agentsql-proxy (TLS supported on both sides). PGlite and direct Postgres connections use the SQL functions.
 - **Skills:** bundled scripts are stored but not executed; skill versions aren't eval-gated yet; learned skills are template-written.
-- **Memory matching is lexical.** Goal similarity uses hashing embeddings (word overlap, no synonyms); branch conditions are what runs observed, not the rule. See [docs/memory.md](docs/memory.md).
+- **Memory matching needs an embedding model to go beyond words.** Without one (`--embedder off`, or the model unavailable), similarity is word overlap; branch conditions are what runs observed, not the rule. See [docs/memory.md](docs/memory.md).
 - **Compaction is token-estimated.** Prompt size is estimated from characters (about 4 per token), not counted by the provider's tokenizer. Summaries are not checked for lost facts.
 - **Checks are only as good as you write them.** Output checks and reviews catch what they're told to look for; the model reviewer can still miss errors. Progress reviews run on failures or at intervals, not after every step.
 - **The sandboxes don't install packages.** JavaScript (QuickJS) and Python (Pyodide) code tools have no packages beyond Python's standard library; use `function` tools for those. The Python sandbox has a time limit but no memory limit yet.

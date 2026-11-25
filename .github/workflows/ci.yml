@@ -1,5 +1,9 @@
 name: ci
 on: [push, pull_request, workflow_dispatch]
+# the local embedder's ONNX runtime: CPU only (skip downloading the CUDA libraries)
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  ONNXRUNTIME_NODE_INSTALL: skip
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -8,7 +12,7 @@ jobs:
         db: [pglite, postgres]
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
@@ -58,7 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]

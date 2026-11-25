@@ -1,5 +1,6 @@
 import { EgressError, toolFetch } from './egress.js';
 import type { Db } from './db.js';
+import { pgArray } from './embeddings.js';
 import type { RunRow, StepRow, ToolDef } from './types.js';
 
 export interface ToolResult {
@@ -18,6 +19,8 @@ export interface ToolContext {
   run: RunRow;
   step: StepRow;
   idempotencyKey: string;
+  /** The executor's embedding model, for SQL tools that search by meaning (:embed_<param>, :embed_model). */
+  embed?: { model: string; query(text: string): Promise<number[] | null> };
 }
 
 export interface ToolAdapter {
@@ -63,12 +66,20 @@ export class SqlToolAdapter implements ToolAdapter {
     });
     try {
       const declared = tool.params_schema?.properties ?? {};
-      const params = names.map((n) => {
+      const params = await Promise.all(names.map(async (n) => {
         // the calling run's identity, filled in here and never by the model (unless the tool declares a parameter of that name)
         if (!(n in declared) && n in RUN_PARAMS) return RUN_PARAMS[n](ctx);
+        // search by meaning: :embed_<param> is the vector of argument <param> from the executor's embedding
+        // model (a float8[]), :embed_model that model's name; both null without an embedder, so the SQL
+        // falls back to matching words
+        if (!(n in declared) && n === 'embed_model') return ctx.embed?.model ?? null;
+        if (!(n in declared) && n.startsWith('embed_') && n.slice(6) in declared) {
+          const text = args[n.slice(6)];
+          return typeof text === 'string' && ctx.embed ? pgArray(await ctx.embed.query(text)) : null;
+        }
         const v = args[n];
         return v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null;
-      });
+      }));
       const r = tool.side_effect === 'write' ? await ctx.db.query(sql, params) : await ctx.db.queryReadOnly(sql, params);
       return { ok: true, result: r.rows };
     } catch (e) {

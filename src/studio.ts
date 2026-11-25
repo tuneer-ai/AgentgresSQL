@@ -269,6 +269,11 @@ export const QUERIES: Record<string, Handler> = {
       (SELECT count(*)::int FROM memory.extraction_jobs j WHERE j.tenant_id = x.tenant_id AND j.scope = x.name AND j.status IN ('pending', 'running')) AS pending_jobs,
       (SELECT coalesce(jsonb_agg(a.name ORDER BY a.name), '[]') FROM agentsql.agents a WHERE a.tenant_id = x.tenant_id AND a.is_current AND a.memory_scope = x.name) AS agents
     FROM memory.scopes x WHERE x.${T} ORDER BY x.name`),
+  // semantic search: which embedding models have vectors here, and whether pgvector compares them
+  memory_embeddings: async (_a, c) => ({
+    pgvector: (await rows(c, 'SELECT memory.pgvector() AS v'))[0].v,
+    models: await rows(c, 'SELECT model, kind, items::int AS items, dims FROM memory.embedding_status()'),
+  }),
   memory_stats: async (a, c) => (await rows(c, 'SELECT memory.stats($1) AS s', [req(a, 'scope')]))[0].s,
   memory_series: (a, c) => rows(c, 'SELECT * FROM memory.stats_series($1, $2)', [req(a, 'scope'), int(a.batch, 10)]),
   memory_plans: (a, c) => rows(c, `SELECT plan_id, title, goal_text, status, uses, successes, round(score, 3)::float8 AS score, round(avg_cost_usd, 4)::float8 AS avg_cost_usd,

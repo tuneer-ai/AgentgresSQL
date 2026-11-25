@@ -7,6 +7,7 @@ import { AgentSQL } from './client.js';
 import { openDb } from './db.js';
 import { migrationStatus, newMigration, runMigrations } from './migrations.js';
 import { Executor } from './executor.js';
+import { createEmbedder, EmbeddingWorker } from './embeddings.js';
 import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from './models.js';
 import { runEval } from './evals.js';
 import { runChat } from './chat.js';
@@ -27,7 +28,10 @@ Usage:
   agentsql migrate  --db <spec> [--out-of-order] Apply pending schema migrations
   agentsql migrate status --db <spec>            List migrations: applied, pending, or changed
   agentsql migrate new <name>                    Create the next sql/migrations/V<n>__<name>.sql
-  agentsql executor --db <spec> [--mcp f.json]   Run an executor (providers: anthropic, bedrock)
+  agentsql executor --db <spec> [--mcp f.json] [--embedder local|ollama:<m>|openai:<m>|bedrock:<id>|off]
+                                                  Run an executor (providers: anthropic, bedrock)
+  agentsql embeddings [status|backfill] --db <spec> [--embedder ...]
+                                                  Semantic memory: what is embedded; embed everything now
   agentsql eval <name> --db <spec> [--mcp f.json] Run an eval and print the result
   agentsql test-policies --db <spec>             Run policy tests
   agentsql runs --db <spec> [--limit n]          List recent runs
@@ -84,8 +88,15 @@ async function open(flags: Record<string, string>) {
 function mcpConfig(flags: Record<string, string>): Record<string, McpServerConfig> | undefined {
   return flags.mcp ? JSON.parse(fs.readFileSync(flags.mcp, 'utf8')) : undefined;
 }
+/** The embedding model: --embedder or AGENTSQL_EMBEDDER; local by default (a small model run in-process). */
+function embedder(flags: Record<string, string>) {
+  return createEmbedder(flags.embedder ?? process.env.AGENTSQL_EMBEDDER ?? 'local');
+}
+
 function executor(client: AgentSQL, flags: Record<string, string>) {
+  let warned = false;
   return new Executor({
+    embedder: embedder(flags),
     db: client.db,
     model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) }),
     mcpServers: mcpConfig(flags),
@@ -96,6 +107,9 @@ function executor(client: AgentSQL, flags: Record<string, string>) {
       // even when quiet, say when the database is unreachable (first failure) and when it is back
       if (e.type === 'db_error' && e.failures === 1) console.error(`executor: database unavailable, retrying: ${e.error}`);
       if (e.type === 'db_recovered') console.error('executor: database reachable again');
+      // say once if the embedding model can't be used; search then matches words only
+      if (e.type === 'embedding_error' && !warned) { warned = true; console.error(`executor: embedding model ${e.model} unavailable, searching by words until it works: ${e.error}`); }
+      if (e.type === 'embedded' && warned) { warned = false; console.error(`executor: embedding model ${e.model} working`); }
     },
   });
 }
@@ -138,6 +152,26 @@ async function main() {
       const shutdown = async () => { await ex.stop(); await c.close(); process.exit(0); };
       process.on('SIGINT', shutdown);
       process.on('SIGTERM', shutdown);   // containers stop with SIGTERM
+      return;
+    }
+    case 'embeddings': {   // status, or embed everything now
+      const c = await open(flags);
+      try {
+        if (pos[1] === 'backfill') {
+          const e = embedder(flags);
+          if (!e) throw new Error('no embedder (--embedder off)');
+          const w = new EmbeddingWorker(c.db, e);
+          let total = 0; let n: number;
+          while ((n = await w.drain(1, 64)) > 0) { total += n; process.stdout.write(`\r${total} embedded with ${e.id}`); }
+          console.log(total ? '' : `nothing to embed with ${e.id}`);
+        } else {
+          const st = (await c.sql('SELECT * FROM memory.embedding_status()')).rows;
+          const pgv = (await c.sql('SELECT memory.pgvector() AS v')).rows[0].v;
+          console.log(`pgvector: ${pgv ? 'yes' : 'no (searching in plain SQL)'}`);
+          if (!st.length) console.log('no vectors yet: run an executor with an embedder, or agentsql embeddings backfill');
+          for (const r of st) console.log(`${r.model}\t${r.kind}\t${r.items}\t${r.dims} dims`);
+        }
+      } finally { await c.close(); }
       return;
     }
     case 'eval': {

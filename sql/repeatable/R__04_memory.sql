@@ -697,9 +697,13 @@ END $$;
 --                for goals only loosely similar (cosine >= scope option structural_min_similarity, default 0.3).
 -- Each row carries the goal's merged graph (all remembered paths with branch conditions).
 DROP FUNCTION IF EXISTS memory.match_plan(text, text, text, numeric, int, float8, uuid);
+-- Closest and structural matches compare goals by meaning when the caller passes the goal's vector
+-- (p_embedding, from the executor's embedding model p_model) and a plan has one from that model;
+-- otherwise by words (memory.embed).
+DROP FUNCTION IF EXISTS memory.match_plan(text, text, text, numeric, int, float8, uuid);
 CREATE OR REPLACE FUNCTION memory.match_plan(goal text, p_scope text, mode text DEFAULT 'identical_then_closest',
                                              min_success numeric DEFAULT 0.6, k int DEFAULT 3, min_similarity float8 DEFAULT 0.6,
-                                             p_run uuid DEFAULT NULL)
+                                             p_run uuid DEFAULT NULL, p_embedding float8[] DEFAULT NULL, p_model text DEFAULT NULL)
 RETURNS TABLE (plan_id uuid, match_kind text, similarity float8, score numeric, uses int, plan jsonb, gherkin text, graph jsonb, structure_sig text)
 LANGUAGE plpgsql AS $$
 DECLARE g text := memory.normalize_goal(goal); e float8[] := memory.embed(goal); got int := 0; rec record; ids jsonb := '[]'; kind_used text;
@@ -720,11 +724,12 @@ BEGIN
     END LOOP;
   END IF;
   IF got = 0 AND mode IN ('closest','identical_then_closest','auto') THEN
-    FOR rec IN SELECT p.plan_id, p.score, p.uses, p.plan, p.gherkin, gg.graph, p.structure_sig, memory.cosine(p.goal_embedding, e) AS sim
-      FROM memory.plans p LEFT JOIN memory.goal_graphs gg ON gg.tenant_id = p.tenant_id AND gg.scope = p.scope AND gg.goal_hash = p.goal_hash
-      WHERE p.tenant_id = tn AND p.scope = p_scope AND p.status <> 'retired'
-        AND memory.cosine(p.goal_embedding, e) >= min_similarity
-      ORDER BY memory.cosine(p.goal_embedding, e) * p.score DESC, p.plan_id LIMIT k LOOP
+    FOR rec IN SELECT * FROM (
+        SELECT p.plan_id, p.score, p.uses, p.plan, p.gherkin, gg.graph, p.structure_sig, memory.goal_similarity(p, e, p_embedding, p_model) AS sim
+        FROM memory.plans p LEFT JOIN memory.goal_graphs gg ON gg.tenant_id = p.tenant_id AND gg.scope = p.scope AND gg.goal_hash = p.goal_hash
+        WHERE p.tenant_id = tn AND p.scope = p_scope AND p.status <> 'retired') c
+      WHERE c.sim >= min_similarity
+      ORDER BY c.sim * c.score DESC, c.plan_id LIMIT k LOOP
       plan_id := rec.plan_id; match_kind := 'closest'; similarity := rec.sim; score := rec.score; uses := rec.uses;
       plan := rec.plan; gherkin := rec.gherkin; graph := rec.graph; structure_sig := rec.structure_sig;
       RETURN NEXT; got := got + 1; ids := ids || to_jsonb(rec.plan_id); kind_used := 'closest';
@@ -733,7 +738,7 @@ BEGIN
   IF got = 0 AND mode IN ('structural','auto') THEN
     FOR rec IN
       WITH members AS (
-        SELECT p.*, memory.cosine(p.goal_embedding, e) AS sim FROM memory.plans p
+        SELECT p.*, memory.goal_similarity(p, e, p_embedding, p_model) AS sim FROM memory.plans p
         WHERE p.tenant_id = tn AND p.scope = p_scope AND p.status <> 'retired' AND p.structure_sig IS NOT NULL),
       flows AS (
         SELECT m.structure_sig AS sig, max(m.sim) AS sim, sum(m.uses) AS u, sum(m.successes) AS s, count(DISTINCT m.goal_hash) AS goals

@@ -122,11 +122,37 @@ BEGIN
   RETURN QUERY SELECT f.path, octet_length(f.content), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
 END $$;
 
+-- Atlas's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
+-- meaning (p_meaning, a vector of the question from the executor's embedding model), and by words:
+-- the subject given, or a subject the question names.
+CREATE OR REPLACE FUNCTION workspace.recall(p_tenant text, p_scope text, p_question text, p_subject text, p_meaning float8[], p_model text)
+RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT jsonb_build_object(
+    'procedures', coalesce((SELECT jsonb_agg(p ORDER BY p.similarity DESC) FROM (
+        SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
+               round(memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model)::numeric, 2) AS similarity
+        FROM memory.plans pl
+        WHERE pl.tenant_id = p_tenant AND pl.scope = p_scope AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
+          AND memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model) >= CASE WHEN p_meaning IS NULL THEN 0.3 ELSE 0.45 END
+        ORDER BY 6 DESC LIMIT 3) p), '[]'),
+    'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from)
+                                        ORDER BY coalesce(n.similarity, 1) DESC, f.subject, f.predicate)
+        FROM memory.facts f
+        LEFT JOIN memory.nearest(p_tenant, 'fact', p_model, p_meaning, 8, 0.35) n ON n.ref_id = f.fact_id
+        WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.valid_to IS NULL
+          AND (n.ref_id IS NOT NULL
+               OR (f.subject ILIKE '%' || coalesce(p_subject, '') || '%' AND coalesce(p_subject, '') <> '')
+               OR p_question ILIKE '%' || f.subject || '%')), '[]'),
+    'matched_by', CASE WHEN p_meaning IS NULL THEN 'words' ELSE 'meaning and words' END)
+$$;
+
 -- Past conversations: the caller's own threads with this tenant's agents (AgentSQL stores every
--- message). A query is full-text search (English stemming: "budgets" finds "budget"); messages with
--- any of its words match, the best first, in other conversations. No query lists recent conversations,
--- this one included and marked.
-CREATE OR REPLACE FUNCTION workspace.search_chats(p_tenant text, p_invoker text, p_run uuid, p_query text, p_limit int)
+-- message). A query matches by meaning (with an embedding model) and by words (full-text search,
+-- English stemming: "budgets" finds "budget"), the best first, in other conversations. No query lists
+-- recent conversations, this one included and marked.
+DROP FUNCTION IF EXISTS workspace.search_chats(text, text, uuid, text, int);   -- before meaning was added
+CREATE OR REPLACE FUNCTION workspace.search_chats(p_tenant text, p_invoker text, p_run uuid, p_query text, p_limit int,
+                                                  p_meaning float8[] DEFAULT NULL, p_model text DEFAULT NULL)
 RETURNS TABLE (thread_id uuid, title text, agent text, updated_at timestamptz, this_conversation boolean, messages jsonb) LANGUAGE plpgsql STABLE AS $$
 #variable_conflict use_column
 DECLARE
@@ -136,23 +162,29 @@ DECLARE
   cur uuid;
 BEGIN
   PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_invoker, 'invoker');
-  any_words := numnode(q) > 0;   -- only stop words ("the", "what") counts as no query
+  any_words := numnode(q) > 0 OR p_meaning IS NOT NULL;   -- only stop words ("the", "what") counts as no query
   SELECT r.thread_id INTO cur FROM agentsql.runs r WHERE r.run_id = p_run;
   RETURN QUERY
-  WITH hits AS (
+  WITH sem AS (   -- by meaning: messages close to the query (only with an embedding model)
+    SELECT n.ref_id, n.similarity FROM memory.nearest(p_tenant, 'message', p_model, p_meaning, 200, 0.3) n),
+  hits AS (
     SELECT m.thread_id, m.seq, m.role, m.created_at, m.content,
-           CASE WHEN any_words THEN ts_rank(to_tsvector('english', m.content), q) ELSE 0 END AS rank
+           -- meaning, plus a bonus for the words themselves (names and codes match exactly)
+           coalesce(s.similarity, 0) + CASE WHEN numnode(q) > 0 AND to_tsvector('english', m.content) @@ q
+                                            THEN 0.3 + ts_rank(to_tsvector('english', m.content), q) ELSE 0 END AS rank
     FROM agentsql.messages m JOIN agentsql.threads t USING (thread_id)
+    LEFT JOIN sem s ON s.ref_id = m.message_id
     WHERE t.tenant_id = p_tenant AND t.created_by = p_invoker AND m.tenant_id = p_tenant
       -- a search skips this conversation (the agent already has it, and its question would match itself)
-      AND (NOT any_words OR (to_tsvector('english', m.content) @@ q AND m.thread_id IS DISTINCT FROM cur))),
+      AND (NOT any_words OR ((s.ref_id IS NOT NULL OR (numnode(q) > 0 AND to_tsvector('english', m.content) @@ q))
+                             AND m.thread_id IS DISTINCT FROM cur))),
   ranked AS (
     SELECT h.*, row_number() OVER (PARTITION BY h.thread_id ORDER BY h.rank DESC, h.seq DESC) AS n,
            max(h.rank) OVER (PARTITION BY h.thread_id) AS best
     FROM hits h)
   SELECT t.thread_id, t.title, t.agent_name, t.updated_at, t.thread_id IS NOT DISTINCT FROM cur,
          (SELECT jsonb_agg(jsonb_build_object('seq', r.seq, 'from', r.role, 'at', r.created_at,
-                  'text', CASE WHEN length(r.content) <= 400 OR NOT any_words THEN left(r.content, 400)
+                  'text', CASE WHEN length(r.content) <= 400 OR numnode(q) = 0 THEN left(r.content, 400)
                                ELSE '…' || ts_headline('english', r.content, q, 'StartSel=**, StopSel=**, MaxWords=60, MinWords=25, MaxFragments=2') || '…' END)
                   ORDER BY r.seq)
           FROM ranked r WHERE r.thread_id = t.thread_id AND r.n <= 3)
@@ -293,22 +325,11 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   // memory: procedures learned from successful runs, and facts
   await client.createTool({ name: 'recall', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'Look up what worked before: procedures from successful past tasks with a similar goal, and stored facts that mention the subject.',
+    description: 'Look up what worked before and what you were told: procedures from successful past tasks with a similar goal, and stored facts '
+      + 'related to the question (by meaning when an embedding model is set up, else by the subject\'s words).',
     params: [{ name: 'question', type: 'string', description: 'The goal or situation, in words' },
       { name: 'subject', type: 'string', required: false, description: 'A subject to look up facts about, e.g. a system or product name' }],
-    body: `SELECT jsonb_build_object(
-  'procedures', coalesce((SELECT jsonb_agg(p ORDER BY p.similarity DESC) FROM (
-      SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
-             round(memory.cosine(pl.goal_embedding, memory.embed(:question))::numeric, 2) AS similarity
-      FROM memory.plans pl
-      WHERE pl.tenant_id = workspace.need_run(:tenant_id, 'tenant_id') AND pl.scope = '${SUPER_MEMORY}' AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
-        AND memory.cosine(pl.goal_embedding, memory.embed(:question)) >= 0.3
-      ORDER BY 6 DESC LIMIT 3) p), '[]'),
-  'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from) ORDER BY f.subject, f.predicate)
-      FROM memory.facts f
-      WHERE f.tenant_id = workspace.need_run(:tenant_id, 'tenant_id') AND f.scope = '${SUPER_MEMORY}' AND f.valid_to IS NULL
-        AND (f.subject ILIKE '%' || coalesce(:subject, '') || '%' AND coalesce(:subject, '') <> ''
-             OR :question ILIKE '%' || f.subject || '%')), '[]')) AS memory` });
+    body: `SELECT workspace.recall(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :question, :subject, :embed_question, :embed_model) AS memory` });
   await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
     description: 'Store a lasting fact for future tasks, e.g. ("billing service", "owner", "payments team"). A newer value replaces the old one. Never personal data or secrets.',
     params: [{ name: 'subject', type: 'string' }, { name: 'predicate', type: 'string', description: 'What about the subject, e.g. owner, limit, location' },
@@ -317,12 +338,12 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   // past conversations: the caller's own, found through :invoker and :tenant_id, never through the model
   await client.createTool({ name: 'search_chats', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'Search the user\'s past conversations (every message is stored). Full-text search: messages with any of the words in query match, best first, '
-      + 'in other conversations. It matches words, not meaning: if nothing turns up, try other words (synonyms, names, the likely wording). '
+    description: 'Search the user\'s past conversations (every message is stored): messages close in meaning to query, or with its words, best first, '
+      + 'in other conversations. If nothing turns up, try other wording or names. '
       + 'Leave query empty to list recent conversations (this_conversation marks the current one). Returns each with up to 3 messages.',
     params: [{ name: 'query', type: 'string', required: false, description: 'Words that likely appeared in the conversation: a topic, a name, a term' },
       { name: 'limit', type: 'integer', required: false, description: 'How many conversations, 1 to 20 (default 5)' }],
-    body: 'SELECT * FROM workspace.search_chats(:tenant_id, :invoker, :run_id, :query, :limit)', max_result_bytes: 32000 });
+    body: 'SELECT * FROM workspace.search_chats(:tenant_id, :invoker, :run_id, :query, :limit, :embed_query, :embed_model)', max_result_bytes: 32000 });
   await client.createTool({ name: 'read_chat', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'Read one of the user\'s past conversations, message by message, from message number from_seq (50 at a time).',
     params: [{ name: 'thread_id', type: 'string', description: 'From search_chats' }, { name: 'from_seq', type: 'integer', required: false }],
