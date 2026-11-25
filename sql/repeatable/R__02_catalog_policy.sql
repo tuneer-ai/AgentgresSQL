@@ -308,7 +308,7 @@ BEGIN
   RETURN ok;
 END $$;
 
--- (plpgsql, so it can be created before the synthetic column exists: V0006 adds it)
+-- (plpgsql, so it can be created before the synthetic column exists: V0007 adds it)
 CREATE OR REPLACE FUNCTION agentsql.step_count(tool text) RETURNS int LANGUAGE plpgsql STABLE AS $$
 DECLARE n int;
 BEGIN
