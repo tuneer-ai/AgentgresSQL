@@ -14,6 +14,7 @@ export function Memory({ scope: scopeIn }: { scope?: string }) {
       actions={<Btn onClick={() => setCreating(true)}>New scope</Btn>} />
     <ErrorBox error={scopes.error} />
     {scopes.loading && !scopes.data ? <Spinner /> : !scopes.data?.length ? <Empty title="No memory yet">Give an agent a memory scope (in its settings) and run it live; each finished run teaches memory.</Empty> : <>
+      <SearchStatus />
       <div className="row wrap mb">{scopes.data.map((s) => <a key={s.name} href={href(`memory/${s.name}`)}><span className={`badge ${s.name === scope ? 'info' : ''}`} style={{ padding: '4px 10px', fontSize: 13 }}><Brain size={13} />{s.name}<span className="muted">· {s.plans} plans</span></span></a>)}</div>
       {scope && <Scope key={scope} name={scope} meta={scopes.data.find((s) => s.name === scope)} onChanged={() => void scopes.reload()} />}
     </>}
@@ -191,4 +192,18 @@ function ScopeDialog({ init, onClose, onDone }: { init?: { name: string; options
     <Field label="Evidence half-life" hint="days; older runs count less"><input className="input" value={decay} onChange={(e) => setDecay(e.target.value)} /></Field>
     <Code sql={nativeSql.memoryScope(name || '…', options)} />
   </Modal>;
+}
+
+/** Whether memory search matches by meaning: the embedding model with vectors here, and pgvector. */
+function SearchStatus() {
+  const { data } = useQuery<{ pgvector: boolean; models: { model: string; kind: string; items: number; dims: number }[] }>('memory_embeddings', {}, { poll: 30000 });
+  if (!data) return null;
+  const by = new Map<string, Record<string, number>>();
+  for (const r of data.models) by.set(r.model, { ...(by.get(r.model) ?? {}), [r.kind]: r.items });
+  return <div className="info-box mb small">
+    {by.size === 0
+      ? <>Search matches <b>words</b>: no embedding model has run here yet. Executors embed memory in the background (<code>--embedder</code>, local by default).</>
+      : <>Search matches <b>meaning and words</b>. {[...by].map(([m, k]) => <span key={m} className="mono">{m} ({Object.entries(k).map(([kind, n]) => `${n} ${kind}${n === 1 ? '' : 's'}`).join(', ')}) </span>)}
+        · {data.pgvector ? 'compared by pgvector' : 'compared in plain SQL (install pgvector for speed)'}</>}
+  </div>;
 }

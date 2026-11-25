@@ -1,4 +1,5 @@
 export { AgentSQL, type ParamDef } from './client.js';
+export { createEmbedder, EmbeddingWorker, LocalEmbedder, OllamaEmbedder, OpenAIEmbedder, BedrockEmbedder, DEFAULT_LOCAL_MODEL, type Embedder, type EmbedderOptions } from './embeddings.js';
 export { Executor, UPDATE_PLAN_TOOL, ASK_USER_TOOL, keepsPlan, type ExecutorOptions } from './executor.js';
 export { openDb, openPGlite, openPostgres, migrate, type Db, type PgSsl, type PoolOptions, type SessionSettings } from './db.js';
 export { ScriptedModel, AnthropicModel, BedrockModel, toConverseMessages, completionPrompt, type BedrockClientLike, providerRegistry, buildMessages, toolSchemas, systemPrompt, estimateContextTokens, parseReview, renderSteps, renderTodo, parsePlanItems, currentPlan, planChecklist, graphChecklist, callText, templateExtraction, type ScriptSet, type TodoItem, type Review, FINAL_TOOL, type Script, type ScriptContext } from './models.js';

@@ -138,7 +138,7 @@ describe('studio API', () => {
     const evalRun = undefined;
     const args: Record<string, Record<string, string>> = {
       tool_versions: { name: 'get_order' }, agent_versions: { name: 'refund_agent' }, agent_policies: { name: 'refund_agent' },
-      policy_tests: { name: 'refund_cap' }, skill: { name: (await q('skills'))[0]?.name ?? 'x' }, run: { id: run.run_id }, run_files: { id: run.run_id },
+      policy_tests: { name: 'refund_cap' }, skill: { name: (await q('skills'))[0]?.name ?? 'x' }, run: { id: run.run_id }, run_files: { id: run.run_id }, memory_embeddings: {},
       thread: { id: '00000000-0000-0000-0000-000000000000' }, memory_stats: { scope: 'refund_memory' }, memory_series: { scope: 'refund_memory' },
       memory_plans: { scope: 'refund_memory' }, memory_plan: { id: plan.plan_id }, memory_graphs: { scope: 'refund_memory' },
       memory_facts: { scope: 'refund_memory' }, memory_jobs: { scope: 'refund_memory' }, memory_matches: { scope: 'refund_memory' },

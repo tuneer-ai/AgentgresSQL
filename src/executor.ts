@@ -3,6 +3,7 @@ import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
+import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
@@ -34,6 +35,12 @@ export interface ExecutorOptions {
   compactAtTokens?: number;
   /** Process memory extraction jobs (cheap-model Gherkin) when idle. Default true. */
   memoryWorker?: boolean;
+  /**
+   * An embedding model (see createEmbedder): memory facts, learned plans and conversation messages
+   * are embedded in the background, learned plans are matched by meaning, and SQL tools can search
+   * by meaning (:embed_<param>). Without one, search matches words.
+   */
+  embedder?: Embedder | null;
   /**
    * Stream model output of conversation runs as 'delta' events on the thread's NOTIFY channel
    * (batched, not stored). Default true. Deltas also go to onEvent as {type: 'delta'}.
@@ -109,6 +116,7 @@ export class Executor {
   /** Per-run deadlines (epoch ms) set by runOne/drain: hand the run back before this time. */
   private deadlines = new Map<string, number>();
   private memory: MemoryWorker;
+  private embeddings?: EmbeddingWorker;
 
   constructor(private opts: ExecutorOptions) {
     this.db = systemDb(opts.db);   // the executor acts as the system, whatever principal the connection carries
@@ -122,6 +130,17 @@ export class Executor {
       function: opts.adapters?.function ?? new FunctionToolAdapter(opts.functions),
     };
     this.memory = new MemoryWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+    this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
+  }
+
+  /** Embed what memory holds that has no vector yet from the executor's embedding model. Returns items stored. */
+  async embedMemory(batches = 100): Promise<number> {
+    return this.embeddings ? this.embeddings.drain(batches) : 0;
+  }
+
+  private embedCtx() {
+    const w = this.embeddings;
+    return w ? { model: w.embedder.id, query: (t: string) => w.query(t) } : undefined;
   }
 
   /** Run pending memory extraction jobs (background Gherkin writing by the scope's extractor_model). */
@@ -144,9 +163,10 @@ export class Executor {
           if (n++ % 10 === 0) await this.reap();
           const did = await this.tick();
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
+          const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
           if (failures) this.emit('db_recovered', '', { after_failures: failures });
           failures = 0;
-          if (!did && !extracted) await sleep(this.opts.pollMs ?? 200);
+          if (!did && !extracted && !embedded) await sleep(this.opts.pollMs ?? 200);
         } catch (e) {
           // The database went away (restart, failover, network). Keep polling with backoff instead of
           // dying: runs are durable, and leases let this or another executor pick them up again.
@@ -186,6 +206,7 @@ export class Executor {
       const did = await this.tick();
       if (did) continue;
       if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
+      if (this.embeddings && await this.embeddings.drain(5)) continue;
       const busy = await this.db.query(`SELECT count(*)::int AS n FROM agentsql.runs WHERE status IN ('runnable','running','pending')`);
       if (busy.rows[0].n === 0) return;
       await sleep(20);
@@ -466,10 +487,12 @@ export class Executor {
     const goal = typeof run.input === 'string' ? run.input : JSON.stringify(run.input);
     // agent option memory_match: identical | closest | structural | identical_then_closest | auto (default)
     const mode = ctx.agent.options?.memory_match ?? 'auto';
+    // by meaning when the executor has an embedding model (and the remembered plans have vectors from it)
+    const meaning = this.embeddings && mode !== 'identical' ? await this.embeddings.query(goal) : null;
     const m = await this.db.query(
       `SELECT * FROM memory.match_plan($1, $2, $3, memory.scope_opt($2, 'min_success', 0.6, $4), 1,
-         memory.scope_opt($2, 'min_similarity', 0.6, $4)::float8, $5)`,
-      [goal, ctx.agent.memory_scope, mode, run.tenant_id, run.run_id]);
+         memory.scope_opt($2, 'min_similarity', 0.6, $4)::float8, $5, $6::float8[], $7)`,
+      [goal, ctx.agent.memory_scope, mode, run.tenant_id, run.run_id, pgArray(meaning), meaning ? this.embeddings!.embedder.id : null]);
     const hit = m.rows[0];
     await this.db.query('SELECT agentsql.exec_set_plan($1, $2, $3, $4)', [run.run_id, this.id, hit?.plan_id ?? null, hit ? hit.match_kind : 'generated']);
     if (hit) this.emit('plan_reused', run.run_id, { plan_id: hit.plan_id, kind: hit.match_kind, score: Number(hit.score) });
@@ -613,7 +636,7 @@ export class Executor {
           .map((s) => ({ tool: s.tool_name, args: s.args, status: s.status, result: s.result }));
         const tool = { ...UPDATE_PLAN_TOOL, name: `check:${name}`, kind: 'code' as const, body: `var output = input.output, results = input.results; input = input.input;\n${c.code}`, sandbox: { timeout_ms: Number(c.timeout_ms ?? 1000) } };
         const r = await this.adapters.code.execute(tool, { output, input: ctx.run.input, results: toolResults },
-          { db: this.db, run: ctx.run, step: undefined as any, idempotencyKey: '' });
+          { db: this.db, run: ctx.run, step: undefined as any, idempotencyKey: '', embed: this.embedCtx() });
         const value = r.ok ? (r.result as any)?.value : undefined;
         const ok = r.ok && value === true;
         results.push({ name, ok, message: ok ? undefined
@@ -821,7 +844,7 @@ export class Executor {
     let last: ToolResult = { ok: false, error: { class: 'unknown', message: 'not executed' } };
     for (let attempt = 1; attempt <= max; attempt++) {
       try {
-        last = await adapter.execute(tool, s.args ?? {}, { db: this.db, run, step: s, idempotencyKey: key });
+        last = await adapter.execute(tool, s.args ?? {}, { db: this.db, run, step: s, idempotencyKey: key, embed: this.embedCtx() });
       } catch (e) {
         if (e instanceof ExecutorCrash) throw e;
         // an adapter that throws (a crashed sandbox host, an SDK bug) fails the step, not the run
