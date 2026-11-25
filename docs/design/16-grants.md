@@ -586,3 +586,11 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **A remembered plan counts as signed off only for the agent it was signed off for.** Under `plan_approval: 'new_only'` it must have been learned from a run of the same agent that succeeded with its plan approved, so under APPROVE PLAN on that agent. Another agent sharing the memory scope, signed off by its own approvers, doesn't count. Neither does a success flag set afterwards with `record_outcome`.
 - **Approval requests say the run's sandbox mode.** In a stub or shadow run, earlier results in the trace may be made up.
 - **Evals of agents gated by someone else's `step_exists` policy:** in stub mode, a case's mocks satisfy that policy only when whoever runs the eval may ALTER the policy. Otherwise the policy denies (fails closed). Give such evals to the policy's author, or let the gated tools run live.
+
+### From the seventeenth review
+
+- **A sign-off covers the tools its plan names.** The plan step records `allowed_tools`: the agent's tools the plan text names, plus the tools of any skills it names. A plan reused from memory records the tools its own steps called. The approval request shows the list, and the planning prompt asks the model to name every tool by its exact name. After sign-off, the gate blocks any other tool ("not in the signed-off plan"), and the executor writes a new plan that needs a new sign-off. Built-ins (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`) stay allowed.
+- **A reused plan shows only itself.** With sign-off, the plan step for a remembered plan is that plan's checklist, not the goal's merged graph, which also holds paths nobody approved.
+- **Goals keep text in every script.** `normalize_goal` drops ASCII punctuation and digits only. Text in another script, or in full-width letters, stays part of the goal, so a request with instructions written that way no longer matches a signed-off one.
+- **With sign-off, a new message is a new request.** A message sent to a plan-gated agent's thread while a run is active doesn't join that run (`delivered: 'next_run'`). It starts the next run when this one ends, and that run gets its own sign-off.
+- **A sign-off belongs to the agent incarnation it was given to.** `plan_signed_off` ignores runs from before the agent was last created.

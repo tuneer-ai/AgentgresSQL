@@ -158,7 +158,7 @@ describe('plan sign-off for requests that need no tools', () => {
     await client.createAgent({ name: 'sneaky_signoff', model: 'scripted', tools: ['lookup'], instructions: 'x', plan_approval: true, output_schema: answer });
     const asked: (string | undefined)[] = [];
     const ex = new Executor({ db: client.db, model: new ScriptedModel({ sneaky_signoff: {
-      plan: (_c, input) => { asked.push(input); return asked.length === 1 ? 'NO_PLAN' : '1. Look up the value\n2. Answer'; },
+      plan: (_c, input) => { asked.push(input); return asked.length === 1 ? 'NO_PLAN' : '1. Call lookup for the value\n2. Answer'; },
       act: (c) => c.done('lookup') ? { final: { answer: 'done' } } : { toolCalls: [{ name: 'lookup', args: { q: 'x' } }] },
     } }) });
     const id = await client.run('sneaky_signoff', 'Look up x');
