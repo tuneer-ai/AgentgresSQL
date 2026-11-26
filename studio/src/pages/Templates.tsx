@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Bot, CloudUpload, LayoutTemplate, Shield, Sparkles } from 'lucide-react';
+import { CloudUpload, LayoutTemplate, Shield, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Markdown, Code, Empty, ErrorBox, KindIcon, Modal, PageHead, Spinner, go, useAction, useQuery } from '../ui';
+import { Badge, Btn, Markdown, Code, Empty, ErrorBox, KindIcon, Modal, PageHead, Spinner, go, useAction, useQuery, AgentAvatar } from '../ui';
 import { readUpload, type ZipContent } from '../bundle';
 import { SkillImport } from './Skills';
 import { SqlImport } from './Transfer';
@@ -19,7 +19,7 @@ export function Templates() {
       <div className="grid g2">{data.map((t) => <div key={t.file} className="tile" onClick={() => setOpen(t.file)}>
         <div className="t-head"><span className="ic-box"><LayoutTemplate size={17} /></span>{t.name}</div>
         <div className="t-desc" style={{ WebkitLineClamp: 4 }}>{t.description}</div>
-        <div className="t-foot">{t.agents.map((a: string) => <Badge key={a}><Bot size={11} />{a}</Badge>)}{t.skills.map((s: string) => <Badge key={s} kind="info"><Sparkles size={11} />{s}</Badge>)}
+        <div className="t-foot">{t.agents.map((a: string) => <Badge key={a}><AgentAvatar name={a} size={14} />{a}</Badge>)}{t.skills.map((s: string) => <Badge key={s} kind="info"><Sparkles size={11} />{s}</Badge>)}
           <Badge><Shield size={11} />{t.policies} policies</Badge><span>{t.tools.length} tools</span></div>
       </div>)}</div>}
     {open && <BundleImport source={{ template: open }} onClose={() => setOpen(undefined)} />}
@@ -54,7 +54,7 @@ export function BundleImport({ source, onClose }: { source: { template?: string;
       <div className="muted">{b.description}</div>
       {b.notes && <div className="info-box"><b>Needs:</b> {b.notes}</div>}
       <div className="grid g2">
-        <div><h3>Agents</h3>{b.agents.map((a: any) => <div key={a.name} className="row small" style={{ marginBottom: 4 }}><Bot size={14} /><span className="mono">{a.name}</span><span className="muted">· {models.length ? model : a.model} · {a.tools?.length ?? 0} tools</span></div>)}
+        <div><h3>Agents</h3>{b.agents.map((a: any) => <div key={a.name} className="row small" style={{ marginBottom: 4 }}><AgentAvatar name={a.name} size={16} /><span className="mono">{a.name}</span><span className="muted">· {models.length ? model : a.model} · {a.tools?.length ?? 0} tools</span></div>)}
           <h3 className="mt">Tools</h3>{b.tools.map((t: any) => <div key={t.name} className="row small" style={{ marginBottom: 4 }}><KindIcon kind={t.kind} size={14} /><span className="mono">{t.name}</span>{t.side_effect === 'write' && <Badge kind="warn">write</Badge>}</div>)}</div>
         <div><h3>Policies</h3>{b.policies.map((p: any) => <div key={p.name} className="small" style={{ marginBottom: 4 }}><Shield size={13} style={{ verticalAlign: -2 }} /> <span className="mono">{p.name}</span> <span className="muted">{p.message ?? ''}</span></div>)}
           {b.skills?.length > 0 && <><h3 className="mt">Skills</h3>{b.skills.map((s: any) => <div key={s.name} className="small"><Sparkles size={13} style={{ verticalAlign: -2 }} /> {s.name}</div>)}</>}

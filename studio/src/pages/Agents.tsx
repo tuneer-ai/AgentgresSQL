@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bot, Download, MessageSquare, Pencil, Play, Plus, Sparkles } from 'lucide-react';
+import { Download, MessageSquare, Pencil, Play, Plus, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, InlineSql, Markdown, Check2, Code, Empty, ErrorBox, Field, FieldsEditor, Json, KindBox, KIND_LABEL, Modal, PageHead, Spinner, Status, Tabs, ago, emptyField,
-  fromSchema, go, href, money, pct, toSchema, useAction, useQuery, type FieldRow } from '../ui';
+import { Badge, Btn, InlineSql, Markdown, Check2, Code, Empty, ErrorBox, Field, FieldsEditor, Json, KindBox, KIND_LABEL, Modal, PageHead, Spinner, Status, Tabs, ago, emptyField, fromSchema, go, href, money, pct, toSchema, useAction, useQuery, type FieldRow, AgentAvatar } from '../ui';
 import { RunsTable } from './Runs';
 import { ExportDialog } from './Transfer';
 
@@ -11,13 +10,13 @@ export function Agents() {
   const { data, loading, error } = useQuery<any[]>('agents');
   const [exporting, setExporting] = useState(false);
   return <div className="page wide">
-    <PageHead title="Workspace Agents" sub="Every agent in this workspace. Each change makes a new version; runs keep the version they started with."
+    <PageHead title="Agents" sub="Every agent in this workspace. Each change makes a new version; runs keep the version they started with."
       actions={<><Btn icon={<Download size={15} />} disabled={!data?.length} onClick={() => setExporting(true)}>Export</Btn><Btn onClick={() => go('templates')}>Start from a template</Btn><Btn kind="primary" icon={<Plus size={15} />} onClick={() => go('agents/new')}>New agent</Btn></>} />
     {exporting && <ExportDialog onClose={() => setExporting(false)} />}
     <ErrorBox error={error} />
     {loading && !data ? <Spinner /> : !data?.length ? <Empty title="No agents yet"><div className="mt"><Btn kind="primary" onClick={() => go('agents/new')}>Create one</Btn></div></Empty> :
       <div className="grid g3">{data.map((a) => <div key={a.name} className="tile" onClick={() => go(`agents/${a.name}`)}>
-        <div className="t-head"><span className="ic-box"><Bot size={17} /></span><span className="ellipsis">{a.name}</span>{a.status !== 'active' && <Status s={a.status} />}<span className="muted small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{a.version}</span></div>
+        <div className="t-head"><AgentAvatar name={a.name} size={34} /><span className="ellipsis">{a.name}</span>{a.status !== 'active' && <Status s={a.status} />}<span className="muted small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{a.version}</span></div>
         <div className="t-desc">{a.instructions}</div>
         <div className="t-foot"><Badge>{a.model}</Badge><span>{a.tools?.length ?? 0} tools</span>{a.skills?.length ? <span>· {a.skills.length} skills</span> : null}
           {a.memory_scope && <Badge kind="info">memory</Badge>}<span style={{ marginLeft: 'auto' }}>{a.runs} runs{a.success_rate != null ? ` · ${pct(a.success_rate)} ok` : ''}</span></div>
@@ -44,7 +43,7 @@ export function AgentDetail({ name }: { name: string }) {
   const flags = ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'ask_user', 'build_tools', 'write_skills', 'create_agents'].filter((k) => opts[k]);
   return <div className="page wide">
     {exporting && <ExportDialog agents={[name]} onClose={() => setExporting(false)} />}
-    <PageHead title={<span className="row"><Bot size={22} />{a.name}<span className="muted" style={{ fontWeight: 400, fontSize: 15 }}>v{a.version}</span>{a.status !== 'active' && <Status s={a.status} />}</span>}
+    <PageHead title={<span className="row" style={{ gap: 12 }}><AgentAvatar name={a.name} size={32} />{a.name}<span className="muted" style={{ fontWeight: 400, fontSize: 15 }}>v{a.version}</span>{a.status !== 'active' && <Status s={a.status} />}</span>}
       sub={`${a.model} · ${a.runs} runs${a.success_rate != null ? ` · ${pct(a.success_rate)} succeeded` : ''}${a.avg_cost != null ? ` · ${money(a.avg_cost)} per successful run` : ''}`}
       actions={<><Btn icon={<Download size={15} />} onClick={() => setExporting(true)}>Export</Btn><Btn icon={<Pencil size={15} />} onClick={() => go(`agents/${name}/edit`)}>Edit</Btn>
         <Btn icon={<Play size={15} />} onClick={() => setRunOpen(true)}>Run</Btn><Btn kind="primary" icon={<MessageSquare size={15} />} disabled={busy} onClick={() => void chat()}>Chat</Btn></>} />

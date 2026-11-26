@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bot, Check, CircleAlert, CircleCheck, CircleX, Clock, Code2, Copy, Database, Globe, Hand, LoaderCircle, Plug, Server, Sparkles, Wrench, X } from 'lucide-react';
+import { Check, CircleAlert, CircleCheck, CircleX, Clock, Code2, Copy, Database, Globe, Hand, LoaderCircle, Plug, Server, Sparkles, Workflow, Wrench, X } from 'lucide-react';
 import { api } from './api';
 import { CodeBlock, Highlighted } from './rich';
 export { Answer, CodeBlock, CodeEditor, InlineSql, Markdown, Value } from './rich';
@@ -104,8 +104,20 @@ export function Status({ s }: { s?: string | null }) {
 }
 
 export function KindIcon({ kind, size = 16 }: { kind: string; size?: number }) {
-  const I = { sql: Database, code: Code2, function: Server, http: Globe, mcp: Plug, agent: Bot, builtin: Wrench, skill: Sparkles }[kind] ?? Wrench;
+  const I = { sql: Database, code: Code2, function: Server, http: Globe, mcp: Plug, agent: Workflow, builtin: Wrench, skill: Sparkles }[kind] ?? Wrench;
   return <I size={size} />;
+}
+/** An agent's mark: a gradient tile with its initials, the same colours for the same name everywhere. */
+const HUES: [number, number][] = [[258, 222], [200, 168], [330, 290], [24, 350], [152, 190], [276, 316], [42, 12], [214, 252]];
+export const agentHues = (name: string) => HUES[[...name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % HUES.length];
+export const initials = (name: string) => {
+  const parts = name.replace(/[_-]?agent$/i, '').split(/[_\-\s.]+/).filter(Boolean);
+  return ((parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? name).slice(0, 1)) || '?').toUpperCase();
+};
+export function AgentAvatar({ name, size = 28, title }: { name: string; size?: number; title?: string }) {
+  const [a, b] = agentHues(name);
+  return <span className="agent-av" title={title ?? name} style={{ width: size, height: size, fontSize: Math.max(9, Math.round(size * 0.38)), borderRadius: Math.round(size * 0.3),
+    background: `linear-gradient(135deg, hsl(${a} 72% 62%), hsl(${b} 70% 48%))` }}>{initials(name)}</span>;
 }
 export const KindBox = ({ kind, size = 16 }: { kind: string; size?: number }) => <span className={`ic-box ${kind}`}><KindIcon kind={kind} size={size} /></span>;
 export const KIND_LABEL: Record<string, string> = { sql: 'SQL', code: 'Code', function: 'Function', http: 'HTTP API', mcp: 'MCP', agent: 'Agent' };
