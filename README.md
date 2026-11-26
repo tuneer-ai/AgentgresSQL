@@ -468,7 +468,7 @@ FROM agentsql.steps WHERE run_id = $1 AND kind = 'check' ORDER BY seq;
 
 A tool of kind `code` runs **JavaScript** in a QuickJS interpreter compiled to WebAssembly, inside the executor process, or **Python** in Pyodide (CPython compiled to WebAssembly) in a separate, locked-down process (`"language": "python"`).
 - **JavaScript (QuickJS):** no file system, network, process or module access, with a memory cap and an interrupt deadline.
-- **Python (Pyodide):** runs under Node's permission model. It can read only Pyodide's files; the network, signals and the JavaScript bridge are disabled; and a call past its time limit kills the process. The standard library is available, other packages aren't.
+- **Python (Pyodide):** runs under Node's permission model. It can read only Pyodide's files; the network, signals and the JavaScript bridge are disabled; and a call past its time limit kills the process. The standard library is available, and so are [approved packages](#python-packages).
 - **Inputs and results:** the tool's arguments are in `input` (Python also has `args`). The value of the last expression is the result, and printed output is returned as `logs`.
 
 ```sql
@@ -485,7 +485,34 @@ SELECT agentsql.create_tool('run_js', 'code',
   '{"sandbox":{"timeout_ms":2000,"memory_mb":32}}');
 ```
 
-Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages, the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
+Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages outside the [approved list](#python-packages), the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
+
+### Python packages
+
+Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more) once two things are true:
+
+1. **The tenant allows them.** An ADMIN keeps the list: `SELECT agentsql.allow_python_package('pandas')`, `disallow_python_package`, `python_packages_allowed()`, or `agentsql python-packages allow pandas --db …`. The executor checks the list before every call, so taking a package off it stops the tools that use it.
+2. **The executor has them.** On each executor's machine, `agentsql python-packages fetch pandas` downloads the wheels, and everything they depend on, into `~/.agentsql/python-packages/<pyodide version>` (or `AGENTSQL_PYTHON_PACKAGES`). Every file is checked against the SHA-256 in the lockfile of the Pyodide release AgentSQL ships with. `--from` takes another URL, a folder of wheels, or a Pyodide release archive, for machines without internet access.
+
+Nothing is installed while an agent runs. The sandbox loads a tool's packages from that folder when its process starts, before it locks itself down: the network stays off, a missing package fails instead of being downloaded, and the JavaScript bridge stays blocked. Each set of packages gets its own process.
+
+A tool names its packages in its sandbox settings, and an agent that builds tools names them in `build_tool` (`"packages": ["pandas"]`):
+
+```sql
+SELECT agentsql.create_tool('describe_csv', 'code', '[{"name":"csv","type":"string"}]', 'Summarize a CSV',
+  'import io, pandas as pd
+pd.read_csv(io.StringIO(input["csv"])).describe().to_dict()', NULL,
+  '{"sandbox":{"language":"python","packages":["pandas"],"timeout_ms":20000}}');
+```
+
+**Packages that aren't on the list.** When an agent builds a tool that needs one, the tool isn't created. It's kept as a draft (`agentsql.tool_drafts`) and sent to an approval (`policy_name = 'tool_draft'`) that only an ADMIN can decide, showing the code and the packages. The run carries on without the tool. Once approved, a person deploys it:
+
+```bash
+agentsql tool deploy-draft fit_curve --db … --role arn:aws:iam::…:role/agentsql-tool-vpc-only \
+  --subnets subnet-a,subnet-b --security-groups sg-…
+```
+
+This installs the packages as binary wheels only (no install scripts run), records the versions installed, and deploys the code as an AWS Lambda function in the given subnets. It then registers the function as the agent's tool and posts it to the feed. For the function to have no network, use private subnets with no NAT gateway and no VPC endpoints. Give it a role with only the network-interface permissions Lambda needs to join a VPC (`AWSLambdaVPCAccessExecutionRole`) and nothing else. `--allow-internet` deploys without a VPC, if you decide the tool needs it. `agentsql tool drafts --db …` lists drafts and where they stand.
 
 ### Durability, leases and idempotency
 

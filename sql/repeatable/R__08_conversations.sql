@@ -394,9 +394,10 @@ BEGIN
   IF th IS NULL THEN RETURN NULL; END IF;
   PERFORM set_config('agentsql.internal', '1', true);   -- AgentSQL's own message, whoever caused the approval
   PERFORM agentsql.post_message(th, 'system',
+    CASE WHEN NEW.policy_name = 'tool_draft' THEN format('Tool %s needs packages not approved for the sandbox; it was sent to an ADMIN to approve and deploy. The agent carries on without it.', NEW.request->>'tool') ELSE
     format('Waiting for approval%s: %s', coalesce(' (' || NEW.approver_role || ')', ''),
            coalesce((SELECT po.message FROM agentsql.policies po WHERE po.tenant_id = NEW.tenant_id AND po.name = NEW.policy_name AND po.is_current),
-                    CASE WHEN NEW.policy_name = 'plan_approval' THEN 'the plan needs sign-off before the agent acts' END, NEW.policy_name)),
+                    CASE WHEN NEW.policy_name = 'plan_approval' THEN 'the plan needs sign-off before the agent acts' END, NEW.policy_name)) END,
     NEW.run_id, jsonb_build_object('kind', 'approval', 'approval_id', NEW.approval_id, 'policy', NEW.policy_name));
   PERFORM set_config('agentsql.internal', prev, true);
   RETURN NULL;

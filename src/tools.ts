@@ -418,7 +418,8 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
 
 // ---------------------------------------------------------------- code tools (sandboxed)
 export interface CodeSandboxProvider {
-  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string }): Promise<ToolResult>;
+  run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string;
+             /** Python packages to load (from packageDir, fetched beforehand) */ packages?: string[]; packageDir?: string }): Promise<ToolResult>;
 }
 
 /**
@@ -480,12 +481,14 @@ export class PyodideSandbox implements CodeSandboxProvider {
   private procs = new Map<string, import('./python.js').PythonSandbox>();
   private busy = new Map<string, number>();
   constructor(private max = 4) {}
-  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string }): Promise<ToolResult> {
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; packageDir?: string }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
-    const key = req.key ?? 'default';
+    // packages are loaded when a process starts, so each set of them has its own process
+    const pkgs = [...(req.packages ?? [])].sort();
+    const key = (req.key ?? 'default') + (pkgs.length ? '|' + pkgs.join(',') : '');
     let sb = this.procs.get(key);
     if (sb) this.procs.delete(key);   // re-insert: most recently used last
-    sb ??= new PythonSandbox();
+    sb ??= new PythonSandbox(pkgs.length ? { packages: pkgs, packageDir: req.packageDir, startTimeoutMs: 120000 } : {});
     this.procs.set(key, sb);
     // close the least recently used idle processes beyond the limit (a busy one is never killed for
     // another run's sake)
@@ -517,7 +520,9 @@ const LANGUAGES: Record<string, 'javascript' | 'python'> = { javascript: 'javasc
  */
 export class CodeToolAdapter implements ToolAdapter {
   private python: CodeSandboxProvider & { close?(): void };
-  constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox(), python?: CodeSandboxProvider) {
+  constructor(private sandbox: CodeSandboxProvider = new QuickJsSandbox(), python?: CodeSandboxProvider,
+              /** where fetched Python packages are (default: AGENTSQL_PYTHON_PACKAGES, or ~/.agentsql/python-packages/<pyodide version>) */
+              private packageDir?: string) {
     this.python = python ?? new PyodideSandbox();
   }
   async execute(tool: ToolDef, args: Record<string, any>, ctx?: ToolContext): Promise<ToolResult> {
@@ -526,6 +531,9 @@ export class CodeToolAdapter implements ToolAdapter {
     if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: 'no code to run' } };
     const language = LANGUAGES[String(sb.language ?? 'javascript').toLowerCase()];
     if (!language) return { ok: false, error: { class: 'config', message: `unsupported language ${sb.language} (javascript or python)` } };
+    if (language !== 'python' && Array.isArray(sb.packages) && sb.packages.length) {
+      return { ok: false, error: { class: 'config', retryable: false, message: 'packages are for Python code tools only' } };
+    }
     const req = {
       language, code, input: tool.body ? args : (args.input ?? null),
       timeoutMs: Number(sb.timeout_ms ?? (language === 'python' ? 5000 : 2000)), memoryMb: Number(sb.memory_mb ?? 32),
@@ -538,7 +546,22 @@ export class CodeToolAdapter implements ToolAdapter {
         return { ok: false, error: { class: 'config', retryable: false,
           message: 'Python code tools are off in an enforced tenant (set AGENTSQL_PYTHON_IN_ENFORCED=1 on the executor to allow them); use JavaScript or a function tool' } };
       }
-      return this.python.run({ ...req, key: ctx?.run?.run_id });
+      const packages: string[] = Array.isArray(sb.packages) ? sb.packages.map(String) : [];
+      if (!packages.length) return this.python.run({ ...req, key: ctx?.run?.run_id });
+      const { defaultPackageDir, missingPackages, normalizePackage, resolvePackages } = await import('./pypackages.js');
+      // the tenant's list, checked at every call: a package taken off it stops the tools that use it
+      if (ctx?.db && ctx.run?.tenant_id) {
+        const allowed: string[] = (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [];
+        const off = packages.filter((p) => !allowed.includes(normalizePackage(p)));
+        if (off.length) return { ok: false, error: { class: 'config', retryable: false,
+          message: `Python package${off.length > 1 ? 's' : ''} ${off.join(', ')} ${off.length > 1 ? 'are' : 'is'} not approved for this tenant's sandbox (an ADMIN approves them with agentsql.allow_python_package)` } };
+      }
+      const dir = this.packageDir ?? defaultPackageDir();
+      const missing = missingPackages(packages, dir);
+      if (missing.length) return { ok: false, error: { class: 'config', retryable: false,
+        message: `Python package${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not installed on this executor: run agentsql python-packages fetch ${packages.join(' ')}` } };
+      const names = packages.map((p) => resolvePackages([p]).packages[0].name);
+      return this.python.run({ ...req, key: ctx?.run?.run_id, packages: names, packageDir: dir });
     }
     return this.sandbox.run(req);
   }

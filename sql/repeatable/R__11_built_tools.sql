@@ -9,7 +9,7 @@
 -- The current tools an agent built itself.
 CREATE OR REPLACE FUNCTION agentsql.built_tools(p_tenant text, p_agent text) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
-  WHERE t.tenant_id = p_tenant AND t.built_by_agent = p_agent AND t.is_current AND t.kind = 'code'
+  WHERE t.tenant_id = p_tenant AND t.built_by_agent = p_agent AND t.is_current AND t.kind IN ('code', 'function')
 $$;
 
 -- The tools agents made, which any agent may use without having them attached: sandboxed code that
@@ -18,7 +18,58 @@ $$;
 -- agent's only once the run finds it in the feed (search_feed); the agent that made one always sees it.
 CREATE OR REPLACE FUNCTION agentsql.agent_built_tools(p_tenant text, a agentsql.agents) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
-  WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind IN ('code', 'agent')
+  WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind IN ('code', 'agent', 'function')
+$$;
+
+-- ---------------------------------------------------------------- Python packages
+
+-- A package name as Python packaging compares them (PEP 503), or NULL if it isn't one.
+CREATE OR REPLACE FUNCTION agentsql.normalize_python_package(p text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN n ~ '^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$' THEN n END
+  FROM (SELECT regexp_replace(lower(btrim(coalesce(p, ''))), '[-_.]+', '-', 'g') AS n) x
+$$;
+
+-- The packages a tenant's code tools may use in the sandbox.
+CREATE OR REPLACE FUNCTION agentsql.python_packages_allowed(p_tenant text DEFAULT NULL) RETURNS text[] LANGUAGE plpgsql STABLE AS $$
+DECLARE t text := coalesce(p_tenant, agentsql.tenant());
+BEGIN
+  IF t IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN '{}'; END IF;
+  RETURN (SELECT coalesce(array_agg(name ORDER BY name), '{}') FROM agentsql.python_packages WHERE tenant_id = t);
+END $$;
+
+-- Which packages tools may use is the tenant's decision: an ADMIN's (anyone's in an open tenant).
+CREATE OR REPLACE FUNCTION agentsql.require_package_admin(p_what text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF agentsql.enforced(agentsql.tenant()) AND NOT agentsql.trusted() AND NOT agentsql.is_admin(agentsql.tenant(), agentsql.principal()) THEN
+    PERFORM agentsql.raise('AS450', format('permission denied: only an ADMIN can %s', p_what));
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.allow_python_package(p_name text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE n text := agentsql.normalize_python_package(p_name);
+BEGIN
+  IF n IS NULL THEN PERFORM agentsql.raise('AS100', format('%L is not a package name', p_name)); END IF;
+  PERFORM agentsql.require_package_admin('decide which Python packages tools may use');
+  INSERT INTO agentsql.python_packages (tenant_id, name, allowed_by) VALUES (agentsql.tenant(), n, agentsql.principal())
+  ON CONFLICT DO NOTHING;
+  RETURN n;
+END $$;
+
+-- Taking a package off the list stops tools that use it at their next call (the executor checks the list
+-- before each one).
+CREATE OR REPLACE FUNCTION agentsql.disallow_python_package(p_name text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE n text := agentsql.normalize_python_package(p_name); k int;
+BEGIN
+  PERFORM agentsql.require_package_admin('decide which Python packages tools may use');
+  DELETE FROM agentsql.python_packages WHERE tenant_id = agentsql.tenant() AND name = n;
+  GET DIAGNOSTICS k = ROW_COUNT;
+  RETURN k > 0;
+END $$;
+
+-- The packages a build_tool call names, normalized (NULL if one isn't a name).
+CREATE OR REPLACE FUNCTION agentsql.build_tool_packages(args jsonb) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(array_agg(DISTINCT agentsql.normalize_python_package(x)), '{}')
+  FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(args->'packages') = 'array' THEN args->'packages' ELSE '[]' END) x
 $$;
 
 -- Why this build_tool call can't be made, or NULL. Checked by the gate and again when it runs.
@@ -43,6 +94,16 @@ BEGIN
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what the tool does, for whoever calls it'; END IF;
   IF lang NOT IN ('python', 'javascript') THEN RETURN 'language: python or javascript'; END IF;
   IF coalesce(btrim(args->>'code'), '') = '' THEN RETURN 'code: the tool''s source'; END IF;
+  IF args ? 'packages' AND jsonb_typeof(args->'packages') <> 'null' THEN
+    IF jsonb_typeof(args->'packages') <> 'array' OR EXISTS (SELECT 1 FROM jsonb_array_elements(args->'packages') x WHERE jsonb_typeof(x) <> 'string') THEN
+      RETURN 'packages: a list of package names, like ["numpy", "pandas"]';
+    END IF;
+    IF jsonb_array_length(args->'packages') > 20 THEN RETURN 'packages: at most 20'; END IF;
+    IF jsonb_array_length(args->'packages') > 0 AND lang <> 'python' THEN RETURN 'packages are for Python tools only'; END IF;
+    IF EXISTS (SELECT 1 FROM unnest(agentsql.build_tool_packages(args)) n WHERE n IS NULL) THEN
+      RETURN 'packages: each must be a package name (letters, digits, - _ .)';
+    END IF;
+  END IF;
   IF octet_length(args->>'code') > max_bytes THEN
     RETURN format('code is %s bytes; the most a built tool may have is %s', octet_length(args->>'code'), max_bytes);
   END IF;
@@ -65,6 +126,16 @@ BEGIN
   IF other.name IS NOT NULL AND other.built_by_agent IS NULL THEN
     RETURN format('a tool named %s already exists and isn''t one you built; choose another name', nm);
   END IF;
+  -- a draft waiting for a person, by another agent, holds its name too
+  IF EXISTS (SELECT 1 FROM agentsql.tool_drafts d WHERE d.tenant_id = r.tenant_id AND d.name = nm AND d.agent_name <> a.name
+             AND d.status IN ('pending', 'approved')) THEN
+    RETURN format('another agent has a tool named %s waiting to be deployed; choose another name', nm);
+  END IF;
+  -- drafts need a person: a few at a time per agent
+  IF EXISTS (SELECT 1 FROM unnest(agentsql.build_tool_packages(args)) n WHERE n <> ALL (agentsql.python_packages_allowed(r.tenant_id)))
+     AND (SELECT count(*) FROM agentsql.tool_drafts d WHERE d.tenant_id = r.tenant_id AND d.agent_name = a.name AND d.status = 'pending' AND d.name <> nm) >= 5 THEN
+    RETURN format('agent %s has 5 tools waiting for approval; wait for a decision on those first', a.name);
+  END IF;
   IF other.name IS NULL AND cardinality(agentsql.built_tools(r.tenant_id, a.name)) >= max_tools THEN
     RETURN format('agent %s has built %s tools, its limit (max_built_tools); change one of them instead', a.name, max_tools);
   END IF;
@@ -76,6 +147,7 @@ END $$;
 -- (exec_build_tool) or after it, when reviewing the run for reuse (agentsql.apply_reuse_review).
 CREATE OR REPLACE FUNCTION agentsql.make_built_tool(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
+  pk text[]; missing text[];
 BEGIN
   PERFORM agentsql.require_unasserted('make_built_tool');   -- executor-only
   err := agentsql.build_tool_error(r, a, p_args);
@@ -84,6 +156,10 @@ BEGIN
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'build_tool', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
+  -- Packages not on the tenant's list make a draft for a person to approve and deploy.
+  pk := agentsql.build_tool_packages(p_args);
+  missing := ARRAY(SELECT n FROM unnest(pk) n WHERE n <> ALL (agentsql.python_packages_allowed(r.tenant_id)) ORDER BY n);
+  IF cardinality(missing) > 0 THEN RETURN agentsql.draft_tool(r, a, p_args, pk, missing); END IF;
   -- created in the run's tenant, owned by the agent and marked as built by it (the catalog guard takes
   -- these settings only here: on the executor's connection, with no principal asserted)
   PERFORM set_config('agentsql.tenant_id', r.tenant_id, true);
@@ -91,7 +167,8 @@ BEGIN
   PERFORM set_config('agentsql.building_tool_run', r.run_id::text, true);
   BEGIN
     v := agentsql.create_tool(nm, 'code', coalesce(p_args->'params', '[]'), p_args->>'description', p_args->>'code', NULL,
-           jsonb_build_object('language', coalesce(p_args->>'language', 'python'), 'side_effect', 'read', 'idempotency', 'natural'));
+           jsonb_build_object('language', coalesce(p_args->>'language', 'python'), 'side_effect', 'read', 'idempotency', 'natural')
+           || CASE WHEN cardinality(pk) > 0 THEN jsonb_build_object('sandbox', jsonb_build_object('packages', to_jsonb(pk))) ELSE '{}' END);
   EXCEPTION WHEN OTHERS THEN
     PERFORM set_config('agentsql.building_tool_for', '', true);
     PERFORM set_config('agentsql.tenant_id', coalesce(prev, ''), true);
@@ -101,7 +178,108 @@ BEGIN
   PERFORM set_config('agentsql.building_tool_run', '', true);
   PERFORM set_config('agentsql.tenant_id', coalesce(prev, ''), true);
   PERFORM agentsql.post_to_feed(r, a, 'tool', nm, v, p_args->>'description');
-  RETURN jsonb_build_object('name', nm, 'version', v, 'language', coalesce(p_args->>'language', 'python'), 'posted_to_feed', true);
+  RETURN jsonb_build_object('name', nm, 'version', v, 'language', coalesce(p_args->>'language', 'python'), 'posted_to_feed', true)
+         || CASE WHEN cardinality(pk) > 0 THEN jsonb_build_object('packages', to_jsonb(pk)) ELSE '{}' END;
+END $$;
+
+-- ---------------------------------------------------------------- drafts: tools that need a person
+
+-- Keep a tool whose packages aren't on the tenant's list as a draft, and ask for approval. The run
+-- carries on without it; the approval is for an ADMIN, and once given, a person deploys the draft.
+CREATE OR REPLACE FUNCTION agentsql.draft_tool(r agentsql.runs, a agentsql.agents, p_args jsonb, p_packages text[], p_missing text[])
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE d uuid; ap uuid; st uuid; nm text := p_args->>'name'; old record;
+BEGIN
+  -- a newer draft of the same tool by the same agent replaces one still waiting
+  FOR old IN UPDATE agentsql.tool_drafts SET status = 'replaced'
+             WHERE tenant_id = r.tenant_id AND name = nm AND agent_name = a.name AND status = 'pending' RETURNING approval_id LOOP
+    UPDATE agentsql.approvals SET status = 'expired', decision_reason = 'replaced by a newer draft', decided_at = clock_timestamp()
+    WHERE approval_id = old.approval_id AND status = 'pending';
+  END LOOP;
+  SELECT s.step_id INTO st FROM agentsql.steps s WHERE s.run_id = r.run_id AND s.tool_name = 'build_tool'
+    AND s.status IN ('allowed', 'running') ORDER BY s.seq DESC LIMIT 1;
+  INSERT INTO agentsql.tool_drafts (tenant_id, name, agent_name, run_id, description, language, code, params, packages, not_allowed)
+  VALUES (r.tenant_id, nm, a.name, r.run_id, p_args->>'description', 'python', p_args->>'code', coalesce(p_args->'params', '[]'), p_packages, p_missing)
+  RETURNING draft_id INTO d;
+  INSERT INTO agentsql.approvals (tenant_id, run_id, step_id, policy_name, policy_version, request, expires_at)
+  VALUES (r.tenant_id, r.run_id, coalesce(st, gen_random_uuid()), 'tool_draft', 0,
+          jsonb_build_object('kind', 'tool_draft', 'draft_id', d, 'agent', a.name, 'tool', nm, 'description', p_args->>'description',
+                             'language', 'python', 'packages', to_jsonb(p_packages), 'not_allowed', to_jsonb(p_missing),
+                             'params', coalesce(p_args->'params', '[]'), 'code', p_args->>'code',
+                             'message', format('Agent %s wrote a tool, %s, that needs Python packages not approved for the sandbox: %s. '
+                                               'Approving lets a person deploy it as an AWS Lambda function (agentsql tool deploy-draft %s); '
+                                               'until then nobody can use it.', a.name, nm, array_to_string(p_missing, ', '), nm)),
+          clock_timestamp() + interval '30 days')
+  RETURNING approval_id INTO ap;
+  UPDATE agentsql.tool_drafts SET approval_id = ap WHERE draft_id = d;
+  RETURN jsonb_build_object('name', nm, 'status', 'awaiting_approval', 'draft_id', d, 'packages_not_approved', to_jsonb(p_missing),
+    'message', 'These packages aren''t approved for the sandbox, so the tool was sent to a person to approve and deploy. '
+               'It isn''t usable yet: carry on without it, and don''t write it again with other names.');
+END $$;
+
+-- An approval of a draft decided: an ADMIN's call (anyone's in an open tenant). Called by decide_approval.
+CREATE OR REPLACE FUNCTION agentsql.decide_tool_draft(ap agentsql.approvals) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE agentsql.tool_drafts SET status = CASE ap.status WHEN 'approved' THEN 'approved' WHEN 'denied' THEN 'denied' ELSE 'expired' END,
+         decided_by = ap.decided_by, decided_at = coalesce(ap.decided_at, clock_timestamp())
+  WHERE approval_id = ap.approval_id AND status = 'pending';
+END $$;
+
+-- An approved draft, for whoever deploys it (an ADMIN).
+CREATE OR REPLACE FUNCTION agentsql.tool_draft(p_name text) RETURNS agentsql.tool_drafts LANGUAGE plpgsql STABLE AS $$
+DECLARE d agentsql.tool_drafts;
+BEGIN
+  PERFORM agentsql.require_package_admin('deploy a tool draft');
+  SELECT * INTO d FROM agentsql.tool_drafts WHERE tenant_id = agentsql.tenant() AND (name = p_name OR draft_id::text = p_name)
+    ORDER BY created_at DESC LIMIT 1;
+  IF d.draft_id IS NULL THEN PERFORM agentsql.raise('AS320', format('no tool draft %s', p_name)); END IF;
+  RETURN d;
+END $$;
+
+-- Register a deployed draft as the agent's tool: a function tool at its target, owned by and marked as
+-- built by the agent that wrote it, and posted to the feed. ADMIN-only; the draft must be approved.
+CREATE OR REPLACE FUNCTION agentsql.register_tool_draft(p_draft uuid, p_target jsonb, p_resolved jsonb DEFAULT NULL, p_timeout_ms int DEFAULT 30000)
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE d agentsql.tool_drafts; r agentsql.runs; a agentsql.agents; v int; me text := agentsql.principal();
+  prev_t text := current_setting('agentsql.tenant_id', true); prev_p text := coalesce(current_setting('agentsql.principal', true), '');
+  prev_i text := coalesce(current_setting('agentsql.internal', true), '');
+BEGIN
+  PERFORM agentsql.require_package_admin('deploy a tool draft');
+  SELECT * INTO d FROM agentsql.tool_drafts WHERE draft_id = p_draft AND tenant_id = agentsql.tenant() FOR UPDATE;
+  IF d.draft_id IS NULL THEN PERFORM agentsql.raise('AS320', 'no such tool draft'); END IF;
+  IF d.status NOT IN ('approved', 'deployed') THEN
+    PERFORM agentsql.raise('AS450', format('tool draft %s is %s: only an approved draft is deployed', d.name, d.status));
+  END IF;
+  IF jsonb_typeof(p_target) IS DISTINCT FROM 'object' OR NOT (p_target ? 'lambda' OR p_target ? 'http') THEN
+    PERFORM agentsql.raise('AS100', 'target: {"lambda": "<function ARN>"} or {"http": {"url": ...}}');
+  END IF;
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = d.run_id;
+  -- the tool is the agent's, as if it had built it (the catalog takes these settings only with no
+  -- principal asserted and AgentSQL's own work marked; the caller was checked above)
+  PERFORM set_config('agentsql.tenant_id', d.tenant_id, true);
+  PERFORM set_config('agentsql.principal', '', true);
+  PERFORM set_config('agentsql.internal', '1', true);
+  PERFORM set_config('agentsql.building_tool_for', d.agent_name, true);
+  PERFORM set_config('agentsql.building_tool_run', d.run_id::text, true);
+  BEGIN
+    v := agentsql.create_tool(d.name, 'function', d.params, d.description, NULL, p_target,
+           jsonb_build_object('side_effect', 'read', 'idempotency', 'natural', 'timeout_ms', p_timeout_ms));
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('agentsql.building_tool_for', '', true); PERFORM set_config('agentsql.building_tool_run', '', true);
+    PERFORM set_config('agentsql.internal', prev_i, true); PERFORM set_config('agentsql.principal', prev_p, true);
+    PERFORM set_config('agentsql.tenant_id', coalesce(prev_t, ''), true);
+    RAISE;
+  END;
+  PERFORM set_config('agentsql.building_tool_for', '', true); PERFORM set_config('agentsql.building_tool_run', '', true);
+  PERFORM set_config('agentsql.internal', prev_i, true); PERFORM set_config('agentsql.principal', prev_p, true);
+  PERFORM set_config('agentsql.tenant_id', coalesce(prev_t, ''), true);
+  UPDATE agentsql.tool_drafts SET status = 'deployed', deployed_by = me, deployed_at = clock_timestamp(), deployed_version = v,
+         target = p_target, resolved_packages = p_resolved WHERE draft_id = d.draft_id;
+  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = d.tenant_id AND name = d.agent_name AND is_current;
+  IF r.run_id IS NOT NULL AND a.name IS NOT NULL THEN
+    PERFORM agentsql.post_to_feed(r, a, 'tool', d.name, v, d.description);
+  END IF;
+  RETURN v;
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_build_tool(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$

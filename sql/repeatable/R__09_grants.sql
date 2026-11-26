@@ -1120,6 +1120,7 @@ BEGIN
   FROM agentsql.approvals a JOIN agentsql.runs r ON r.run_id = a.run_id
   CROSS JOIN LATERAL (SELECT CASE WHEN a.policy_name = 'plan_approval'
                                   THEN agentsql.has_privilege(t, me, 'agent', r.agent_name, 'APPROVE PLAN')
+                                  WHEN a.policy_name = 'tool_draft' THEN agentsql.is_admin(t, me)
                                   ELSE agentsql.has_privilege(t, me, 'policy', a.policy_name, 'APPROVE')
                                        AND a.created_at >= coalesce(agentsql.policy_since(t, a.policy_name), '-infinity') END AS decide) x
   WHERE a.status = 'pending' AND r.tenant_id = t AND (p_run IS NULL OR a.run_id = p_run)
