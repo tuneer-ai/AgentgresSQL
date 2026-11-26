@@ -852,8 +852,8 @@ A server started as a process gets only `PATH`, `HOME` and similar basics plus i
 
 | Provider | Model options | Credentials |
 |---|---|---|
-| `anthropic` | `name` (model ID, default `claude-sonnet-5-5`), `max_tokens`, `temperature`, `summary_model`, `context_window`, `price_in_per_mtok`, `price_out_per_mtok` | `secret_ref` `env:VAR`, else `ANTHROPIC_API_KEY` |
-| `bedrock` | `model_id` (model ID, inference profile ID or ARN), `region` (else `AWS_REGION`), `max_tokens`, `temperature`, `tool_choice` (`any` default, or `auto`), `summary_model`, `context_window`, `price_in_per_mtok`, `price_out_per_mtok` | Default AWS chain: environment, profile, SSO or IAM role |
+| `anthropic` | `name` (model ID, default `claude-sonnet-5-5`), `max_tokens`, `temperature`, `tool_choice` (`any` default, or `auto`; a model that rejects `any` falls back to `auto` by itself), `prompt_cache` (default on), `cache_read_multiplier` (0.1) / `cache_write_multiplier` (1.25), `summary_model`, `review_model` with `review_price_in_per_mtok` / `review_price_out_per_mtok`, `context_window`, `price_in_per_mtok`, `price_out_per_mtok` | `secret_ref` `env:VAR`, else `ANTHROPIC_API_KEY` |
+| `bedrock` | `model_id` (model ID, inference profile ID or ARN), `region` (else `AWS_REGION`), `max_tokens`, `temperature`, `tool_choice` (`any` default, or `auto`), `summary_model`, `review_model`, `context_window`, `price_in_per_mtok`, `price_out_per_mtok` | Default AWS chain: environment, profile, SSO or IAM role |
 | `scripted` | — | — |
 
 **Amazon Bedrock** goes through the Converse API, so one provider covers every Bedrock model that supports tool use: Anthropic Claude, Amazon Nova, Meta Llama, Mistral and others. The model must be enabled for your account in the region you use.

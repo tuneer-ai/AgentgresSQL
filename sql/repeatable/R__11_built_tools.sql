@@ -218,9 +218,11 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object(
            'kind', x.kind, 'name', x.name, 'what_it_does', x.summary, 'made_by', x.made_by_agent, 'made_for', x.made_for,
            'uses', x.uses, 'worked', x.successes, 'similarity', round(x.similarity::numeric, 3),
-           'recent_uses', (SELECT coalesce(jsonb_agg(jsonb_build_object('agent', u.agent_name, 'goal', u.goal, 'args', u.args,
+           -- how it was called, briefly: long arguments (the data passed in) are cut to their start
+           'recent_uses', (SELECT coalesce(jsonb_agg(jsonb_build_object('agent', u.agent_name, 'goal', left(u.goal, 200),
+                                              'args', CASE WHEN length(u.args::text) > 300 THEN to_jsonb(left(u.args::text, 300) || '…') ELSE u.args END,
                                               'result', left(u.result, 200), 'ok', u.ok) ORDER BY u.at DESC), '[]')
-                           FROM (SELECT * FROM agentsql.feed_uses u WHERE u.post_id = x.post_id ORDER BY u.at DESC LIMIT 3) u))
+                           FROM (SELECT * FROM agentsql.feed_uses u WHERE u.post_id = x.post_id ORDER BY u.at DESC LIMIT 2) u))
          ORDER BY x.score DESC), '[]')
     INTO out FROM ranked x;
   RETURN out;

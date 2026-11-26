@@ -199,18 +199,14 @@ export function systemPrompt(ctx: RunContext): string {
     s += `\n\nYou have ${more} than shown. Before saying you can't do something, use search_tools: describe what you want to do, and the tools that fit are loaded for the rest of the task.`;
   }
   if (ctx.feed && ctx.tools.some((t) => t.name === 'search_feed')) {
-    s += `\n\nAgents in this workspace post the tools, skills and agents they make to a shared feed. Before writing code for a calculation or transformation, working out a procedure from scratch, or saying you can't do something, use search_feed: what fits is yours for the rest of the task.`;
+    s += `\n\nAgents here share the tools, skills and agents they make in a feed. Before writing code or working out a procedure, check it with search_feed.`;
   }
   const o = ctx.agent.options ?? {};
   const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent'].filter(Boolean) as string[];
   if (can.length) {
-    s += `\n\nYou decide by yourself, without being asked, when something you do is worth keeping for next time (${can.join(', ')}). `
-      + 'Do it when the request will clearly come up again (it says regularly, every week, again, or you followed a remembered plan), or you are '
-      + 'about to write the same code or work out the same procedure a second time: '
-      + [o.build_tools && 'code for a calculation or transformation becomes a tool', o.write_skills && 'a procedure you worked out becomes a skill',
-         o.create_agents && 'a recurring kind of work best handed off whole becomes an agent'].filter(Boolean).join('; ')
-      + '. Search the feed first, keep it general (no values from this request), and don\'t make anything for a one-off. Mention in your answer what you made. '
-      + 'When a task ends, it is also reviewed for anything worth keeping, so leave one-offs alone.';
+    s += `\n\nYou may keep what you make for next time (${can.join(', ')}), unasked, when the request will clearly recur (it says so, `
+      + 'or you followed a remembered plan) or you are about to repeat the same code or procedure. Keep it general; skip one-offs '
+      + '(finished tasks are also reviewed for this).';
   }
   return s;
 }
@@ -420,6 +416,14 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
 }
 
 /** Token prices from the model row's options (per million tokens); defaults are placeholders, set real prices for budgets. */
+/** A review for reuse on the model option review_model is priced with review_price_in_per_mtok / review_price_out_per_mtok. */
+function reviewPriced(ctx: RunContext, purpose: CompletionPurpose): RunContext {
+  const o = ctx.model?.options ?? {};
+  if (purpose !== 'reuse' || !o.review_model) return ctx;
+  return { ...ctx, model: { ...ctx.model!, options: { ...o, price_in_per_mtok: o.review_price_in_per_mtok ?? o.price_in_per_mtok,
+                                                        price_out_per_mtok: o.review_price_out_per_mtok ?? o.price_out_per_mtok } } };
+}
+
 function priced(ctx: RunContext, tokens_in: number, tokens_out: number) {
   const o = ctx.model?.options ?? {};
   return { tokens_in, tokens_out, usd: (tokens_in * (o.price_in_per_mtok ?? 3) + tokens_out * (o.price_out_per_mtok ?? 15)) / 1e6 };
@@ -512,8 +516,32 @@ export class AnthropicModel implements ModelProvider {
     }
   }
 
+  /** Prompt caching: writes cost cache_write_multiplier (1.25) times the input price, reads cache_read_multiplier (0.1). */
   private usage(ctx: RunContext, data: any) {
-    return priced(ctx, data.usage?.input_tokens ?? 0, data.usage?.output_tokens ?? 0);
+    const u = data.usage ?? {};
+    const write = u.cache_creation_input_tokens ?? 0, read = u.cache_read_input_tokens ?? 0, fresh = u.input_tokens ?? 0;
+    const o = ctx.model?.options ?? {};
+    const pin = o.price_in_per_mtok ?? 3, pout = o.price_out_per_mtok ?? 15;
+    const out = u.output_tokens ?? 0;
+    const wm = o.cache_write_multiplier ?? 1.25, rm = o.cache_read_multiplier ?? 0.1;
+    return { tokens_in: fresh + write + read, tokens_out: out, usd: ((fresh + write * wm + read * rm) * pin + out * pout) / 1e6 };
+  }
+
+  /**
+   * Prompt caching (on unless the model option prompt_cache is false): the system prompt, the tool
+   * definitions and the conversation so far are the same from one call of a run to the next, so they
+   * are marked to be cached and read back at a tenth of the price.
+   */
+  private cached(ctx: RunContext, body: any) {
+    if (ctx.model?.options?.prompt_cache === false) return body;
+    const mark = { type: 'ephemeral' };
+    const tools = body.tools?.length ? body.tools.map((t: any, i: number) => (i === body.tools.length - 1 ? { ...t, cache_control: mark } : t)) : body.tools;
+    const messages = body.messages.map((m: any, i: number) => {
+      if (i !== body.messages.length - 1) return m;
+      const content = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content;
+      return { ...m, content: content.map((c: any, j: number) => (j === content.length - 1 ? { ...c, cache_control: mark } : c)) };
+    });
+    return { ...body, system: [{ type: 'text', text: body.system, cache_control: mark }], tools, messages };
   }
 
   private betaHeader(ctx: RunContext): Record<string, string> {
@@ -589,37 +617,54 @@ export class AnthropicModel implements ModelProvider {
     if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
     let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
     const budgets = outputBudgets(o);
+    const name = o.name ?? 'claude-sonnet-5-5';
     for (let i = 0; ; i++) {
       if (i > 0) onDelta?.({ kind: 'reset', text: '' });   // what was streamed is replaced by the retry
-      const data = await send({
-        model: o.name ?? 'claude-sonnet-5-5',
-        max_tokens: budgets[i],
-        ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
-        system: systemPrompt(ctx),
-        tools: toolSchemas(ctx),
-        tool_choice: ctx.finalOnly ? { type: 'tool', name: FINAL_TOOL } : { type: 'any' },
-        messages,
-      });
+      // Tool use is required ('any', or final_answer on the last turn) unless the model option tool_choice
+      // is 'auto', or the model doesn't take a required tool choice (found on the first call, remembered).
+      const auto = o.tool_choice === 'auto' || AnthropicModel.autoOnly.has(name);
+      let data: any;
+      try {
+        data = await send(this.cached(ctx, {
+          model: name,
+          max_tokens: budgets[i],
+          ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
+          system: systemPrompt(ctx),
+          tools: toolSchemas(ctx),
+          tool_choice: auto ? { type: 'auto' } : ctx.finalOnly ? { type: 'tool', name: FINAL_TOOL } : { type: 'any' },
+          messages,
+        }));
+      } catch (e) {
+        if (!auto && /tool_choice[^]*not supported/i.test(String((e as Error).message))) { AnthropicModel.autoOnly.add(name); i--; continue; }
+        throw e;
+      }
       usage = addUsage(usage, this.usage(ctx, data));
       const truncated = data.stop_reason === 'max_tokens';
       if (truncated && i + 1 < budgets.length) continue;   // cut off: try again with more room
       const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') || undefined;
       const uses = (data.content ?? []).filter((c: any) => c.type === 'tool_use').map((u: any) => ({ name: u.name, input: u.input }));
+      // with tool_choice 'auto' the model may answer in plain text: that is the answer when there is no output schema
+      if (auto && !uses.length && text && !ctx.agent.output_schema && data.stop_reason === 'end_turn') {
+        return { thought: undefined, final: { answer: text }, toolCalls: [], usage };
+      }
       return toTurn(uses, text, usage, truncated);
     }
   }
+
+  /** Models that rejected a required tool choice; called with tool_choice 'auto' from then on. */
+  static autoOnly = new Set<string>();
 
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     const o = ctx.model?.options ?? {};
     const { system, content, maxTokens } = completionPrompt(ctx, purpose, input);
     const data = await this.post(ctx, {
-      model: o.summary_model && purpose === 'summarize' ? o.summary_model : (o.name ?? 'claude-sonnet-5-5'),
+      model: o.summary_model && purpose === 'summarize' ? o.summary_model : o.review_model && purpose === 'reuse' ? o.review_model : (o.name ?? 'claude-sonnet-5-5'),
       max_tokens: maxTokens,
       system,
       messages: [{ role: 'user', content }],
     });
     const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
-    return { text, usage: this.usage(ctx, data) };
+    return { text, usage: this.usage(reviewPriced(ctx, purpose), data) };
   }
 }
 
@@ -682,6 +727,7 @@ export class BedrockModel implements ModelProvider {
   private modelId(ctx: RunContext, purpose?: CompletionPurpose) {
     const o = ctx.model?.options ?? {};
     if (purpose === 'summarize' && o.summary_model) return o.summary_model;
+    if (purpose === 'reuse' && o.review_model) return o.review_model;
     const id = o.model_id ?? o.name;
     if (!id) throw new Error(`Bedrock model "${ctx.model?.name}" needs a model_id option`);
     return id;
@@ -784,7 +830,7 @@ export class BedrockModel implements ModelProvider {
       inferenceConfig: this.inference(ctx, maxTokens),
     });
     const text = (data.output?.message?.content ?? []).filter((c: any) => typeof c.text === 'string').map((c: any) => c.text).join('\n').trim();
-    return { text, usage: priced(ctx, data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0) };
+    return { text, usage: priced(reviewPriced(ctx, purpose), data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0) };
   }
 }
 

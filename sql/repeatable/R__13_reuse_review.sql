@@ -6,8 +6,9 @@
 -- the same checks and grants as in a run, and is posted to the feed as made after the run.
 --
 -- Runs are reviewed when they are top-level, live, succeeded, used at least one tool, made nothing
--- themselves, and their agent may make something (build_tools, write_skills or create_agents) with
--- review_for_reuse not turned off.
+-- themselves and reused nothing from the feed (what they did is covered already), and their agent may
+-- make something (build_tools, write_skills or create_agents) with review_for_reuse not turned off.
+-- The review uses the model option review_model when set (a cheaper model), else the run's model.
 
 CREATE OR REPLACE FUNCTION agentsql.queue_reuse_review() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE a agentsql.agents;
@@ -23,7 +24,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.steps s WHERE s.run_id = NEW.run_id AND s.kind IN ('tool', 'subagent') AND s.status = 'committed'
                    AND s.tool_name NOT IN ('update_plan', 'ask_user', 'search_tools', 'search_feed', 'final_answer'))
      OR EXISTS (SELECT 1 FROM agentsql.steps s WHERE s.run_id = NEW.run_id AND s.status = 'committed'
-                  AND s.tool_name IN ('build_tool', 'write_skill', 'create_agent')) THEN
+                  AND s.tool_name IN ('build_tool', 'write_skill', 'create_agent'))
+     -- it reused a tool, skill or agent from the feed
+     OR EXISTS (SELECT 1 FROM agentsql.feed_uses u WHERE u.run_id = NEW.run_id) THEN
     RETURN NULL;
   END IF;
   INSERT INTO agentsql.reuse_reviews (run_id, tenant_id, agent_name) VALUES (NEW.run_id, NEW.tenant_id, NEW.agent_name)
