@@ -37,7 +37,10 @@ BEGIN
     IF t IN ('number','integer') AND jsonb_typeof(v) <> 'number' THEN RETURN format('field "%s" must be a number', k); END IF;
     IF t = 'string' AND jsonb_typeof(v) <> 'string' THEN RETURN format('field "%s" must be a string', k); END IF;
     IF t = 'boolean' AND jsonb_typeof(v) <> 'boolean' THEN RETURN format('field "%s" must be a boolean', k); END IF;
-    IF t = 'integer' AND v::text ~ '[.eE]' AND (v::text)::numeric <> trunc((v::text)::numeric) THEN RETURN format('field "%s" must be an integer', k); END IF;
+    -- nested: SQL doesn't promise to stop at the first false operand of AND, and the cast fails on non-numbers
+    IF t = 'integer' AND jsonb_typeof(v) = 'number' THEN
+      IF (v::text)::numeric <> trunc((v::text)::numeric) THEN RETURN format('field "%s" must be an integer', k); END IF;
+    END IF;
     IF t = 'array' AND jsonb_typeof(v) <> 'array' THEN RETURN format('field "%s" must be an array', k); END IF;
     IF t = 'object' AND jsonb_typeof(v) <> 'object' THEN RETURN format('field "%s" must be an object', k); END IF;
     IF prop ? 'enum' AND NOT (prop->'enum') @> jsonb_build_array(v) THEN

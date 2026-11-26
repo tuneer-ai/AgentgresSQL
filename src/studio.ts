@@ -203,7 +203,7 @@ export const QUERIES: Record<string, Handler> = {
       LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('text', o.feedback, 'by', o.labeled_by, 'at', o.created_at) ORDER BY o.created_at) AS list
         FROM agentsql.outcomes o WHERE o.run_id = r.run_id AND coalesce(o.feedback, '') <> '') replies ON true
       LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind', f.kind, 'name', f.name, 'version', f.version, 'summary', f.summary,
-          'made_by', f.made_by_agent, 'uses', f.uses, 'worked', f.successes,
+          'made_by', f.made_by_agent, 'uses', f.uses, 'worked', f.successes, 'after_run', f.made_after_run,
           'used_by', (SELECT coalesce(jsonb_agg(DISTINCT u.agent_name), '[]') FROM agentsql.feed_uses u WHERE u.post_id = f.post_id))
           ORDER BY f.created_at) AS list
         FROM agentsql.feed_posts f JOIN agentsql.runs t ON t.run_id = f.made_in_run

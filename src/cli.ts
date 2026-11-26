@@ -28,7 +28,7 @@ Usage:
   agentsql migrate  --db <spec> [--out-of-order] Apply pending schema migrations
   agentsql migrate status --db <spec>            List migrations: applied, pending, or changed
   agentsql migrate new <name>                    Create the next sql/migrations/V<n>__<name>.sql
-  agentsql executor --db <spec> [--mcp f.json] [--embedder local|ollama:<m>|openai:<m>|bedrock:<id>|off]
+  agentsql executor --db <spec> [--id <name>] [--mcp f.json] [--embedder local|ollama:<m>|openai:<m>|bedrock:<id>|off]
                                                   Run an executor (providers: anthropic, bedrock)
   agentsql embeddings [status|backfill] --db <spec> [--embedder ...]
                                                   Semantic memory: what is embedded; embed everything now
@@ -96,6 +96,7 @@ function embedder(flags: Record<string, string>) {
 function executor(client: AgentSQL, flags: Record<string, string>) {
   let warned = false;
   return new Executor({
+    ...(flags.id ? { id: flags.id } : {}),   // a name for this executor (e.g. the server's), recorded on the runs it does
     embedder: embedder(flags),
     db: client.db,
     model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) }),

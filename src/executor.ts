@@ -3,6 +3,7 @@ import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
+import { ReuseWorker } from './reuse.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
@@ -35,6 +36,8 @@ export interface ExecutorOptions {
   compactAtTokens?: number;
   /** Process memory extraction jobs (cheap-model Gherkin) when idle. Default true. */
   memoryWorker?: boolean;
+  /** Review finished runs for reuse in the background (default true): see src/reuse.ts. */
+  reuseWorker?: boolean;
   /**
    * An embedding model (see createEmbedder): memory facts, learned plans and conversation messages
    * are embedded in the background, learned plans are matched by meaning, and SQL tools can search
@@ -90,10 +93,8 @@ export const SEARCH_TOOLS_TOOL: ToolDef = {
 /** Built-in feed search, offered to every run once agents have posted something to the feed. */
 export const SEARCH_FEED_TOOL: ToolDef = {
   name: 'search_feed', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Search the feed of tools, skills and agents that agents in this workspace have made, by what you want to do. Each result '
-    + 'says what it does, what it was made for, and how it went when it was used recently. What you find is yours for the rest of the task: '
-    + 'call a tool or an agent (with {task}) from your next turn, or load a skill with load_skill. '
-    + 'Search before writing code for a calculation or transformation, before working out a procedure from scratch, or before saying you can\'t do something.',
+  description: 'Search the tools, skills and agents agents here have made, by what you want to do. Results say what each does and how it went '
+    + 'recently; what you find is yours from your next turn (load a skill with load_skill, call an agent with {task}).',
   params_schema: { type: 'object', required: ['query'], properties: {
     query: { type: 'string', description: 'What you want to do, in a sentence' },
     kind: { type: 'string', enum: ['tool', 'skill', 'agent'], description: 'Only this kind of post' },
@@ -103,12 +104,9 @@ const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what
 /** Built-in: the agent writes a code tool of its own (agent option build_tools). */
 export const BUILD_TOOL_TOOL: ToolDef = {
   name: 'build_tool', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Write a tool when none you have does what you need and it will be used more than once: a Python or JavaScript '
-    + 'function run in a sandbox (no network, no files, standard library only). Search the feed first (search_feed): another agent may '
-    + 'have built what you need. What you build is registered in the tools catalog and posted to the feed, with what it does and how '
-    + 'it was used, so other runs and agents find and reuse it; call it from your next turn. '
-    + 'Building one with the name of a tool you built before replaces it. The arguments are in input (a dict in Python, an object in '
-    + 'JavaScript), and the value of the last expression is the result: no return statement. Test it by calling it once.',
+  description: 'Write a reusable tool: a sandboxed Python or JavaScript function (standard library only, no network or files). '
+    + 'Arguments are in input; the last expression is the result (no return). It is posted to the feed for every agent. '
+    + 'Rebuilding a name you built replaces it. Call it once to test.',
   params_schema: { type: 'object', required: ['name', 'description', 'code'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. parse_invoice_lines' },
     description: { type: 'string', description: 'What it does and returns, for whoever calls it' },
@@ -122,10 +120,8 @@ export const BUILD_TOOL_TOOL: ToolDef = {
 /** Built-in: the agent writes a skill (agent option write_skills), posted to the feed. */
 export const WRITE_SKILL_TOOL: ToolDef = {
   name: 'write_skill', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Write down how to do a kind of task, once you have worked it out and it will come up again: a skill (SKILL.md-style '
-    + 'instructions in Markdown). Search the feed first (search_feed): another agent may have written it. It is registered in the skills '
-    + 'catalog and posted to the feed, so other runs and agents find it and load it with load_skill. It can unlock tools agents built; '
-    + 'name other tools in the instructions. Writing one with the name of a skill you wrote before replaces it.',
+  description: 'Write down a procedure for a kind of task that will recur: Markdown instructions, posted to the feed, loaded with load_skill. '
+    + 'It can unlock tools agents built. Rewriting a name you wrote replaces it.',
   params_schema: { type: 'object', required: ['name', 'description', 'instructions'], properties: {
     name: { type: 'string', description: 'lower-case words joined by hyphens, e.g. reconcile-invoices' },
     description: { type: 'string', description: 'When to use it: the kind of request it is for' },
@@ -135,10 +131,8 @@ export const WRITE_SKILL_TOOL: ToolDef = {
 /** Built-in: the agent creates an agent (agent option create_agents), posted to the feed and called like a tool. */
 export const CREATE_AGENT_TOOL: ToolDef = {
   name: 'create_agent', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Create an agent for a kind of work that comes up again and is best handed off whole: instructions, and any tools and '
-    + 'skills in the catalog. Search the feed first (search_feed): another agent may have created it. It is registered in the agents catalog '
-    + 'and posted to the feed; you and other agents call it like a tool, by its name, with {task}, and it runs as a subagent. '
-    + 'Creating one with the name of an agent you created before changes it.',
+  description: 'Create an agent for a recurring kind of work best handed off whole: instructions plus any catalog tools and skills. '
+    + 'Posted to the feed; call it by name with {task}. Recreating a name you created changes it.',
   params_schema: { type: 'object', required: ['name', 'description', 'instructions'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. invoice_auditor' },
     description: { type: 'string', description: 'What it does and returns, for whoever calls it' },
@@ -190,6 +184,7 @@ export class Executor {
   /** Per-run deadlines (epoch ms) set by runOne/drain: hand the run back before this time. */
   private deadlines = new Map<string, number>();
   private memory: MemoryWorker;
+  private reuse: ReuseWorker;
   private embeddings?: EmbeddingWorker;
   /** Vectors of tool and skill descriptions for tool search, per model and version. */
   private toolVectors = new Map<string, number[]>();
@@ -207,6 +202,12 @@ export class Executor {
     };
     this.memory = new MemoryWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
+    this.reuse = new ReuseWorker({ db: this.db, id: this.id, model: opts.model, code: this.adapters.code, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+  }
+
+  /** Review finished runs for reuse (agentsql.reuse_reviews): make a tool, skill or agent where one is worth keeping. */
+  async reviewForReuse(max = 100): Promise<number> {
+    return this.reuse.drain(max);
   }
 
   /** Embed what memory holds that has no vector yet from the executor's embedding model. Returns items stored. */
@@ -240,9 +241,10 @@ export class Executor {
           const did = await this.tick();
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
+          const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
           if (failures) this.emit('db_recovered', '', { after_failures: failures });
           failures = 0;
-          if (!did && !extracted && !embedded) await sleep(this.opts.pollMs ?? 200);
+          if (!did && !extracted && !embedded && !reviewed) await sleep(this.opts.pollMs ?? 200);
         } catch (e) {
           // The database went away (restart, failover, network). Keep polling with backoff instead of
           // dying: runs are durable, and leases let this or another executor pick them up again.
@@ -283,6 +285,7 @@ export class Executor {
       if (did) continue;
       if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
       if (this.embeddings && await this.embeddings.drain(5)) continue;
+      if (this.opts.reuseWorker !== false && await this.reuse.drain(5)) continue;
       const busy = await this.db.query(`SELECT count(*)::int AS n FROM agentsql.runs WHERE status IN ('runnable','running','pending')`);
       if (busy.rows[0].n === 0) return;
       await sleep(20);

@@ -79,7 +79,11 @@ describe('Anthropic provider', () => {
     expect(run.status).toBe('succeeded');
     expect(run.output).toEqual({ answer: 'done' });
     expect(requests[0].tools.map((t: any) => t.name)).toEqual(['lookup', 'final_answer']);
-    expect(requests[0].system).toBe('Be brief.');
+    // cached: the system prompt, the last tool and the conversation so far are marked for prompt caching
+    expect(requests[0].system).toEqual([{ type: 'text', text: 'Be brief.', cache_control: { type: 'ephemeral' } }]);
+    expect(requests[0].tools.at(-1).cache_control).toEqual({ type: 'ephemeral' });
+    expect(requests[1].messages.at(-1).content.at(-1).cache_control).toEqual({ type: 'ephemeral' });
+    expect(requests[1].messages[1].content.at(-1).cache_control).toBeUndefined();
     const second = requests[1].messages;
     expect(second[1].content.find((c: any) => c.type === 'tool_use').name).toBe('lookup');
     expect(second[2].content[0].type).toBe('tool_result');
