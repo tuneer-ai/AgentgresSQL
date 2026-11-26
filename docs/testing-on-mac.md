@@ -89,7 +89,7 @@ Install the AgentSQL schema into your database:
 ```bash
 node dist/src/cli.js migrate --db postgres://postgres:postgres@127.0.0.1:5432/postgres
 ```
-This should print `schema applied`. It's safe to run again: it updates the functions and keeps your data.
+This should print `25 file(s) applied` (the count grows with new versions). It's safe to run again: it applies only what changed, prints `schema is up to date` when nothing did, and keeps your data.
 
 ---
 
@@ -338,7 +338,7 @@ No new run should appear in `SHOW RUNS`.
 ```sql
 CREATE AGENT broken TOOLS (get_order) INSTRUCTIONS 'x';
 ```
-This should give `ERROR: AgentSQL syntax error … CREATE AGENT needs MODEL`, and the session keeps working.
+This should give `ERROR: AgentSQL: CREATE AGENT needs MODEL` (SQLSTATE `42601`), and the session keeps working.
 
 **Ordinary SQL is untouched:**
 ```sql
@@ -361,7 +361,7 @@ CREATE AGENT refund_agent MODEL claude TOOLS (get_order, refund_calc)
   OUTPUT (decision text CHECK IN ('approve', 'deny'), amount numeric)
   WITH (plan_approval, self_check, reviewer_model = nova);
 ```
-Every `CREATE AGENT` makes a new version, and new runs use it. In terminal 2, the `review` event then shows `"model":"nova"`.
+Every `CREATE AGENT` makes a new version, and new runs use it. In `SHOW RUN`, the final `check` step then has `"reviewer": "nova"` in its arguments; in terminal 2 the review shows as a `self_check` event.
 
 **See what the proxy sends to Postgres, without a database:**
 ```bash

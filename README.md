@@ -286,7 +286,7 @@ The URL policy blocks the local, private and cloud-metadata addresses it can see
 | Object | Created with | Notes |
 |---|---|---|
 | **Model** | `agentsql.create_model(name, provider, options, secret_ref)` | Providers: `anthropic` (Claude API), `bedrock` (Amazon Bedrock, any tool-use model) and `scripted` (deterministic, for tests and demos). See [Model providers](#model-providers) |
-| **Tool** | `agentsql.create_tool(name, kind, params, description, body, target, options)` | Kinds: `sql`, `mcp`, `http`, `agent`. Each new definition is a new version |
+| **Tool** | `agentsql.create_tool(name, kind, params, description, body, target, options)` | Kinds: `sql`, `code`, `function`, `http`, `mcp`, `agent`. Each new definition is a new version |
 | **Agent** | `agentsql.create_agent(name, model, instructions, tools, output_schema, options)` | Versioned; each run pins the version it started with |
 
 **Tool kinds**
@@ -297,10 +297,12 @@ The URL policy blocks the local, private and cloud-metadata addresses it can see
 | `mcp` | Executor → MCP server | `target: {"server", "tool", "idempotency_arg"}`; stdio or streamable HTTP |
 | `http` | Executor → HTTP API | `target: {"method", "url", "headers", "body"}` with `{{param}}` templating; sends `Idempotency-Key` |
 | `agent` | A child run | `target: {"agent": "fraud_agent"}` |
+| `code` | Executor, in a WebAssembly sandbox | `body` is JavaScript or Python (`sandbox.language`); see [Code tools](#code-tools) |
+| `function` | Your Lambda function, HTTP endpoint or (development) local process | `target: {"lambda": …}`, `{"http": {"url", …}}` or `{"command": …}`; see [Writing tools](#writing-tools) |
 
-**Tool options:** `side_effect` (`read` / `write`; SQL tools declared `read` run in a read-only transaction, so a write fails), `idempotency` (`none` / `key` / `natural`), `timeout_ms`, `retry {max_attempts, base_ms}` (5xx, 429 and network errors; never retries a non-idempotent write), `sandbox {shadow_result}`.
+**Tool options:** `side_effect` (`read` / `write`; SQL tools declared `read` run in a read-only transaction, so a write fails), `idempotency` (`none` / `key` / `natural`), `timeout_ms` (60000), `retry {max_attempts, base_ms, max_wait_ms}` (3 attempts; 5xx, 429 and network errors; never retries a non-idempotent write), `max_result_bytes` (32768; `0` for no limit), `select` (fields to keep), `sandbox {language, timeout_ms, memory_mb, shadow_result}`. An unknown option fails with `AS105`.
 
-**Agent options:** `memory_scope`, `memory_mode` (`off` / `read` / `read_write`), `memory_match` (`auto`), `max_steps` (20), `max_depth` (3), `max_fanout` (10), `budget_usd`, `timeout` (`1 hour`), `require_eval`.
+**Agent options:** `memory_scope`, `memory_mode` (`off` / `read` / `read_write`), `memory_match` (`auto`), `max_steps` (20), `max_depth` (3), `max_fanout` (10), `budget_usd`, `timeout` (`1 hour`), `require_eval`, `skills`, and the loop options below. The full list is in the [user guide](docs/user-guide.md#83-agent-options).
 
 The model always gets one extra tool, `final_answer`, whose input schema is the agent's output schema. Calling it proposes the final output.
 
@@ -340,7 +342,7 @@ A policy is a boolean SQL expression checked at a **phase**:
 
 **Outcomes** when the check is false: `deny` (step blocked, the model sees the message), `require_approval` (step paused, approval requested), `warn` (allowed, recorded).
 
-**Bind variables** in checks: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:input`, `:output`, and any tool parameter or output field by name — typed from its schema, so `:amount <= 500` compares numbers.
+**Bind variables** in checks: `:run_id`, `:root_run_id`, `:parent_run_id`, `:tenant_id`, `:agent`, `:agent_version`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:input`, `:output`, and any tool parameter or output field by name — typed from its schema, so `:amount <= 500` compares numbers.
 
 **Built-in functions**
 
@@ -382,6 +384,7 @@ Every object has an owner, and what an agent may use, and who may run it, is gra
 ```sql
 SELECT agentsql.set_security_mode('enforced');          -- you become ADMIN; nothing is refused until you do this
 SELECT agentsql.create_principal('portal', 'service', pg_role => 'portal_svc');
+SELECT agentsql.create_principal('alice');                    -- a grantee must be a principal (AS101 otherwise)
 SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'support_bot', 'portal', with_tools => true);
 SELECT agentsql.grant_privilege(ARRAY['APPROVE'], 'policy', 'refund_cap', 'alice');
 SELECT * FROM agentsql.show_grants_for('portal');
@@ -642,7 +645,7 @@ refund-procedure/
 1. An agent lists the skills it may use (`"skills": ["refund-procedure"]`). The model sees only each skill's **name and description**.
 2. When a task matches, the model calls the built-in `load_skill(name)`. That's a step like any other: it goes through the gate and is recorded, including the version loaded.
 3. Loading returns the instructions and a list of bundled files; `read_skill_file(name, path)` reads one.
-4. Tools in the skill's `allowed-tools` **become available only after the skill is loaded** in that run. Calling one earlier is blocked with "load skill X first".
+4. Tools in the skill's `allowed-tools` **become available only after the skill is loaded** in that run. Calling one earlier is blocked with `tool "issue_refund" is unlocked by skill refund-procedure; load it first with load_skill`.
 5. Policies targeted at a skill (`{"kind":"skill","name":"refund-procedure"}`) apply only to runs that loaded it.
 
 ```sql
@@ -680,7 +683,7 @@ npx tsx src/cli.ts chat --demo        # a support agent on an in-memory database
 ```sql
 SELECT agentsql.start_thread('support_agent');                    -- → thread_id
 SELECT agentsql.send_message('<thread_id>', 'My parcel arrived broken');
--- delivered as: answer (to the agent's open question) | queued (to the run in progress) | new_run (with the thread as history)
+-- delivered as: answer (to the agent's open question) | queued (to the run in progress) | next_run (plan_approval agents: waits for a run of its own) | new_run (with the thread as history)
 SELECT seq, role, content FROM agentsql.thread_messages('<thread_id>');
 LISTEN agentsql_thread_<thread id without dashes>;               -- live message, step, run and delta events
 ```
@@ -808,10 +811,12 @@ A script receives the input, every step so far (`c.steps`, `c.done(tool)`, `c.la
 
 ```
 agentsql demo                                     Run the end-to-end demo
-agentsql migrate  --db <spec>                     Apply pending schema migrations
+agentsql migrate  --db <spec> [--out-of-order]    Apply pending schema migrations
 agentsql migrate status --db <spec>               List migrations: applied, pending, or changed
 agentsql migrate new <name>                       Create the next sql/migrations/V<n>__<name>.sql
-agentsql executor --db <spec> [--mcp mcp.json]    Run an executor (Anthropic models)
+agentsql executor --db <spec> [--mcp mcp.json] [--id name] [--embedder spec] [--allow-local-functions]
+                                                  Run an executor (providers: anthropic, bedrock, scripted)
+agentsql embeddings [status|backfill] --db <spec> [--embedder spec]  What is embedded; embed everything now
 agentsql eval <name> --db <spec> [--mcp mcp.json] Run an eval; exit code 1 if it fails
 agentsql test-policies --db <spec>                Run policy tests; exit code 1 if any fail
 agentsql runs --db <spec> [--limit n]             List recent runs
@@ -819,16 +824,26 @@ agentsql sql --db <spec> "<query>"                Run a query, print rows as JSO
 agentsql skill import <dir> --db <spec> [--draft] Import an Agent Skills folder
 agentsql skill export <name> <dir> --db <spec>    Write a skill as an Agent Skills folder
 agentsql skill list --db <spec>                   List skills
-agentsql chat <agent> --db <spec>                 Talk to an agent in the terminal (chat --demo: no setup)
-agentsql serve --db <spec> [--port] [--token]     HTTP gateway for conversations (Server-Sent Events)
-agentsql studio --db <spec> [--executor] [--proxy url]  The web console (docs/studio.md)
-agentsql export <agent>... --db <spec> [--format sql|native|json] [--out file]  An agent and all it needs, as a SQL script
-agentsql import <file.sql|file.json> --db <spec> [--proxy url]  Recreate exported agents on another database
-agentsql memory stats|extract|eval-extraction     Memory reuse stats, extraction jobs, extractor eval
+agentsql tool init|test|dev|deploy <dir> …        Tool folders (docs/tools.md)
+agentsql tool drafts --db <spec>                  Tools agents wrote that need packages not approved for the sandbox
+agentsql tool deploy-draft <name> --db <spec> --role <arn> --subnets <ids> --security-groups <ids>
+                                                  Deploy an approved draft to Lambda as the agent's tool (Python packages)
+agentsql python-packages fetch <name>… | list     Fetch Pyodide packages for the sandbox on this machine; list them
+agentsql python-packages allowed|allow|disallow <name> --db <spec>
+                                                  The packages this tenant's code tools may use (allow/disallow: ADMIN)
+agentsql chat <agent> --db <spec> [--thread id] [--no-executor] [--verbose]
+                                                  Talk to an agent in the terminal (chat --demo: no setup)
+agentsql serve --db <spec> [--port 8080] [--host] [--token] [--executor] [--cors origin]
+                                                  HTTP gateway for conversations (Server-Sent Events)
+agentsql studio --db <spec> [--port 7700] [--host] [--token] [--executor] [--mcp f.json] [--proxy url] [--verbose]
+                                                  The web console (docs/studio.md)
+agentsql export <agent>... --db <spec> [--format sql|agentsql|json] [--out file]  An agent and all it needs, as a SQL script
+agentsql import <file.sql|file.json> --db <spec> [--proxy url] [--overwrite]  Recreate exported agents on another database
+agentsql memory stats <scope> [--batch n] | extract | eval-extraction …  Memory reuse stats, extraction jobs, extractor eval
 agentsql grant <privs> <kind> <name> <grantee> --db <spec> [--grant-option] [--with-tools]
 agentsql revoke <privs> <kind> <name> <grantee> --db <spec> [--cascade] [--with-tools]
 agentsql access mode [open|enforced] | show <principal> | show <kind> <name> | whoami
-agentsql access principal|group|member add|remove|disable|enable|owner|run-as …
+agentsql access principal <name> [--kind user|service] [--pg-role r] | owner <kind> <name> <new owner> | run-as <agent> caller|owner
 
 Options: --tenant <id>  --principal <name>  --concurrency <n>  --quiet
 ```
@@ -964,6 +979,9 @@ GROUP BY 1;
 sql/                       schema as SQL-first migrations (docs/migrations.md)
   migrations/
     V0001__baseline.sql      tables: catalog, runtime, memory, evals, conversations (applied once, never edited)
+    V0002…V0014              later changes: result size limit, model-error retries, principals and grants,
+                             made-up step results, embeddings, agent-built tools, the feed, reuse reviews,
+                             which executor ran a run, Python packages and tool drafts
   repeatable/                functions and triggers, re-applied when a file changes
     R__02_catalog_policy.sql catalog API, policy compiler, built-ins, the step gate trigger
     R__03_runtime.sql        run_agent, executor (exec_*) functions, subagents, approvals, reaper, replay, views
@@ -972,12 +990,27 @@ sql/                       schema as SQL-first migrations (docs/migrations.md)
     R__06_skills.sql         skills: create, publish, attach, load; drafting skills from plans
     R__07_native_sql.sql     helpers used by the native SQL proxy (to_input, native_sql_error)
     R__08_conversations.sql  threads, messages, ask_user, live events
+    R__09_grants.sql         principals, owners, grants, security mode, access checks
+    R__10_embeddings.sql     vectors for facts, plans and messages; pgvector when available
+    R__11_built_tools.sql    tools agents build (build_tool), the feed, search_feed
+    R__12_made_skills_agents.sql  skills and agents agents make (write_skill, create_agent)
+    R__13_reuse_review.sql   reviewing finished runs for something worth keeping
 proxy/                     agentsql-proxy (Rust): native SQL translator (DataFusion parser) + Postgres wire proxy
 src/
   client.ts                AgentSQL client (thin wrapper over the SQL functions)
   executor.ts              the agent loop: claim, model call, propose, execute, recover
   models.ts                ScriptedModel, AnthropicModel, BedrockModel (Converse API), message building
-  tools.ts                 SQL, HTTP and MCP adapters; stub resolution
+  tools.ts                 SQL, HTTP, MCP and code (QuickJS, Pyodide) adapters; stub resolution
+  functions.ts             function tools: Lambda, signed HTTP endpoints, local commands
+  python.ts                the locked-down Pyodide process
+  toolkit.ts               tool folders: agentsql tool init/test/dev/deploy, deploying tool drafts
+  pypackages.ts            Pyodide packages for the sandbox: fetched and checked against Pyodide's lockfile
+  egress.ts                outbound HTTP checks in enforced tenants
+  embeddings.ts            embedding models (local, Ollama, OpenAI-compatible, Bedrock)
+  memory.ts                background extraction with a cheap model
+  reuse.ts                 reviewing finished runs for reuse
+  chat.ts, gateway.ts      agentsql chat and agentsql serve
+  streaming.ts             streamed replies (delta events)
   evals.ts                 eval runner, deployAgentVersion
   skills.ts                SKILL.md parsing, import and export
   db.ts                    PGlite / Postgres connections
@@ -991,17 +1024,23 @@ studio/                    AgentSQL Studio: React + Vite web console (docs/studi
 examples/
   refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset
   triage.ts                triage_agent with an approval policy
+  support.ts               support_agent for agentsql chat --demo
+  super.ts                 Atlas, the super agent
+  oncall/                  the user guide's on-call agent (SQL files, ops API, MCP server, skill)
   payments-mcp-server.ts   mock payments MCP server with an idempotent refund ledger
-  skills/refund-procedure/ example Agent Skills folder (SKILL.md + references)
+  skills/                  Agent Skills folders: refund-procedure, research-report, data-analysis, write-document
 demo/demo.ts               the end-to-end demo
 test/                      TypeScript tests, run on PGlite and Postgres (proxy end-to-end test on Postgres)
 docs/
+  user-guide.md            building an agent step by step
+  studio.md                AgentSQL Studio
   sql-reference.md         every SQL function, view and error code
   native-sql.md            native statement grammar (CREATE AGENT, RUN AGENT, …) and the proxy
   tools.md                 writing tools: sandboxed JS/Python, function tools (Lambda, HTTP, local), tool folders and the CLI
+  conversations.md, memory.md, recovery.md, migrations.md
   testing-on-mac.md        step-by-step setup and test walkthrough on macOS, with troubleshooting
   status.md                what's built and known limitations
-  design/                  design packet (16 documents + combined file)
+  design/                  design packet (18 documents + combined file)
   positioning/             positioning deck (Markdown + slide sources)
   research/                market survey, spec v0, CSQL brief
 ```
@@ -1042,7 +1081,7 @@ This is an alpha. The important gaps:
 - **The sandboxes don't install packages.** JavaScript (QuickJS) and Python (Pyodide) code tools have no packages beyond Python's standard library; use `function` tools for those. The Python sandbox has a time limit but no memory limit yet.
 - **Function tools deploy to Lambda or HTTP endpoints.** Container jobs for long or heavy work aren't built yet. Lambda deployment is tested against a fake Lambda API, not a real account.
 - **Executors poll** (200 ms). `NOTIFY` carries conversation events but doesn't wake executors yet. Agents can't wait for a time or an external event, and there are no scheduled runs.
-- **Not yet:** `fork` sandboxes, LLM-judge scorers, online monitors, model gateway, Iceberg export, approvals UI.
+- **Not yet:** `fork` sandboxes, LLM-judge scorers, online monitors, model gateway, Iceberg export.
 - **Live model coverage is thin.** A live Claude test suite exists (`npm run test:live`) and runs in CI when a key is configured; the main suite uses the scripted model and a mocked Anthropic API.
 
 ---
@@ -1082,12 +1121,12 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 | [docs/recovery.md](docs/recovery.md) | How runs recover from bad tool calls, failing services, cut-off answers and model outages |
 | [docs/tools.md](docs/tools.md) | Writing tools: HTTP, code, function and MCP tools, secrets, rate limits, result size |
 | [docs/migrations.md](docs/migrations.md) | Schema migrations: versioned and repeatable SQL files |
-| [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation, skills |
+| [docs/design/](docs/design/00-README.md) | The full design packet: requirements, architecture, grammar, data model, execution semantics, policy and governance, memory, API, scaling, market, roadmap, sandboxing, evaluation, skills, grants |
 | [docs/positioning/](docs/positioning/AgentSQL-positioning-deck.md) | Positioning deck |
 | [docs/research/](docs/research/agentsql-market-survey.md) | Market survey and earlier drafts |
 
 **Error codes** (raised as `AS###: message`):
-AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found or decided · AS403 fan-out exceeded · AS500 lease lost · AS501 uncertain outcome · AS700 stub miss
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found or decided · AS403 fan-out exceeded · AS450 permission denied · AS451 revoke has dependent grants (use `cascade`) · AS500 lease lost · AS501 uncertain outcome · AS700 stub miss
 
 ---
 

@@ -130,7 +130,7 @@ CREATE MEMORY SCOPE IF NOT EXISTS refund_memory WITH (min_success = 0.7, extract
 ### Tools
 
 ```sql
-CREATE [OR REPLACE] TOOL name KIND sql | http | mcp | agent | code
+CREATE [OR REPLACE] TOOL name KIND sql | http | mcp | agent | code | function
   [PARAMS (field, …)]
   [DESCRIPTION 'text']
   [AS 'body' | AS $$body$$]

@@ -44,12 +44,13 @@ SELECT agentsql.send_message('<thread_id>', 'A-1042');
 -- {"delivered": "answer", "run_id": "<same run>"}
 ```
 
-`send_message` delivers a message in one of three ways:
+`send_message` delivers a message in one of four ways:
 
 | `delivered` | When | What happens |
 |---|---|---|
 | `answer` | A run on the thread is waiting on an `ask_user` question | The message is the answer; the question step completes and the run resumes |
 | `queued` | A run on the thread is working | The agent sees it at the start of its next turn, as a `message` step ("New message from the user: …") |
+| `next_run` | A run on the thread is working, and the agent has `plan_approval` | The message waits; it starts the next run (with its own plan sign-off) when this one ends |
 | `new_run` | Nothing is running | A new run starts with the message as input and the thread so far as history |
 
 **Long conversations.** A run sees up to `thread_window` earlier messages word for word (an agent option, default 30), each cut to 2,000 characters. When more than that have built up since the conversation's last summary, the executor asks the model to fold all but the newest half into a rolling summary, which extends the previous one. The run then sees the summary followed by the messages after it. The summary is stored in the thread as a `system` message with `meta.kind = 'summary'` and `meta.upto_seq`, and charged to the run's budget like other summaries. `agentsql.thread_summary(run_id)` returns the summary a run sees.
@@ -101,7 +102,7 @@ agentsql serve --db postgres://… --port 8080 --token "$TOKEN" --executor
 | `POST /v1/approvals/:id` | `{decision: "approve" or "deny", reason?}` | `{ok}` |
 | `GET /health` | | `{ok}` |
 
-Authentication is one bearer token (`Authorization: Bearer …`, or `?token=` for browser `EventSource`). Message events carry `id: <seq>`, so a reconnecting `EventSource` resumes where it left off (`Last-Event-ID`). `--cors <origin>` allows a browser app. `--executor` runs an executor in the same process; without it, any executor on the database answers.
+Authentication is one bearer token (`--token`, or `AGENTSQL_GATEWAY_TOKEN`; sent as `Authorization: Bearer …`, or `?token=` for browser `EventSource`). Without a token, the gateway accepts every request. Message events carry `id: <seq>`, so a reconnecting `EventSource` resumes where it left off (`Last-Event-ID`). `--cors <origin>` allows a browser app. `--host` sets the address to bind to (default `127.0.0.1`). `--executor` runs an executor in the same process; without it, any executor on the database answers.
 
 ```js
 const es = new EventSource(`/v1/threads/${id}/events?token=${token}`);
@@ -114,5 +115,5 @@ es.addEventListener('message', (e) => show(JSON.parse(e.data)));
 - One gateway serves one tenant (its database session). Per-user authentication is a Phase 4 item.
 - Executors still poll for work (200 ms by default); `NOTIFY` is used for events, not yet for waking executors.
 - An agent can't wait for a time or an external event yet, and threads can't be scheduled.
-- There's no web chat page; the gateway is the API for one.
+- The gateway has no chat page of its own; [Studio](studio.md) has one, and serves the gateway under `/v1/*`.
 - Questions wait until the run's `timeout` (default 1 hour); then the run times out and the thread says so.

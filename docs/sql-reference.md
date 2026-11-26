@@ -7,21 +7,21 @@ Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
 | Function | Returns | Notes |
 |---|---|---|
 | `agentsql.create_model(name, provider, options jsonb, secret_ref)` | void | Upsert. `secret_ref` like `env:ANTHROPIC_API_KEY`; secrets are never stored |
-| `agentsql.create_tool(name, kind, params jsonb, description, body, target jsonb, options jsonb)` | version | kind `sql` \| `mcp` \| `http` \| `agent`. params: `[{"name","type","required","description","enum"}]`. options: `side_effect`, `idempotency` (`none`/`key`/`natural`), `timeout_ms`, `retry {max_attempts, base_ms, max_wait_ms}`, `max_result_bytes` (default 32768, 0 = no limit), `select` (field paths to keep), `sandbox {language, timeout_ms, memory_mb, shadow_result}` (or `language`, `memory_mb` given flat), `headers`/`body`/`idempotency_arg`, and `cwd`/`env`/`inherit_env` for command targets (moved into the target). Unknown options fail with AS105. A `sql` body may also use `:run_id`, `:root_run_id`, `:step_id`, `:tenant_id` and `:invoker`, filled in from the calling run (not by the model) unless the tool declares a parameter of that name |
-| `agentsql.create_agent(name, model, instructions, tools text[], output_schema jsonb, options jsonb)` | version | options: `memory_scope`, `memory_mode`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `require_eval {eval, op, threshold}`. With an eval requirement, new versions are candidates |
+| `agentsql.create_tool(name, kind, params jsonb, description, body, target jsonb, options jsonb)` | version | kind `sql` \| `code` \| `function` \| `http` \| `mcp` \| `agent` (`function` needs exactly one target, AS104). params: `[{"name","type","required","description","enum"}]`. options: `side_effect` (`read`), `idempotency` (`none`/`key`/`natural`; `none`), `timeout_ms` (60000), `retry {max_attempts, base_ms, max_wait_ms}` (3, 200, 30000), `max_result_bytes` (default 32768, 0 = no limit), `select` (field paths to keep), `sandbox {language, timeout_ms, memory_mb, shadow_result}` (or `language`, `memory_mb` given flat), `headers`/`body`/`idempotency_arg`, and `cwd`/`env`/`inherit_env` for command targets (moved into the target). Unknown options fail with AS105. A `sql` body may also use `:run_id`, `:root_run_id`, `:step_id`, `:tenant_id` and `:invoker`, filled in from the calling run (not by the model) unless the tool declares a parameter of that name |
+| `agentsql.create_agent(name, model, instructions, tools text[], output_schema jsonb, options jsonb)` | version | options: `memory_scope`, `memory_mode`, `memory_match`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `skills`, `require_eval {eval, op, threshold}`, and the loop options below. With an eval requirement, new versions are candidates |
 | `agentsql.activate_agent_version(name, version)` | void | AS210 if the required eval has not passed for that version |
-| `agentsql.create_policy(name, target jsonb, phase, check_sql, on_fail, options jsonb)` | version | target `{"kind":"agent"\|"tool"\|"all_agents","name"}`; phase `on_run_start` \| `before_tool` \| `before_output`; on_fail `deny` \| `require_approval` \| `warn`; options `phase_tool`, `message`, `approver_role`, `approval_ttl`, `priority`, `inherit`. AS300 compile error, AS212 policy tests fail |
+| `agentsql.create_policy(name, target jsonb, phase, check_sql, on_fail, options jsonb)` | version | target `{"kind":"agent"\|"tool"\|"skill"\|"all_agents","name"}`; phase `on_run_start` \| `before_tool` \| `before_output`; on_fail `deny` \| `require_approval` \| `warn`; options `phase_tool`, `message`, `approver_role`, `approval_ttl`, `priority`, `inherit`. AS300 compile error, AS212 policy tests fail |
 | `agentsql.create_policy_test(policy, context jsonb, expected 'pass'\|'fail')` | uuid | context: `{"args":{...},"approval_granted":bool,"steps":[{"tool":...}]}` |
 | `agentsql.test_policies(policy)` | jsonb | `{tests, failed, passed, failures}` |
 | `agentsql.create_budget(name, scope_kind 'agent'\|'tenant', scope_value, limit_usd, period, on_exceed)` | void | Checked at run start |
 | `agentsql.create_mock(tool, args_match jsonb, result jsonb, error jsonb, priority)` | uuid | Used in stub mode (JSON containment match) |
-| `agentsql.start_thread(agent, title, options)` → uuid | Start a conversation thread; options are passed to each run it starts. `options.model` runs the conversation on that model instead of the agent's |
-| `agentsql.set_thread_model(thread, model)` | The model a conversation's next runs use; NULL goes back to the agent's model |
-| `agentsql.send_message(thread, text, options)` → jsonb | `{message_id, delivered: answer\|queued\|new_run, run_id}` |
-| `agentsql.thread_messages(thread, after_seq)` | seq, role (`user`/`agent`/`system`), content, run_id, meta, created_at, message_id |
-| `agentsql.answer_question(run_id, text)` → boolean | Answer an `ask_user` question on a run without a thread |
-| `agentsql.close_thread(thread)` | No more messages |
-| `agentsql.thread_channel(thread)` → text | The thread's NOTIFY channel (`agentsql_thread_<id>`); all events also go to `agentsql_events` |
+| `agentsql.start_thread(agent, title, options)` | uuid | Start a conversation thread; options are passed to each run it starts. `options.model` runs the conversation on that model instead of the agent's |
+| `agentsql.set_thread_model(thread, model)` | void | The model a conversation's next runs use; NULL goes back to the agent's model |
+| `agentsql.send_message(thread, text, options)` | jsonb | `{message_id, delivered: answer\|queued\|next_run\|new_run, run_id}`. `next_run`: the agent has `plan_approval`, so the message waits for a run of its own |
+| `agentsql.thread_messages(thread, after_seq)` | table | seq, role (`user`/`agent`/`system`), content, run_id, meta, created_at, message_id |
+| `agentsql.answer_question(run_id, text)` | boolean | Answer an `ask_user` question on a run without a thread |
+| `agentsql.close_thread(thread)` | void | No more messages |
+| `agentsql.thread_channel(thread)` | text | The thread's NOTIFY channel (`agentsql_thread_<id>`); all events also go to `agentsql_events` |
 | `memory.create_scope(name, options jsonb)` | void | options: `promote_after` (1), `min_success` (0.6), `retire_below` (0.4), `min_similarity` (0.6), `structural_min_similarity` (0.3), `decay_days` (90), `extractor_model`, `facts` (false), `allow_pii` (false), `fact_ttl_days` |
 | `memory.queue_extraction(scope)` | int | Queue extraction jobs for the scope's plans that only have template wording (learned before `extractor_model` was set, or whose job failed). Returns how many were queued. Running `memory.create_scope` again updates a scope's options |
 
@@ -37,6 +37,7 @@ Gate order: structural limits (tool allowed, arguments match the tool's paramete
 |---|---|
 | `agentsql.run_agent(agent, input jsonb, options jsonb)` → uuid | options: `sandbox` (`live`/`shadow`/`stub`), `memory`, `mocks`, `budget_usd`, `priority`, `idempotency_key`, `tags`, `agent_version`, `model` (a registered model other than the agent's; with security on, the caller needs USE on it, else AS450; an unknown model is AS101) |
 | `agentsql.get_run(run_id)` → jsonb | Run + steps + approvals + child run ids |
+| `agentsql.run_status(run_id)` → text | The run's status, for whoever may see the run |
 | `agentsql.decide_approval(approval_id, 'approve'\|'deny', reason, decided_by)` | Re-runs the gate for the step |
 | `agentsql.cancel_run(run_id, cascade, reason)` | Cancels the tree; expires its pending approvals |
 | `agentsql.record_outcome(run_id, success, score, feedback)` | Feeds memory scores when `success` is given; `success` NULL records a note only |
@@ -48,7 +49,7 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 ## Executor functions (used by the runtime)
 `exec_claim_run(executor, run_id, lease_seconds)` claims one specific runnable run; it's for executors started per run, such as AWS Lambda. It returns no row if the run isn't runnable or is already held.
 
-`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
+`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_defer`, `exec_take_messages`, `exec_ask_user`, `exec_yield_user`, `exec_recheck_step`, `exec_usable_tools`, `exec_build_tool`, `exec_search_feed`, `exec_write_skill`, `exec_create_agent`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_run`, `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
 
 ### Agent loop options (`create_agent` options jsonb)
 | Key | Default | Effect |
@@ -62,8 +63,15 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 | `review_on_error`, `review_every`, `max_progress_reviews` | false, 0, 5 | Mid-run progress reviews (`continue`/`adjust`) |
 | `checks`, `max_revisions` | [], 2 | Output checks: `{name, sql}` (boolean over `:output`, `:input`, read-only) or `{name, code}` (JS with `output`, `input`, `results`) |
 | `reviewer_model` | null | Model row used for progress and final reviews |
+| `ask_user` | false | The `ask_user` built-in outside conversation threads (answer with `answer_question`) |
+| `max_repeated_failures` | 3 | Block a tool after this many identical failures in a row; `0` turns it off |
+| `tool_search`, `tool_search_threshold`, `tool_search_core` | `auto`, 15, [] | Send only some tools and let the model find the rest with `search_tools`; `always` or `off` |
+| `build_tools`, `max_built_tools`, `max_built_tool_bytes` | false, 20, 20000 | The `build_tool` built-in: sandboxed code tools posted to the feed |
+| `write_skills`, `max_written_skills`, `max_written_skill_bytes` | false, 20, 20000 | The `write_skill` built-in |
+| `create_agents`, `max_created_agents`, `max_created_agent_bytes` | false, 10, 20000 | The `create_agent` built-in |
+| `review_for_reuse` | true | With any of the three above: review a succeeded run for something worth keeping (`agentsql.reuse_reviews`) |
 
-Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`. Tool kinds: `sql`, `http`, `mcp`, `agent`, `code` (QuickJS; `sandbox: {language, timeout_ms, memory_mb}`). Runs carry `summary` and `summary_upto_seq`.
+Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`, `message` (a user message taken by a running conversation run). Tool kinds: `sql`, `http`, `mcp`, `agent`, `function`, `code` (JavaScript in QuickJS or Python in Pyodide; `sandbox: {language, timeout_ms, memory_mb}`). Runs carry `summary` and `summary_upto_seq`.
 
 ## Memory
 | Function | Notes |
@@ -81,6 +89,29 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`.
 | `memory.claim_extraction(worker, lease_s)` / `memory.apply_extraction(job, worker, result, cost)` / `memory.fail_extraction(...)` | The extraction worker's protocol (the executor runs it) |
 | `memory.stats(scope)` | Plans by status, branching goals, reuse rate, runs, success rate, model calls and cost per success by plan source, extraction jobs, facts |
 | `memory.stats_series(scope, batch)` | Per batch of finished runs: reuse_rate, success_rate, cost_per_success, avg_model_calls, avg_steps |
+| `memory.scope_runs(scope)` | Finished runs of the scope's agents: status, plan_source, cost, steps, model calls |
+| `memory.embedding_status()` | Per model and kind (`fact`, `plan`, `message`, `feed`): items embedded and dimensions |
+| `memory.pgvector()` → boolean | Whether the database has pgvector (otherwise search runs in plain SQL) |
+| `memory.nearest(tenant, kind, model, vector, k, min_similarity)` | The closest embedded items: ref_id, similarity. For SQL tools that search by meaning (`:embed_<param>`, `:embed_model`) |
+
+## Feed and reuse reviews
+| Object | Notes |
+|---|---|
+| `agentsql.feed_posts`, `agentsql.feed_uses` | What agents made (kind `tool`, `skill` or `agent`) and every later use: run, agent, goal, args, ok |
+| `agentsql.feed_search(tenant, query, query_vector, model, kind, limit)` → jsonb | Posts ranked by meaning (or words), with their last uses; what `search_feed` returns. Limit 1–10, default 5 |
+| `agentsql.reuse_reviews` | One row per reviewed run: status (`pending`, `running`, `made`, `nothing`, `failed`), decision, made, error, cost_usd |
+| `agentsql.claim_reuse_review` / `apply_reuse_review` / `fail_reuse_review` | The review worker's protocol (the executor runs it) |
+
+## Python packages and tool drafts
+| Object | Notes |
+|---|---|
+| `agentsql.allow_python_package(name)` → text / `disallow_python_package(name)` → boolean | ADMIN-only (anyone in an open tenant). The tenant's list of packages code tools may load in the sandbox; names normalized (PEP 503) |
+| `agentsql.python_packages_allowed(tenant default current)` → text[] | The list; the executor checks it before every call of a tool with packages |
+| `agentsql.python_packages` | The list's table: tenant, name, allowed_by |
+| `agentsql.tool_drafts` | Tools agents wrote whose packages weren't on the list: status `pending`, `approved`, `denied`, `expired`, `replaced`, `deployed`; code, packages, `not_allowed`, approval, target, resolved package versions |
+| `agentsql.tool_draft(name or draft_id)` → tool_drafts | ADMIN-only: the latest draft of that name, for deploying |
+| `agentsql.register_tool_draft(draft_id, target, resolved default null, timeout_ms default 30000)` → int | ADMIN-only, approved drafts only: registers the deployed function as the agent's tool (built_by_agent) and posts it to the feed. Used by `agentsql tool deploy-draft` |
+| approvals with `policy_name = 'tool_draft'` | Only an ADMIN decides them; deciding updates the draft and nothing in the run. Not expired when the run is cancelled or times out; expire after 30 days |
 
 ## Skills
 | Function | Notes |
