@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, CircleCheck, CircleX, Copy, Cpu, Download, ExternalLink, FileCode2, FileText, Hand, HelpCircle, LoaderCircle, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
+import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, FileCode2, FileText, Hand, HelpCircle, LoaderCircle, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
+import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 import { langOfPath } from '../rich';
+import { RunActivity } from './Activity';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -35,10 +36,10 @@ export function AgentPicker({ agents, value, onChange }: { agents: any[]; value?
   const [open, setOpen] = useState(false);
   const cur = agents.find((a) => a.name === value);
   return <div style={{ position: 'relative' }}>
-    <button className="chip-btn" onClick={() => setOpen(!open)}><Bot size={18} className="muted" />{cur?.name ?? 'Choose an agent'}<ChevronDown size={15} className="muted" /></button>
+    <button className="chip-btn" onClick={() => setOpen(!open)}>{cur ? <AgentAvatar name={cur.name} size={20} /> : <Plus size={16} />}{cur?.name ?? 'Choose an agent'}<ChevronDown size={15} className="muted" /></button>
     {open && <div className="palette" style={{ position: 'absolute', bottom: 44, left: 0, width: 380, zIndex: 20 }}>
       <div className="list">{agents.map((a) => <div key={a.name} className={`item ${a.name === value ? 'sel' : ''}`} onClick={() => { onChange(a.name); setOpen(false); }}>
-        <Bot size={15} /><div className="grow"><div>{a.name}</div><div className="muted small ellipsis">{a.instructions?.split('\n')[0]}</div></div><span className="muted small">{a.model}</span></div>)}
+        <AgentAvatar name={a.name} size={26} /><div className="grow"><div>{a.name}</div><div className="muted small ellipsis">{a.instructions?.split('\n')[0]}</div></div><span className="muted small">{a.model}</span></div>)}
         <div className="item" onClick={() => go('agents/new')}><Plus size={15} />New agent</div>
       </div>
     </div>}
@@ -94,7 +95,7 @@ export function Home() {
     </div>
   </div>;
   return <div className="home">
-    <h1><Sparkles size={30} className="home-mark" />Ask anything</h1>
+    <h1><Sparkles size={30} className="home-mark" /><span>Ask <span className="grad-text">anything</span></span></h1>
     <div className="composer">
       <textarea autoFocus value={msg} placeholder="How can I help you today?" onChange={(e) => setMsg(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
@@ -103,7 +104,7 @@ export function Home() {
           <button className="icon-btn" onClick={() => setPlus(!plus)} title="Options"><Plus size={20} /></button>
           {plus && <div className="palette" style={{ position: 'absolute', bottom: 40, left: 0, width: 320, zIndex: 20 }}><div className="list">
             <div className="item" onClick={() => { setShadow(!shadow); setPlus(false); }}><input type="checkbox" readOnly checked={shadow} /><div><div>Shadow run</div><div className="muted small">Real reads; writes are only recorded</div></div></div>
-            {agent && <div className="item" onClick={() => go(`agents/${agent}`)}><Bot size={15} />Open {agent}</div>}
+            {agent && <div className="item" onClick={() => go(`agents/${agent}`)}><AgentAvatar name={agent} size={18} />Open {agent}</div>}
           </div></div>}
         </div>
         {agents && <AgentPicker agents={agents} value={agent} onChange={setAgent} />}
@@ -123,7 +124,7 @@ export function Home() {
 
 // ---------------------------------------------------------------- a conversation
 
-type Step = { step_id: string; run_id: string; seq: number; depth?: number; kind: string; tool: string | null; status: string; args?: any; message?: string; error?: string };
+type Step = { step_id: string; run_id: string; seq: number; depth?: number; kind: string; tool: string | null; status: string; args?: any; message?: string; error?: string; thought?: string };
 
 export function Thread({ id }: { id: string }) {
   const info = useInfo();
@@ -132,6 +133,9 @@ export function Thread({ id }: { id: string }) {
   const [messages, setMessages] = useState<any[]>([]);
   const [steps, setSteps] = useState<Record<string, Step>>({});
   const [stream, setStream] = useState<Record<string, string>>({});
+  const [think, setThink] = useState<Record<string, string>>({});   // reasoning streamed since the run's last step
+  const thinkRef = useRef<Record<string, string>>({});
+  useEffect(() => { thinkRef.current = think; }, [think]);
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
@@ -172,26 +176,31 @@ export function Thread({ id }: { id: string }) {
       if (m.replay) return;
       if (m.run_id) runIds.current.add(m.run_id);
       setMessages((l) => (l.some((x) => x.seq === m.seq) ? l : [...l, m].sort((a, b) => a.seq - b.seq)));
-      if (m.run_id && m.role !== 'user') setStream((s) => { const c = { ...s }; delete c[m.run_id]; return c; });
+      if (m.run_id && m.role !== 'user') { setStream((s) => { const c = { ...s }; delete c[m.run_id]; return c; }); setThink((s) => { const c = { ...s }; delete c[m.run_id]; return c; }); }
       if (m.meta?.kind === 'question' || m.meta?.kind === 'approval') void reload();
     });
     es.addEventListener('step', (e) => {
       const s = JSON.parse((e as MessageEvent).data);
-      runIds.current.add(s.run_id);
-      setSteps((m) => ({ ...m, [s.step_id]: s }));
+      if (!s.depth) runIds.current.add(s.run_id);   // a subagent's run shows inside its caller's activity, not as a turn
+      // reasoning streamed before a step belongs to that step: keep it with the step and start afresh
+      const before = !s.depth ? thinkRef.current[s.run_id] : undefined;
+      setSteps((m) => ({ ...m, [s.step_id]: { ...m[s.step_id], ...s, thought: s.thought ?? m[s.step_id]?.thought ?? (before || undefined) } }));
+      if (before) { thinkRef.current = { ...thinkRef.current, [s.run_id]: '' }; setThink((t) => ({ ...t, [s.run_id]: '' })); }
       if (s.status === 'awaiting_approval') void loadApprovals();
     });
-    es.addEventListener('run', (e) => { const r = JSON.parse((e as MessageEvent).data); setRuns((m) => ({ ...m, [r.run_id]: r.status })); if (r.status !== 'running') void loadApprovals(); });
+    es.addEventListener('run', (e) => { const r = JSON.parse((e as MessageEvent).data); if (!r.depth) runIds.current.add(r.run_id); setRuns((m) => ({ ...m, [r.run_id]: r.status })); if (r.status !== 'running') void loadApprovals(); });
     es.addEventListener('delta', (e) => {
       const d = JSON.parse((e as MessageEvent).data);
-      if (d.depth > 0 || d.kind === 'text') return;
+      if (d.depth > 0) return;
+      if (d.kind === 'text') { setThink((s) => ({ ...s, [d.run_id]: (s[d.run_id] ?? '') + d.text })); return; }
+      if (d.kind === 'reset') setThink((s) => ({ ...s, [d.run_id]: '' }));
       setStream((s) => ({ ...s, [d.run_id]: d.kind === 'reset' ? '' : (s[d.run_id] ?? '') + d.text }));
     });
     es.onerror = () => { /* EventSource reconnects by itself */ };
     return () => es.close();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, ready]);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [messages.length, Object.keys(steps).length, JSON.stringify(stream).length, approvals.length]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [messages.length, Object.keys(steps).length, JSON.stringify(stream).length, JSON.stringify(think).length, approvals.length]);
 
   const send = async () => {
     if (!msg.trim()) return;
@@ -202,12 +211,14 @@ export function Thread({ id }: { id: string }) {
   // steps grouped under the run they belong to
   const byRun = useMemo(() => {
     const m: Record<string, Step[]> = {};
-    for (const s of Object.values(steps)) if (s.tool && !['update_plan'].includes(s.tool)) (m[s.run_id] ??= []).push(s);
+    for (const s of Object.values(steps)) (m[s.run_id] ??= []).push(s);
     for (const k of Object.keys(m)) m[k].sort((a, b) => a.seq - b.seq);
     return m;
   }, [steps]);
   const answered = new Set(messages.filter((m) => m.role !== 'user' && m.run_id).map((m) => m.run_id));
-  const live = [...runIds.current].filter((r) => !answered.has(r) && (byRun[r]?.length || stream[r] !== undefined || ['running', 'runnable', 'waiting'].includes(runs[r] ?? '')));
+  const lastAsked = [...messages].reverse().find((m) => m.role === 'user' && m.run_id)?.run_id;
+  const live = [...runIds.current].filter((r) => !answered.has(r) && (byRun[r]?.length || stream[r] !== undefined || think[r]
+    || ['pending', 'running', 'runnable', 'waiting'].includes(runs[r] ?? '') || (r === lastAsked && !runs[r])));
   const agentName = data?.thread?.agent_name;
 
   const lastAnswer = [...messages].reverse().find((m) => m.role !== 'user' && m.run_id)?.seq;
@@ -219,17 +230,21 @@ export function Thread({ id }: { id: string }) {
    <div className="chat-col">
     <div className="chat-scroll">
       <div className="chat-inner">
-        <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span><a className="muted small" href={href(`agents/${agentName}`)}><Bot size={13} />{agentName}</a></div>
+        <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span>{agentName && <a className="muted small" href={href(`agents/${agentName}`)}><AgentAvatar name={agentName} size={16} />{agentName}</a>}</div>
         {messages.map((m, i) => <div key={m.seq}>
-          {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && <RunSteps runId={m.run_id} live={byRun[m.run_id]} />}
+          {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead name={agentName} />}
+          {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} />}
           {!(data?.open_question && m.role !== 'user' && m.run_id === data.open_question.run_id && m.content?.trim() === data.open_question.question?.trim())
             && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
         </div>)}
         {live.map((r) => <div key={r}>
-          <RunSteps runId={r} live={byRun[r]} open />
+          {agentName && <TurnHead name={agentName} />}
+          <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} />
           {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><Markdown className="text answer cursor" text={stream[r]} /></div>}
-          {['running', 'runnable'].includes(runs[r] ?? '') && !stream[r] && <div className="muted small row" style={{ margin: '8px 0' }}><LoaderCircle size={14} className="spin" />Working…</div>}
         </div>)}
+        {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !data?.open_question && <div>
+          <TurnHead name={agentName} /><RunActivity runId="" running />
+        </div>}
         {approvals.filter((x) => x.status === 'pending').map((ap) => <ApprovalCard key={ap.approval_id} ap={ap} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />)}
         {data?.open_question && <QuestionCard q={data.open_question} onAnswer={(t) => { setMsg(''); void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
         <div ref={end} />
@@ -241,7 +256,7 @@ export function Thread({ id }: { id: string }) {
           title="Messages sent while the agent works are queued for it"
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
         <div className="composer-bar">
-          <a className="icon-btn" href={href(`agents/${agentName}`)} title={`Open ${agentName}`}><Bot size={18} /></a>
+          {agentName && <a className="chip-btn" href={href(`agents/${agentName}`)} title={`Open ${agentName}`} style={{ textDecoration: 'none' }}><AgentAvatar name={agentName} size={20} />{agentName}</a>}
           <span className="grow" />
           <ModelPicker models={models} agentModel={agentRow?.model} value={data?.thread?.options?.model} onChange={(m) => void chooseModel(m)} right />
           <button className="send" disabled={!msg.trim()} onClick={() => void send()} title="Send"><ArrowUp size={20} /></button></div>
@@ -321,31 +336,9 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
   </aside>;
 }
 
-function RunSteps({ runId, live, open: openIn }: { runId: string; live?: Step[]; open?: boolean }) {
-  const [open, setOpen] = useState(!!openIn);
-  const [loaded, setLoaded] = useState<Step[] | null>(null);
-  const [detail, setDetail] = useState<string | null>(null);
-  const list = live?.length ? live : loaded;
-  const load = async () => {
-    if (!loaded && !live?.length) { const r = await api.q('run', { id: runId }); setLoaded(r.steps.filter((s: any) => s.tool_name && s.kind !== 'output' && s.tool_name !== 'update_plan').map((s: any) => ({ ...s, tool: s.tool_name, message: s.policy_result?.find((p: any) => p.outcome !== 'pass')?.message, error: s.error?.message }))); }
-    setOpen(!open);
-  };
-  if (!open) return <div className="step-line" onClick={() => void load()}><ChevronRight size={14} />{live?.length ? `${live.length} steps` : 'Show steps'}</div>;
-  return <div className="steps">
-    <div className="step-line" onClick={() => setOpen(false)}><ChevronDown size={14} />Steps · <a href={href(`runs/${runId}`)} onClick={(e) => e.stopPropagation()}>open run</a></div>
-    {(list ?? []).filter((s) => s.kind !== 'output').map((s) => <div key={s.step_id}>
-      <div className={`step-line ${s.depth ? 'depth1' : ''}`} onClick={() => setDetail(detail === s.step_id ? null : s.step_id)}>
-        {s.status === 'committed' ? <CircleCheck size={14} color="var(--good)" /> : s.status === 'blocked' || s.status === 'failed' ? <CircleX size={14} color="var(--bad)" />
-          : s.status === 'awaiting_approval' ? <Hand size={14} color="var(--warn)" /> : <LoaderCircle size={14} className="spin" />}
-        <span>{s.tool}</span><span className="args">({argText(s.args)})</span>
-        {(s.message || s.error) && <span className="muted ellipsis" style={{ maxWidth: 360 }}>— {s.message ?? s.error}</span>}
-      </div>
-      {detail === s.step_id && <div className="step-detail"><div className="muted small">arguments · {s.status.replace(/_/g, ' ')}</div><Value v={s.args ?? {}} tool={s.tool ?? undefined} />
-        {(s.message || s.error) && <div className="small mt" style={{ color: s.error ? 'var(--bad)' : undefined }}>{s.message ?? s.error}</div>}</div>}
-    </div>)}
-  </div>;
+function TurnHead({ name }: { name: string }) {
+  return <div className="turn-head"><AgentAvatar name={name} size={22} /><span>{name}</span></div>;
 }
-const argText = (a: any) => (a && typeof a === 'object' ? Object.entries(a).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ') : '');
 
 export function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () => void }) {
   const [reason, setReason] = useState('');

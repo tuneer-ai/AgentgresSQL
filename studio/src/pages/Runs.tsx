@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Bot, ChevronDown, ChevronRight, CircleCheck, CircleX, GitBranch, ListChecks, MessageSquare, NotebookPen, RotateCcw, ShieldAlert, Square, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleCheck, CircleX, GitBranch, ListChecks, MessageSquare, NotebookPen, RotateCcw, ShieldAlert, Square, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Answer, Badge, Btn, Code, Empty, ErrorBox, Json, Markdown, Value, KindIcon, Modal, PageHead, Spinner, Status, ago, dur, go, href, money, short, text, useAction, useInfo, useQuery } from '../ui';
+import { Answer, Badge, Btn, Code, Empty, ErrorBox, Json, Markdown, Value, KindIcon, Modal, PageHead, Spinner, Status, ago, dur, go, href, money, short, text, useAction, useInfo, useQuery, AgentAvatar } from '../ui';
 import { ApprovalCard } from './Chat';
 
 export function RunsTable({ rows, compact }: { rows: any[]; compact?: boolean }) {
@@ -52,7 +52,7 @@ export function RunDetail({ id }: { id: string }) {
   const kindOf = (name: string) => tools.find((t) => t.name === name)?.kind ?? (['update_plan', 'ask_user', 'load_skill', 'read_skill_file'].includes(name) ? 'builtin' : 'agent');
   const pending = (r.approvals ?? []).filter((a: any) => a.status === 'pending');
   return <div className="page wide">
-    <PageHead title={<span className="row"><Bot size={21} /><a href={href(`agents/${r.agent_name}`)} style={{ color: 'inherit' }}>{r.agent_name}</a><span className="muted mono" style={{ fontSize: 14, fontWeight: 400 }}>{short(r.run_id)}</span><Status s={r.status} />
+    <PageHead title={<span className="row" style={{ gap: 12 }}><AgentAvatar name={r.agent_name} size={30} /><a href={href(`agents/${r.agent_name}`)} style={{ color: 'inherit' }}>{r.agent_name}</a><span className="muted mono" style={{ fontSize: 14, fontWeight: 400 }}>{short(r.run_id)}</span><Status s={r.status} />
       {r.sandbox_mode !== 'live' && <Badge kind="warn">{r.sandbox_mode}</Badge>}</span>}
       sub={<>{r.status_reason && <span style={{ color: r.status === 'failed' ? 'var(--bad)' : undefined }}>{r.status_reason} · </span>}v{r.agent_version} · {r.model_calls} model calls · {r.step_count} turns · {money(r.cost_usd)}{r.tree_cost_usd > Number(r.cost_usd) ? ` (${money(r.tree_cost_usd)} with subagents)` : ''} · {dur(r.created_at, r.ended_at)}{r.plan_source ? ` · plan: ${r.plan_source}` : ''}</>}
       actions={<>{r.thread_id && <Btn icon={<MessageSquare size={15} />} onClick={() => go(`chat/${r.thread_id}`)}>Chat</Btn>}

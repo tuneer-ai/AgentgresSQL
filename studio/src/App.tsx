@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Activity, Bot, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
-  LayoutTemplate, Menu, MessageSquare, PanelLeft, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Terminal, WandSparkles } from 'lucide-react';
+import { Activity, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
+  LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sparkles, Sun, Terminal } from 'lucide-react';
+import { BACKGROUNDS, useTheme } from './theme';
 import { api, auth } from './api';
-import { Btn, ErrorBox, InfoContext, KindIcon, ToastProvider, go, short, useInfo, useQuery, useRoute } from './ui';
+import { AgentAvatar, Btn, ErrorBox, Seg, InfoContext, KindIcon, ToastProvider, go, short, useInfo, useQuery, useRoute } from './ui';
 import { Home, Thread } from './pages/Chat';
 import { Inbox } from './pages/Inbox';
 import { Feed } from './pages/Feed';
@@ -81,6 +82,11 @@ function Shell() {
       <div className="topbar">
         {(collapsed) && <button className="icon-btn" onClick={() => setCollapsed(false)} title="Show sidebar"><PanelLeft size={18} /></button>}
         <button className="icon-btn mobile-only" onClick={() => setMobile((m) => !m)} title="Menu"><Menu size={20} /></button>
+        <Crumbs route={route} />
+        <div className="right">
+          <button className="icon-btn" onClick={() => setPalette(true)} title="Search (⌘K)"><Search size={17} /></button>
+          <ThemeButton />
+        </div>
       </div>
       {body}
     </main>
@@ -95,56 +101,103 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
   const threads = useQuery<any[]>('threads', {}, { poll: 20000 }).data ?? [];
   const inbox = (info?.counts?.pending_approvals ?? 0) + questions.length;
   const [explore, setExplore] = useState(true);
+  const [operate, setOperate] = useState(true);
   const [recent, setRecent] = useState(true);
   const tenant = useInfoTenant();
   const Item = ({ to, icon, label, count, warn }: { to: string; icon: ReactNode; label: string; count?: number; warn?: boolean }) =>
     <a className={`nav-item ${page === to.split('/')[0] ? 'active' : ''}`} href={`#/${to}`}>{icon}<span>{label}</span>{count ? <span className={`count ${warn ? 'warn' : ''}`}>{count}</span> : null}</a>;
   return <aside className="sidebar">
     <div className="side-head">
-      <div className="ws"><div className="avatar">{tenant.slice(0, 1).toUpperCase()}</div><span className="ellipsis">{tenant === 'default' ? 'Personal' : tenant}</span><ChevronDown size={16} className="muted" /></div>
-      <button className="icon-btn" onClick={onCollapse} title="Hide sidebar"><PanelLeft size={18} /></button>
+      <div className="brand"><div className="brand-mark"><Database size={15} strokeWidth={2.4} /></div><div className="brand-name">AgentSQL<span>Studio</span></div></div>
+      <button className="icon-btn" onClick={onCollapse} title="Hide sidebar"><PanelLeft size={17} /></button>
     </div>
+    <div className="ws" title="Workspace"><div className="avatar">{tenant.slice(0, 1).toUpperCase()}</div><span className="grow ellipsis">{tenant === 'default' ? 'Personal workspace' : tenant}</span><ChevronsUpDown size={14} className="muted" /></div>
     <div className="side-scroll">
-      <button className="search-box" onClick={onSearch}><Search size={16} /><span className="grow" style={{ textAlign: 'left' }}>Search…</span><span className="kbd">⌘</span><span className="kbd">K</span></button>
-      <Item to="home" icon={<Bot size={19} />} label="General agent" />
-      <Item to="inbox" icon={<InboxIcon size={19} />} label="Inbox" count={inbox} warn />
-      <Item to="feed" icon={<Rss size={19} />} label="Feed" />
-      <div className="nav-sep" />
-      <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Explore</div>
+      <button className="search-box" onClick={onSearch}><Search size={15} /><span className="grow" style={{ textAlign: 'left' }}>Search</span><span className="kbd">⌘K</span></button>
+      <button className="new-btn" onClick={() => go('agents/new')}><Plus size={15} strokeWidth={2.5} />New agent</button>
+      <Item to="home" icon={<Sparkles size={17} />} label="General agent" />
+      <Item to="inbox" icon={<InboxIcon size={17} />} label="Inbox" count={inbox} warn />
+      <Item to="feed" icon={<Rss size={17} />} label="Feed" />
+      <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Build</div>
       {explore && <>
-        <Item to="agents" icon={<Building2 size={19} />} label="Workspace Agents" />
-        <Item to="templates" icon={<LayoutTemplate size={19} />} label="Templates" />
-        <Item to="tools" icon={<Puzzle size={19} />} label="Tools & integrations" />
-        <Item to="skills" icon={<FileCode2 size={19} />} label="Skills" />
-        <Item to="runs" icon={<History size={19} />} label="Runs" count={info?.counts?.active_runs} />
-        <Item to="memory" icon={<Brain size={19} />} label="Memory" />
-        <Item to="evals" icon={<FlaskConical size={19} />} label="Evals" />
-        <Item to="policies" icon={<Shield size={19} />} label="Policies" />
-        <Item to="sql" icon={<Terminal size={19} />} label="SQL console" />
+        <Item to="agents" icon={<Building2 size={17} />} label="Agents" />
+        <Item to="templates" icon={<LayoutTemplate size={17} />} label="Templates" />
+        <Item to="tools" icon={<Puzzle size={17} />} label="Tools & integrations" />
+        <Item to="skills" icon={<FileCode2 size={17} />} label="Skills" />
+        <button className="nav-item" onClick={onZip}><CloudUpload size={17} /><span>Import an agent</span></button>
+      </>}
+      <div className="nav-label toggle" onClick={() => setOperate(!operate)}>{operate ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Operate</div>
+      {operate && <>
+        <Item to="runs" icon={<History size={17} />} label="Runs" count={info?.counts?.active_runs} />
+        <Item to="memory" icon={<Brain size={17} />} label="Memory" />
+        <Item to="evals" icon={<FlaskConical size={17} />} label="Evals" />
+        <Item to="policies" icon={<Shield size={17} />} label="Policies" />
+        <Item to="sql" icon={<Terminal size={17} />} label="SQL console" />
       </>}
       {threads.length > 0 && <>
-        <div className="nav-label toggle" onClick={() => setRecent(!recent)}>{recent ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Recent chats</div>
-        {recent && threads.slice(0, 8).map((t) => <a key={t.thread_id} className="nav-item small" href={`#/chat/${t.thread_id}`} style={{ fontSize: 13 }}>
-          <MessageSquare size={15} className="muted" /><span className="ellipsis">{t.title || t.last_message || t.agent_name}</span></a>)}
+        <div className="nav-label toggle" onClick={() => setRecent(!recent)}>{recent ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Recent chats</div>
+        {recent && threads.slice(0, 8).map((t) => <a key={t.thread_id} className="nav-item small" href={`#/chat/${t.thread_id}`}>
+          <MessageSquare size={15} /><span className="ellipsis">{t.title || t.last_message || t.agent_name}</span></a>)}
       </>}
-      <div className="nav-label">Get started</div>
-      <div className="start-item" onClick={() => go('agents/new')}><span className="ic"><WandSparkles size={15} /></span>New agent</div>
-      <div className="start-item" onClick={() => go('templates')}><span className="ic"><LayoutTemplate size={15} /></span>Start from a template</div>
-      <div className="start-item" onClick={onZip}><span className="ic"><CloudUpload size={15} /></span>Import an agent</div>
     </div>
     <div className="side-foot">
-      <Item to="usage" icon={<ChartColumn size={19} />} label="Usage" />
-      <a className={`nav-item ${page === 'settings' ? 'active' : ''}`} href="#/settings"><SettingsIcon size={19} /><span>Settings</span></a>
-      <div className="user-row"><div className="avatar round">{(useInfoPrincipal().slice(0, 1) || 'U').toUpperCase()}</div><span className="ellipsis">{useInfoPrincipal()}</span></div>
+      <Item to="usage" icon={<ChartColumn size={17} />} label="Usage" />
+      <a className={`nav-item ${page === 'settings' ? 'active' : ''}`} href="#/settings"><SettingsIcon size={17} /><span>Settings</span></a>
+      <div className="user-row"><div className="avatar round">{(useInfoPrincipal().slice(0, 1) || 'U').toUpperCase()}</div><span className="grow ellipsis">{useInfoPrincipal()}</span></div>
     </div>
   </aside>;
+}
+
+function ThemeButton() {
+  const { choice, theme, bg, set, setBg } = useTheme();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const f = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.appearance')) setOpen(false); };
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    addEventListener('mousedown', f); addEventListener('keydown', k);
+    return () => { removeEventListener('mousedown', f); removeEventListener('keydown', k); };
+  }, [open]);
+  return <div className="appearance">
+    <button className="icon-btn" onClick={() => setOpen(!open)} title="Appearance">
+      {choice === 'light' ? <Sun size={17} /> : choice === 'dark' ? <Moon size={17} /> : <Monitor size={17} />}</button>
+    {open && <div className="app-menu">
+      <div className="ai-label">Theme</div>
+      <Seg value={choice} onChange={set} options={[
+        { value: 'system', label: <><Monitor size={14} />System</> }, { value: 'light', label: <><Sun size={14} />Light</> }, { value: 'dark', label: <><Moon size={14} />Dark</> }]} />
+      <div className="ai-label" style={{ marginTop: 16 }}>Background · {theme}</div>
+      <div className="swatches">{BACKGROUNDS[theme].map((o) => <button key={o.id} className={`swatch ${o.id === bg ? 'on' : ''}`} onClick={() => setBg(o.id)} title={o.label}>
+        <span className="chip-c" style={{ background: o.bg, ['--sw-side' as any]: o.side }} />{o.label}</button>)}</div>
+    </div>}
+  </div>;
+}
+
+const TITLES: Record<string, string> = Object.fromEntries([
+  ['home', 'General agent'], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
+  ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
+]);
+const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };
+
+function Crumbs({ route }: { route: string[] }) {
+  const [page, a, b] = route;
+  const title = TITLES[page] ?? 'General agent';
+  const parts: { label: string; to?: string }[] = [];
+  if (GROUP[page]) parts.push({ label: GROUP[page] });
+  if (page === 'chat') parts.push({ label: 'Chats' });
+  else parts.push({ label: title, to: a ? page : undefined });
+  if (a && page !== 'chat') parts.push({ label: a === 'new' ? `New ${b ?? ''}`.trim() : page === 'runs' ? short(a) : a, to: b && b !== 'edit' ? `${page}/${a}` : undefined });
+  if (b === 'edit') parts.push({ label: 'Edit' });
+  return <nav className="crumbs">{parts.map((p, i) => <span key={i} className="row" style={{ gap: 6 }}>
+    {i > 0 && <ChevronRight size={13} />}
+    {p.to && i < parts.length - 1 ? <a href={`#/${p.to}`}>{p.label}</a> : <span className={i === parts.length - 1 ? 'here ellipsis' : ''}>{p.label}</span>}
+  </span>)}</nav>;
 }
 
 const useInfoTenant = () => String(useInfo()?.tenant ?? 'default');
 const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
 
 const PAGES = [
-  ['home', 'General agent'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Workspace Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
+  ['home', 'General agent'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
   ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'],
   ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ];
@@ -161,7 +214,7 @@ function Palette({ onClose }: { onClose: () => void }) {
     const m = (s: string) => s.toLowerCase().includes(q.toLowerCase());
     const out: { group: string; label: string; to: string; icon: ReactNode; meta?: string }[] = [];
     for (const [to, label] of PAGES) if (m(label)) out.push({ group: 'Go to', label, to, icon: <Activity size={15} /> });
-    for (const a of agents) if (m(a.name) || m(a.instructions ?? '')) out.push({ group: 'Agents', label: a.name, to: `agents/${a.name}`, icon: <Bot size={15} />, meta: a.model });
+    for (const a of agents) if (m(a.name) || m(a.instructions ?? '')) out.push({ group: 'Agents', label: a.name, to: `agents/${a.name}`, icon: <AgentAvatar name={a.name} size={18} />, meta: a.model });
     for (const t of tools) if (m(t.name) || m(t.description ?? '')) out.push({ group: 'Tools', label: t.name, to: `tools/${t.name}`, icon: <KindIcon kind={t.kind} size={15} />, meta: t.kind });
     for (const s of skills) if (m(s.name)) out.push({ group: 'Skills', label: s.name, to: `skills/${s.name}`, icon: <FileCode2 size={15} /> });
     for (const p of policies) if (m(p.name)) out.push({ group: 'Policies', label: p.name, to: `policies/${p.name}`, icon: <Shield size={15} /> });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, Bot, ExternalLink, Hand, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Wrench, Zap } from 'lucide-react';
+import { ArrowUp, BookOpen, Workflow, ExternalLink, Hand, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Wrench, Zap } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Btn, Empty, ErrorBox, Markdown, PageHead, Seg, Spinner, ago, dur, go, href, money, useAction, useQuery } from '../ui';
+import { Badge, Btn, Empty, ErrorBox, Markdown, PageHead, Seg, Spinner, ago, dur, go, href, money, useAction, useQuery, AgentAvatar } from '../ui';
 import { Highlighted, answerText } from '../rich';
 
 /**
@@ -108,8 +108,6 @@ export function Feed() {
   </div>;
 }
 
-const COLORS = ['#4f56c9', '#1f7a55', '#b4532a', '#8a3fb8', '#2a72b4', '#a3366a', '#5c7a1f', '#a17a12'];
-const colorOf = (s: string) => COLORS[[...s].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % COLORS.length];
 
 const PROBLEM: Record<string, string> = { failed: 'Failed', cancelled: 'Cancelled', budget_exceeded: 'Over budget', timed_out: 'Timed out' };
 
@@ -130,7 +128,7 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
   const subs = p.subagents > 0;
 
   return <article className="post">
-    <div className="post-avatar" style={{ background: colorOf(p.agent_name) }}>{p.agent_name.slice(0, 1).toUpperCase()}</div>
+    <AgentAvatar name={p.agent_name} size={38} />
     <div className="post-main">
       <div className="post-head">
         <a className="post-name" href={href(`agents/${p.agent_name}`)}>{p.agent_name}</a>
@@ -149,7 +147,7 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
       {ans && ans.fields.length > 0 && <div className="post-fields">{ans.fields.map(([k, v]) => <span key={k}><span className="muted">{k}</span> {v}</span>)}</div>}
       {PROBLEM[p.status] && p.status_reason && <div className="post-reason">{p.status_reason}</div>}
       {(p.made ?? []).map((m: any) => <a key={m.kind + m.name} className="post-made" href={href(`${MADE[m.kind]?.path ?? 'tools'}/${m.name}`)}>
-        {m.kind === 'skill' ? <BookOpen size={15} /> : m.kind === 'agent' ? <Bot size={15} /> : <Wrench size={15} />}
+        {m.kind === 'skill' ? <BookOpen size={15} /> : m.kind === 'agent' ? <Workflow size={15} /> : <Wrench size={15} />}
         <div>
           <div><span className="muted">{MADE[m.kind]?.verb ?? 'Made'}</span> <b className="mono">{m.name}</b>{m.version > 1 && <span className="muted"> v{m.version}</span>}
             {m.after_run && <span className="muted"> · on looking back at this run</span>}</div>
@@ -162,7 +160,7 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
         {reused && <span className="chip good"><Zap size={12} />{reused}</span>}
         {p.blocked > 0 && <span className="chip bad"><ShieldAlert size={12} />{p.blocked} action{p.blocked === 1 ? '' : 's'} blocked</span>}
         {p.approvals > 0 && <span className="chip warn"><Hand size={12} />{p.approvals} approval{p.approvals === 1 ? '' : 's'}</span>}
-        {subs && <span className="chip"><Bot size={12} />called {p.subagents} agent{p.subagents === 1 ? '' : 's'}</span>}
+        {subs && <span className="chip"><Workflow size={12} />called {p.subagents} agent{p.subagents === 1 ? '' : 's'}</span>}
         {(p.tools ?? []).slice(0, 5).map((t: string) => <span key={t} className="chip mono">{t}</span>)}
         {(p.tools?.length ?? 0) > 5 && <span className="chip">+{p.tools.length - 5}</span>}
       </div>}
