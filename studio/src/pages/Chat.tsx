@@ -256,6 +256,8 @@ type RunFile = { path: string; content: string; bytes: number };
 
 function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
   if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.content}</div></div>;
+  if (m.role === 'system' && m.meta?.kind === 'summary') return <div className="msg system"><details className="text">
+    <summary>Earlier conversation summarized, for the agent (messages it no longer sees word for word)</summary><Markdown text={m.content} /></details></div>;
   if (m.role === 'system') return <div className="msg system"><div className="text">{m.content}</div></div>;
   return <div className="msg agent">
     {m.meta?.kind === 'question' && <div className="who"><Badge kind="info"><HelpCircle size={11} />question</Badge></div>}

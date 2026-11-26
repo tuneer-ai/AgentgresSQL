@@ -22,8 +22,10 @@ export interface ScriptContext {
   todo: TodoItem[];
   /** Feedback from the latest check (self-check, output checks or progress review) asking for a change. */
   revision: string | null;
-  /** On a conversation thread: earlier messages (oldest first). */
+  /** On a conversation thread: earlier messages (oldest first), after the summary if there is one. */
   history: { role: 'user' | 'agent'; content: string }[];
+  /** On a long conversation thread: the summary of what came before `history`. */
+  threadSummary: string | null;
   /** The run's last allowed turn: answer now (real providers force final_answer). */
   finalOnly: boolean;
   /** Everything the user has said in this run, in order: the input, messages sent during the run, answers to ask_user. */
@@ -44,6 +46,8 @@ export interface ScriptSet {
   /** Mid-run progress review. */
   progress?: (c: ScriptContext, recent: string) => Review;
   summarize?: (c: ScriptContext, text: string) => string;
+  /** Summary of the earlier conversation (default: its first 600 characters). */
+  summarize_thread?: (c: ScriptContext, text: string) => string;
   /** Memory extraction (the cheap model's job): receives the extraction input, returns {title, scenarios, facts}. */
   extract?: (c: ScriptContext, job: any) => any;
   /** Reviewing a finished run for reuse: receives what the reviewer is shown, returns {make, reason, args}. */
@@ -92,6 +96,7 @@ export function scriptContext(ctx: RunContext): ScriptContext {
     todo: planStep?.args?.items ?? [],
     revision,
     history: ctx.thread?.history ?? [],
+    threadSummary: ctx.thread?.summary ?? null,
     finalOnly: !!ctx.finalOnly,
     userSaid: [
       typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input),
@@ -175,6 +180,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.reuse?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? { make: 'none', reason: 'scripted: nothing to keep' });
     } else if (purpose === 'extract') {
       text = JSON.stringify(set.extract?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? templateExtraction(JSON.parse(input.slice(input.indexOf('{')))));
+    } else if (purpose === 'summarize_thread') {
+      text = set.summarize_thread?.(c, input) ?? `Summary of the earlier conversation: ${input.slice(0, 600)}`;
     } else {
       text = set.summarize?.(c, input) ?? `Summary of earlier steps: ${input.slice(0, 600)}`;
     }
@@ -292,8 +299,9 @@ export function buildMessages(ctx: RunContext): any[] {
   const input = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const upto = ctx.run.summary_upto_seq ?? 0;
   const history = ctx.thread?.history ?? [];
-  let first = history.length
-    ? `Conversation so far:\n${history.map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${m.content}`).join('\n')}\n\nThe user's new message:\n${input}`
+  const earlier = ctx.thread?.summary ? `Summary of the earlier conversation:\n${ctx.thread.summary}\n\n` : '';
+  let first = history.length || earlier
+    ? `${earlier}Conversation so far${earlier ? ' (since that summary)' : ''}:\n${history.map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${m.content}`).join('\n') || '(nothing yet)'}\n\nThe user's new message:\n${input}`
     : `Task input:\n${input}`;
   const ownPlan = currentPlan(ctx.steps);
   if (ctx.plan && ownPlan?.args?.source !== 'memory') {   // a remembered plan already in use is the to-do list
@@ -394,6 +402,9 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
     + 'args {name (snake_case), description (what it does and returns), instructions, tools (catalog tool names), skills}.\n'
     + 'Reply with JSON only: {"make":"none"|"tool"|"skill"|"agent","reason":"one sentence on why, citing the evidence","args":{...}}',
   summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
+  summarize_thread: 'Summarize the earlier part of this conversation for your own future reference. Keep what the user asked for and why, '
+    + 'facts, names, numbers and preferences they gave, what was decided or answered and what you committed to, and anything still open. '
+    + 'Fold in the earlier summary, if there is one. Write plain notes, not a transcript. Be concise but drop nothing a later reply could need.',
 };
 
 /** The single-turn, tool-less request used for planning, reviews and summaries (shared by providers). */
@@ -401,7 +412,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
-  const content = purpose === 'extract' || purpose === 'reuse' ? input : purpose === 'plan'
+  const content = purpose === 'extract' || purpose === 'reuse' || purpose === 'summarize_thread' ? input : purpose === 'plan'
     ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
     : purpose === 'review'
       ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
@@ -411,7 +422,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   return {
     system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
     content,
-    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' ? 2000 : purpose === 'reuse' ? 4000 : 1200,
+    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' || purpose === 'summarize_thread' ? 2000 : purpose === 'reuse' ? 4000 : 1200,
   };
 }
 
@@ -658,7 +669,7 @@ export class AnthropicModel implements ModelProvider {
     const o = ctx.model?.options ?? {};
     const { system, content, maxTokens } = completionPrompt(ctx, purpose, input);
     const data = await this.post(ctx, {
-      model: o.summary_model && purpose === 'summarize' ? o.summary_model : o.review_model && purpose === 'reuse' ? o.review_model : (o.name ?? 'claude-sonnet-5-5'),
+      model: o.summary_model && (purpose === 'summarize' || purpose === 'summarize_thread') ? o.summary_model : o.review_model && purpose === 'reuse' ? o.review_model : (o.name ?? 'claude-sonnet-5-5'),
       max_tokens: maxTokens,
       system,
       messages: [{ role: 'user', content }],

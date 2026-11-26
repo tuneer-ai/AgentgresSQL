@@ -584,6 +584,7 @@ export class Executor {
         return;
       }
       modelTurns++;
+      if (modelTurns === 1 && await this.summarizeThreadIfNeeded(ctx)) ctx = await this.context(runId);
       if (await this.compactIfNeeded(ctx)) ctx = await this.context(runId);
       if (await this.progressReview(ctx)) ctx = await this.context(runId);
 
@@ -931,6 +932,25 @@ export class Executor {
     const summary = (await this.complete(ctx, 'summarize', text)) ?? text.slice(-4000);
     await this.db.query('SELECT agentsql.exec_compact($1, $2, $3, $4)', [ctx.run.run_id, this.id, summary, cutoff]);
     this.emit('compacted', ctx.run.run_id, { upto_seq: cutoff, steps: older.length });
+    return true;
+  }
+
+  /**
+   * Conversation summary: once more than `thread_window` messages (default 30) of a thread aren't covered
+   * by its summary, fold all but the newest half into it. The model sees the summary and the messages
+   * after it, so nothing falls out of a long conversation unsummarized; the messages themselves stay.
+   */
+  private async summarizeThreadIfNeeded(ctx: RunContext): Promise<boolean> {
+    if (!ctx.thread || ctx.run.parent_run_id) return false;
+    const win = Math.max(2, Number(ctx.agent.options?.thread_window ?? 30));
+    const backlog = (await this.db.query('SELECT agentsql.thread_backlog($1, $2, $3) AS b', [ctx.run.run_id, win, Math.floor(win / 2)])).rows[0]?.b;
+    if (!backlog?.messages?.length) return false;
+    const text = (backlog.summary ? `Earlier summary:\n${backlog.summary}\n\n` : '') + 'Messages to fold in:\n'
+      + backlog.messages.map((m: any) => `${m.role === 'user' ? 'User' : 'You'}: ${m.content}`).join('\n');
+    const summary = await this.complete(ctx, 'summarize_thread', text);
+    if (!summary) return false;   // no model to summarize with: the window still holds the newest messages
+    await this.db.query('SELECT agentsql.exec_thread_summary($1, $2, $3, $4)', [ctx.run.run_id, this.id, summary, backlog.upto_seq]);
+    this.emit('thread_summarized', ctx.run.run_id, { upto_seq: backlog.upto_seq, messages: backlog.messages.length });
     return true;
   }
 

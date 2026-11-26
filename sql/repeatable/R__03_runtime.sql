@@ -255,7 +255,9 @@ BEGIN
      WHERE p.plan_id = r.plan_id;
   END IF;
   RETURN jsonb_build_object('run', to_jsonb(r), 'agent', to_jsonb(a), 'tools', tools, 'steps', steps, 'plan', plan,
-                            'thread', CASE WHEN r.thread_id IS NOT NULL THEN jsonb_build_object('thread_id', r.thread_id, 'history', agentsql.thread_history(r.run_id)) END,
+                            'thread', CASE WHEN r.thread_id IS NOT NULL THEN jsonb_build_object('thread_id', r.thread_id,
+                                                                                 'history', agentsql.thread_history(r.run_id, greatest(coalesce((a.options->>'thread_window')::int, 30), 2)),
+                                                                                 'summary', agentsql.thread_summary(r.run_id)->>'summary') END,
                             -- attached skills, and skills agents wrote (another agent's: listed once the run finds it in the feed)
                             'skills', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description,
                                          'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id)),

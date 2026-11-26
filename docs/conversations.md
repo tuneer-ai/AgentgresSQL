@@ -52,6 +52,8 @@ SELECT agentsql.send_message('<thread_id>', 'A-1042');
 | `queued` | A run on the thread is working | The agent sees it at the start of its next turn, as a `message` step ("New message from the user: …") |
 | `new_run` | Nothing is running | A new run starts with the message as input and the thread so far as history |
 
+**Long conversations.** A run sees up to `thread_window` earlier messages word for word (an agent option, default 30), each cut to 2,000 characters. When more than that have built up since the conversation's last summary, the executor asks the model to fold all but the newest half into a rolling summary, which extends the previous one. The run then sees the summary followed by the messages after it. The summary is stored in the thread as a `system` message with `meta.kind = 'summary'` and `meta.upto_seq`, and charged to the run's budget like other summaries. `agentsql.thread_summary(run_id)` returns the summary a run sees.
+
 When a top-level run finishes, its answer is posted to the thread as an `agent` message: the output's `reply`, `answer`, `message` or `reason` field, or the JSON. If it stops for another reason (failed, budget, timed out, cancelled) a `system` message says so. An approval request is announced as a `system` message with the `approval_id` in `meta`.
 
 ### Asking the user

@@ -406,13 +406,14 @@ A tool of kind `agent` starts a **child run** with its own steps, linked by `par
 
 ### Planning, self-check and compaction
 
-Three agent options change the loop. Each is stored in the agent's `options` and recorded as its own step kind, so it shows up in the run history and in replays.
+Four agent options change the loop. Each is stored in the agent's `options` and recorded as its own step kind, so it shows up in the run history and in replays.
 
 | Option | What happens | Step kind |
 |---|---|---|
 | `plan_first: true` | Before the first action the model writes a short numbered plan (a separate request with no tools). The plan is pinned at the top of every later turn. If memory holds an **identical** plan for this goal, that plan is used and the planning call is skipped. | `plan` |
 | `self_check: true` (`max_checks`, default 1) | When the model proposes a final answer, a separate review request compares it with the task, the plan and the tool results and returns `{"verdict":"approve"\|"revise","reason":...}`. On `revise` the reason goes back to the model and the loop continues; on `approve` the answer goes to the output gate. Policies still decide whether it is accepted. | `check` |
 | `compact_at_tokens` (default 60% of the model's `context_window`, else 60,000), `history_window` (default 4 turns) | Before each model turn the executor estimates the prompt size. Above the budget, every turn older than the last `history_window` is summarized by the model, and the summary replaces those turns in later prompts. The full history stays in `agentsql.steps`. | `compaction` |
+| `thread_window` (default 30 messages) | On a conversation, a run's model sees the earlier messages word for word, up to this many. Once more than that aren't covered by the conversation's summary, the executor folds all but the newest half into a rolling summary, written by the model and extending the previous one. Later runs see the summary followed by the messages after it, so nothing drops out unsummarized. Each message stays in `agentsql.messages`; the summary is kept there too, as a `system` message with `meta.kind = 'summary'` and `meta.upto_seq` (the last message it covers). Studio shows it collapsed. | (thread message) |
 
 ```sql
 SELECT agentsql.create_agent('researcher', 'claude', 'Investigate thoroughly.', ARRAY['search','fetch_page'], NULL,
