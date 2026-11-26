@@ -445,7 +445,8 @@ export const ACTIONS: Record<string, Handler> = {
   },
 };
 
-const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon' };
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.webp': 'image/webp', '.mp4': 'video/mp4', '.woff2': 'font/woff2' };
 
 /** The built console: dist/studio next to the compiled code, or dist/studio in the repository (not the unbuilt studio/ sources). */
 export function studioDir(): string | undefined {
@@ -508,8 +509,20 @@ export function createStudio(o: StudioOptions): http.Server {
       const rel = path.normalize(decodeURIComponent(p)).replace(/^([/\\])+/, '');
       let file = path.join(dir, rel);
       if (!file.startsWith(dir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dir, 'index.html');   // client-side routes
-      res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
-        'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable' });
+      const head = { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'accept-ranges': 'bytes',
+        'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable' };
+      // byte ranges: Safari won't play a video without them
+      const size = fs.statSync(file).size;
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));
+      if (m && (m[1] || m[2])) {
+        const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+        const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+        if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
+        res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+        fs.createReadStream(file, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, { ...head, 'content-length': size });
       fs.createReadStream(file).pipe(res);
     } catch (e) {
       if (res.headersSent) { res.end(); return; }

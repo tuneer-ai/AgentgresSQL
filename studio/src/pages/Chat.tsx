@@ -5,6 +5,7 @@ import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, S
 import { nativeSql } from '@lib/native-sql';
 import { langOfPath } from '../rich';
 import { RunActivity } from './Activity';
+import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -95,7 +96,8 @@ export function Home() {
     </div>
   </div>;
   return <div className="home">
-    <h1><Sparkles size={30} className="home-mark" /><span>Ask <span className="grad-text">anything</span></span></h1>
+    <Mascot state={busy ? 'thinking' : 'idle'} size={112} />
+    <h1><span>Ask <span className="grad-text">{MASCOT_NAME}</span> anything</span></h1>
     <div className="composer">
       <textarea autoFocus value={msg} placeholder="How can I help you today?" onChange={(e) => setMsg(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
@@ -135,6 +137,7 @@ export function Thread({ id }: { id: string }) {
   const [stream, setStream] = useState<Record<string, string>>({});
   const [think, setThink] = useState<Record<string, string>>({});   // reasoning streamed since the run's last step
   const thinkRef = useRef<Record<string, string>>({});
+  const seenLive = useRef(new Set<string>());   // runs that were live here: only they celebrate when done
   useEffect(() => { thinkRef.current = think; }, [think]);
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<any[]>([]);
@@ -219,6 +222,9 @@ export function Thread({ id }: { id: string }) {
   const lastAsked = [...messages].reverse().find((m) => m.role === 'user' && m.run_id)?.run_id;
   const live = [...runIds.current].filter((r) => !answered.has(r) && (byRun[r]?.length || stream[r] !== undefined || think[r]
     || ['pending', 'running', 'runnable', 'waiting'].includes(runs[r] ?? '') || (r === lastAsked && !runs[r])));
+  // the mascot's face: working while a tool call is in flight or the answer is being written, thinking otherwise
+  for (const r of live) seenLive.current.add(r);
+  const mascotState = (r: string): MascotState => stream[r] || (byRun[r] ?? []).some((s) => !s.depth && s.tool && !['committed', 'failed', 'blocked', 'cancelled', 'compensated'].includes(s.status)) ? 'working' : 'thinking';
   const agentName = data?.thread?.agent_name;
 
   const lastAnswer = [...messages].reverse().find((m) => m.role !== 'user' && m.run_id)?.seq;
@@ -232,18 +238,18 @@ export function Thread({ id }: { id: string }) {
       <div className="chat-inner">
         <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span>{agentName && <a className="muted small" href={href(`agents/${agentName}`)}><AgentAvatar name={agentName} size={16} />{agentName}</a>}</div>
         {messages.map((m, i) => <div key={m.seq}>
-          {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead name={agentName} />}
+          {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead agent={agentName} state="done" animate={seenLive.current.has(m.run_id)} />}
           {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} />}
           {!(data?.open_question && m.role !== 'user' && m.run_id === data.open_question.run_id && m.content?.trim() === data.open_question.question?.trim())
             && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
         </div>)}
         {live.map((r) => <div key={r}>
-          {agentName && <TurnHead name={agentName} />}
+          {agentName && <TurnHead agent={agentName} state={mascotState(r)} />}
           <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} />
           {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><Markdown className="text answer cursor" text={stream[r]} /></div>}
         </div>)}
         {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !data?.open_question && <div>
-          <TurnHead name={agentName} /><RunActivity runId="" running />
+          <TurnHead agent={agentName} state="thinking" /><RunActivity runId="" running />
         </div>}
         {approvals.filter((x) => x.status === 'pending').map((ap) => <ApprovalCard key={ap.approval_id} ap={ap} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />)}
         {data?.open_question && <QuestionCard q={data.open_question} onAnswer={(t) => { setMsg(''); void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
@@ -338,8 +344,10 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
   </aside>;
 }
 
-function TurnHead({ name }: { name: string }) {
-  return <div className="turn-head"><AgentAvatar name={name} size={22} /><span>{name}</span></div>;
+function TurnHead({ agent, state, animate = true }: { agent: string; state: MascotState; animate?: boolean }) {
+  const doing = { idle: '', thinking: 'thinking…', working: 'working…', done: '' }[state];
+  return <div className="turn-head"><Mascot state={state} size={36} animate={animate} />
+    <span>{MASCOT_NAME}</span>{doing && <span className="turn-doing shimmer">{doing}</span>}<span className="turn-via">via {agent}</span></div>;
 }
 
 export function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () => void }) {
