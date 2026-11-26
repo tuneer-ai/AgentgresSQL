@@ -3,6 +3,7 @@ import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
+import { ReuseWorker } from './reuse.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
@@ -35,6 +36,8 @@ export interface ExecutorOptions {
   compactAtTokens?: number;
   /** Process memory extraction jobs (cheap-model Gherkin) when idle. Default true. */
   memoryWorker?: boolean;
+  /** Review finished runs for reuse in the background (default true): see src/reuse.ts. */
+  reuseWorker?: boolean;
   /**
    * An embedding model (see createEmbedder): memory facts, learned plans and conversation messages
    * are embedded in the background, learned plans are matched by meaning, and SQL tools can search
@@ -190,6 +193,7 @@ export class Executor {
   /** Per-run deadlines (epoch ms) set by runOne/drain: hand the run back before this time. */
   private deadlines = new Map<string, number>();
   private memory: MemoryWorker;
+  private reuse: ReuseWorker;
   private embeddings?: EmbeddingWorker;
   /** Vectors of tool and skill descriptions for tool search, per model and version. */
   private toolVectors = new Map<string, number[]>();
@@ -207,6 +211,12 @@ export class Executor {
     };
     this.memory = new MemoryWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
+    this.reuse = new ReuseWorker({ db: this.db, id: this.id, model: opts.model, code: this.adapters.code, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+  }
+
+  /** Review finished runs for reuse (agentsql.reuse_reviews): make a tool, skill or agent where one is worth keeping. */
+  async reviewForReuse(max = 100): Promise<number> {
+    return this.reuse.drain(max);
   }
 
   /** Embed what memory holds that has no vector yet from the executor's embedding model. Returns items stored. */
@@ -240,9 +250,10 @@ export class Executor {
           const did = await this.tick();
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
+          const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
           if (failures) this.emit('db_recovered', '', { after_failures: failures });
           failures = 0;
-          if (!did && !extracted && !embedded) await sleep(this.opts.pollMs ?? 200);
+          if (!did && !extracted && !embedded && !reviewed) await sleep(this.opts.pollMs ?? 200);
         } catch (e) {
           // The database went away (restart, failover, network). Keep polling with backoff instead of
           // dying: runs are durable, and leases let this or another executor pick them up again.
@@ -283,6 +294,7 @@ export class Executor {
       if (did) continue;
       if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
       if (this.embeddings && await this.embeddings.drain(5)) continue;
+      if (this.opts.reuseWorker !== false && await this.reuse.drain(5)) continue;
       const busy = await this.db.query(`SELECT count(*)::int AS n FROM agentsql.runs WHERE status IN ('runnable','running','pending')`);
       if (busy.rows[0].n === 0) return;
       await sleep(20);

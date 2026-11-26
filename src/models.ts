@@ -46,6 +46,8 @@ export interface ScriptSet {
   summarize?: (c: ScriptContext, text: string) => string;
   /** Memory extraction (the cheap model's job): receives the extraction input, returns {title, scenarios, facts}. */
   extract?: (c: ScriptContext, job: any) => any;
+  /** Reviewing a finished run for reuse: receives what the reviewer is shown, returns {make, reason, args}. */
+  reuse?: (c: ScriptContext, view: any) => any;
 }
 
 /** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
@@ -160,7 +162,7 @@ export class ScriptedModel implements ModelProvider {
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     // extraction works without a script for the agent (falls back to the template wording)
-    const set = purpose === 'extract' && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
+    const set = (purpose === 'extract' || purpose === 'reuse') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
@@ -169,6 +171,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
+    } else if (purpose === 'reuse') {
+      text = JSON.stringify(set.reuse?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? { make: 'none', reason: 'scripted: nothing to keep' });
     } else if (purpose === 'extract') {
       text = JSON.stringify(set.extract?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? templateExtraction(JSON.parse(input.slice(input.indexOf('{')))));
     } else {
@@ -195,7 +199,18 @@ export function systemPrompt(ctx: RunContext): string {
     s += `\n\nYou have ${more} than shown. Before saying you can't do something, use search_tools: describe what you want to do, and the tools that fit are loaded for the rest of the task.`;
   }
   if (ctx.feed && ctx.tools.some((t) => t.name === 'search_feed')) {
-    s += `\n\nAgents in this workspace post the tools they build to a shared feed. Before writing code for a calculation or transformation, or saying you can't do something, use search_feed: tools that fit are loaded for the rest of the task.`;
+    s += `\n\nAgents in this workspace post the tools, skills and agents they make to a shared feed. Before writing code for a calculation or transformation, working out a procedure from scratch, or saying you can't do something, use search_feed: what fits is yours for the rest of the task.`;
+  }
+  const o = ctx.agent.options ?? {};
+  const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent'].filter(Boolean) as string[];
+  if (can.length) {
+    s += `\n\nYou decide by yourself, without being asked, when something you do is worth keeping for next time (${can.join(', ')}). `
+      + 'Do it when the request will clearly come up again (it says regularly, every week, again, or you followed a remembered plan), or you are '
+      + 'about to write the same code or work out the same procedure a second time: '
+      + [o.build_tools && 'code for a calculation or transformation becomes a tool', o.write_skills && 'a procedure you worked out becomes a skill',
+         o.create_agents && 'a recurring kind of work best handed off whole becomes an agent'].filter(Boolean).join('; ')
+      + '. Search the feed first, keep it general (no values from this request), and don\'t make anything for a one-off. Mention in your answer what you made. '
+      + 'When a task ends, it is also reviewed for anything worth keeping, so leave one-offs alone.';
   }
   return s;
 }
@@ -368,6 +383,20 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
+  reuse: 'You are looking back at a task you just finished, to decide whether something in it is worth keeping so that you and other agents '
+    + 'do it better next time. Decide by yourself; nobody asked. Most tasks are one-offs: make nothing unless a kind of request will clearly come up '
+    + 'again (similar earlier requests, a learned plan that was reused, or the request itself says regularly, every month, again) or the work is '
+    + 'plainly general. Never make something the feed already has, and never for a single fact lookup or small talk. Choose at most one, from you_may_make:\n'
+    + '- tool: the run wrote or ran code for a calculation or transformation that takes different inputs each time. Write a general, parameterized '
+    + 'function: args {name (snake_case), description, language (python or javascript), params [{name, type, description}], code (arguments are in '
+    + 'input; the value of the last expression is the result; no return, standard library only, no network or files), test {args, expect}} where '
+    + 'the test is a small example with the exact result it must give.\n'
+    + '- skill: the run worked out a procedure (steps, checks, order, pitfalls) for a kind of request that will recur and no skill of yours covers '
+    + 'it. args {name (lower-case words joined by hyphens), description (when to use it), instructions (Markdown steps, general: no values from this '
+    + 'run), tools (only tools agents built, may be empty)}.\n'
+    + '- agent: a distinct, recurring kind of work best handed off whole, with its own instructions and tools. Be most sparing with this. '
+    + 'args {name (snake_case), description (what it does and returns), instructions, tools (catalog tool names), skills}.\n'
+    + 'Reply with JSON only: {"make":"none"|"tool"|"skill"|"agent","reason":"one sentence on why, citing the evidence","args":{...}}',
   summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
 };
 
@@ -376,7 +405,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
-  const content = purpose === 'extract' ? input : purpose === 'plan'
+  const content = purpose === 'extract' || purpose === 'reuse' ? input : purpose === 'plan'
     ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
     : purpose === 'review'
       ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
@@ -386,7 +415,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   return {
     system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
     content,
-    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' ? 2000 : 1200,
+    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' ? 2000 : purpose === 'reuse' ? 4000 : 1200,
   };
 }
 

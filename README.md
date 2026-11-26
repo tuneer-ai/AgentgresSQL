@@ -269,6 +269,7 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
 | Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |
 | Write tools when it needs the same calculation again, and reuse ones other agents wrote | The `build_tools` option: Python or JavaScript tools in the sandbox, registered in the tools catalog and posted to the feed with how they were used. Any agent's run finds them by meaning with `search_feed`, under the same gate, policies and grants |
+| Decide by itself what's worth keeping, with no one asking | In the run, by the request's intent; and after it succeeds, a review of the run makes a tool (tested first), skill or agent when the work will recur (`agentsql.reuse_reviews`) |
 | Write down how to do a task, or hand a kind of work to a new agent, for every agent to reuse | The `write_skills` and `create_agents` options: skills and agents posted to the feed like built tools; any run finds one, loads the skill or calls the agent |
 | Follow a method for research reports, data analysis and writing documents | Three skills ([research-report](examples/skills/research-report), [data-analysis](examples/skills/data-analysis), [write-document](examples/skills/write-document)) it loads when a task matches: steps, a report and outline template, a guide to judging sources, and a Python script that profiles a CSV |
 

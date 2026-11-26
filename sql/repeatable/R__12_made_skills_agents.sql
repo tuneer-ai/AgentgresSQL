@@ -78,12 +78,12 @@ BEGIN
 END $$;
 
 -- Write (or rewrite) the skill as the agent's and post it. Executor-only.
-CREATE OR REPLACE FUNCTION agentsql.exec_write_skill(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; a agentsql.agents; err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
+-- Write a skill: checks, then makes it as the agent's and posts it to the feed. Called by the executor in the run
+-- (exec_write_skill) or after it, when reviewing the run for reuse (agentsql.apply_reuse_review).
+CREATE OR REPLACE FUNCTION agentsql.make_written_skill(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
 BEGIN
-  PERFORM agentsql.require_unasserted('exec_write_skill');   -- executor-only
-  r := agentsql.fence(p_run, executor);
-  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  PERFORM agentsql.require_unasserted('make_written_skill');   -- executor-only
   err := agentsql.write_skill_error(r, a, p_args);
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
@@ -102,6 +102,15 @@ BEGIN
   PERFORM agentsql.making_as(r, a, false, prev);
   PERFORM agentsql.post_to_feed(r, a, 'skill', nm, v, p_args->>'description');
   RETURN jsonb_build_object('name', nm, 'version', v, 'unlocks_tools', coalesce(p_args->'tools', '[]'), 'posted_to_feed', true);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.exec_write_skill(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; a agentsql.agents;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_write_skill');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  RETURN agentsql.make_written_skill(r, a, p_args);
 END $$;
 
 -- ---------------------------------------------------------------- create_agent
@@ -169,13 +178,13 @@ BEGIN
 END $$;
 
 -- Create (or change) the agent and the tool that calls it, as the run's agent's, and post it. Executor-only.
-CREATE OR REPLACE FUNCTION agentsql.exec_create_agent(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; a agentsql.agents; err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
+-- Create an agent: checks, then makes it as the agent's and posts it to the feed. Called by the executor in the run
+-- (exec_create_agent) or after it, when reviewing the run for reuse (agentsql.apply_reuse_review).
+CREATE OR REPLACE FUNCTION agentsql.make_created_agent(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
         tools text[] := ARRAY(SELECT jsonb_array_elements_text(coalesce(p_args->'tools', '[]')));
 BEGIN
-  PERFORM agentsql.require_unasserted('exec_create_agent');   -- executor-only
-  r := agentsql.fence(p_run, executor);
-  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  PERFORM agentsql.require_unasserted('make_created_agent');   -- executor-only
   err := agentsql.create_agent_error(r, a, p_args);
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
@@ -197,6 +206,15 @@ BEGIN
   PERFORM agentsql.post_to_feed(r, a, 'agent', nm, v, p_args->>'description');
   RETURN jsonb_build_object('name', nm, 'version', v, 'call_with', nm, 'tools', to_jsonb(tools),
                             'skills', coalesce(p_args->'skills', '[]'), 'posted_to_feed', true);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.exec_create_agent(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; a agentsql.agents;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_create_agent');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  RETURN agentsql.make_created_agent(r, a, p_args);
 END $$;
 
 -- A skill or agent deleted (every version) leaves the feed, and so does an agent's calling tool with it.

@@ -547,6 +547,7 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 | `compact_at_tokens`, `history_window` | 60% of context, 4 | Summarize older turns when the prompt gets large |
 | `memory_scope`, `memory_mode` | none | Learn from finished runs and reuse plans (section 13) |
 | `max_repeated_failures` | 3 | Stop calling a tool that keeps failing the same way |
+| `review_for_reuse` | on | With any of `build_tools`, `write_skills` or `create_agents`: after a run succeeds, the agent's model looks back at it and makes a tool, skill or agent if one is worth keeping (see below) |
 | `write_skills` | off | The agent can write skills with a built-in `write_skill`, posted to the feed for any agent to load (see below) |
 | `create_agents` | off | The agent can create agents with a built-in `create_agent`, posted to the feed and called like tools (see below) |
 | `build_tools` | off | The agent can write sandboxed code tools with a built-in `build_tool`. They're registered in the tools catalog and posted to the feed, where any agent's run finds and uses them (see below) |
@@ -568,6 +569,16 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 
 - **`write_skill(name, description, instructions, tools)`** (option `write_skills`) writes down how to do a kind of task, as SKILL.md-style Markdown. Another run finds it in the feed and loads it with `load_skill`, attached or not. A written skill can unlock only tools agents built, which any agent may use anyway, so loading one gives no new rights; other tools are named in its instructions and used by agents that have them. Loading it needs no `USE` grant. Limits: `max_written_skills` (20), `max_written_skill_bytes` (20000). With grants enforced, writing needs `CREATE SKILL`.
 - **`create_agent(name, description, instructions, tools, skills, model)`** (option `create_agents`) creates an agent with any tools and skills in the catalog (default model: the creator's), plus an agent tool of the same name that calls it with `{task}` as a subagent. Another run finds it in the feed and calls it. With grants enforced, creating needs `CREATE AGENT`, calling it needs `INVOKE` on it like any agent, and the new agent's own calls need its own grants; it is owned by `agent:<creator>`. An agent can't create a new version of itself. Limits: `max_created_agents` (10), `max_created_agent_bytes` (20000).
+
+**Deciding by itself.** Nobody has to ask for a tool, skill or agent. An agent with `build_tools`, `write_skills` or `create_agents` decides by intent, at two moments:
+
+- **During the run.** Its prompt tells it when to make something: the request will clearly come up again (it says regularly, every month, again, or the run follows a remembered plan), or it is about to write the same code or work out the same procedure a second time. It searches the feed first, keeps what it makes general, makes nothing for a one-off, and mentions in its answer what it made.
+- **After the run.** When a top-level live run succeeds having used tools and made nothing itself, a review is queued (`agentsql.reuse_reviews`). The executor's background worker shows the agent's model the request, what the run did (with the code it ran), earlier requests in the last 90 days that share most of its words, whether a learned plan was reused, and what the feed already has. The model decides one thing: nothing (most runs), a tool, a skill or an agent, from what the agent may make, with a reason. A tool must come with a test (`{args, expect}`), and is made only if it passes in the sandbox. What is made goes through the same checks and grants as in a run, is owned by the agent, and is posted to the feed marked as made on looking back at the run. A decision that fails a check is recorded with why; a reply that isn't a decision is tried again, up to three times. Turn reviews off per agent with `review_for_reuse: false` ("Look back at finished runs" in Studio).
+
+```sql
+SELECT run_id, status, decision->>'make' AS make, decision->>'reason' AS reason, made, error, cost_usd
+FROM agentsql.reuse_reviews ORDER BY created_at DESC LIMIT 20;
+```
 
 **Tool search.** An agent with many tools pays for every tool's description on every model call, and picks worse when similar tools crowd each other. With tool search on, the model is sent the built-ins, any `tool_search_core` tools and the tools it has already used or loaded; the prompt says how many more there are. It calls `search_tools(query)` (or `search_tools(names)`) and the matching tools are sent from its next turn on, for the rest of the run. Matching is by meaning when the executor has an embedding model, and by words otherwise. Skills work the same way when there are many: only loaded ones are listed, and search finds the rest (load one with `load_skill`). A remembered plan's tools are sent from the start.
 
