@@ -46,6 +46,8 @@ export interface ScriptSet {
   summarize?: (c: ScriptContext, text: string) => string;
   /** Memory extraction (the cheap model's job): receives the extraction input, returns {title, scenarios, facts}. */
   extract?: (c: ScriptContext, job: any) => any;
+  /** Reviewing a finished run for reuse: receives what the reviewer is shown, returns {make, reason, args}. */
+  reuse?: (c: ScriptContext, view: any) => any;
 }
 
 /** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
@@ -160,7 +162,7 @@ export class ScriptedModel implements ModelProvider {
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     // extraction works without a script for the agent (falls back to the template wording)
-    const set = purpose === 'extract' && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
+    const set = (purpose === 'extract' || purpose === 'reuse') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
@@ -169,6 +171,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
+    } else if (purpose === 'reuse') {
+      text = JSON.stringify(set.reuse?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? { make: 'none', reason: 'scripted: nothing to keep' });
     } else if (purpose === 'extract') {
       text = JSON.stringify(set.extract?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? templateExtraction(JSON.parse(input.slice(input.indexOf('{')))));
     } else {
@@ -195,7 +199,14 @@ export function systemPrompt(ctx: RunContext): string {
     s += `\n\nYou have ${more} than shown. Before saying you can't do something, use search_tools: describe what you want to do, and the tools that fit are loaded for the rest of the task.`;
   }
   if (ctx.feed && ctx.tools.some((t) => t.name === 'search_feed')) {
-    s += `\n\nAgents in this workspace post the tools they build to a shared feed. Before writing code for a calculation or transformation, or saying you can't do something, use search_feed: tools that fit are loaded for the rest of the task.`;
+    s += `\n\nAgents here share the tools, skills and agents they make in a feed. Before writing code or working out a procedure, check it with search_feed.`;
+  }
+  const o = ctx.agent.options ?? {};
+  const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent'].filter(Boolean) as string[];
+  if (can.length) {
+    s += `\n\nYou may keep what you make for next time (${can.join(', ')}), unasked, when the request will clearly recur (it says so, `
+      + 'or you followed a remembered plan) or you are about to repeat the same code or procedure. Keep it general; skip one-offs '
+      + '(finished tasks are also reviewed for this).';
   }
   return s;
 }
@@ -368,6 +379,20 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
+  reuse: 'You are looking back at a task you just finished, to decide whether something in it is worth keeping so that you and other agents '
+    + 'do it better next time. Decide by yourself; nobody asked. Most tasks are one-offs: make nothing unless a kind of request will clearly come up '
+    + 'again (similar earlier requests, a learned plan that was reused, or the request itself says regularly, every month, again) or the work is '
+    + 'plainly general. Never make something the feed already has, and never for a single fact lookup or small talk. Choose at most one, from you_may_make:\n'
+    + '- tool: the run wrote or ran code for a calculation or transformation that takes different inputs each time. Write a general, parameterized '
+    + 'function: args {name (snake_case), description, language (python or javascript), params [{name, type, description}], code (arguments are in '
+    + 'input; the value of the last expression is the result; no return, standard library only, no network or files), test {args, expect}} where '
+    + 'the test is a small example with the exact result it must give.\n'
+    + '- skill: the run worked out a procedure (steps, checks, order, pitfalls) for a kind of request that will recur and no skill of yours covers '
+    + 'it. args {name (lower-case words joined by hyphens), description (when to use it), instructions (Markdown steps, general: no values from this '
+    + 'run), tools (only tools agents built, may be empty)}.\n'
+    + '- agent: a distinct, recurring kind of work best handed off whole, with its own instructions and tools. Be most sparing with this. '
+    + 'args {name (snake_case), description (what it does and returns), instructions, tools (catalog tool names), skills}.\n'
+    + 'Reply with JSON only: {"make":"none"|"tool"|"skill"|"agent","reason":"one sentence on why, citing the evidence","args":{...}}',
   summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
 };
 
@@ -376,7 +401,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
-  const content = purpose === 'extract' ? input : purpose === 'plan'
+  const content = purpose === 'extract' || purpose === 'reuse' ? input : purpose === 'plan'
     ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
     : purpose === 'review'
       ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
@@ -386,11 +411,19 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   return {
     system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
     content,
-    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' ? 2000 : 1200,
+    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' ? 2000 : purpose === 'reuse' ? 4000 : 1200,
   };
 }
 
 /** Token prices from the model row's options (per million tokens); defaults are placeholders, set real prices for budgets. */
+/** A review for reuse on the model option review_model is priced with review_price_in_per_mtok / review_price_out_per_mtok. */
+function reviewPriced(ctx: RunContext, purpose: CompletionPurpose): RunContext {
+  const o = ctx.model?.options ?? {};
+  if (purpose !== 'reuse' || !o.review_model) return ctx;
+  return { ...ctx, model: { ...ctx.model!, options: { ...o, price_in_per_mtok: o.review_price_in_per_mtok ?? o.price_in_per_mtok,
+                                                        price_out_per_mtok: o.review_price_out_per_mtok ?? o.price_out_per_mtok } } };
+}
+
 function priced(ctx: RunContext, tokens_in: number, tokens_out: number) {
   const o = ctx.model?.options ?? {};
   return { tokens_in, tokens_out, usd: (tokens_in * (o.price_in_per_mtok ?? 3) + tokens_out * (o.price_out_per_mtok ?? 15)) / 1e6 };
@@ -483,8 +516,32 @@ export class AnthropicModel implements ModelProvider {
     }
   }
 
+  /** Prompt caching: writes cost cache_write_multiplier (1.25) times the input price, reads cache_read_multiplier (0.1). */
   private usage(ctx: RunContext, data: any) {
-    return priced(ctx, data.usage?.input_tokens ?? 0, data.usage?.output_tokens ?? 0);
+    const u = data.usage ?? {};
+    const write = u.cache_creation_input_tokens ?? 0, read = u.cache_read_input_tokens ?? 0, fresh = u.input_tokens ?? 0;
+    const o = ctx.model?.options ?? {};
+    const pin = o.price_in_per_mtok ?? 3, pout = o.price_out_per_mtok ?? 15;
+    const out = u.output_tokens ?? 0;
+    const wm = o.cache_write_multiplier ?? 1.25, rm = o.cache_read_multiplier ?? 0.1;
+    return { tokens_in: fresh + write + read, tokens_out: out, usd: ((fresh + write * wm + read * rm) * pin + out * pout) / 1e6 };
+  }
+
+  /**
+   * Prompt caching (on unless the model option prompt_cache is false): the system prompt, the tool
+   * definitions and the conversation so far are the same from one call of a run to the next, so they
+   * are marked to be cached and read back at a tenth of the price.
+   */
+  private cached(ctx: RunContext, body: any) {
+    if (ctx.model?.options?.prompt_cache === false) return body;
+    const mark = { type: 'ephemeral' };
+    const tools = body.tools?.length ? body.tools.map((t: any, i: number) => (i === body.tools.length - 1 ? { ...t, cache_control: mark } : t)) : body.tools;
+    const messages = body.messages.map((m: any, i: number) => {
+      if (i !== body.messages.length - 1) return m;
+      const content = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content;
+      return { ...m, content: content.map((c: any, j: number) => (j === content.length - 1 ? { ...c, cache_control: mark } : c)) };
+    });
+    return { ...body, system: [{ type: 'text', text: body.system, cache_control: mark }], tools, messages };
   }
 
   private betaHeader(ctx: RunContext): Record<string, string> {
@@ -560,37 +617,54 @@ export class AnthropicModel implements ModelProvider {
     if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
     let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
     const budgets = outputBudgets(o);
+    const name = o.name ?? 'claude-sonnet-5-5';
     for (let i = 0; ; i++) {
       if (i > 0) onDelta?.({ kind: 'reset', text: '' });   // what was streamed is replaced by the retry
-      const data = await send({
-        model: o.name ?? 'claude-sonnet-5-5',
-        max_tokens: budgets[i],
-        ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
-        system: systemPrompt(ctx),
-        tools: toolSchemas(ctx),
-        tool_choice: ctx.finalOnly ? { type: 'tool', name: FINAL_TOOL } : { type: 'any' },
-        messages,
-      });
+      // Tool use is required ('any', or final_answer on the last turn) unless the model option tool_choice
+      // is 'auto', or the model doesn't take a required tool choice (found on the first call, remembered).
+      const auto = o.tool_choice === 'auto' || AnthropicModel.autoOnly.has(name);
+      let data: any;
+      try {
+        data = await send(this.cached(ctx, {
+          model: name,
+          max_tokens: budgets[i],
+          ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
+          system: systemPrompt(ctx),
+          tools: toolSchemas(ctx),
+          tool_choice: auto ? { type: 'auto' } : ctx.finalOnly ? { type: 'tool', name: FINAL_TOOL } : { type: 'any' },
+          messages,
+        }));
+      } catch (e) {
+        if (!auto && /tool_choice[^]*not supported/i.test(String((e as Error).message))) { AnthropicModel.autoOnly.add(name); i--; continue; }
+        throw e;
+      }
       usage = addUsage(usage, this.usage(ctx, data));
       const truncated = data.stop_reason === 'max_tokens';
       if (truncated && i + 1 < budgets.length) continue;   // cut off: try again with more room
       const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') || undefined;
       const uses = (data.content ?? []).filter((c: any) => c.type === 'tool_use').map((u: any) => ({ name: u.name, input: u.input }));
+      // with tool_choice 'auto' the model may answer in plain text: that is the answer when there is no output schema
+      if (auto && !uses.length && text && !ctx.agent.output_schema && data.stop_reason === 'end_turn') {
+        return { thought: undefined, final: { answer: text }, toolCalls: [], usage };
+      }
       return toTurn(uses, text, usage, truncated);
     }
   }
+
+  /** Models that rejected a required tool choice; called with tool_choice 'auto' from then on. */
+  static autoOnly = new Set<string>();
 
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     const o = ctx.model?.options ?? {};
     const { system, content, maxTokens } = completionPrompt(ctx, purpose, input);
     const data = await this.post(ctx, {
-      model: o.summary_model && purpose === 'summarize' ? o.summary_model : (o.name ?? 'claude-sonnet-5-5'),
+      model: o.summary_model && purpose === 'summarize' ? o.summary_model : o.review_model && purpose === 'reuse' ? o.review_model : (o.name ?? 'claude-sonnet-5-5'),
       max_tokens: maxTokens,
       system,
       messages: [{ role: 'user', content }],
     });
     const text = (data.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
-    return { text, usage: this.usage(ctx, data) };
+    return { text, usage: this.usage(reviewPriced(ctx, purpose), data) };
   }
 }
 
@@ -653,6 +727,7 @@ export class BedrockModel implements ModelProvider {
   private modelId(ctx: RunContext, purpose?: CompletionPurpose) {
     const o = ctx.model?.options ?? {};
     if (purpose === 'summarize' && o.summary_model) return o.summary_model;
+    if (purpose === 'reuse' && o.review_model) return o.review_model;
     const id = o.model_id ?? o.name;
     if (!id) throw new Error(`Bedrock model "${ctx.model?.name}" needs a model_id option`);
     return id;
@@ -755,7 +830,7 @@ export class BedrockModel implements ModelProvider {
       inferenceConfig: this.inference(ctx, maxTokens),
     });
     const text = (data.output?.message?.content ?? []).filter((c: any) => typeof c.text === 'string').map((c: any) => c.text).join('\n').trim();
-    return { text, usage: priced(ctx, data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0) };
+    return { text, usage: priced(reviewPriced(ctx, purpose), data.usage?.inputTokens ?? 0, data.usage?.outputTokens ?? 0) };
   }
 }
 

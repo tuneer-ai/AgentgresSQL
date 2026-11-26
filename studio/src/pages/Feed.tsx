@@ -151,7 +151,8 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
       {(p.made ?? []).map((m: any) => <a key={m.kind + m.name} className="post-made" href={href(`${MADE[m.kind]?.path ?? 'tools'}/${m.name}`)}>
         {m.kind === 'skill' ? <BookOpen size={15} /> : m.kind === 'agent' ? <Bot size={15} /> : <Wrench size={15} />}
         <div>
-          <div><span className="muted">{MADE[m.kind]?.verb ?? 'Made'}</span> <b className="mono">{m.name}</b>{m.version > 1 && <span className="muted"> v{m.version}</span>}</div>
+          <div><span className="muted">{MADE[m.kind]?.verb ?? 'Made'}</span> <b className="mono">{m.name}</b>{m.version > 1 && <span className="muted"> v{m.version}</span>}
+            {m.after_run && <span className="muted"> · on looking back at this run</span>}</div>
           <div className="small">{m.summary}</div>
           <div className="small muted">{m.uses ? `Used ${m.uses} time${m.uses === 1 ? '' : 's'}, ${m.worked} worked` : 'Not used yet'}
             {m.used_by.filter((a: string) => a !== m.made_by).length > 0 && ` · used by ${m.used_by.filter((a: string) => a !== m.made_by).join(', ')}`}</div>

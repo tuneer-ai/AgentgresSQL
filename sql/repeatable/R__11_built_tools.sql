@@ -143,20 +143,20 @@ BEGIN
 END $$;
 
 -- Build (or rebuild) the tool, in the run's tenant, as the agent's. Executor-only.
-CREATE OR REPLACE FUNCTION agentsql.exec_build_tool(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; a agentsql.agents; err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
+-- Build a tool: checks, then makes it as the agent's and posts it to the feed. Called by the executor in the run
+-- (exec_build_tool) or after it, when reviewing the run for reuse (agentsql.apply_reuse_review).
+CREATE OR REPLACE FUNCTION agentsql.make_built_tool(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
   pk text[]; missing text[];
 BEGIN
-  PERFORM agentsql.require_unasserted('exec_build_tool');   -- executor-only
-  r := agentsql.fence(p_run, executor);
-  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  PERFORM agentsql.require_unasserted('make_built_tool');   -- executor-only
   err := agentsql.build_tool_error(r, a, p_args);
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
   -- with grants enforced: the agent may create code tools, and so may the caller when the run acts with theirs
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'build_tool', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
-  -- packages not on the tenant's list: a draft for a person to approve and deploy, not a tool yet
+  -- Packages not on the tenant's list make a draft for a person to approve and deploy.
   pk := agentsql.build_tool_packages(p_args);
   missing := ARRAY(SELECT n FROM unnest(pk) n WHERE n <> ALL (agentsql.python_packages_allowed(r.tenant_id)) ORDER BY n);
   IF cardinality(missing) > 0 THEN RETURN agentsql.draft_tool(r, a, p_args, pk, missing); END IF;
@@ -282,6 +282,15 @@ BEGIN
   RETURN v;
 END $$;
 
+CREATE OR REPLACE FUNCTION agentsql.exec_build_tool(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; a agentsql.agents;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_build_tool');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  RETURN agentsql.make_built_tool(r, a, p_args);
+END $$;
+
 -- ---------------------------------------------------------------- the feed
 
 -- Post what an agent made (or its new version) to the feed. A new version takes a new summary and is
@@ -290,11 +299,14 @@ CREATE OR REPLACE FUNCTION agentsql.post_to_feed(r agentsql.runs, a agentsql.age
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE pid uuid;
 BEGIN
-  INSERT INTO agentsql.feed_posts AS f (tenant_id, kind, name, version, summary, made_by_agent, made_in_run, made_for)
-  VALUES (r.tenant_id, p_kind, p_name, p_version, p_summary, a.name, r.run_id, left(memory.goal_text(r.input), 1000))
+  -- made_after_run: made when the executor reviewed the finished run for reuse, not by the agent in it
+  INSERT INTO agentsql.feed_posts AS f (tenant_id, kind, name, version, summary, made_by_agent, made_in_run, made_for, made_after_run)
+  VALUES (r.tenant_id, p_kind, p_name, p_version, p_summary, a.name, r.run_id, left(memory.goal_text(r.input), 1000),
+          coalesce(current_setting('agentsql.made_after_run', true), '') = 'on')
   ON CONFLICT (tenant_id, kind, name) DO UPDATE
     SET version = EXCLUDED.version, summary = EXCLUDED.summary, made_by_agent = EXCLUDED.made_by_agent,
-        made_in_run = EXCLUDED.made_in_run, made_for = EXCLUDED.made_for, updated_at = clock_timestamp()
+        made_in_run = EXCLUDED.made_in_run, made_for = EXCLUDED.made_for, made_after_run = EXCLUDED.made_after_run,
+        updated_at = clock_timestamp()
   RETURNING f.post_id INTO pid;
   DELETE FROM memory.embeddings e WHERE e.kind = 'feed' AND e.ref_id = pid;   -- embedded again from the new text
   RETURN pid;
@@ -345,10 +357,20 @@ CREATE TRIGGER feed_drop_embeddings AFTER DELETE ON agentsql.feed_posts FOR EACH
 CREATE OR REPLACE FUNCTION agentsql.exec_search_feed(p_run uuid, executor text, p_query text, p_qvec float8[] DEFAULT NULL,
                                                      p_model text DEFAULT NULL, p_kind text DEFAULT NULL, p_limit int DEFAULT 5)
 RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; k int := least(greatest(coalesce(p_limit, 5), 1), 10); words text[]; tsq tsquery; out jsonb;
+DECLARE r agentsql.runs;
 BEGIN
   PERFORM agentsql.require_unasserted('exec_search_feed');   -- executor-only
   r := agentsql.fence(p_run, executor);
+  RETURN agentsql.feed_search(r.tenant_id, p_query, p_qvec, p_model, p_kind, p_limit);
+END $$;
+
+-- The search itself (also used when reviewing a finished run for reuse, to see what the feed has).
+CREATE OR REPLACE FUNCTION agentsql.feed_search(p_tenant text, p_query text, p_qvec float8[] DEFAULT NULL,
+                                                p_model text DEFAULT NULL, p_kind text DEFAULT NULL, p_limit int DEFAULT 5)
+RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE r record; k int := least(greatest(coalesce(p_limit, 5), 1), 10); words text[]; tsq tsquery; out jsonb;
+BEGIN
+  SELECT p_tenant AS tenant_id INTO r;
   words := ARRAY(SELECT DISTINCT w FROM regexp_split_to_table(lower(replace(coalesce(p_query, ''), '_', ' ')), '[^a-z0-9]+') w WHERE length(w) > 2
                  AND w NOT IN ('the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'want', 'need', 'some', 'into', 'about', 'tool', 'tools', 'use', 'using'));
   IF cardinality(words) > 0 THEN tsq := to_tsquery('simple', array_to_string(ARRAY(SELECT w || ':*' FROM unnest(words) w), ' | ')); END IF;
@@ -374,9 +396,11 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object(
            'kind', x.kind, 'name', x.name, 'what_it_does', x.summary, 'made_by', x.made_by_agent, 'made_for', x.made_for,
            'uses', x.uses, 'worked', x.successes, 'similarity', round(x.similarity::numeric, 3),
-           'recent_uses', (SELECT coalesce(jsonb_agg(jsonb_build_object('agent', u.agent_name, 'goal', u.goal, 'args', u.args,
+           -- how it was called, briefly: long arguments (the data passed in) are cut to their start
+           'recent_uses', (SELECT coalesce(jsonb_agg(jsonb_build_object('agent', u.agent_name, 'goal', left(u.goal, 200),
+                                              'args', CASE WHEN length(u.args::text) > 300 THEN to_jsonb(left(u.args::text, 300) || '…') ELSE u.args END,
                                               'result', left(u.result, 200), 'ok', u.ok) ORDER BY u.at DESC), '[]')
-                           FROM (SELECT * FROM agentsql.feed_uses u WHERE u.post_id = x.post_id ORDER BY u.at DESC LIMIT 3) u))
+                           FROM (SELECT * FROM agentsql.feed_uses u WHERE u.post_id = x.post_id ORDER BY u.at DESC LIMIT 2) u))
          ORDER BY x.score DESC), '[]')
     INTO out FROM ranked x;
   RETURN out;

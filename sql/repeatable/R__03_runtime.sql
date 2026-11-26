@@ -192,7 +192,7 @@ BEGIN
     ORDER BY (x.priority = 'interactive') DESC, x.created_at
     FOR UPDATE SKIP LOCKED LIMIT lim
   )
-  UPDATE agentsql.runs r SET status = 'running', lease_owner = executor,
+  UPDATE agentsql.runs r SET status = 'running', lease_owner = executor, executed_by = executor,
          lease_expires_at = now() + make_interval(secs => lease_seconds), attempt = r.attempt + 1,
          started_at = coalesce(r.started_at, clock_timestamp())
   FROM c WHERE r.run_id = c.run_id
@@ -208,7 +208,7 @@ BEGIN
   INSERT INTO agentsql.executors (executor_id) VALUES (executor)
   ON CONFLICT (executor_id) DO UPDATE SET last_heartbeat = now();
   RETURN QUERY
-  UPDATE agentsql.runs r SET status = 'running', lease_owner = executor,
+  UPDATE agentsql.runs r SET status = 'running', lease_owner = executor, executed_by = executor,
          lease_expires_at = now() + make_interval(secs => lease_seconds), attempt = r.attempt + 1,
          started_at = coalesce(r.started_at, clock_timestamp())
   WHERE r.run_id = (SELECT x.run_id FROM agentsql.runs x WHERE x.run_id = p_run AND x.status = 'runnable'
