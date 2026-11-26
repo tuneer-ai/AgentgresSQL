@@ -1,0 +1,342 @@
+\PassOptionsToPackage{obeyspaces,spaces}{url}
+\documentclass[sigconf, nonacm]{acmart}
+
+%%% do not modify the following VLDB block %%
+%%% VLDB block start %%%
+\usepackage{pvldb}% VLDB/PVLDB formatting overrides, see pvldb.sty for details.
+                      % Do not remove -- required for consistent proceedings
+                      % formatting across all VLDB submissions.
+%%% VLDB block end %%%
+
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{pgfplots}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\pgfplotsset{compat=1.17}
+
+\lstdefinestyle{sql}{language=SQL, basicstyle=\ttfamily\footnotesize, keywordstyle=\bfseries, columns=fullflexible,
+  keepspaces=true, showstringspaces=false, morekeywords={RETURNS,LANGUAGE,TRIGGER,AFTER,EACH,ROW,EXECUTE,FUNCTION,REFERENCES},
+  frame=none, xleftmargin=2pt, aboveskip=4pt, belowskip=4pt}
+\lstset{style=sql}
+\newcommand{\sys}{\textsc{AgentSQL}}
+\usepackage{url}
+% code names break at underscores, dots, commas and parentheses
+\def\UrlBreaks{\do\_\do\.\do\,\do\(\do\)\do\:\do\-}
+\DeclareUrlCommand\code{\def\UrlFont{\ttfamily\small}}
+
+\renewcommand\vldbdoi{XX.XX/XXX.XX}
+\renewcommand\vldbpages{XXX-XXX}
+\renewcommand\vldbavailabilityurl{https://github.com/mrmaheshdattamishra-crypto/AgentSQL}
+
+\begin{document}
+\title{One Feed, Many Agents: Breaking Agent Silos and Tool Sprawl with Shared, Evidence-Ranked Reuse in the Database}
+
+\author{Maheshdatta Mishra}
+\affiliation{%
+  \institution{Independent Researcher}
+  \city{Chicago}
+  \state{Illinois}
+  \country{USA}
+}
+
+\begin{abstract}
+LLM agents increasingly write their own tools, skills and helper agents. Where that work is kept decides who benefits from it. In today's harnesses it stays in one process, one folder or one machine. Agents on other servers and teams cannot see it, so they solve the same problem again. When they do keep what they write, every team ends up with its own near-identical tools and skills, and nothing records which of them work. We present a design in which agent-made artifacts live in the same database that runs the agents. A tool, skill or agent that an agent makes becomes a catalog row and a post in a shared \emph{feed}. Every later use adds an entry recording the run, the agent, the goal and whether it worked. Any run, on any server, finds posts by meaning and ranks them by their record. Agents decide for themselves what to keep, both during a run and in a review after it succeeds. Tools are kept only if they pass their own test, and all artifacts go through the same policy gate and grants as anything a person defines. We implement the design in \sys{} on PostgreSQL. On a recurring workload with Claude Sonnet 5.5, keeping and sharing artifacts cut cost by 13\% and time by 17\% at unchanged accuracy. After its tool existed, every recurring request used it rather than re-deriving code. Against Claude Code on the same model and data, \sys{} cost 29--40\% less. With three servers sharing one database, a tool built on one server was reused by another team's agent on another server, and a single policy was enforced on all three. We also report the first, unoptimized version, in which sharing \emph{raised} cost by 63\%, and what it took to reverse that.
+\end{abstract}
+
+\maketitle
+
+%%% do not modify the following VLDB block %%
+%%% VLDB block start %%%
+\vldbtopmatter
+%%% VLDB block end %%%
+
+\section{Introduction}
+
+Agents that only call tools written by people are giving way to agents that make their own. A model that needs a calculation can write a function and keep it~\cite{latm,creator,trove}. One that has worked out a procedure can write it down as a skill~\cite{agentskills,awm}. One that faces a recurring kind of work can define a helper agent for it~\cite{claudecode}. These artifacts are valuable for the same reason human-written code is: written once, they save effort every time they are used again~\cite{softwarereuse}.
+
+Where an agent keeps what it makes decides who can use it again. Coding agents keep skills, scripts and notes in folders~\cite{agentskills,claudecode}. Research systems keep a tool library or skill library in the agent's process or file system~\cite{voyager,latm,trove}. Either way the artifact is \emph{siloed}: an agent on another server, in another team or on another task cannot see it. The organization pays to solve the same problem again in every silo. Where people do share artifacts, by copying folders or publishing plugins, a second problem appears: \emph{sprawl}. Many near-identical tools and skills for the same problem pile up. None of them carries evidence of whether it works, and no one decides which one to use. Neither problem is about models. Both are data management problems: where shared state lives, how it is found, how it is kept consistent, and who may change it.
+
+We argue that agent-made artifacts belong in the database that runs the agents, and that the right interface to them is a \emph{feed}. Social media feeds solve a similar problem for people. Many individuals produce content, each consumer sees what is relevant, and engagement signals decide what rises. Humans learn most skills socially, by copying what visibly works for others rather than discovering it alone~\cite{bandura,henrich}. A feed of agent-made artifacts lets agents do the same. Each post says what an artifact does and what it was made for. Each use adds engagement with an outcome. Search ranks artifacts by meaning and track record. Because the feed is a set of tables beside the runs, policies and grants, it is shared by every executor on every server, and it is governed by the same rules as everything else.
+
+We build this into \sys{}~\cite{agentsql}, a runtime in which agent definitions, runs, steps, policies and memory are PostgreSQL tables, and stateless executors run the agent loop through fenced SQL functions. This paper adds four things.
+
+\textbf{Contributions.}
+\begin{itemize}
+\item \textbf{A shared, evidence-ranked feed of agent-made artifacts.} Tools, skills and agents made by agents are catalog rows plus feed posts with a ledger of uses. They are found by meaning and ranked by observed success, by any run on any executor (\S\ref{sec:feed}).
+\item \textbf{Deciding what to keep without being asked.} Agents keep what they make by intent during a run, and through an after-run review that sees recurrence evidence and the feed. Tools are admitted only if they pass their own test (\S\ref{sec:decide}).
+\item \textbf{Anti-sprawl and safety invariants enforced in SQL.} One artifact per name and an owner per artifact. Duplicates are routed to the existing artifact, and reviews skip work the feed already covers. Using an artifact never grants rights: built tools are sandboxed, written skills unlock only built tools, and created agents are gated by grants (\S\ref{sec:govern}).
+\item \textbf{An evaluation on a production model}, Claude Sonnet 5.5: against the same system without reuse, against Claude Code~\cite{claudecode} in three configurations, and across three servers sharing one database. It includes an unoptimized first version that \emph{lost} money, and an analysis of why (\S\ref{sec:eval}).
+\end{itemize}
+
+\section{Background and Running Example}
+\label{sec:background}
+
+\textbf{\sys{} in brief.} \sys{}~\cite{agentsql} stores models, tools, skills, agents and policies as versioned catalog tables. A run is a row, and each action an agent proposes is a row in a \code{steps} table. A \code{BEFORE INSERT} trigger, the \emph{gate}, marks each step allowed, blocked or awaiting approval in the transaction that records it. Executors are stateless processes that claim runs under leases the database fences, call the model, and execute allowed steps through tool adapters (SQL, HTTP, MCP~\cite{mcp}, sandboxed code, subagents). Any number of executors, on any servers, can share one database. Built-in tools such as \code{update_plan}, \code{load_skill} and \code{final_answer} are handled by the executor and pass through the same gate.
+
+\textbf{Running example.} An operations group has three teams. The east and west teams produce monthly sales reports: the median, nearest-rank 90th percentile and mean order amount per region, from a \code{sales_data(month)} tool. Finance checks vendor invoices against purchase orders, flagging duplicate invoice numbers and amounts more than 2\% off the PO, using an \code{invoices(vendor)} tool. Each team has its own agent, and the agents run on whichever server is free. The calculations are the same every month and for every vendor, and only the data changes. Without sharing, every request makes the model write the same code again. With per-team sharing, each team ends up with its own version. Finally, one vendor is under legal hold, and no agent on any server may read its invoices.
+
+\section{The Feed}
+\label{sec:feed}
+
+\subsection{Artifacts as catalog rows}
+
+An agent with the option \code{build_tools} gets a built-in \code{build_tool(name, description, language, params, code)}. A tool it builds is a Python or JavaScript function run in a sandbox with no network, files or database access. Arguments arrive in \code{input}, and the value of the last expression is the result. With \code{write_skills}, \code{write_skill(name, description, instructions, tools)} writes Markdown instructions for a kind of task. With \code{create_agents}, \code{create_agent(name, description, instructions, tools, skills, model)} defines an agent, plus an agent tool of the same name that calls it as a subagent. Each artifact is created through the same catalog functions people use (\code{create_tool}, \code{create_skill}, \code{create_agent}). It is versioned and owned by \code{agent:<maker>}, and it is marked with \code{built_by_agent} and \code{built_in_run}. Only the executor's fenced functions may set those marks (\S\ref{sec:govern}).
+
+\subsection{Posts and the use ledger}
+
+Making an artifact also posts it to the feed:
+
+\begin{lstlisting}
+CREATE TABLE feed_posts (
+  post_id uuid PRIMARY KEY, tenant_id text,
+  kind text CHECK (kind IN ('tool','skill','agent')),
+  name text, version int, summary text,  -- what it does
+  made_by_agent text, made_in_run uuid,
+  made_for text,                         -- that run's goal
+  made_after_run boolean,                -- by a review
+  uses int, successes int, last_used_at timestamptz,
+  UNIQUE (tenant_id, kind, name));
+CREATE TABLE feed_uses (
+  post_id uuid REFERENCES feed_posts ON DELETE CASCADE,
+  run_id uuid, agent_name text, goal text,
+  args jsonb, result text, ok boolean, at timestamptz);
+\end{lstlisting}
+
+An \code{AFTER UPDATE} trigger on \code{steps} records every use. When a step that calls a posted tool or agent, or loads a posted skill, reaches \code{committed} or \code{failed}, the trigger appends a row to \code{feed_uses} and updates the post's counters. Results from mocks, replays and shadow runs are excluded. This is the feed's engagement signal. Unlike likes or views, every use records an outcome, the goal it served and how the artifact was called. When an artifact's last version is deleted, its post goes with it. A post is embedded by the executor's background embedding worker as its kind, name, summary and the goal it was made for, and its vector is stored in pgvector beside the facts and plans of the agents' memory.
+
+\subsection{Discovery and ranking}
+
+Once a tenant's feed has posts, every run is offered a built-in \code{search_feed(query, kind)}. For a query $q$ with embedding $\mathbf{e}_q$, a post $p$ with $u_p$ uses and $s_p$ successes is scored by
+\begin{equation}
+\mathit{score}(p,q) = \big(\cos(\mathbf{e}_p,\mathbf{e}_q) + \tfrac12\min(r_w(p,q),1)\big)\cdot\Big(0.6 + 0.4\,\tfrac{s_p+1}{u_p+2}\Big),
+\end{equation}
+where $r_w$ is PostgreSQL's \code{ts_rank} of the post's text against the query's words, so search still works when no embedding model is configured. The second factor is the Laplace-smoothed success rate. A new post starts at $0.5$, so it is neither buried nor trusted, and artifacts that keep working rise over alternatives that keep failing. Each result carries its two most recent uses: who called it, for what goal, with which arguments, and whether it worked. This shows the agent how to call the artifact correctly the first time. Arguments are cut to 300 characters (\S\ref{sec:lesson}). The whole search is one SQL function over the post, use and embedding tables. It runs on whichever executor serves the run and needs no state outside the database.
+
+\subsection{Lazy exposure}
+
+A feed that every run could see in full would put every artifact's definition into every prompt. That would recreate sprawl inside the context window and raise the cost of every call. \sys{} therefore lets any agent \emph{call} an agent-built tool, because the gate admits them for every agent, but it \emph{sends} another agent's tool to the model only once the run has found it with \code{search_feed}, has used it, or is following a remembered plan that uses it. Skills written by other agents are listed under the same rule. Exposure is computed per turn from the run's own steps, so it needs no session state.
+
+\section{Deciding What to Keep}
+\label{sec:decide}
+
+Requiring people to ask for every tool defeats the purpose, and an agent that keeps everything produces sprawl. \sys{} lets the agent decide, at two points.
+
+\textbf{In the run.} An agent with any of the three options is told, in two sentences, when keeping something is worthwhile. It should keep something when the request will clearly recur, or when it is about to repeat code or a procedure. It should search the feed first, keep artifacts general, and skip one-offs.
+
+\textbf{After the run.} A model in the middle of a task underweights later reuse. So when a run succeeds, a review is queued if four conditions hold: the run is top-level and live; it used at least one tool; it made nothing itself; and \emph{it reused nothing from the feed}. A run that reused something already has its work in the feed. A background worker on any executor claims the review under a lease and shows the model:
+\begin{itemize}
+\item the request, the answer and the run's steps, including any code it ran;
+\item \emph{recurrence evidence}: earlier succeeded requests from the last 90 days whose content words overlap the current one by at least half, and whether the run reused a learned plan;
+\item what the feed already has for this request;
+\item which kinds of artifact the agent may make.
+\end{itemize}
+The model returns one decision, \code{none}, \code{tool}, \code{skill} or \code{agent}, with a reason that cites the evidence and the artifact's definition. Its instructions say that most runs should produce \code{none}.
+
+\textbf{Admission by test.} A tool proposed by a review must come with a test, \code{{args, expect}}. The worker runs the code in the sandbox before anything is written, and admits the tool only if the result equals \code{expect}. A decision that fails its test or any catalog check is recorded with the reason, and nothing is made. The review can run on a cheaper model (\code{review_model}) than the agent. Its cost is recorded per run.
+
+\textbf{Provenance.} What a review makes is owned by the agent that ran the task and marked \code{made_after_run}. The \code{reuse_reviews} table holds every decision, reason, rejection and cost, so an operator can audit why an artifact exists, or why one does not.
+
+\section{Governance and Anti-Sprawl Invariants}
+\label{sec:govern}
+
+Sharing artifacts across agents and teams is safe only if using one never grants more than the caller already has. A shared feed must also converge on few, good artifacts rather than many near-copies. \sys{} enforces the following invariants in SQL, inside the gate and the catalog guard, rather than in executor code.
+
+\textbf{I1: Using an artifact never grants rights.} An agent-built tool runs sandboxed and reaches no network, file or database, so any agent may call it with no further grant. A skill an agent writes may unlock only agent-built tools; the gate rejects \code{write_skill} with any other tool. Other tools may be named in the skill's instructions, and only agents that already have them can use them. A created agent may be given any catalog tool, but calling it requires \code{INVOKE} on the agent, and the new agent's own steps are checked against its own grants. In an enforced tenant, making anything requires \code{CREATE TOOL:code}, \code{CREATE SKILL} or \code{CREATE AGENT}, for the agent and, when the run acts with the caller's rights, for the caller too.
+
+\textbf{I2: Provenance cannot be forged.} The catalog guard sets \code{built_by_agent}, the owner and \code{built_in_run} only when the executor's own functions are making the artifact for the run's agent. These functions are \code{exec_build_tool}, \code{exec_write_skill}, \code{exec_create_agent} and the review's \code{apply_reuse_review}. They take effect only on an unasserted, trusted connection, and only after the gate's checks. Anywhere else the marks are carried over from the previous version or left empty. Marking a tool by hand would otherwise put it within every agent's reach.
+
+\textbf{I3: One artifact per name, owned by its maker.} Only the agent that made an artifact makes new versions of it. Another agent that tries the same name is told that the artifact is already in the feed and should be called. Names held by artifacts people made are refused outright. Agents cannot fork near-copies under the same name, and duplicates are routed to the one that exists.
+
+\textbf{I4: Coverage suppresses creation.} The in-run guidance and the review both see what the feed already has. Runs that reused an artifact are not reviewed at all. Each agent has caps on how many artifacts it may make (\code{max_built_tools}, \code{max_written_skills}, \code{max_created_agents}) and on their size.
+
+\textbf{I5: Rules live in one place.} Policies are rows evaluated by the gate on every executor. A rule added once applies to every agent on every server immediately, including agents and tools that did not exist when the rule was written.
+
+\section{Implementation}
+\label{sec:impl}
+
+The feed, the making functions and the review add about 600 lines of SQL across three repeatable scripts. The review worker adds about 100 lines of TypeScript. Five versioned migrations add the tables and columns (\code{feed_posts}, \code{feed_uses}, \code{reuse_reviews}, the provenance marks, and \code{runs.executed_by}, which records the executor that ran each run). The making logic is split into fenced entry points that the executor calls during a run (\code{exec_*}) and shared functions (\code{make_built_tool}, \code{make_written_skill}, \code{make_created_agent}). The review also uses the shared functions, so artifacts made after a run pass exactly the checks they would pass during one.
+
+Two provider-level changes proved necessary on a production model (\S\ref{sec:lesson}). First, Claude Sonnet 5.5 rejects requests that \emph{require} a tool call (\code{tool_choice: any}). The Anthropic adapter now retries such a model with \code{auto}, remembers the fallback per model name, and treats a plain-text reply as the answer when the agent has no output schema. Second, the adapter marks the system prompt, the tool definitions and the conversation so far for prompt caching~\cite{promptcaching}. It prices cache writes and reads with configurable multipliers, so that budgets and the costs reported below match the provider's bill.
+
+\section{Evaluation}
+\label{sec:eval}
+
+We ask four questions.
+\begin{itemize}
+\item \textbf{Q1:} Does keeping and sharing artifacts reduce cost and time on recurring work without hurting accuracy?
+\item \textbf{Q2:} Does it reduce sprawl and re-derivation?
+\item \textbf{Q3:} How does it compare with a strong single-machine harness, Claude Code, on the same model and data?
+\item \textbf{Q4:} Does reuse cross servers and teams, and is one rule enforced on every server?
+\end{itemize}
+
+\textbf{Setup.} All runs use Claude Sonnet 5.5 through the Anthropic API, priced at \$2 and \$10 per million input and output tokens, with cache writes at $1.25\times$ and reads at $0.05\times$ the input price. Reviews run on Claude Haiku 5.5 (\$0.10 and \$0.50). Costs are computed from the token usage each response reports. For Claude Code this matches the cost the tool itself reports to the cent. The database is PostgreSQL 16 with pgvector. Executors and Claude Code instances run on one 2-vCPU VM. \emph{Servers} are separate processes that share only the database (\sys{}) or a folder (Claude Code). Embedding search was off (\code{--embedder off}), so \code{search_feed} ranked by words and track record.
+
+\textbf{Workload.} The workload has 18 requests in a fixed interleaved order: 8 monthly reports (\S\ref{sec:background}), each for a new month and in one of three phrasings; 6 invoice checks for different vendors; and 4 one-offs (a percentage, a unit conversion, the region with the most orders, and an invoice count). Data are generated from fixed seeds, and every answer is checked against ground truth computed independently: medians and percentiles to within $0.01$, invoice sets exactly. The agent has \code{sales_data}, \code{invoices} and \code{run_python}. In the \emph{on} configuration it may also build tools, write skills and create agents. Scripts and raw results are in the repository (\code{bench/}).
+
+\subsection{Q1: Cost, time and accuracy}
+
+\begin{table}[t]
+\caption{Keeping and sharing artifacts on 18 requests (Claude Sonnet 5.5). ``2nd half'' is the later half of each recurring family, after artifacts exist.}
+\label{tab:reuse}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & Reuse off & Reuse on \\
+\midrule
+Accuracy & 18/18 & 18/18 \\
+Total cost (runs + reviews) & \$0.393 & \textbf{\$0.342} ($-13\%$) \\
+\quad of which reviews & -- & \$0.005 \\
+Model calls per request & 3.67 & \textbf{3.00} \\
+Seconds per request & 13.8 & \textbf{11.5} ($-17\%$) \\
+Input / output tokens per request & 7{,}288 / 1{,}555 & 12{,}061 / 1{,}093 \\
+Reports, 2nd half, cost per request & \$0.0261 & \textbf{\$0.0218} ($-16\%$) \\
+Invoices, 2nd half, cost per request & \$0.0238 & \textbf{\$0.0168} ($-29\%$) \\
+One-offs, 2nd half, cost per request & \$0.0140 & \$0.0173 ($+24\%$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:reuse} compares the agent with and without the ability to keep artifacts. With reuse on, the agent answered every request correctly, cost 13\% less in total and took 17\% less time per request. The saving comes from what the model no longer has to do. Once a tool exists, a request needs one model call fewer: the model calls the tool instead of writing code and then checking its output. Output tokens fall by 30\%. Input tokens rise by 65\%, from the feed search and its results and the extra tool definitions. Prompt caching makes most of that increase cheap. One-offs cost 24\% more with reuse on, because they pay for the feed's overhead and gain nothing. The after-run reviews cost half a cent for the whole workload: they run on a cheap model, and only on runs that reused nothing.
+
+\subsection{Q2: Sprawl and re-derivation}
+
+\begin{table}[t]
+\caption{What was kept and how it was used. Re-derived: requests of a family that wrote its code again after the family's artifact existed.}
+\label{tab:sprawl}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & First version (\S\ref{sec:lesson}) & Final version \\
+\midrule
+Artifacts made & 2 tools, 1 skill & 2 tools \\
+Artifacts per problem family & 1.5 (report: tool + skill) & \textbf{1.0} \\
+Uses after creation (worked) & 13 (13) & 11 (11) \\
+Re-derived after artifact existed & 4 of 11 & \textbf{0 of 11} \\
+Made for one-offs & 0 & 0 \\
+Reviews: made / none / rejected & 3 / 15 / 0 & 2 / 4 / 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:sprawl} shows that the final version converges on one artifact per problem family. After a review of request~1 built \code{group_order_stats}, all seven later reports used it. After request~5, \code{reconcile_invoices_vs_po} served all four later invoice checks. In neither family did a later request write the code again. One proposal was rejected: after request~2, a review proposed an invoice tool whose test failed with a \code{NameError}, so nothing was made. The next invoice review produced a working tool. No artifact was made for the four one-offs.
+
+The first version illustrates sprawl. It reviewed every run, including runs that had just reused a tool, and its review then wrote a skill (\code{monthly-region-order-stats}) for a family the tool already covered. Later reports loaded the skill \emph{and} ran new code beside the tool: 4 of 11 recurring requests re-derived code after the artifacts existed. Invariant~I4, which stops reviewing runs that reused an artifact, removed this.
+
+\subsection{Q3: Against Claude Code}
+
+We ran the same 18 requests through Claude Code 2.1.332 in headless mode (\code{claude -p}) on the same model. It got the same two data tools over MCP and its own Bash and Python for computing, and was graded by the same checks. We ran it in three configurations: \emph{fresh} (a new folder per request); \emph{kept} (one folder for all requests, in which Claude Code may save scripts or notes); and \emph{guided} (one folder with a \code{CLAUDE.md} asking it to save reusable scripts in \code{./tools}, list them and reuse them). The guided configuration is the nearest analogue of keeping artifacts in a harness.
+
+\begin{table}[t]
+\caption{The same workload through Claude Code (Claude Sonnet 5.5). All configurations answered 18/18 correctly.}
+\label{tab:cc}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & Cost & Calls/turns & Sec./req. & Input tok./req. \\
+\midrule
+Claude Code, fresh & \$0.552 & 3.9 & 8.0 & 70{,}850 \\
+Claude Code, kept & \$0.481 & 3.9 & 8.6 & 70{,}787 \\
+Claude Code, guided & \$0.566 & 4.4 & 8.8 & 71{,}321 \\
+\sys{}, reuse off & \$0.393 & 3.7 & 13.8 & 7{,}288 \\
+\sys{}, reuse on & \textbf{\$0.342} & \textbf{3.0} & 11.5 & 12{,}061 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.88\columnwidth, height=4.6cm, xmin=0, xmax=0.7, bar width=7pt,
+  symbolic y coords={{AgentSQL on},{AgentSQL off},{CC kept},{CC fresh},{CC guided}}, ytick=data,
+  xlabel={Total cost for 18 requests (USD)}, nodes near coords, nodes near coords align={horizontal},
+  every node near coord/.append style={font=\scriptsize, /pgf/number format/fixed, /pgf/number format/precision=3},
+  y tick label style={font=\small}, enlarge y limits=0.15]
+\addplot coordinates {(0.342,{AgentSQL on}) (0.393,{AgentSQL off}) (0.481,{CC kept}) (0.552,{CC fresh}) (0.566,{CC guided})};
+\end{axis}
+\end{tikzpicture}
+\caption{Cost of the 18-request workload. Moving from Claude Code (fresh) to \sys{} without reuse saves 29\%, a harness-footprint effect; keeping and sharing artifacts saves a further 13\%.}
+\label{fig:cost}
+\end{figure}
+
+Table~\ref{tab:cc} and Figure~\ref{fig:cost} show that every configuration was fully accurate, so the differences are in cost and time. The cost difference has two separable parts.
+\begin{itemize}
+\item \textbf{Harness footprint (29\%).} Moving from Claude Code (fresh) to \sys{} without reuse lowers cost from \$0.552 to \$0.393. Claude Code sends about 71{,}000 input tokens per request, about 64{,}000 of them read from cache. These are its general-purpose system prompt and tool definitions, repeated on each of about four calls. \sys{} sends an agent's instructions and its own tools: about 7{,}300 tokens.
+\item \textbf{Reuse (13\%).} Keeping and sharing artifacts then lowers cost to \$0.342. This is the effect this paper is about.
+\end{itemize}
+Against the best Claude Code configuration (kept, \$0.481), \sys{} with reuse costs 29\% less.
+
+Claude Code's own reuse did not pay on this workload. Guided, it saved two good scripts and reused them on every later request. But reading the notes and calling the scripts added half a turn per request, and its cost per request stayed flat: most of what it pays is the fixed prompt, which reuse cannot shrink. Kept, it saved nothing, and it was cheaper than fresh only because the prompt cache stays warm in one folder.
+
+Claude Code was faster: 8.0--8.8\,s per request against 11.5\,s. \sys{} records every step transactionally and starts a sandboxed Python interpreter for each calculation. Neither has been tuned for latency.
+
+\subsection{Q4: Many servers, one database}
+
+\begin{table}[t]
+\caption{Ten requests across three servers. Phase 1: server-a (east). Phase 2: server-b and server-c concurrently (west, finance), server-a stopped. Phase 3: all three, a vendor under legal hold. All configurations answered 10/10 correctly and blocked the held vendor on every server. CC: Claude Code.}
+\label{tab:multi}
+\small
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+ & Cost & Ph.~2/req. & Hold \\
+\midrule
+\sys{}, 3 executors, 1 DB & \textbf{\$0.118} & \textbf{\$0.0139} & 1 policy \\
+CC, disk per server & \$0.319 & \$0.0284 & 3 hooks \\
+CC, shared folder & \$0.320 & \$0.0361 & 3 hooks \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three phases test whether reuse crosses servers and teams and whether one rule holds everywhere.
+\begin{enumerate}
+\item Only server-a runs. The east team's agent, the only one allowed to build tools, produces two reports and an invoice check.
+\item Server-a is stopped, and server-b and server-c run concurrently. The west team's agent produces two reports, and finance's agent two invoice checks. Neither agent may make anything.
+\item All three servers run. Each team asks for an invoice check on the vendor under legal hold.
+\end{enumerate}
+\sys{} uses three executor processes sharing only a PostgreSQL database, with the hold as one policy on the \code{invoices} tool. Claude Code uses one instance per server, each with its own home and settings and the hold installed as a \code{PreToolUse} hook. We ran it with a disk per server and with all three sharing one folder, in which the east instance has the guided \code{CLAUDE.md}.
+
+On \sys{}, the review of the east agent's invoice check on server-a built \code{invoice_duplicates_and_po_variance}. In phase~2 the finance agent, a different agent with no right to build anything, found the tool in the feed and used it on server-b. It used it twice, and both uses worked. \code{runs.executed_by} and the use ledger record which server ran each run and which agent used the tool, where, and with what result. This time no review built a report tool, so the west agent wrote its report code itself; in an earlier attempt, a report tool was built and reused as well. In phase~3 the policy blocked the \code{invoices} call on server-a, server-b and server-c, before any data was read.
+
+On Claude Code, the scripts server-a kept on its own disk were invisible to server-b and server-c. With a shared folder they were visible, but phase-2 requests cost more (\$0.0361 against \$0.0284), because instances read the notes and scripts. Nothing recorded which instance used which script or whether it worked. The hooks enforced the hold on every server, as three copies of the same configuration.
+
+\subsection{Lessons from the first version}
+\label{sec:lesson}
+
+The first version of the design worked functionally but cost 63\% \emph{more} with reuse than without: \$1.32 against \$0.81, priced then at an assumed \$3/\$15 per million tokens and without caching. Its output tokens fell by 22\%, but its input tokens rose by 81\%, and its reviews, run on the agent's model, accounted for 21\% of its cost. Four causes mattered:
+\begin{enumerate}
+\item there was no prompt caching, so every byte of added tool definitions was paid in full on every call;
+\item the built-in tool descriptions and guidance were long;
+\item feed results included the full arguments of earlier uses, which were whole data sets;
+\item every successful run was reviewed, including runs that had just reused an artifact.
+\end{enumerate}
+The fixes were caching, terse descriptions, arguments cut to 300 characters, reviews skipped for covered runs, and reviews on a cheaper model. With them, the same mechanism saves 13\%. Two lessons follow. First, reuse saves output and calls but costs input on every call, so its net benefit depends on keeping the overhead of discovery small and cached. Second, an unconditional review produces sprawl as well as cost: in the first version it wrote a skill that duplicated an existing tool.
+
+\subsection{Threats to validity}
+
+Each configuration was run once, and model behavior varies between runs; in Q4, for example, a report tool was built in one attempt and not in the other. The tasks are small: one data call and one calculation, so reuse can save only the code the model would otherwise rewrite. Longer procedures should benefit more, but we did not measure them. The servers were processes on one machine. Database load from many executors was studied for the core runtime in~\cite{agentsql}, but not with the feed. Claude Code is a general-purpose coding agent, and this workload is the narrow, recurring kind for which our design is intended. We report Claude Code's cost from its own token usage at the same prices, and it matches the cost Claude Code reports.
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Tool making and skill libraries.} LATM~\cite{latm} separates a tool-making model from a tool-using one. CREATOR~\cite{creator} has the model create tools for abstract reasoning. TroVE~\cite{trove} induces a verified toolbox and prunes it to keep it small, a concern close to sprawl. Voyager~\cite{voyager} grows a skill library of code in an embodied setting. These systems show that models can write tools worth keeping. Their libraries live in one agent's process, they are judged offline or by the same agent, and they are not shared across agents, servers or teams under access control. Toolformer~\cite{toolformer} teaches models to \emph{use} tools, which is complementary.
+
+\textbf{Experience and workflow memory.} Agent Workflow Memory~\cite{awm}, ExpeL~\cite{expel}, Reflexion~\cite{reflexion} and agentic plan caching~\cite{apc} reuse past trajectories, insights or plans. \sys{}'s plan memory~\cite{agentsql} belongs to this line. The feed is complementary: it shares executable artifacts rather than traces, and it ranks them by an outcome ledger that every executor writes.
+
+\textbf{Harness-local reuse.} Agent Skills~\cite{agentskills} and Claude Code's skills, subagents and plugins~\cite{claudecode} package instructions and code as files that a model loads when relevant, shared by version control or marketplaces. They are made by people, or by agents on request, and they carry no record of use. Section~\ref{sec:eval} shows that, on a recurring workload, file-based reuse cannot overcome a large fixed prompt and does not cross machines unless a folder is shared, and even then without accountability.
+
+\textbf{Databases as runtimes.} DBOS~\cite{dbos} and durable-execution engines~\cite{durablefunctions,temporal} keep workflow state in a database or log so that stateless workers can resume it. Active databases~\cite{activedb,hipac} attach rules to data changes, as \sys{}'s gate does. We extend that design point from execution state to learned, shared capability.
+
+\textbf{Social learning.} People acquire most skills by observing and copying others, and selectively copy what visibly succeeds~\cite{bandura,henrich}. A feed with an outcome ledger and success-weighted ranking gives agents the same mechanism, and keeps it auditable.
+
+\section{Limitations and Future Work}
+
+A review can only be as discerning as its model, and it may keep too much or too little. Our admission test applies only to tools, and skills and agents are admitted on the model's judgment. At larger scale, the feed will need curation: merging near-duplicates found by embedding similarity, retiring artifacts whose success rate falls, and optionally requiring human approval before an artifact made by one team is shown to others. The governance model supports the last through policies on \code{search_feed} and grants. The latency overhead relative to Claude Code needs work, and multi-machine experiments with a managed database, and with many executors writing the use ledger, are next.
+
+\section{Conclusion}
+
+Agents that make their own tools, skills and agents create value that today is trapped where it was made, or copied until no one knows which version works. Putting those artifacts and a ledger of their uses in the database that runs the agents turns reuse into a query, makes the feed shared by every server and team, and subjects it to the same rules as everything else. On a production model, this cut cost and time on recurring work at full accuracy. It converged on one artifact per problem, cost less than a leading coding agent, and carried a tool from one server and team to another under a single policy. It did so only after we treated the overhead of discovery as carefully as the reuse itself.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
