@@ -31,12 +31,12 @@ It prints a link with the access token in it:
 
 ```
 AgentSQL Studio on http://127.0.0.1:7700/?token=3f9c…
-  executor: running in this process; SQL console: SQL only (start with --proxy for AgentSQL statements)
+  executor: running in this process; SQL console: plain SQL (pass --proxy for native statements)
 ```
 
 Open the link. The browser keeps the token, so later visits to `http://127.0.0.1:7700/` sign straight in.
 
-To let the SQL console run AgentSQL statements such as `CREATE AGENT`, `CREATE TOOL` and `RUN AGENT`, start [agentsql-proxy](../proxy/README.md) and pass a connection through it:
+To let the SQL console run AgentSQL statements such as `CREATE AGENT`, `CREATE TOOL` and `RUN AGENT`, start [agentsql-proxy](native-sql.md#running-it) and pass a connection through it:
 
 ```bash
 agentsql-proxy --listen 127.0.0.1:6432 &
@@ -53,7 +53,7 @@ npx agentsql studio --db postgres://localhost/agents \
 | `--port <n>` | `7700` | The port to listen on. |
 | `--host <addr>` | `127.0.0.1` | The address to bind to. Keep the default unless you put the studio behind a proxy with TLS. |
 | `--token <t>` | random | The access token. `AGENTSQL_STUDIO_TOKEN` also sets it. |
-| `--executor` | off | Run an executor inside the studio process. Runs started from the studio then make progress, and evals can run from the Evals page. Without it, run `agentsql executor` separately. |
+| `--executor` | off | Run an executor inside the studio process. Runs started from the studio then make progress. Without it, run `agentsql executor` separately. Evals run from the Evals page either way: without `--executor`, the studio starts one for the eval. |
 | `--mcp <file>` | none | MCP servers for that executor, in the same format as `agentsql executor --mcp`. |
 | `--proxy <url>` | none | A connection through agentsql-proxy, used only by the SQL console. |
 | `--verbose` | off | Show the in-process executor's log. |
@@ -87,6 +87,7 @@ Model keys stay on the machine that runs the executor. A model stores a referenc
 | **Workspace Agents** | Every agent with its model, tools, runs, success rate and cost, and Export for several agents at once. An agent's page has its instructions, answer schema, limits, policies, versions (switch the active one), runs and SQL, plus Run, Chat, Edit and Export. |
 | **New agent / Edit** | Name, model, instructions, tools grouped by kind, skills, the answer fields, behaviour (plan first, self-review, to-do list, plan sign-off), limits, budget and memory scope. The SQL preview updates as you type. Saving an existing agent makes a new version. |
 | **Tools & integrations** | Every tool by kind. New tool has a form per kind: SQL query, sandboxed code, your function (HTTP, Lambda or local command), HTTP API, MCP tool, and another agent. It also sets what the tool changes (read or write), the idempotency key, timeout, retries and result size cap. |
+| **Templates** | Bundles shipped with the studio (refund agent, on-call agent, Atlas) to import with one of your models, and **Import an agent** for your own files. |
 | **Skills** | Import a skill from a SKILL.md folder (zip or paste), read its files, attach it to agents, publish or retire it. |
 | **Runs** | Every run, filtered by agent, status, mode or text. A run page has the turn-by-turn timeline, subagent runs, approvals, input and output, plus Cancel, Replay and Feedback. Feedback records the outcome, which memory uses to score plans. |
 | **Memory** | Scope settings (the extractor model that writes readable plan wording, facts, how fast old evidence fades), and a button to write wording for plans that only have the template's. Per scope: runs that used memory, reuse rate over time, cost per successful run, plans (open one to see its steps, where each argument came from and the runs it learned from; retire it, make it active, or draft a skill from it), branches per goal, a lookup playground, facts, extraction jobs and the lookup log. |

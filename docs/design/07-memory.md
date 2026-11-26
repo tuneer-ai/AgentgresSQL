@@ -190,5 +190,6 @@ User guide: [docs/memory.md](../memory.md). Differences from the design above:
 - **Structural match** requires the flow to have worked for ≥ 2 distinct goals and scores on pooled evidence; no graph-edit distance yet.
 - **Procedures** are derived from plan nodes at query time (`memory.match_procedure`), not a separate table.
 - **Facts** are extracted from read-tool results when the scope opts in, plus model-proposed facts at confidence 0.7.
-- **Not yet:** pgvector/model embeddings (hashing embedding remains), `match_scenarios`, `search_events`, `ingest_event` and the log-miner agent, RLS and `SECURITY DEFINER` grants, near-duplicate clustering, memory service mode.
+- **Embeddings** (added after 0.3.0): executors embed facts, plans and messages with an embedding model, compared with pgvector when installed; without a model, the hashing embedding remains. See [Search by meaning](../memory.md#search-by-meaning).
+- **Not yet:** `match_scenarios`, `search_events`, `ingest_event` and the log-miner agent, RLS and `SECURITY DEFINER` grants, near-duplicate clustering, memory service mode.
 - **Open question 1** now has a harness: `evals/extraction/cases.json` and `agentsql memory eval-extraction`.

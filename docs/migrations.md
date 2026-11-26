@@ -29,7 +29,7 @@ Versioned migrations run before repeatables. A versioned migration therefore can
 ```bash
 agentsql migrate --db <spec>                 # apply what is pending
 agentsql migrate status --db <spec>          # applied / pending / changed, per file
-agentsql migrate new "add thread tags"       # creates sql/migrations/V0002__add_thread_tags.sql
+agentsql migrate new "add thread tags"       # creates the next file, e.g. sql/migrations/V0014__add_thread_tags.sql
 ```
 
 `AgentSQL.open()`, and so every CLI command, applies pending migrations unless you pass `{ migrate: false }`. When nothing changed, this costs two small queries. In production you may prefer to run `agentsql migrate` as a deploy step and open clients with `migrate: false`.
@@ -39,7 +39,7 @@ From code:
 ```ts
 import { runMigrations, migrationStatus } from 'agentsql';
 await runMigrations(db);                       // returns the files it applied
-await migrationStatus(db);                     // [{ file, kind, version, state, appliedAt }]
+await migrationStatus(db);                     // [{ file, kind, version, description, checksum, state, appliedAt }]
 ```
 
 ## Guarantees

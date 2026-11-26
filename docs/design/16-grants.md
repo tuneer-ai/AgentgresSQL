@@ -1,6 +1,6 @@
 # GRANT and REVOKE for agents: design and plan
 
-Status: proposal. Decisions marked **[decide]** need a call before the phase that depends on them.
+Status: phases 1 and 2 are implemented in open source (see [Plan](#plan)); later phases are in the managed version. Decisions marked **[decide]** need a call before the phase that depends on them.
 
 ## Contents
 
@@ -87,7 +87,7 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
   - Open tenants keep the old behaviour. Every run still gets its own Python process.
 - **Steering someone's run** (answering its questions, adding to it while it runs) is for the person who started it, or an ADMIN: the run acts with their rights. `OPERATE` lets others cancel, replay and rate runs, and start their own on a conversation they may read.
 - **The eval gate** a version must pass is the previous version's, unless someone who may `MANAGE` the agent changes it. **Budgets** someone set can be changed by them or an ADMIN.
-- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. A deleted memory scope takes its plans, facts and goal graphs with it, and a deleted dataset takes its cases. The same holds for everything an agent definition names: its tools, its subagents, its skills' tools, its model and reviewer model, its memory scope and its required eval. The author must hold the matching privilege when saving, and the agent gets its own grant, which goes when the object goes. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `final_answer`).
+- **Names are reused safely.** Deleting the last version of an object deletes the grants on it, so whoever later creates the same name inherits nothing. A deleted memory scope takes its plans, facts and goal graphs with it, and a deleted dataset takes its cases. The same holds for everything an agent definition names: its tools, its subagents, its skills' tools, its model and reviewer model, its memory scope and its required eval. The author must hold the matching privilege when saving, and the agent gets its own grant, which goes when the object goes. Tools can't take a built-in tool's name (`update_plan`, `ask_user`, `load_skill`, `read_skill_file`, `search_tools`, `search_feed`, `build_tool`, `write_skill`, `create_agent`, `final_answer`; AS103).
 - **Below a `RUN AS OWNER` agent,** subagents act with the owner's grants (caller rights, with the owner as the caller). Changing the agent's owner turns `RUN AS OWNER` off until it is granted again.
 - **Reading memory.** `READ` on a scope shows the plans learned there, including the normalized requests they were learned from: grant it as you would `VIEW SUMMARY` on the agents that use the scope.
 - **Open mode is open.** While a tenant is open, anyone can switch it to enforced and become its ADMIN. Agents saved while it was open get their grants recorded unchecked when it is enforced: enforce before letting other people in.
@@ -97,6 +97,8 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
 - **Functions not in the SQL reference** (`start_run`, `deliver_answer`, `exec_*`, `bundle_drift` …) are internal: they assume their caller has already checked. The client and the gateway never expose them.
 
 ## Where we are today
+
+This section describes AgentSQL before phase 1, the starting point of this design. Phases 1 and 2 have since changed the points about `principal()`, `invoker`, `approver_role` and `decided_by`: see the README's *Access* section.
 
 - `agentsql.tenant()` and `agentsql.principal()` read session settings that any client can set. Tenant isolation is a `WHERE tenant_id = agentsql.tenant()` in each query, not row-level security.
 - No function is `SECURITY DEFINER`. Every caller needs, and has, direct access to every table, so anyone who can connect can update `agentsql.runs` or delete a policy.
@@ -192,8 +194,8 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
 | Cancel, replay, outcome | `cancel_run`, `replay_run`, `record_outcome` | `OPERATE` on the agent (replay also needs `VIEW TRACE`) |
 | Read runs, steps, messages | Row-level security on tables or views (phase 3) | Rule 5 |
 | Read or write memory | `memory.*` functions; row-level security | `READ` / `WRITE` on the scope |
-| Run an eval | `run_eval` | `RUN` on the eval, plus `INVOKE` on its agent |
-| Grant or revoke | `agentsql.grant`, `agentsql.revoke` | Owner, `MANAGE`, or grant option |
+| Run an eval | `eval_start` (used by `runEval` and `agentsql eval`) | `RUN` on the eval, plus `INVOKE` on its agent |
+| Grant or revoke | `agentsql.grant_privilege`, `agentsql.revoke_privilege` | Owner, `MANAGE`, or grant option |
 
 In the gate, a failed check blocks the step the same way a policy does. It's recorded in `policy_result` as `{"policy": "privilege", "outcome": "deny", "message": "refund_agent lacks EXECUTE on issue_refund"}`, so the agent's recovery handles it and the trace shows it. Outside the gate, a failed check raises `AS450 permission denied`, followed by what was missing (`AS403` was already taken by fan-out limits). Revoking a grant that others depend on, without `CASCADE`, raises `AS451`.
 
@@ -296,7 +298,7 @@ Until phase 3b ships, the docs say "enforced for every call that goes through Ag
 
 ## Grammar
 
-Native SQL, translated by agentsql-proxy into calls to `agentsql.grant` and `agentsql.revoke`. The object keywords (`AGENT`, `TOOL`, `SKILL`, `MEMORY SCOPE` …) aren't Postgres object types, so the proxy can tell these statements apart from Postgres's own `GRANT … ON TABLE`, which it passes through unchanged.
+Native SQL, translated by agentsql-proxy into calls to `agentsql.grant_privilege` and `agentsql.revoke_privilege`. The open-source proxy accepts the statements below except those with groups (`CREATE GROUP`, `TO GROUP`, `MEMBER OF`), `IMPERSONATE` and `SHOW WHO CAN CAUSE`, which are for the managed version or later; see [native-sql.md](../native-sql.md#access) for what it accepts. The object keywords (`AGENT`, `TOOL`, `SKILL`, `MEMORY SCOPE` …) aren't Postgres object types, so the proxy can tell these statements apart from Postgres's own `GRANT … ON TABLE`, which it passes through unchanged.
 
 ```sql
 -- principals and groups
@@ -397,7 +399,7 @@ Each phase is a separate PR, and each leaves `main` working.
 | Phase | Scope | Size |
 |---|---|---|
 | **1. Identity** (core done; groups and `IMPERSONATE` in managed) | `principals`, `memberships`, `IMPERSONATE`; `principal()` and `tenant()` honoured only when allowed; tenant membership; `decided_by = principal()`; owner columns; `grant_log` | M |
-| **2. Grants** (done; separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy (next) | L |
+| **2. Grants** (done; separate approvers in managed) | `grants` table, `has_privilege`, `grant`/`revoke` with grant option and `CASCADE`/`RESTRICT`; checks at every entry point in the table above, the gate included; rule 1 on create and alter; caller rights at every step, `GRANT … WITH TOOLS` bundles, `RUN AS OWNER` with its grant; `APPROVE` with separation of duties; the security mode for existing databases; `show_grants_for` / `show_grants_on`; native `GRANT`/`REVOKE`/`SHOW GRANTS` in the proxy | L |
 | **3. Lockdown** (managed) | `SECURITY DEFINER` API owned by `agentsql_owner`; revoke direct table access from everyone but the executor; row-level security for tenants and run visibility (summary vs trace); readable views for the studio and SDK | L |
 | **3b. External tools** (managed) | `exec_authorize` and signed step authorizations (HMAC per endpoint); `x-agentsql-authorization: v2` on function, HTTP and MCP calls next to today's `v1`; checkers for Node, Python and Go; the tool broker with credential references, single-use checks, egress allow-lists and `broker = required`; key rotation | L |
 | **4. Visibility** (managed) | `who_can_cause` across agent chains; studio Access tabs, People & groups, Who-can explorer; docs; upgrade guide | M |

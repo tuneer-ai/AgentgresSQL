@@ -141,7 +141,7 @@ Choose the model with `--embedder` (or `AGENTSQL_EMBEDDER`) on `agentsql executo
 | `bedrock:<model id>` | Amazon Titan Text Embeddings (`amazon.titan-embed-text-v2:0`) or Cohere Embed | AWS credentials, `AWS_REGION` |
 | `off` | Nothing: words only | |
 
-The local model needs the optional dependency `@huggingface/transformers` (installed by `npm install`; `--omit=optional` leaves it out). `AGENTSQL_EMBED_MODEL_DIR` points at models already on disk (no download); `AGENTSQL_EMBED_CACHE_DIR` sets where downloads go.
+The local model needs the optional dependency `@huggingface/transformers` (installed by `npm install`; `--omit=optional` leaves it out). `AGENTSQL_EMBED_MODEL_DIR` points at models already on disk (no download); `AGENTSQL_EMBED_CACHE_DIR` sets where downloads go, and `AGENTSQL_EMBED_DTYPE` the local model's precision (default `q8`).
 
 **pgvector** is used when the database has it: AgentSQL creates the extension if the server offers it, keeps a `vector` copy of each embedding and compares in C. Without it the same search runs in plain SQL, which is fine for thousands of items. PGlite always uses plain SQL.
 
@@ -195,5 +195,5 @@ Each case reports `coverage`, `tool_named`, `no_leaks`, `placeholders` and `rule
 - Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).
 - pgvector search is exact (no approximate index yet): fast enough for agent memory up to hundreds of thousands of items.
 - Branch conditions are only looked for in the branch point's own results.
-- Facts are a SQL API; agents don't read them during runs yet.
+- Facts are a SQL API. There is no built-in recall step: agents read and write them through SQL tools you give them, as Atlas's `recall` and `remember` do.
 - The log-mining agent and memory as a separate service are later phases.

@@ -103,7 +103,7 @@ export DB=postgres://postgres:postgres@127.0.0.1:5432/oncall       # straight to
 ### Install the schema
 
 ```bash
-agentsql migrate --db "$PROXY"        # → 10 file(s) applied
+agentsql migrate --db "$PROXY"        # → 25 file(s) applied
 agentsql migrate status --db "$PROXY" # applied / pending / changed, per file
 ```
 
@@ -131,7 +131,7 @@ All three write the same rows. To see what a native statement becomes, without a
 | File | What it is |
 |---|---|
 | `01_data.sql` | Tables the agent works with: services, deploys, incidents |
-| `02_tools.sql` | The model and nine tools of five kinds |
+| `02_tools.sql` | The model and ten tools of five kinds |
 | `03_agents.sql` | A log-analyst subagent and the on-call agent |
 | `04_policies.sql` | Six policies and their tests |
 | `05_evals.sql` | An eval dataset and scorers |
@@ -456,7 +456,7 @@ How it works in a run:
 1. The agent's prompt lists each attached skill's **name and description** only.
 2. When a task matches, the model calls the built-in `load_skill(name)`. That is a step like any other: gated, recorded, with the skill version.
 3. Loading returns the instructions and the list of files; `read_skill_file(name, path)` reads one.
-4. Tools in `allowed-tools` become callable **only after** the skill is loaded. `rollback_deploy` is not in the agent's tool list at all; calling it earlier is blocked with "load skill rollback-procedure first".
+4. Tools in `allowed-tools` become callable **only after** the skill is loaded. `rollback_deploy` is not in the agent's tool list at all; calling it earlier is blocked with `tool "rollback_deploy" is unlocked by skill rollback-procedure; load it first with load_skill`.
 5. Policies can target a skill (section 9) and apply only to runs that loaded it.
 
 Import the folder (a CLI step), then attach it to an agent in SQL:
@@ -677,7 +677,7 @@ export ANTHROPIC_API_KEY=…            # in your shell; never in the database
 agentsql executor --db "$DB" --mcp examples/oncall/mcp.json
 ```
 
-The executor needs every secret your tools and models reference (`ANTHROPIC_API_KEY`, `OPS_SIGNING_KEY`, `OPS_API_TOKEN`) in its environment, plus the MCP config. It connects straight to Postgres (`$DB`); people and apps go through the proxy. Options: `--concurrency n` (runs at once, default 10), `--quiet`, `--allow-local-functions` (for `TARGET COMMAND` tools), `--tenant`.
+The executor needs every secret your tools and models reference (`ANTHROPIC_API_KEY`, `OPS_SIGNING_KEY`, `OPS_API_TOKEN`) in its environment, plus the MCP config. It connects straight to Postgres (`$DB`); people and apps go through the proxy. Options: `--concurrency n` (runs at once, default 10), `--quiet`, `--allow-local-functions` (for `TARGET COMMAND` tools), `--tenant`, `--id <name>` (recorded on the runs it does, in `runs.executed_by`), `--embedder` (see [memory](memory.md#search-by-meaning)).
 
 ### 10.2 Start a run
 
@@ -713,9 +713,9 @@ SHOW RUN '7f1c…';
 | 5 | `error_rate` (5 minutes), `notify_team('#team-payments', …)` | committed |
 | 6 | `final_answer`: `{"action": "rolled_back", "incident_id": 2, "reply": "…"}` | committed |
 
-Step statuses: `proposed` → `allowed` → `running` → `committed`, or `blocked` (the gate said no; the model sees why), `awaiting_approval`, or `failed` (the tool failed; the model sees the error).
+Step statuses: `proposed` → `allowed` → `running` → `committed`; or `blocked` (the gate said no; the model sees why), `awaiting_approval`, `failed` (the tool failed; the model sees the error), or `cancelled` (the run was cancelled).
 
-The run's status is in `agentsql.runs`: `running`, `waiting` (on an approval, a subagent or a user's answer, holding no executor), `succeeded`, `failed`, `budget_exceeded`, `timed_out` or `cancelled`.
+The run's status is in `agentsql.runs`: `runnable` (ready for an executor), `running`, `waiting` (on an approval, a subagent or a user's answer, holding no executor), `succeeded`, `failed`, `budget_exceeded`, `timed_out` or `cancelled`.
 
 ### 10.4 Approve
 

@@ -26,7 +26,7 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Budgets: per run (tree), per agent/tenant per period | ✅ |
 | Eval datasets, deterministic scorers (exact, numeric, schema, sql, trajectory, policy, cost), eval gates on agent versions | ✅ |
 | Policy tests, required before a new policy version activates | ✅ |
-| CLI (`demo`, `migrate`, `executor`, `eval`, `test-policies`, `runs`, `sql`) | ✅ |
+| CLI (`demo`, `migrate`, `executor`, `eval`, `test-policies`, `runs`, `sql`, `skill`, `tool`, `chat`, `serve`, `studio`, `export`, `import`, `memory`, `embeddings`, `grant`, `revoke`, `access`) | ✅ |
 | npm package build | ✅ `npm run build` (not published) |
 | CI workflow on PGlite + Postgres | ✅ written (`.github/workflows/ci.yml`); runs locally, not yet run on GitHub |
 | Skills (Agent Skills format): import/export, attach, on-demand loading, skill-unlocked tools, skill-scoped policies, drafting skills from learned plans | ✅ (doc 15) |
@@ -86,8 +86,8 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | `memory.stats` / `memory.stats_series` | ✅ reuse rate, success, model calls and cost per success by source and over time |
 | Extraction eval set | ✅ 6 cases in `evals/extraction/cases.json`; `agentsql memory eval-extraction` |
 | Reuse-rate and cost-per-success chart on a fixed workload | ✅ `npm run bench:memory` → [memory-benchmark.md](memory-benchmark.md) (scripted model; real-model run not done yet) |
-| pgvector / model embeddings | ❌ goals still use the 128-dim hashing embedding; synonyms don't match as closest |
-| Facts used by agents during runs | ❌ SQL API only; no recall tool yet |
+| pgvector / model embeddings | ✅ executors embed facts, plans and messages with an embedding model (local by default; Ollama, OpenAI-compatible, Bedrock); pgvector when the database has it. Without a model, the 128-dim hashing embedding |
+| Facts used by agents during runs | Through SQL tools (Atlas's `recall` and `remember`); no built-in recall step |
 | Log-mining agent for external events | ❌ |
 | Memory as a separate service | ❌ Phase 5 |
 
@@ -100,17 +100,38 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Streamed replies | ✅ Anthropic (`stream: true`) and Bedrock (`ConverseStream`), tested with recorded streams; batched NOTIFY, not stored |
 | `agentsql chat` (terminal) and `agentsql chat --demo` | ✅ |
 | HTTP gateway with Server-Sent Events (`agentsql serve`) | ✅ one bearer token, one tenant per gateway |
-| Web chat page, per-user auth, waits for time/events, scheduled runs | ❌ |
+| Web chat page | ✅ in Studio |
+| Per-user auth, waits for time/events, scheduled runs | ❌ |
+
+## Access (3.2) ✅
+| Item | Status |
+|---|---|
+| Owners, principals, `GRANT`/`REVOKE` with grant option and `CASCADE`, `WITH TOOLS` bundles | ✅ `agentsql.grant_privilege`, `revoke_privilege`; native statements in the proxy; `agentsql grant/revoke/access` |
+| Caller rights in the gate, `RUN AS OWNER`, `APPROVE` / `APPROVE PLAN` | ✅ |
+| Security mode per tenant (`open` by default, `enforced`) | ✅ `agentsql.set_security_mode` |
+| Groups, sign-in per person, lockdown (database roles, row-level security), signed tool authorizations | ❌ managed version |
+
+## Agents that make things
+| Item | Status |
+|---|---|
+| Tools agents build (`build_tools`), skills they write (`write_skills`), agents they create (`create_agents`) | ✅ posted to the feed (`agentsql.feed_posts`), found with `search_feed` |
+| Reviewing finished runs for something worth keeping | ✅ `agentsql.reuse_reviews`, run by the executor |
+| Tool search for agents with many tools (`tool_search`) | ✅ |
+
+## Studio
+| Item | Status |
+|---|---|
+| Web console: chat, inbox (approvals, questions), feed, agents, tools, skills, runs, memory, evals, policies, SQL console, usage, templates, export/import | ✅ [studio.md](studio.md) |
 
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
-- **No role separation yet.** The gate can't be bypassed through the executor functions, but any database user with table privileges could alter policies or disable triggers. Least-privilege roles and RLS are Phase 4.
+- **Grants are enforced in the functions and triggers, not by table privileges.** With `enforced` mode, every API path and the gate check grants, but any database user with table privileges could alter policies or disable triggers. Lockdown (least-privilege roles, RLS) is in the managed version.
 - **Single tenant by default.** `tenant_id` is on every table and set from the session, but there are no RLS policies yet.
 - **Policy versions aren't pinned per run.** Runs use current policy versions; each step records the policy versions that decided it.
 - **Native SQL needs agentsql-proxy**; PGlite uses the functions.
-- **Memory:** goal similarity uses hashing-trick embeddings (word overlap, no synonyms). Branch conditions are the ranges the runs saw (e.g. `risk <= 0.05`), not the true threshold, until more runs or the extractor model's wording narrow them; conditions are only looked for at the branch point's own results. The extractor model has only been run with the scripted model here; score a real one with `agentsql memory eval-extraction` first.
+- **Memory:** without an embedding model, goal similarity uses hashing-trick embeddings (word overlap, no synonyms). Branch conditions are the ranges the runs saw (e.g. `risk <= 0.05`), not the true threshold, until more runs or the extractor model's wording narrow them; conditions are only looked for at the branch point's own results. The extractor model has only been run with the scripted model here; score a real one with `agentsql memory eval-extraction` first.
 - **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
 - **Executors poll** (200 ms default). NOTIFY carries conversation events but doesn't wake executors yet.
 - **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
-- **Code tools:** JavaScript (QuickJS, in-process) and Python (Pyodide, separate locked-down process); no packages beyond Python's standard library; Python has no memory limit yet. **Not yet:** `fork` sandboxes, container-job tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export, approvals UI (all Phase 4+).
+- **Code tools:** JavaScript (QuickJS, in-process) and Python (Pyodide, separate locked-down process); no packages beyond Python's standard library; Python has no memory limit yet. **Not yet:** `fork` sandboxes, container-job tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export (all Phase 4+).
 - **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

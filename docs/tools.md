@@ -170,7 +170,7 @@ def verify(body: bytes, header: str, secret: str, max_age=300) -> bool:
 
 `agentsql tool deploy` packages the handler with a small entry wrapper:
 - It installs packages for ARM64: `pip install --platform manylinux2014_aarch64` for Python, `npm install --omit=dev` for JavaScript.
-- It creates or updates the function `agentsql-tool-<name>`: Python 3.13 or Node.js 22 on ARM64.
+- It creates or updates the function `agentsql-tool-<name>` (underscores become hyphens, or `lambda.function_name` in `tool.yaml`): Python 3.13 or Node.js 22 on ARM64, 512 MB unless `lambda.memory_mb` says otherwise.
 - It tags the function `agentsql:tool=true` and `agentsql:tool-name=<name>`.
 
 You need:

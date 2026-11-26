@@ -68,8 +68,8 @@ ALTER TABLE agentsql.agents ADD COLUMN skills text[] NOT NULL DEFAULT '{}';
 1. **Context:** when an agent has skills, the model is told (system prompt) the list of skill names and descriptions, and gets two built-in tools:
    - `load_skill(name)` → returns the skill's instructions, the list of bundled files and the tools it unlocks;
    - `read_skill_file(name, path)` → returns one bundled file (third level of progressive disclosure).
-2. **Gate:** `load_skill` is allowed only for skills attached to the agent; `read_skill_file` only for loaded skills. Both can be targeted by ordinary policies (e.g. `CHECK (:name <> 'payments-admin' OR invoker_has_role('finance'))`).
-3. **Unlocked tools:** a tool call is structurally allowed if the tool is in the agent's own tools **or** in `allowed-tools` of a skill loaded earlier in the run. Otherwise it's blocked with "load skill X first" when a skill offers it.
+2. **Gate:** `load_skill` is allowed only for skills attached to the agent, or skills an agent wrote (`write_skills`), which any run may load; `read_skill_file` only for loaded skills. Both can be targeted by ordinary policies (e.g. `CHECK (:name <> 'payments-admin' OR invoker_has_role('finance'))`).
+3. **Unlocked tools:** a tool call is structurally allowed if the tool is in the agent's own tools **or** in `allowed-tools` of a skill loaded earlier in the run. Otherwise, when a skill offers it, it's blocked with `tool "X" is unlocked by skill Y; load it first with load_skill`.
 4. **Skill-scoped policies** join the applicable policy set once their skill is loaded.
 5. **Record:** loads appear in the step history like any tool call, so audits show which know-how was used for each decision.
 
@@ -100,7 +100,7 @@ CLI: `agentsql skill import <dir>`, `agentsql skill export <name> <dir>`, `agent
 
 ## 8. Governance and safety
 - Skills are versioned; agents use the current active version at load time, and the step records the version loaded.
-- Only attached skills can be loaded; tools only unlock through loaded skills; skill-scoped policies apply automatically.
+- Only attached skills (and skills agents wrote) can be loaded; tools only unlock through loaded skills; skill-scoped policies apply automatically.
 - Bundled scripts are stored but **not executed** in this release; execution will go through sandboxed `code` tools (doc 13).
 - Imported skills are data. Their instructions are shown to the model, so treat third-party skills like third-party code: review before attaching.
 - Future: require an eval to pass before a new skill version becomes current (same mechanism as agent versions, doc 14).

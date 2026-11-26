@@ -210,13 +210,13 @@ export interface CodeSandboxProvider {      // Firecracker, gVisor, E2B-like ser
 
 ## Addendum (0.2.4): Python code tools and function tools
 
-**Python sandbox.** `code` tools with `sandbox.language = 'python'` run in Pyodide (CPython compiled to WebAssembly). Pyodide runs in a separate Node process, which is reused across calls and isolated in layers:
+**Python sandbox.** `code` tools with `sandbox.language = 'python'` run in Pyodide (CPython compiled to WebAssembly). Pyodide runs in a separate Node process, one per run (reused for that run's calls; a few are kept and the least recently used idle one is closed), isolated in layers:
 
 1. **Node's permission model** (`--permission`): the process may read only the Pyodide package and its runner script. It can't write files, start child processes or worker threads, load native addons, use WASI or open the inspector.
 2. **No network:** before Python loads, the runner disables `fetch`, `WebSocket`, `net`/`tls`/`dgram` connections, DNS and `http`/`https` requests. Node 22's permission model doesn't cover the network. `process.binding` is replaced by a stub that returns only the file-flag constants Pyodide needs.
 3. **No signals:** `process.kill` and `process._kill` are disabled, so the sandbox can't signal the executor.
 4. **No JavaScript bridge:** Pyodide is loaded with an empty `jsglobals`. The `js`, `pyodide`, `_pyodide`, `pyodide_js` and `micropip` modules are removed from `sys.modules`, and a meta-path finder refuses to import them again.
-5. **Per call:** fresh globals; `input` and `args` hold the arguments; the last expression's value is returned as JSON (non-JSON values as strings); printed output is returned as `logs`. A call past `timeout_ms` kills the process (`SIGKILL`), and the next call starts a new one.
+5. **Per call:** fresh globals; `input` and `args` hold the arguments; the last expression's value is returned as JSON (non-JSON values as strings); printed output is returned as `logs`. The time limit is `sandbox.timeout_ms` (default 5000 for Python). A call past it kills the process (`SIGKILL`), and the next call starts a new one.
 6. **Environment:** the process gets only the Pyodide paths, so it holds no secrets.
 
 Tests (`test/functions.test.ts`, plus manual probes recorded in the PR) cover:
