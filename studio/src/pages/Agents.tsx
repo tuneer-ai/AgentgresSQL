@@ -41,7 +41,7 @@ export function AgentDetail({ name }: { name: string }) {
   const chat = async () => { const r = await run(() => api.a('start_thread', { agent: name })); if (r) go(`chat/${r.thread_id}`); };
   const myTools = tools.filter((t) => a.tools?.includes(t.name));
   const opts = a.options ?? {};
-  const flags = ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'ask_user', 'build_tools'].filter((k) => opts[k]);
+  const flags = ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'ask_user', 'build_tools', 'write_skills', 'create_agents'].filter((k) => opts[k]);
   return <div className="page wide">
     {exporting && <ExportDialog agents={[name]} onClose={() => setExporting(false)} />}
     <PageHead title={<span className="row"><Bot size={22} />{a.name}<span className="muted" style={{ fontWeight: 400, fontSize: 15 }}>v{a.version}</span>{a.status !== 'active' && <Status s={a.status} />}</span>}
@@ -128,7 +128,7 @@ export function AgentBuilder({ name: editName }: { name?: string }) {
     const o = existing.options ?? {};
     setF({ name: existing.name, model: existing.model, instructions: existing.instructions, tools: existing.tools ?? [], skills: existing.skills ?? [],
       out: existing.output_schema ? fromSchema(existing.output_schema) : [], outMode: existing.output_schema ? 'fields' : 'free',
-      todo: !!o.todo, plan_first: !!o.plan_first, self_check: !!o.self_check, review_on_error: !!o.review_on_error, plan_approval: !!o.plan_approval, build_tools: !!o.build_tools,
+      todo: !!o.todo, plan_first: !!o.plan_first, self_check: !!o.self_check, review_on_error: !!o.review_on_error, plan_approval: !!o.plan_approval, build_tools: !!o.build_tools, write_skills: !!o.write_skills, create_agents: !!o.create_agents,
       max_steps: o.max_steps ?? existing.max_steps, budget_usd: o.budget_usd ?? '', timeout: o.timeout ?? '', memory_scope: o.memory_scope ?? '', max_repeated_failures: o.max_repeated_failures ?? '', _rest: o });
   }, [existing?.name, existing?.version]);
   useEffect(() => { if (!f.model && models.length) setF((x: any) => ({ ...x, model: models[0].name })); }, [models.length]);
@@ -136,13 +136,13 @@ export function AgentBuilder({ name: editName }: { name?: string }) {
   const toggle = (k: 'tools' | 'skills', v: string) => set({ [k]: f[k].includes(v) ? f[k].filter((x: string) => x !== v) : [...f[k], v] });
   const def = useMemo(() => {
     const rest = { ...(f._rest ?? {}) };
-    for (const k of ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'build_tools', 'max_steps', 'budget_usd', 'timeout', 'memory_scope', 'max_repeated_failures', 'skills', 'memory_mode']) delete rest[k];
+    for (const k of ['todo', 'plan_first', 'self_check', 'review_on_error', 'plan_approval', 'build_tools', 'write_skills', 'create_agents', 'max_steps', 'budget_usd', 'timeout', 'memory_scope', 'max_repeated_failures', 'skills', 'memory_mode']) delete rest[k];
     return {
       name: f.name.trim(), model: f.model, instructions: f.instructions, tools: f.tools,
       ...(f.outMode === 'fields' && f.out.some((r: FieldRow) => r.name) ? { output_schema: toSchema(f.out) } : {}),
       ...(f.skills.length ? { skills: f.skills } : {}),
       ...(f.todo ? { todo: true } : {}), ...(f.plan_first ? { plan_first: true } : {}), ...(f.self_check ? { self_check: true } : {}),
-      ...(f.review_on_error ? { review_on_error: true } : {}), ...(f.plan_approval ? { plan_approval: true } : {}), ...(f.build_tools ? { build_tools: true } : {}),
+      ...(f.review_on_error ? { review_on_error: true } : {}), ...(f.plan_approval ? { plan_approval: true } : {}), ...(f.build_tools ? { build_tools: true } : {}), ...(f.write_skills ? { write_skills: true } : {}), ...(f.create_agents ? { create_agents: true } : {}),
       ...(f.max_steps ? { max_steps: Number(f.max_steps) } : {}), ...(f.budget_usd !== '' ? { budget_usd: Number(f.budget_usd) } : {}),
       ...(f.timeout ? { timeout: f.timeout } : {}), ...(f.memory_scope ? { memory_scope: f.memory_scope } : {}),
       ...(f.max_repeated_failures !== '' ? { max_repeated_failures: Number(f.max_repeated_failures) } : {}), ...rest,
@@ -196,7 +196,9 @@ export function AgentBuilder({ name: editName }: { name?: string }) {
             <Check2 checked={f.self_check} onChange={(v) => set({ self_check: v })} label="Check the answer before giving it" hint="a review against the task and the tool results" />
             <Check2 checked={f.review_on_error} onChange={(v) => set({ review_on_error: v })} label="Review progress after a failure" hint="catches retrying a broken tool or drifting" />
             <Check2 checked={f.plan_approval} onChange={(v) => set({ plan_approval: v })} label="A person signs off the plan" hint="the run waits before taking any action" />
-            <Check2 checked={f.build_tools} onChange={(v) => set({ build_tools: v })} label="Build its own tools" hint="Python or JavaScript tools in the sandbox (no network, no files), kept for this agent" />
+            <Check2 checked={f.build_tools} onChange={(v) => set({ build_tools: v })} label="Build tools" hint="Python or JavaScript tools in the sandbox (no network, no files), posted to the feed for every agent" />
+            <Check2 checked={f.write_skills} onChange={(v) => set({ write_skills: v })} label="Write skills" hint="Instructions for a kind of task, posted to the feed for every agent to load" />
+            <Check2 checked={f.create_agents} onChange={(v) => set({ create_agents: v })} label="Create agents" hint="Agents with any tools and skills in the catalog, posted to the feed and called like tools" />
           </div>
           <div className="grid g4 mt">
             <Field label="Max steps"><input className="input" value={f.max_steps} onChange={(e) => set({ max_steps: e.target.value })} /></Field>

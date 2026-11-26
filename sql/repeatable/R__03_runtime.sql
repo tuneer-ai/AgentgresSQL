@@ -256,9 +256,12 @@ BEGIN
   END IF;
   RETURN jsonb_build_object('run', to_jsonb(r), 'agent', to_jsonb(a), 'tools', tools, 'steps', steps, 'plan', plan,
                             'thread', CASE WHEN r.thread_id IS NOT NULL THEN jsonb_build_object('thread_id', r.thread_id, 'history', agentsql.thread_history(r.run_id)) END,
+                            -- attached skills, and skills agents wrote (another agent's: listed once the run finds it in the feed)
                             'skills', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description,
-                                         'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id))) ORDER BY k.name), '[]')
-                                       FROM agentsql.skills k WHERE k.tenant_id = r.tenant_id AND k.is_current AND k.status = 'active' AND k.name = ANY (a.skills)),
+                                         'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id)),
+                                         'from_feed', NOT (k.name = ANY (a.skills)) AND k.built_by_agent IS DISTINCT FROM a.name) ORDER BY k.name), '[]')
+                                       FROM agentsql.skills k WHERE k.tenant_id = r.tenant_id AND k.is_current AND k.status = 'active'
+                                         AND (k.name = ANY (a.skills) OR k.built_by_agent IS NOT NULL)),
                             'model', (SELECT to_jsonb(m) FROM agentsql.models m WHERE m.tenant_id = r.tenant_id AND m.name = r.model_name),
                             'feed', EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = r.tenant_id));
 END $$;

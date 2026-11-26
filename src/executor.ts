@@ -90,12 +90,13 @@ export const SEARCH_TOOLS_TOOL: ToolDef = {
 /** Built-in feed search, offered to every run once agents have posted something to the feed. */
 export const SEARCH_FEED_TOOL: ToolDef = {
   name: 'search_feed', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Search the feed of tools agents in this workspace have built, by what you want to do. Each result says what it does, '
-    + 'what it was made for, and how it went when it was used recently. Tools found are loaded: call them from your next turn. '
-    + 'Search before writing code for a calculation or transformation, or before saying you can\'t do something.',
+  description: 'Search the feed of tools, skills and agents that agents in this workspace have made, by what you want to do. Each result '
+    + 'says what it does, what it was made for, and how it went when it was used recently. What you find is yours for the rest of the task: '
+    + 'call a tool or an agent (with {task}) from your next turn, or load a skill with load_skill. '
+    + 'Search before writing code for a calculation or transformation, before working out a procedure from scratch, or before saying you can\'t do something.',
   params_schema: { type: 'object', required: ['query'], properties: {
     query: { type: 'string', description: 'What you want to do, in a sentence' },
-    kind: { type: 'string', enum: ['tool'], description: 'Only this kind of post' },
+    kind: { type: 'string', enum: ['tool', 'skill', 'agent'], description: 'Only this kind of post' },
     limit: { type: 'integer', description: 'How many, 1 to 10 (default 5)' } } },
 };
 const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'want', 'need', 'some', 'into', 'about', 'tool', 'tools', 'use', 'using']);
@@ -116,6 +117,35 @@ export const BUILD_TOOL_TOOL: ToolDef = {
       name: { type: 'string' }, type: { type: 'string', enum: ['string', 'number', 'integer', 'boolean', 'object', 'array'] },
       required: { type: 'boolean' }, description: { type: 'string' } } } },
     code: { type: 'string', description: 'The source' } } },
+};
+
+/** Built-in: the agent writes a skill (agent option write_skills), posted to the feed. */
+export const WRITE_SKILL_TOOL: ToolDef = {
+  name: 'write_skill', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Write down how to do a kind of task, once you have worked it out and it will come up again: a skill (SKILL.md-style '
+    + 'instructions in Markdown). Search the feed first (search_feed): another agent may have written it. It is registered in the skills '
+    + 'catalog and posted to the feed, so other runs and agents find it and load it with load_skill. It can unlock tools agents built; '
+    + 'name other tools in the instructions. Writing one with the name of a skill you wrote before replaces it.',
+  params_schema: { type: 'object', required: ['name', 'description', 'instructions'], properties: {
+    name: { type: 'string', description: 'lower-case words joined by hyphens, e.g. reconcile-invoices' },
+    description: { type: 'string', description: 'When to use it: the kind of request it is for' },
+    instructions: { type: 'string', description: 'The steps, checks and pitfalls, in Markdown' },
+    tools: { type: 'array', items: { type: 'string' }, description: 'Tools agents built that it unlocks' } } },
+};
+/** Built-in: the agent creates an agent (agent option create_agents), posted to the feed and called like a tool. */
+export const CREATE_AGENT_TOOL: ToolDef = {
+  name: 'create_agent', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Create an agent for a kind of work that comes up again and is best handed off whole: instructions, and any tools and '
+    + 'skills in the catalog. Search the feed first (search_feed): another agent may have created it. It is registered in the agents catalog '
+    + 'and posted to the feed; you and other agents call it like a tool, by its name, with {task}, and it runs as a subagent. '
+    + 'Creating one with the name of an agent you created before changes it.',
+  params_schema: { type: 'object', required: ['name', 'description', 'instructions'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. invoice_auditor' },
+    description: { type: 'string', description: 'What it does and returns, for whoever calls it' },
+    instructions: { type: 'string', description: 'Who the agent is and how it works' },
+    tools: { type: 'array', items: { type: 'string' }, description: 'Tool names from the catalog it may use' },
+    skills: { type: 'array', items: { type: 'string' }, description: 'Skill names it may load' },
+    model: { type: 'string', description: 'A model name (default: yours)' } } },
 };
 
 /** How many tools (or skills) an agent can have before tool search turns on under tool_search: auto. */
@@ -263,12 +293,18 @@ export class Executor {
   private async context(runId: string): Promise<RunContext> {
     const r = await this.db.query('SELECT agentsql.exec_context($1, $2) AS c', [runId, this.id]);
     const ctx = r.rows[0].c as RunContext;
-    ctx.skills = ctx.skills ?? [];
+    // skills other agents wrote are listed once the run finds them in the feed (or has loaded them)
+    const foundSkills = new Set<string>(ctx.steps.flatMap((st) =>
+      st.tool_name === 'search_feed' && st.status === 'committed' ? (st.result?.found ?? []).filter((p: any) => p.kind === 'skill').map((p: any) => p.name)
+      : st.tool_name === 'load_skill' ? [st.args?.name] : []));
+    ctx.skills = (ctx.skills ?? []).filter((k) => !k.from_feed || foundSkills.has(k.name));
     ctx.enforced = !!(await this.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
     if (ctx.agent.options?.build_tools) ctx.tools.push(BUILD_TOOL_TOOL);
+    if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
+    if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
@@ -285,7 +321,8 @@ export class Executor {
     const found = new Set<string>();
     for (const st of ctx.steps) {
       if (st.tool_name) found.add(st.tool_name);
-      if (st.tool_name === 'search_feed' && st.status === 'committed') for (const p of st.result?.found ?? []) if (p.kind === 'tool') found.add(p.name);
+      // a tool found, or the tool that calls an agent found
+      if (st.tool_name === 'search_feed' && st.status === 'committed') for (const p of st.result?.found ?? []) if (p.kind !== 'skill') found.add(p.name);
     }
     for (const n of ctx.plan?.plan?.nodes ?? []) if (n.tool) found.add(n.tool);
     const unfound = new Set(ctx.tools.filter((t) => t.from_feed && !found.has(t.name)).map((t) => t.name));
@@ -306,7 +343,7 @@ export class Executor {
       if (st.tool_name) shown.add(st.tool_name);                                    // used in this run: keep it
       if (st.status !== 'committed') continue;
       if (st.tool_name === 'search_tools') for (const l of st.result?.loaded ?? []) shown.add(l.name);
-      if (st.tool_name === 'build_tool' && st.result?.name) shown.add(st.result.name);   // built in this run: in view
+      if ((st.tool_name === 'build_tool' || st.tool_name === 'create_agent') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
       if (st.tool_name === 'load_skill') for (const n of st.result?.unlocks_tools ?? []) shown.add(n);
     }
     // a remembered plan's tools: the model is about to follow it
@@ -329,6 +366,20 @@ export class Executor {
     }
   }
 
+  /** write_skill / create_agent: the database checks and makes it (agentsql.exec_write_skill / exec_create_agent) and posts it to the feed. */
+  private async make(ctx: RunContext, what: 'write_skill' | 'create_agent', args: Record<string, any>): Promise<ToolResult> {
+    try {
+      const fn = what === 'write_skill' ? 'exec_write_skill' : 'exec_create_agent';
+      const r = (await this.db.query(`SELECT agentsql.${fn}($1, $2, $3) AS r`, [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
+      const note = what === 'write_skill'
+        ? `Written, registered in the skills catalog and posted to the feed, where other runs and agents find it. Load it with load_skill when you need it.`
+        : `Created, registered in the agents catalog and posted to the feed. Call ${r.name} with {task} from your next turn; other runs and agents find it in the feed.`;
+      return { ok: true, result: { ...r, note } };
+    } catch (e: any) {
+      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+    }
+  }
+
   /** search_feed: the database ranks posts by meaning (with a query vector from the embedding model) or words, and by how they went. */
   private async searchFeed(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
     const query = String(args.query ?? '');
@@ -337,7 +388,7 @@ export class Executor {
     const found = (await this.db.query('SELECT agentsql.exec_search_feed($1, $2, $3, $4, $5, $6, $7) AS r', [ctx.run.run_id, this.id, query,
       qv ? pgArray(qv) : null, qv ? w!.embedder.id : null, args.kind ?? null, Number(args.limit) || 5])).rows[0].r ?? [];
     return { ok: true, result: { found, matched_by: qv ? 'meaning and words' : 'words',
-      note: found.length ? 'Tools found are loaded: call one from your next turn if it fits. Check its recent uses for how to call it.'
+      note: found.length ? 'What you found is yours for the rest of the task: call a tool, or an agent with {task}, from your next turn; load a skill with load_skill. Recent uses show how it was called.'
         : 'Nothing in the feed fits. Try other words, or build what you need if you can.' } };
   }
 
@@ -951,6 +1002,7 @@ export class Executor {
         : tool.name === 'search_tools' ? await this.searchTools(ctx, s.args ?? {})
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
+        : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       await this.record(s, res, Date.now() - t0);
       this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });
