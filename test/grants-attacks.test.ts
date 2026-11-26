@@ -219,7 +219,7 @@ describe('attacks that must fail', () => {
     await c.createAgent({ name: 'appr', model: 'scripted', tools: ['lookup'], instructions: 'x' });
     await c.createPolicy({ name: 'needs_ok', target: { kind: 'agent', name: 'appr' }, phase: 'before_tool', check: 'false', on_fail: 'require_approval' });
     await c.grant('VIEW SUMMARY', { kind: 'agent', name: 'appr' }, 'carol');
-    const rid = await c.run('appr', 'confidential input 9876');
+    const rid = await c.run('appr', 'confidential input QZXSECRET');
     await ex.runUntilIdle();
     await as('carol');
     const g = await c.getRun(rid);
@@ -227,7 +227,7 @@ describe('attacks that must fail', () => {
     await as(null);
     expect(g.access).toBe('summary');
     expect(g.input).toBeUndefined();
-    expect(JSON.stringify(g)).not.toContain('9876');
+    expect(JSON.stringify(g)).not.toContain('QZXSECRET');   // a marker no timestamp or id can contain
     expect(pa.length).toBe(1);
     expect(pa[0].request).toBeNull();
     await c.cancel(rid);
