@@ -23,7 +23,8 @@ CREATE OR REPLACE FUNCTION memory.pgvector() RETURNS boolean LANGUAGE sql STABLE
   SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'memory' AND table_name = 'embeddings' AND column_name = 'vec')
 $$;
 
--- What an item is embedded as: a fact as one sentence, a plan by its goal, a message by its text.
+-- What an item is embedded as: a fact as one sentence, a plan by its goal, a message by its text
+-- (a feed post by agentsql.feed_text).
 CREATE OR REPLACE FUNCTION memory.fact_text(f memory.facts) RETURNS text LANGUAGE sql IMMUTABLE AS $$
   SELECT f.subject || ' ' || replace(f.predicate, '_', ' ') || ' ' || (f.object #>> '{}')
 $$;
@@ -46,7 +47,11 @@ BEGIN
     (SELECT 'message'::text, m.message_id, left(m.content, 4000) FROM agentsql.messages m
       WHERE m.role IN ('user', 'agent') AND btrim(m.content) <> ''
         AND NOT EXISTS (SELECT 1 FROM memory.embeddings e WHERE e.kind = 'message' AND e.ref_id = m.message_id AND e.model = p_model)
-      ORDER BY m.created_at DESC LIMIT p_limit);
+      ORDER BY m.created_at DESC LIMIT p_limit)
+    UNION ALL
+    (SELECT 'feed'::text, f.post_id, agentsql.feed_text(f) FROM agentsql.feed_posts f
+      WHERE NOT EXISTS (SELECT 1 FROM memory.embeddings e WHERE e.kind = 'feed' AND e.ref_id = f.post_id AND e.model = p_model)
+      ORDER BY f.updated_at DESC LIMIT p_limit);
 END $$;
 
 -- Store vectors (executors only). The tenant comes from the item itself, never from the caller.
@@ -60,11 +65,12 @@ BEGIN
            ARRAY(SELECT x::float8 FROM jsonb_array_elements_text(i->'embedding') x) AS v
     FROM jsonb_array_elements(p_items) i),
   owned AS (
-    SELECT i.kind, i.ref_id, i.v, coalesce(f.tenant_id, p.tenant_id, m.tenant_id) AS tenant_id
+    SELECT i.kind, i.ref_id, i.v, coalesce(f.tenant_id, p.tenant_id, m.tenant_id, fp.tenant_id) AS tenant_id
     FROM items i
     LEFT JOIN memory.facts f ON i.kind = 'fact' AND f.fact_id = i.ref_id
     LEFT JOIN memory.plans p ON i.kind = 'plan' AND p.plan_id = i.ref_id
-    LEFT JOIN agentsql.messages m ON i.kind = 'message' AND m.message_id = i.ref_id),
+    LEFT JOIN agentsql.messages m ON i.kind = 'message' AND m.message_id = i.ref_id
+    LEFT JOIN agentsql.feed_posts fp ON i.kind = 'feed' AND fp.post_id = i.ref_id),
   ins AS (
     INSERT INTO memory.embeddings (tenant_id, kind, ref_id, model, dims, embedding)
     SELECT o.tenant_id, o.kind, o.ref_id, p_model, cardinality(o.v), o.v FROM owned o

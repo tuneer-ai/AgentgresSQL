@@ -87,12 +87,25 @@ export const SEARCH_TOOLS_TOOL: ToolDef = {
     names: { type: 'array', items: { type: 'string' }, description: 'Exact tool names to load' },
     limit: { type: 'integer', description: 'How many to load, 1 to 10 (default 5)' } } },
 };
+/** Built-in feed search, offered to every run once agents have posted something to the feed. */
+export const SEARCH_FEED_TOOL: ToolDef = {
+  name: 'search_feed', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Search the feed of tools agents in this workspace have built, by what you want to do. Each result says what it does, '
+    + 'what it was made for, and how it went when it was used recently. Tools found are loaded: call them from your next turn. '
+    + 'Search before writing code for a calculation or transformation, or before saying you can\'t do something.',
+  params_schema: { type: 'object', required: ['query'], properties: {
+    query: { type: 'string', description: 'What you want to do, in a sentence' },
+    kind: { type: 'string', enum: ['tool'], description: 'Only this kind of post' },
+    limit: { type: 'integer', description: 'How many, 1 to 10 (default 5)' } } },
+};
 const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'want', 'need', 'some', 'into', 'about', 'tool', 'tools', 'use', 'using']);
 /** Built-in: the agent writes a code tool of its own (agent option build_tools). */
 export const BUILD_TOOL_TOOL: ToolDef = {
   name: 'build_tool', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Write a tool of your own when none you have does what you need and you will use it more than once: a Python or JavaScript '
-    + 'function run in a sandbox (no network, no files, standard library only). It is kept: you can call it from your next turn and in later tasks. '
+  description: 'Write a tool when none you have does what you need and it will be used more than once: a Python or JavaScript '
+    + 'function run in a sandbox (no network, no files, standard library only). Search the feed first (search_feed): another agent may '
+    + 'have built what you need. What you build is registered in the tools catalog and posted to the feed, with what it does and how '
+    + 'it was used, so other runs and agents find and reuse it; call it from your next turn. '
     + 'Building one with the name of a tool you built before replaces it. The arguments are in input (a dict in Python, an object in '
     + 'JavaScript), and the value of the last expression is the result: no return statement. Test it by calling it once.',
   params_schema: { type: 'object', required: ['name', 'description', 'code'], properties: {
@@ -256,6 +269,7 @@ export class Executor {
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
     if (ctx.agent.options?.build_tools) ctx.tools.push(BUILD_TOOL_TOOL);
+    if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
   }
@@ -267,10 +281,20 @@ export class Executor {
    * gate, and search only returns tools this run may use.
    */
   private applyToolSearch(ctx: RunContext) {
+    // other agents' built tools (the feed's) are sent once the run has found them, used them, or follows a plan with them
+    const found = new Set<string>();
+    for (const st of ctx.steps) {
+      if (st.tool_name) found.add(st.tool_name);
+      if (st.tool_name === 'search_feed' && st.status === 'committed') for (const p of st.result?.found ?? []) if (p.kind === 'tool') found.add(p.name);
+    }
+    for (const n of ctx.plan?.plan?.nodes ?? []) if (n.tool) found.add(n.tool);
+    const unfound = new Set(ctx.tools.filter((t) => t.from_feed && !found.has(t.name)).map((t) => t.name));
+    const visible = ctx.tools.filter((t) => !unfound.has(t.name));
+    if (unfound.size) ctx.toolSearch = { offered: visible, hidden: 0, hiddenSkills: 0 };
     const o = ctx.agent.options ?? {};
     const mode = o.tool_search ?? 'auto';
     if (mode === 'off') return;
-    const own = ctx.tools.filter((t) => t.kind !== 'builtin');
+    const own = visible.filter((t) => t.kind !== 'builtin');
     const limit = Number(o.tool_search_threshold ?? TOOL_SEARCH_THRESHOLD);
     const manyTools = own.length > limit;
     const manySkills = ctx.skills.length > limit;
@@ -287,7 +311,7 @@ export class Executor {
     }
     // a remembered plan's tools: the model is about to follow it
     for (const n of ctx.plan?.plan?.nodes ?? []) if (n.tool) shown.add(n.tool);
-    const offered = ctx.tools.filter((t) => t.kind === 'builtin' || shown.has(t.name));
+    const offered = ctx.tools.filter((t) => !unfound.has(t.name) && (t.kind === 'builtin' || shown.has(t.name)));
     ctx.toolSearch = {
       offered,
       hidden: own.length - offered.filter((t) => t.kind !== 'builtin').length,
@@ -299,15 +323,28 @@ export class Executor {
   private async buildTool(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
     try {
       const r = (await this.db.query('SELECT agentsql.exec_build_tool($1, $2, $3) AS r', [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
-      return { ok: true, result: { ...r, note: `Built. Call ${r.name} from your next turn; it is kept for later tasks too.` } };
+      return { ok: true, result: { ...r, note: `Built, registered in the tools catalog and posted to the feed, where other runs and agents find it. Call ${r.name} from your next turn; test it by calling it once.` } };
     } catch (e: any) {
       return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
+  /** search_feed: the database ranks posts by meaning (with a query vector from the embedding model) or words, and by how they went. */
+  private async searchFeed(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    const query = String(args.query ?? '');
+    const w = this.embeddings;
+    const qv = w ? await w.query(query).catch(() => null) : null;
+    const found = (await this.db.query('SELECT agentsql.exec_search_feed($1, $2, $3, $4, $5, $6, $7) AS r', [ctx.run.run_id, this.id, query,
+      qv ? pgArray(qv) : null, qv ? w!.embedder.id : null, args.kind ?? null, Number(args.limit) || 5])).rows[0].r ?? [];
+    return { ok: true, result: { found, matched_by: qv ? 'meaning and words' : 'words',
+      note: found.length ? 'Tools found are loaded: call one from your next turn if it fits. Check its recent uses for how to call it.'
+        : 'Nothing in the feed fits. Try other words, or build what you need if you can.' } };
+  }
+
   /** search_tools: rank this run's own (and permitted) tools and skills by meaning and words; load the best. */
   private async searchTools(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
-    const own = ctx.tools.filter((t) => t.kind !== 'builtin');
+    const inView = new Set((ctx.toolSearch?.offered ?? ctx.tools).map((t) => t.name));
+    const own = ctx.tools.filter((t) => t.kind !== 'builtin' && (!t.from_feed || inView.has(t.name)));   // the feed has search_feed
     const usable = new Set<string>((await this.db.query('SELECT agentsql.exec_usable_tools($1, $2, $3) AS n',
       [ctx.run.run_id, this.id, own.map((t) => t.name)])).rows[0].n ?? []);
     const shown = new Set((ctx.toolSearch?.offered ?? []).map((t) => t.name));
@@ -912,6 +949,7 @@ export class Executor {
     if (tool.kind === 'builtin') {
       const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {})
         : tool.name === 'search_tools' ? await this.searchTools(ctx, s.args ?? {})
+        : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       await this.record(s, res, Date.now() - t0);

@@ -159,7 +159,8 @@ export const QUERIES: Record<string, Handler> = {
   },
 
   /**
-   * The feed: one post per finished run, newest first. `before` / `after` take a post's cursor (when it
+   * The feed: one post per finished run, newest first, with what the run made (tools it built, and how
+   * they have been used since; `filter=made` shows only runs that made something). `before` / `after` take a post's cursor (when it
    * ended, to the microsecond); `ids` (comma-separated) refreshes chosen posts. Subagent runs are left
    * out unless `subagents=1`; their work shows on the parent's post.
    */
@@ -172,6 +173,8 @@ export const QUERIES: Record<string, Handler> = {
     if (a.filter === 'succeeded') where.push(`r.status = 'succeeded'`);
     if (a.filter === 'problems') where.push(`(r.status <> 'succeeded' OR EXISTS (SELECT 1 FROM agentsql.steps s JOIN agentsql.runs t USING (run_id)
       WHERE t.root_run_id = r.run_id AND s.status = 'blocked'))`);
+    if (a.filter === 'made') where.push(`EXISTS (SELECT 1 FROM agentsql.feed_posts f JOIN agentsql.runs t ON t.run_id = f.made_in_run
+      WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id))`);
     if (a.before) add('r.ended_at < ?::timestamptz', a.before);
     if (a.after) add('r.ended_at > ?::timestamptz', a.after);
     const limit = Math.min(int(a.limit, 20), 100);
@@ -183,12 +186,12 @@ export const QUERIES: Record<string, Handler> = {
         left(CASE WHEN r.output IS NULL THEN NULL WHEN jsonb_typeof(r.output) = 'string' THEN r.output #>> '{}' ELSE r.output::text END, 4000) AS output,
         tree.tree_cost_usd, tree.subagents, act.tools, act.blocked, appr.approvals,
         coalesce(votes.up, 0) AS up, coalesce(votes.down, 0) AS down, votes.mine,
-        coalesce(replies.list, '[]') AS replies
+        coalesce(replies.list, '[]') AS replies, coalesce(made.list, '[]') AS made
       FROM agentsql.runs r
       CROSS JOIN LATERAL (SELECT round(sum(t.cost_usd), 4)::float8 AS tree_cost_usd, (count(*) - 1)::int AS subagents
         FROM agentsql.runs t WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id)) tree
       CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(DISTINCT s.tool_name) FILTER (WHERE s.kind IN ('tool', 'subagent') AND s.status = 'committed'
-          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool')), '[]') AS tools,
+          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool')), '[]') AS tools,
           count(*) FILTER (WHERE s.status = 'blocked')::int AS blocked
         FROM agentsql.steps s WHERE s.run_id = r.run_id) act
       CROSS JOIN LATERAL (SELECT count(*)::int AS approvals FROM agentsql.approvals ap JOIN agentsql.runs t USING (run_id)
@@ -199,6 +202,12 @@ export const QUERIES: Record<string, Handler> = {
               WHERE o.run_id = r.run_id AND o.success IS NOT NULL ORDER BY o.labeled_by, o.created_at DESC) v) votes ON true
       LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('text', o.feedback, 'by', o.labeled_by, 'at', o.created_at) ORDER BY o.created_at) AS list
         FROM agentsql.outcomes o WHERE o.run_id = r.run_id AND coalesce(o.feedback, '') <> '') replies ON true
+      LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind', f.kind, 'name', f.name, 'version', f.version, 'summary', f.summary,
+          'made_by', f.made_by_agent, 'uses', f.uses, 'worked', f.successes,
+          'used_by', (SELECT coalesce(jsonb_agg(DISTINCT u.agent_name), '[]') FROM agentsql.feed_uses u WHERE u.post_id = f.post_id))
+          ORDER BY f.created_at) AS list
+        FROM agentsql.feed_posts f JOIN agentsql.runs t ON t.run_id = f.made_in_run
+        WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id)) made ON true
       WHERE ${where.join(' AND ')}
       ORDER BY r.ended_at ${a.after ? 'ASC' : 'DESC'}, r.run_id LIMIT ${limit}`, p);
   },

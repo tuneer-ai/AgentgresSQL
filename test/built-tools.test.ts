@@ -1,25 +1,33 @@
-// Agents that build their own tools (agent option build_tools): sandboxed code tools only, kept for
-// the agent, and held to the same gate, policies and grants as any tool.
+// Agents that build tools (agent option build_tools): sandboxed code tools only, registered in the
+// tools catalog and posted to the feed, where any agent's run finds them by meaning (search_feed) and
+// uses them; held to the same gate, policies and grants as any tool.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { exportBundle, importBundle } from '../src/bundles.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, toolSchemas, type Script } from '../src/models.js';
 import type { ModelProvider, RunContext } from '../src/types.js';
+import { ConceptEmbedder } from './helpers.js';
+import { QUERIES } from '../src/studio.js';
 
 const WORD_COUNT = { name: 'word_count', description: 'Count the words in text', language: 'python',
   params: [{ name: 'text', type: 'string' }], code: 'len(input["text"].split())' };
 
-// build what the input says (JSON), then call it with {text: "a b c"} unless told not to; answer with what happened
+// search the feed or build what the input says (JSON), then call the tool with {text: "a b c"} unless told
+// otherwise; answer with what happened
 const builder: Script = (s) => {
   const spec = JSON.parse(String(s.input));
+  const searched = s.last('search_feed');
+  if (spec.search && !searched) return { toolCalls: [{ name: 'search_feed', args: { query: spec.search } }] };
+  if (spec.search && !spec.call) return { final: { answer: JSON.stringify({ found: searched.result?.found ?? null, message: searched.message ?? null }) } };
   const built = s.last('build_tool');
   if (spec.build && !built) return { toolCalls: [{ name: 'build_tool', args: spec.build }] };
   if (built && built.status !== 'committed') return { final: { answer: JSON.stringify({ build: built.status, message: built.message ?? built.error?.message }) } };
   const tool = spec.call ?? spec.build?.name;
   const called = tool && s.last(tool);
   if (tool && !called) return { toolCalls: [{ name: tool, args: spec.args ?? { text: 'a b c' } }] };
-  return { final: { answer: JSON.stringify({ built: built?.result ?? null, called: called ? { status: called.status, value: called.result?.value, message: called.message } : null }) } };
+  return { final: { answer: JSON.stringify({ built: built?.result ?? null, found: searched?.result?.found ?? undefined,
+    called: called ? { status: called.status, value: called.result?.value, message: called.message } : null }) } };
 };
 
 class Recorder implements ModelProvider {
@@ -37,6 +45,9 @@ const run = async (agent: string, spec: unknown) => {
   return { id, status: r.status, answer: r.output?.answer ? JSON.parse(r.output.answer) : null, sent: [...rec.sent] };
 };
 const tool = async (name: string) => (await c.sql(`SELECT * FROM agentsql.tools WHERE name = $1 AND is_current`, [name])).rows[0];
+const post = async (name: string) => (await c.sql(`SELECT * FROM agentsql.feed_posts WHERE kind = 'tool' AND name = $1`, [name])).rows[0];
+const uses = async (name: string) => (await c.sql(`SELECT u.* FROM agentsql.feed_uses u JOIN agentsql.feed_posts f USING (post_id)
+  WHERE f.name = $1 ORDER BY u.at`, [name])).rows;
 
 beforeAll(async () => {
   c = await AgentSQL.open('pglite');
@@ -65,6 +76,13 @@ describe('agents building their own tools', () => {
     expect(t).toMatchObject({ kind: 'code', built_by_agent: 'maker', built_in_run: r.id, owner: 'agent:maker', side_effect: 'read', sandbox: { language: 'python' } });
   }, 60000);
 
+  it('posts it to the feed: what it does, what it was made for, and each use', async () => {
+    const p = await post('word_count');
+    expect(p).toMatchObject({ kind: 'tool', version: 1, summary: 'Count the words in text', made_by_agent: 'maker', uses: 1, successes: 1 });
+    expect(p.made_for).toContain('word_count');                                   // the building run's goal
+    expect(await uses('word_count')).toEqual([expect.objectContaining({ agent_name: 'maker', ok: true, args: { text: 'a b c' }, result: expect.stringContaining('3') })]);
+  });
+
   it('keeps it: a later run calls it without building it again', async () => {
     const r = await run('maker', { call: 'word_count', args: { text: 'one two' } });
     expect(r.sent[0]).toContain('word_count');
@@ -82,11 +100,70 @@ describe('agents building their own tools', () => {
     expect(r.answer.called.value).toBe(30);
   });
 
-  it("is the agent's own: another agent can't call it, or take its name", async () => {
-    const r = await run('other', { call: 'word_count' });
-    expect(r.answer.called).toEqual({ status: 'blocked', value: undefined, message: expect.stringMatching(/tool "word_count" is not available to agent other/) });
+  it('any agent finds it in the feed by searching, sees how it was used, and calls it', async () => {
+    // not shown until found: the run is offered search_feed
+    const r = await run('plain', { search: 'count the words in a text', call: 'word_count', args: { text: 'x y z w' } });
+    expect(r.sent[0]).toContain('search_feed');
+    expect(r.sent[0]).not.toContain('word_count');
+    expect(r.sent[1]).toContain('word_count');                                    // loaded by the search
+    expect(r.answer.found[0]).toMatchObject({ kind: 'tool', name: 'word_count', what_it_does: 'Count the words in text', made_by: 'maker',
+      recent_uses: expect.arrayContaining([expect.objectContaining({ agent: 'maker', ok: true })]) });
+    expect(r.answer.called).toEqual({ status: 'committed', value: 40, message: null });
+    expect((await uses('word_count')).at(-1)).toMatchObject({ agent_name: 'plain', ok: true, args: { text: 'x y z w' } });
+    // a search that fits nothing
+    expect((await run('plain', { search: 'book a flight to Lisbon' })).answer.found).toEqual([]);
+  });
+
+  it('counts uses that fail as well, and ranks what usually works higher', async () => {
+    const FRAGILE = { name: 'fragile_count', description: 'Count the words in text, badly', language: 'javascript',
+      params: [{ name: 'text', type: 'string' }], code: 'null.length' };
+    const first = await run('maker', { build: FRAGILE });
+    expect(first.answer.called.status).toBe('failed');
+    const r = await run('other', { search: 'count words', call: 'fragile_count' });
+    expect(r.answer.called.status).toBe('failed');
+    expect(await post('fragile_count')).toMatchObject({ uses: 2, successes: 0 });
+    expect((await uses('fragile_count')).at(-1)).toMatchObject({ agent_name: 'other', ok: false, result: expect.stringMatching(/null/i) });
+    // both count words; the one that works comes first
+    expect(r.answer.found.map((f: any) => f.name).slice(0, 2)).toEqual(['word_count', 'fragile_count']);
+    await c.sql(`DELETE FROM agentsql.tools WHERE name = 'fragile_count'`);
+  });
+
+  it("another agent can't take its name: it is told to call the one in the feed", async () => {
     const taken = await run('other', { build: WORD_COUNT });
-    expect(taken.answer).toEqual({ build: 'blocked', message: expect.stringMatching(/a tool named word_count already exists and isn't one you built/) });
+    expect(taken.answer).toEqual({ build: 'blocked', message: expect.stringMatching(/agent maker built a tool named word_count \(it is in the feed\); call it if it does what you need/) });
+    expect((await tool('word_count')).version).toBe(2);                          // only its builder makes new versions
+    expect((await post('word_count')).version).toBe(2);
+  });
+
+  it('finds tools by meaning with an embedding model, with no words in common', async () => {
+    const ex2 = new Executor({ db: c.db, id: 'ex-feed-meaning', model: rec, embedder: new ConceptEmbedder() });
+    try {
+      await run('maker', { build: { name: 'invoice_total', description: 'Add up the charges on a bill', language: 'javascript',
+        params: [{ name: 'text', type: 'string' }], code: 'input.text.split(" ").length' } });
+      await ex2.runUntilIdle();                                                    // embeds the new post
+      rec.sent = [];
+      const id = await c.run('plain', JSON.stringify({ search: 'sum the payments on an invoice' }));
+      await ex2.runUntilIdle();
+      const found = JSON.parse((await c.getRun(id)).output.answer).found;
+      expect(found[0]).toMatchObject({ name: 'invoice_total', similarity: expect.any(Number) });
+    } finally { await ex2.stop(); }
+  }, 60000);
+
+  it("shows in Studio's feed on the post of the run that built it, with its uses", async () => {
+    const feed = (args: Record<string, string>) => QUERIES.feed(args, { client: c, opts: {} } as any) as Promise<any[]>;
+    const made = await feed({ filter: 'made', limit: '50' });
+    const wc = made.flatMap((p) => p.made).find((m: any) => m.name === 'word_count');
+    expect(wc).toMatchObject({ kind: 'tool', summary: 'Count the words in text', made_by: 'maker', uses: expect.any(Number) });
+    expect(wc.used_by).toEqual(expect.arrayContaining(['maker', 'plain']));
+    expect(made.every((p) => p.made.length > 0)).toBe(true);
+    expect((await feed({ limit: '50' })).length).toBeGreaterThan(made.length);
+  });
+
+  it('a deleted tool leaves the feed', async () => {
+    await run('maker', { build: { ...WORD_COUNT, name: 'temp_tool' } });
+    expect(await post('temp_tool')).toBeDefined();
+    await c.sql(`DELETE FROM agentsql.tools WHERE name = 'temp_tool'`);
+    expect(await post('temp_tool')).toBeUndefined();
   });
 
   it("doesn't take a name a person's tool has", async () => {
@@ -149,6 +226,9 @@ describe('agents building their own tools', () => {
       const ok = await run('secured', { build: JS_COUNT });
       expect(ok.answer.called).toEqual({ status: 'committed', value: 3, message: null });
       expect((await tool('sec_count')).owner).toBe('agent:secured');
+      // any other agent reuses it from the feed without a grant on it (it reaches nothing)
+      const reuse = await run('plain', { search: 'count words', call: 'sec_count' });
+      expect(reuse.answer.called).toEqual({ status: 'committed', value: 3, message: null });
       // a caller acting with their own rights: needs CREATE TOOL:code to build, nothing extra to call it
       await c.createPrincipal('carol');
       await c.grant('INVOKE', { kind: 'agent', name: 'secured' }, 'carol');

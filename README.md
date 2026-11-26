@@ -268,7 +268,7 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 | Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`) |
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
 | Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |
-| Write tools of its own when it needs the same calculation again | The `build_tools` option: Python or JavaScript tools in the sandbox, kept for Atlas, under the same gate, policies and grants |
+| Write tools when it needs the same calculation again, and reuse ones other agents wrote | The `build_tools` option: Python or JavaScript tools in the sandbox, registered in the tools catalog and posted to the feed with how they were used. Any agent's run finds them by meaning with `search_feed`, under the same gate, policies and grants |
 | Follow a method for research reports, data analysis and writing documents | Three skills ([research-report](examples/skills/research-report), [data-analysis](examples/skills/data-analysis), [write-document](examples/skills/write-document)) it loads when a task matches: steps, a report and outline template, a guide to judging sources, and a Python script that profiles a CSV |
 
 **Guardrails:** policies (with 16 tests) let `web_fetch` reach only public `https://` addresses, keep search to 10 results, cap files at 1 MB, and keep personal data and secrets out of memory. A task's files are capped at 20 MB, and the agent's spending at $2 a task. Writing a file is safe to repeat after a crash; an edit isn't, so after a crash the agent is told its outcome is unknown.

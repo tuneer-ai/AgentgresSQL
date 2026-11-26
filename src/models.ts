@@ -194,6 +194,9 @@ export function systemPrompt(ctx: RunContext): string {
     const more = [ts.hidden ? `${ts.hidden} more tool${ts.hidden === 1 ? '' : 's'}` : '', ts.hiddenSkills ? `${ts.hiddenSkills} more skill${ts.hiddenSkills === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
     s += `\n\nYou have ${more} than shown. Before saying you can't do something, use search_tools: describe what you want to do, and the tools that fit are loaded for the rest of the task.`;
   }
+  if (ctx.feed && ctx.tools.some((t) => t.name === 'search_feed')) {
+    s += `\n\nAgents in this workspace post the tools they build to a shared feed. Before writing code for a calculation or transformation, or saying you can't do something, use search_feed: tools that fit are loaded for the rest of the task.`;
+  }
   return s;
 }
 

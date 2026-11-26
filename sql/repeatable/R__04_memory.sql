@@ -159,6 +159,7 @@ BEGIN
             WHERE s.run_id = p_run AND s.kind IN ('tool','subagent') AND s.status = 'committed'
               AND s.tool_name IS DISTINCT FROM 'update_plan'      -- to-do bookkeeping is not part of the procedure
               AND s.tool_name IS DISTINCT FROM 'search_tools'     -- nor is finding the tools
+              AND s.tool_name IS DISTINCT FROM 'search_feed'
               AND s.tool_name IS DISTINCT FROM 'build_tool'       -- nor building one (it exists next time)
             ORDER BY s.seq, s.group_seq LOOP
     IF st.seq <> last_seq THEN

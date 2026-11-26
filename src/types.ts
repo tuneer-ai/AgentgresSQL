@@ -15,6 +15,8 @@ export interface ToolDef {
   sandbox: any;
   /** Results larger than this (JSON bytes) are cut before they are stored and shown to the model; 0 = no limit. */
   max_result_bytes?: number;
+  /** Another agent's built tool, from the feed: sent to the model once the run finds it with search_feed. */
+  from_feed?: boolean;
 }
 
 export interface StepRow {
@@ -113,6 +115,8 @@ export interface RunContext {
    * and how many more it can find with search_tools. Without it every tool in `tools` is sent.
    */
   toolSearch?: { offered: ToolDef[]; hidden: number; hiddenSkills: number };
+  /** Whether the tenant's feed of agent-made tools has anything in it (the run is offered search_feed). */
+  feed?: boolean;
 }
 
 /**

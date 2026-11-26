@@ -1,13 +1,23 @@
--- Tools an agent builds for itself (agent option build_tools). Only code tools: Python or JavaScript
--- run in the sandbox, with no network and no files, so a tool an agent writes can compute but not
--- reach anything. A built tool belongs to the agent that built it: it is available to it in later
--- runs alongside its attached tools, versioned like any tool, and goes through the gate, policies
--- and grants like any other. A person can attach it to other agents, change or delete it.
+-- Tools agents build (agent option build_tools). Only code tools: Python or JavaScript run in the
+-- sandbox, with no network and no files, so a tool an agent writes can compute but not reach anything.
+-- A built tool is registered in the tools catalog like any other, versioned, and goes through the
+-- gate, policies and grants like any other. It is also posted to the feed (agentsql.feed_posts): what
+-- it does, what it was made for, and every use since. Any agent's run finds it there by meaning
+-- (search_feed) and may use it; only the agent that built it makes new versions of it. A person can
+-- attach one to any agent, change it or delete it.
 
--- The current tools an agent built.
+-- The current tools an agent built itself.
 CREATE OR REPLACE FUNCTION agentsql.built_tools(p_tenant text, p_agent text) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
   WHERE t.tenant_id = p_tenant AND t.built_by_agent = p_agent AND t.is_current AND t.kind = 'code'
+$$;
+
+-- The tools agents built, which any agent may use without having them attached: sandboxed code that
+-- reaches nothing (no network, no files, no database). The model is shown another agent's only once
+-- the run finds it in the feed (search_feed); the agent that built one always sees it.
+CREATE OR REPLACE FUNCTION agentsql.agent_built_tools(p_tenant text, a agentsql.agents) RETURNS text[] LANGUAGE sql STABLE AS $$
+  SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
+  WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind = 'code'
 $$;
 
 -- Why this build_tool call can't be made, or NULL. Checked by the gate and again when it runs.
@@ -26,7 +36,7 @@ BEGIN
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN
     RETURN 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
   END IF;
-  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool', 'final_answer') THEN
+  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'final_answer') THEN
     RETURN format('%s is the name of a built-in tool; choose another', nm);
   END IF;
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what the tool does, for whoever calls it'; END IF;
@@ -48,7 +58,10 @@ BEGIN
   END IF;
   -- a name taken by a tool this agent didn't build stays the other tool's
   SELECT * INTO other FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = nm AND t.is_current;
-  IF other.name IS NOT NULL AND other.built_by_agent IS DISTINCT FROM a.name THEN
+  IF other.name IS NOT NULL AND other.built_by_agent IS NOT NULL AND other.built_by_agent <> a.name THEN
+    RETURN format('agent %s built a tool named %s (it is in the feed); call it if it does what you need, or choose another name', other.built_by_agent, nm);
+  END IF;
+  IF other.name IS NOT NULL AND other.built_by_agent IS NULL THEN
     RETURN format('a tool named %s already exists and isn''t one you built; choose another name', nm);
   END IF;
   IF other.name IS NULL AND cardinality(agentsql.built_tools(r.tenant_id, a.name)) >= max_tools THEN
@@ -86,5 +99,104 @@ BEGIN
   PERFORM set_config('agentsql.building_tool_for', '', true);
   PERFORM set_config('agentsql.building_tool_run', '', true);
   PERFORM set_config('agentsql.tenant_id', coalesce(prev, ''), true);
-  RETURN jsonb_build_object('name', nm, 'version', v, 'language', coalesce(p_args->>'language', 'python'));
+  PERFORM agentsql.post_to_feed(r, a, 'tool', nm, v, p_args->>'description');
+  RETURN jsonb_build_object('name', nm, 'version', v, 'language', coalesce(p_args->>'language', 'python'), 'posted_to_feed', true);
 END $$;
+
+-- ---------------------------------------------------------------- the feed
+
+-- Post what an agent made (or its new version) to the feed. A new version takes a new summary and is
+-- embedded again; its uses so far stay with it.
+CREATE OR REPLACE FUNCTION agentsql.post_to_feed(r agentsql.runs, a agentsql.agents, p_kind text, p_name text, p_version int, p_summary text)
+RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE pid uuid;
+BEGIN
+  INSERT INTO agentsql.feed_posts AS f (tenant_id, kind, name, version, summary, made_by_agent, made_in_run, made_for)
+  VALUES (r.tenant_id, p_kind, p_name, p_version, p_summary, a.name, r.run_id, left(memory.goal_text(r.input), 1000))
+  ON CONFLICT (tenant_id, kind, name) DO UPDATE
+    SET version = EXCLUDED.version, summary = EXCLUDED.summary, made_by_agent = EXCLUDED.made_by_agent,
+        made_in_run = EXCLUDED.made_in_run, made_for = EXCLUDED.made_for, updated_at = clock_timestamp()
+  RETURNING f.post_id INTO pid;
+  DELETE FROM memory.embeddings e WHERE e.kind = 'feed' AND e.ref_id = pid;   -- embedded again from the new text
+  RETURN pid;
+END $$;
+
+-- What a post is embedded as: its kind, name, what it does and what it was made for.
+CREATE OR REPLACE FUNCTION agentsql.feed_text(f agentsql.feed_posts) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT f.kind || ' ' || replace(f.name, '_', ' ') || ': ' || f.summary || coalesce(E'\nMade for: ' || left(f.made_for, 500), '')
+$$;
+
+-- Each finished call of a posted tool adds a use to its post: which run, for what, and how it went.
+-- Made-up results (mocks, recordings, shadow writes) don't count.
+CREATE OR REPLACE FUNCTION agentsql.record_feed_use() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pid uuid; r agentsql.runs; ok boolean := NEW.status = 'committed';
+BEGIN
+  SELECT f.post_id INTO pid FROM agentsql.feed_posts f WHERE f.tenant_id = NEW.tenant_id AND f.kind = 'tool' AND f.name = NEW.tool_name;
+  IF pid IS NULL OR coalesce(NEW.synthetic, false) THEN RETURN NULL; END IF;
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = NEW.run_id;
+  INSERT INTO agentsql.feed_uses (post_id, tenant_id, run_id, step_id, agent_name, goal, args, result, ok)
+  VALUES (pid, NEW.tenant_id, NEW.run_id, NEW.step_id, r.agent_name, left(memory.goal_text(r.input), 500), NEW.args,
+          left(CASE WHEN ok THEN NEW.result::text ELSE coalesce(NEW.error->>'message', NEW.error::text) END, 500), ok);
+  UPDATE agentsql.feed_posts SET uses = uses + 1, successes = successes + ok::int, last_used_at = clock_timestamp() WHERE post_id = pid;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS steps_feed_use ON agentsql.steps;
+CREATE TRIGGER steps_feed_use AFTER UPDATE OF status ON agentsql.steps FOR EACH ROW
+  WHEN (NEW.kind = 'tool' AND NEW.status IN ('committed', 'failed') AND OLD.status IS DISTINCT FROM NEW.status)
+  EXECUTE FUNCTION agentsql.record_feed_use();
+
+-- A tool deleted (every version) leaves the feed; a deleted post takes its vectors with it.
+CREATE OR REPLACE FUNCTION agentsql.unpost_tool() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = OLD.tenant_id AND t.name = OLD.name) THEN
+    DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind = 'tool' AND f.name = OLD.name;
+  END IF;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS tools_unpost ON agentsql.tools;
+CREATE TRIGGER tools_unpost AFTER DELETE ON agentsql.tools FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_tool();
+DROP TRIGGER IF EXISTS feed_drop_embeddings ON agentsql.feed_posts;
+CREATE TRIGGER feed_drop_embeddings AFTER DELETE ON agentsql.feed_posts FOR EACH ROW EXECUTE FUNCTION memory.drop_embeddings('feed', 'post_id');
+
+-- Search the feed for a run (search_feed; executor-only): posts close in meaning to the query (with a
+-- query vector from the executor's model), else sharing its words, best first. What usually worked
+-- ranks higher. Each comes with its last few uses. Tools the run can't be given are left out.
+CREATE OR REPLACE FUNCTION agentsql.exec_search_feed(p_run uuid, executor text, p_query text, p_qvec float8[] DEFAULT NULL,
+                                                     p_model text DEFAULT NULL, p_kind text DEFAULT NULL, p_limit int DEFAULT 5)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; k int := least(greatest(coalesce(p_limit, 5), 1), 10); words text[]; tsq tsquery; out jsonb;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_search_feed');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  words := ARRAY(SELECT DISTINCT w FROM regexp_split_to_table(lower(replace(coalesce(p_query, ''), '_', ' ')), '[^a-z0-9]+') w WHERE length(w) > 2
+                 AND w NOT IN ('the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'want', 'need', 'some', 'into', 'about', 'tool', 'tools', 'use', 'using'));
+  IF cardinality(words) > 0 THEN tsq := to_tsquery('simple', array_to_string(ARRAY(SELECT w || ':*' FROM unnest(words) w), ' | ')); END IF;
+  WITH meaning AS (
+    SELECT n.ref_id AS post_id, n.similarity FROM memory.nearest(r.tenant_id, 'feed', p_model, p_qvec, k * 4, 0.2) n),
+  cand AS (
+    SELECT f.*, m.similarity,
+           CASE WHEN tsq IS NULL THEN 0 ELSE ts_rank(to_tsvector('simple', replace(agentsql.feed_text(f), '_', ' ')), tsq) END AS wrank
+    FROM agentsql.feed_posts f LEFT JOIN meaning m USING (post_id)
+    WHERE f.tenant_id = r.tenant_id AND (p_kind IS NULL OR f.kind = p_kind)
+      AND (m.similarity IS NOT NULL OR (tsq IS NOT NULL AND to_tsvector('simple', replace(agentsql.feed_text(f), '_', ' ')) @@ tsq))
+      -- a tool still there, as the agent-built code tool it was posted as
+      AND (f.kind <> 'tool' OR EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
+                                         AND t.is_current AND t.kind = 'code' AND t.built_by_agent IS NOT NULL))),
+  ranked AS (
+    SELECT c.*, (coalesce(c.similarity, 0) + least(c.wrank, 1) * 0.5) * (0.6 + 0.4 * (c.successes + 1)::float8 / (c.uses + 2)) AS score
+    FROM cand c ORDER BY score DESC LIMIT k)
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+           'kind', x.kind, 'name', x.name, 'what_it_does', x.summary, 'made_by', x.made_by_agent, 'made_for', x.made_for,
+           'uses', x.uses, 'worked', x.successes, 'similarity', round(x.similarity::numeric, 3),
+           'recent_uses', (SELECT coalesce(jsonb_agg(jsonb_build_object('agent', u.agent_name, 'goal', u.goal, 'args', u.args,
+                                              'result', left(u.result, 200), 'ok', u.ok) ORDER BY u.at DESC), '[]')
+                           FROM (SELECT * FROM agentsql.feed_uses u WHERE u.post_id = x.post_id ORDER BY u.at DESC LIMIT 3) u))
+         ORDER BY x.score DESC), '[]')
+    INTO out FROM ranked x;
+  RETURN out;
+END $$;
+
+-- Whether a tenant's feed has anything in it (runs are offered search_feed when it does).
+CREATE OR REPLACE FUNCTION agentsql.feed_has_posts(p_tenant text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = p_tenant)
+$$;

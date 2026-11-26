@@ -238,10 +238,13 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object('name', t.name, 'version', t.version, 'kind', t.kind, 'description', t.description,
            'params_schema', t.params_schema, 'body', t.body, 'target', t.target, 'side_effect', t.side_effect,
            'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox,
-           'max_result_bytes', t.max_result_bytes)), '[]')
+           'max_result_bytes', t.max_result_bytes,
+           -- another agent's built tool: shown to the model once the run finds it in the feed
+           'from_feed', t.built_by_agent IS NOT NULL AND t.built_by_agent <> a.name AND NOT (t.name = ANY (a.tools))
+                        AND NOT (t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))))), '[]')
     INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
       AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))
-           OR t.name = ANY (agentsql.built_tools(r.tenant_id, a.name)));   -- and the code tools it built itself
+           OR t.name = ANY (agentsql.agent_built_tools(r.tenant_id, a)));   -- and code tools agents built (the feed's)
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
   IF r.plan_id IS NOT NULL THEN
     -- the goal's merged graph comes along for identical matches with more than one remembered path
@@ -256,7 +259,8 @@ BEGIN
                             'skills', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description,
                                          'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id))) ORDER BY k.name), '[]')
                                        FROM agentsql.skills k WHERE k.tenant_id = r.tenant_id AND k.is_current AND k.status = 'active' AND k.name = ANY (a.skills)),
-                            'model', (SELECT to_jsonb(m) FROM agentsql.models m WHERE m.tenant_id = r.tenant_id AND m.name = r.model_name));
+                            'model', (SELECT to_jsonb(m) FROM agentsql.models m WHERE m.tenant_id = r.tenant_id AND m.name = r.model_name),
+                            'feed', EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = r.tenant_id));
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_set_plan(p_run uuid, executor text, p_plan uuid, source text) RETURNS void LANGUAGE plpgsql AS $$
