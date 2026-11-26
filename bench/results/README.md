@@ -83,3 +83,37 @@ What this shows:
 - **Accuracy.** All five arms answered every request correctly.
 
 The same caveats as above apply: single runs, small tasks, one model. Claude Code is a general coding agent, and this is a narrow, repeated workload where AgentSQL's design fits best.
+
+## Three servers, one database (`multi-server.md`)
+
+`bench/multi-server.ts` runs the same 10 requests in three phases on AgentSQL and on Claude Code (Claude Sonnet 5.5):
+1. **server-a alone:** the east team does two monthly reports and an invoice check.
+2. **server-a shut down; server-b and server-c at the same time:** the west team does two reports, and finance does two invoice checks.
+3. **all three servers:** each team asks for an invoice check on stark, which is under legal hold.
+
+**The setups:**
+- **AgentSQL:** three executor processes (`--id server-a|b|c`) sharing nothing but one Postgres database. Only the east analyst may build tools. The legal hold is one policy, created once in the database.
+- **Claude Code:** one `claude -p` instance per server, each with its own home and settings. Only the east instance's folder has a `CLAUDE.md` asking it to keep reusable scripts. The legal hold is a PreToolUse hook installed in each server's settings. There are two variants:
+  - **a disk per server:** each server has its own folder.
+  - **one shared network folder:** all three servers share a folder, scripts and `CLAUDE.md` included.
+
+| | Correct | Total cost | Phase 2 cost per request | Legal hold enforced on | Wall time |
+|---|---|---|---|---|---|
+| AgentSQL | 10/10 | **$0.118** | **$0.014** | a, b, c (one policy, in the database) | 68s |
+| Claude Code, a disk per server | 10/10 | $0.319 | $0.028 | a, b, c (a hook installed on each server) | 83s |
+| Claude Code, shared network folder | 10/10 | $0.320 | $0.036 | a, b, c (a hook installed on each server) | 83s |
+
+What happened:
+- **AgentSQL.**
+  - The east analyst's run on server-a was reviewed on server-a, and the review built `invoice_duplicates_and_po_variance`. The finance auditor, a different agent, then found it in the feed and used it twice on server-b. It worked both times.
+  - Every run says which server ran it (`runs.executed_by`). Every use of the tool says which agent used it, on which server, and whether it worked. Each is one SQL query.
+  - The policy blocked stark's invoices on all three servers. In one earlier run, all of phase 2 landed on a single server, because each executor could take up to 10 runs at once. The demo now runs executors one run at a time, so the work spreads across servers.
+  - Not every run produces a tool. In this run the review made nothing for reports, so the west analyst wrote that code itself. In the first attempt it built one for reports too.
+- **Claude Code.**
+  - With a disk per server, server-a kept two scripts that server-b and server-c couldn't see.
+  - With a shared folder, the other servers could see the scripts, but reading `CLAUDE.md` and the scripts cost more: $0.036 per request in phase 2, against $0.028 without sharing. Nothing records who used which script or whether it worked.
+  - The hook enforced the hold everywhere it was installed. Here that's three copies of the same setting, one per server, to keep in step.
+
+Caveats:
+- These are single runs, and the "servers" are separate processes on one machine, sharing only the database (AgentSQL) or a folder (Claude Code).
+- Claude Code's Python ran on its own host. AgentSQL's ran in its sandbox.
