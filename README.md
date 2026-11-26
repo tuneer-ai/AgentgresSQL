@@ -824,6 +824,12 @@ agentsql skill import <dir> --db <spec> [--draft] Import an Agent Skills folder
 agentsql skill export <name> <dir> --db <spec>    Write a skill as an Agent Skills folder
 agentsql skill list --db <spec>                   List skills
 agentsql tool init|test|dev|deploy <dir> …        Tool folders (docs/tools.md)
+agentsql tool drafts --db <spec>                  Tools agents wrote that need packages not approved for the sandbox
+agentsql tool deploy-draft <name> --db <spec> --role <arn> --subnets <ids> --security-groups <ids>
+                                                  Deploy an approved draft to Lambda as the agent's tool (Python packages)
+agentsql python-packages fetch <name>… | list     Fetch Pyodide packages for the sandbox on this machine; list them
+agentsql python-packages allowed|allow|disallow <name> --db <spec>
+                                                  The packages this tenant's code tools may use (allow/disallow: ADMIN)
 agentsql chat <agent> --db <spec> [--thread id] [--no-executor] [--verbose]
                                                   Talk to an agent in the terminal (chat --demo: no setup)
 agentsql serve --db <spec> [--port 8080] [--host] [--token] [--executor] [--cors origin]
@@ -972,8 +978,9 @@ GROUP BY 1;
 sql/                       schema as SQL-first migrations (docs/migrations.md)
   migrations/
     V0001__baseline.sql      tables: catalog, runtime, memory, evals, conversations (applied once, never edited)
-    V0002…V0013              later changes: result size limit, model-error retries, principals and grants,
-                             made-up step results, embeddings, agent-built tools, the feed, reuse reviews
+    V0002…V0014              later changes: result size limit, model-error retries, principals and grants,
+                             made-up step results, embeddings, agent-built tools, the feed, reuse reviews,
+                             which executor ran a run, Python packages and tool drafts
   repeatable/                functions and triggers, re-applied when a file changes
     R__02_catalog_policy.sql catalog API, policy compiler, built-ins, the step gate trigger
     R__03_runtime.sql        run_agent, executor (exec_*) functions, subagents, approvals, reaper, replay, views
@@ -995,7 +1002,8 @@ src/
   tools.ts                 SQL, HTTP, MCP and code (QuickJS, Pyodide) adapters; stub resolution
   functions.ts             function tools: Lambda, signed HTTP endpoints, local commands
   python.ts                the locked-down Pyodide process
-  toolkit.ts               tool folders: agentsql tool init/test/dev/deploy
+  toolkit.ts               tool folders: agentsql tool init/test/dev/deploy, deploying tool drafts
+  pypackages.ts            Pyodide packages for the sandbox: fetched and checked against Pyodide's lockfile
   egress.ts                outbound HTTP checks in enforced tenants
   embeddings.ts            embedding models (local, Ollama, OpenAI-compatible, Bedrock)
   memory.ts                background extraction with a cheap model

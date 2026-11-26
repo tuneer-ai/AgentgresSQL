@@ -102,6 +102,17 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`,
 | `agentsql.reuse_reviews` | One row per reviewed run: status (`pending`, `running`, `made`, `nothing`, `failed`), decision, made, error, cost_usd |
 | `agentsql.claim_reuse_review` / `apply_reuse_review` / `fail_reuse_review` | The review worker's protocol (the executor runs it) |
 
+## Python packages and tool drafts
+| Object | Notes |
+|---|---|
+| `agentsql.allow_python_package(name)` → text / `disallow_python_package(name)` → boolean | ADMIN-only (anyone in an open tenant). The tenant's list of packages code tools may load in the sandbox; names normalized (PEP 503) |
+| `agentsql.python_packages_allowed(tenant default current)` → text[] | The list; the executor checks it before every call of a tool with packages |
+| `agentsql.python_packages` | The list's table: tenant, name, allowed_by |
+| `agentsql.tool_drafts` | Tools agents wrote whose packages weren't on the list: status `pending`, `approved`, `denied`, `expired`, `replaced`, `deployed`; code, packages, `not_allowed`, approval, target, resolved package versions |
+| `agentsql.tool_draft(name or draft_id)` → tool_drafts | ADMIN-only: the latest draft of that name, for deploying |
+| `agentsql.register_tool_draft(draft_id, target, resolved default null, timeout_ms default 30000)` → int | ADMIN-only, approved drafts only: registers the deployed function as the agent's tool (built_by_agent) and posts it to the feed. Used by `agentsql tool deploy-draft` |
+| approvals with `policy_name = 'tool_draft'` | Only an ADMIN decides them; deciding updates the draft and nothing in the run. Not expired when the run is cancelled or times out; expire after 30 days |
+
 ## Skills
 | Function | Notes |
 |---|---|
