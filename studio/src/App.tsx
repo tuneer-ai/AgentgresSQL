@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
-  LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sparkles, Sun, Terminal } from 'lucide-react';
+  LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
 import { BACKGROUNDS, useTheme } from './theme';
+import { MASCOT_NAME, Mascot } from './mascot';
 import { api, auth } from './api';
 import { AgentAvatar, Btn, ErrorBox, Seg, InfoContext, KindIcon, ToastProvider, go, short, useInfo, useQuery, useRoute } from './ui';
 import { Home, Thread } from './pages/Chat';
@@ -115,7 +116,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
     <div className="side-scroll">
       <button className="search-box" onClick={onSearch}><Search size={15} /><span className="grow" style={{ textAlign: 'left' }}>Search</span><span className="kbd">⌘K</span></button>
       <button className="new-btn" onClick={() => go('agents/new')}><Plus size={15} strokeWidth={2.5} />New agent</button>
-      <Item to="home" icon={<Sparkles size={17} />} label="General agent" />
+      <Item to="home" icon={<Mascot state="idle" size={20} animate={false} />} label={MASCOT_NAME} />
       <Item to="inbox" icon={<InboxIcon size={17} />} label="Inbox" count={inbox} warn />
       <Item to="feed" icon={<Rss size={17} />} label="Feed" />
       <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Build</div>
@@ -173,14 +174,14 @@ function ThemeButton() {
 }
 
 const TITLES: Record<string, string> = Object.fromEntries([
-  ['home', 'General agent'], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
+  ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
   ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ]);
 const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };
 
 function Crumbs({ route }: { route: string[] }) {
   const [page, a, b] = route;
-  const title = TITLES[page] ?? 'General agent';
+  const title = TITLES[page] ?? MASCOT_NAME;
   const parts: { label: string; to?: string }[] = [];
   if (GROUP[page]) parts.push({ label: GROUP[page] });
   if (page === 'chat') parts.push({ label: 'Chats' });
@@ -197,7 +198,7 @@ const useInfoTenant = () => String(useInfo()?.tenant ?? 'default');
 const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
 
 const PAGES = [
-  ['home', 'General agent'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
+  ['home', MASCOT_NAME], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
   ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'],
   ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ];

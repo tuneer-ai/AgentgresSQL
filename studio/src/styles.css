@@ -635,3 +635,22 @@ button.ai-head:hover { background: var(--hover); }
 .msg.agent details[open] > summary::before { transform: rotate(45deg); }
 .msg.agent details > summary:hover { background: var(--hover); color: var(--text-2); }
 .msg.agent details[open] > summary { margin-bottom: 6px; }
+
+/* ---------------------------------------------------------------- the chat's mascot */
+.mascot { position: relative; display: inline-block; flex: none; background: #000; isolation: isolate; }
+.mascot > video, .mascot > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+.mascot::after { content: ''; position: absolute; inset: -3px; border-radius: inherit; pointer-events: none; z-index: -1; }
+.mascot.thinking::after { background: var(--accent); opacity: .55; animation: mascot-pulse 1.6s ease-in-out infinite; }
+.mascot.working::after { inset: -2.5px; background: conic-gradient(from var(--wa, 0deg), transparent 0 55%, var(--accent) 80%, #5b8def 100%); animation: mascot-spin 1.1s linear infinite; }
+.mascot.done::after { background: var(--good); opacity: 0; animation: mascot-done 1.8s ease-out 1; }
+.nav-item .mascot { border-radius: 6px !important; }
+@property --wa { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@keyframes mascot-spin { to { --wa: 360deg; } }
+@keyframes mascot-pulse { 0%, 100% { opacity: .15; transform: scale(1); } 50% { opacity: .6; transform: scale(1.04); } }
+@keyframes mascot-done { 0% { opacity: .8; } 100% { opacity: 0; } }
+.turn-head { gap: 10px; }
+.turn-head > span:nth-child(2) { color: var(--text); font-weight: 700; font-size: 14px; }
+.turn-doing { font-weight: 400; font-size: 13px; }
+.turn-via { margin-left: auto; color: var(--faint); font-weight: 400; font-size: 12px; }
+.home > .mascot { margin-bottom: 18px; box-shadow: 0 12px 40px -12px rgba(124, 108, 242, .45); }
+.home h1 { margin-bottom: 26px; }
