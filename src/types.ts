@@ -104,7 +104,8 @@ export interface RunContext {
   tools: ToolDef[];
   steps: StepRow[];
   plan: (PlanHint & { source: string }) | null;
-  skills: { name: string; description: string; loaded: boolean }[];
+  /** Skills the run may load: attached ones, its agent's written ones, and ones found in the feed (from_feed). */
+  skills: { name: string; description: string; loaded: boolean; from_feed?: boolean }[];
   model: { name: string; provider: string; options: any; secret_ref: string | null } | null;
   /** For runs on a conversation thread: the messages before this run (oldest first). */
   thread?: { thread_id: string; history: { role: 'user' | 'agent'; content: string }[] } | null;

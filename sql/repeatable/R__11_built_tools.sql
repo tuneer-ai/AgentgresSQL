@@ -12,12 +12,13 @@ CREATE OR REPLACE FUNCTION agentsql.built_tools(p_tenant text, p_agent text) RET
   WHERE t.tenant_id = p_tenant AND t.built_by_agent = p_agent AND t.is_current AND t.kind = 'code'
 $$;
 
--- The tools agents built, which any agent may use without having them attached: sandboxed code that
--- reaches nothing (no network, no files, no database). The model is shown another agent's only once
--- the run finds it in the feed (search_feed); the agent that built one always sees it.
+-- The tools agents made, which any agent may use without having them attached: sandboxed code that
+-- reaches nothing (no network, no files, no database), and the tools that call agents agents created
+-- (with grants enforced, calling one still needs INVOKE on its agent). The model is shown another
+-- agent's only once the run finds it in the feed (search_feed); the agent that made one always sees it.
 CREATE OR REPLACE FUNCTION agentsql.agent_built_tools(p_tenant text, a agentsql.agents) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
-  WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind = 'code'
+  WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind IN ('code', 'agent')
 $$;
 
 -- Why this build_tool call can't be made, or NULL. Checked by the gate and again when it runs.
@@ -36,7 +37,7 @@ BEGIN
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN
     RETURN 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
   END IF;
-  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'final_answer') THEN
+  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'final_answer') THEN
     RETURN format('%s is the name of a built-in tool; choose another', nm);
   END IF;
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what the tool does, for whoever calls it'; END IF;
@@ -126,12 +127,14 @@ CREATE OR REPLACE FUNCTION agentsql.feed_text(f agentsql.feed_posts) RETURNS tex
   SELECT f.kind || ' ' || replace(f.name, '_', ' ') || ': ' || f.summary || coalesce(E'\nMade for: ' || left(f.made_for, 500), '')
 $$;
 
--- Each finished call of a posted tool adds a use to its post: which run, for what, and how it went.
--- Made-up results (mocks, recordings, shadow writes) don't count.
+-- Each finished call of a posted tool, load of a posted skill or call of a posted agent adds a use to its
+-- post: which run, for what, and how it went. Made-up results (mocks, recordings, shadow writes) don't count.
 CREATE OR REPLACE FUNCTION agentsql.record_feed_use() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE pid uuid; r agentsql.runs; ok boolean := NEW.status = 'committed';
 BEGIN
-  SELECT f.post_id INTO pid FROM agentsql.feed_posts f WHERE f.tenant_id = NEW.tenant_id AND f.kind = 'tool' AND f.name = NEW.tool_name;
+  SELECT f.post_id INTO pid FROM agentsql.feed_posts f WHERE f.tenant_id = NEW.tenant_id
+    AND f.kind = CASE WHEN NEW.tool_name = 'load_skill' THEN 'skill' WHEN NEW.kind = 'subagent' THEN 'agent' ELSE 'tool' END
+    AND f.name = CASE WHEN NEW.tool_name = 'load_skill' THEN NEW.args->>'name' ELSE NEW.tool_name END;
   IF pid IS NULL OR coalesce(NEW.synthetic, false) THEN RETURN NULL; END IF;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = NEW.run_id;
   INSERT INTO agentsql.feed_uses (post_id, tenant_id, run_id, step_id, agent_name, goal, args, result, ok)
@@ -142,7 +145,7 @@ BEGIN
 END $$;
 DROP TRIGGER IF EXISTS steps_feed_use ON agentsql.steps;
 CREATE TRIGGER steps_feed_use AFTER UPDATE OF status ON agentsql.steps FOR EACH ROW
-  WHEN (NEW.kind = 'tool' AND NEW.status IN ('committed', 'failed') AND OLD.status IS DISTINCT FROM NEW.status)
+  WHEN (NEW.kind IN ('tool', 'subagent') AND NEW.status IN ('committed', 'failed') AND OLD.status IS DISTINCT FROM NEW.status)
   EXECUTE FUNCTION agentsql.record_feed_use();
 
 -- A tool deleted (every version) leaves the feed; a deleted post takes its vectors with it.
@@ -179,9 +182,14 @@ BEGIN
     FROM agentsql.feed_posts f LEFT JOIN meaning m USING (post_id)
     WHERE f.tenant_id = r.tenant_id AND (p_kind IS NULL OR f.kind = p_kind)
       AND (m.similarity IS NOT NULL OR (tsq IS NOT NULL AND to_tsvector('simple', replace(agentsql.feed_text(f), '_', ' ')) @@ tsq))
-      -- a tool still there, as the agent-built code tool it was posted as
-      AND (f.kind <> 'tool' OR EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
-                                         AND t.is_current AND t.kind = 'code' AND t.built_by_agent IS NOT NULL))),
+      -- still there, as what was posted: an agent-built code tool, an agent-written active skill, or an
+      -- agent-created agent with the tool that calls it
+      AND CASE f.kind
+            WHEN 'tool' THEN EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
+                                       AND t.is_current AND t.kind = 'code' AND t.built_by_agent IS NOT NULL)
+            WHEN 'skill' THEN agentsql.agent_written_skill(f.tenant_id, f.name)
+            ELSE EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
+                           AND t.is_current AND t.kind = 'agent' AND t.built_by_agent IS NOT NULL) END),
   ranked AS (
     SELECT c.*, (coalesce(c.similarity, 0) + least(c.wrank, 1) * 0.5) * (0.6 + 0.4 * (c.successes + 1)::float8 / (c.uses + 2)) AS score
     FROM cand c ORDER BY score DESC LIMIT k)
