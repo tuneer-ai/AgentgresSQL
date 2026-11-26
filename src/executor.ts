@@ -104,7 +104,7 @@ const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what
 export const BUILD_TOOL_TOOL: ToolDef = {
   name: 'build_tool', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Write a tool when none you have does what you need and it will be used more than once: a Python or JavaScript '
-    + 'function run in a sandbox (no network, no files, standard library only). Search the feed first (search_feed): another agent may '
+    + 'function run in a sandbox (no network, no files; the standard library, plus approved Python packages listed in packages). Search the feed first (search_feed): another agent may '
     + 'have built what you need. What you build is registered in the tools catalog and posted to the feed, with what it does and how '
     + 'it was used, so other runs and agents find and reuse it; call it from your next turn. '
     + 'Building one with the name of a tool you built before replaces it. The arguments are in input (a dict in Python, an object in '
@@ -116,8 +116,16 @@ export const BUILD_TOOL_TOOL: ToolDef = {
     params: { type: 'array', description: 'Its parameters', items: { type: 'object', required: ['name'], properties: {
       name: { type: 'string' }, type: { type: 'string', enum: ['string', 'number', 'integer', 'boolean', 'object', 'array'] },
       required: { type: 'boolean' }, description: { type: 'string' } } } },
-    code: { type: 'string', description: 'The source' } } },
+    code: { type: 'string', description: 'The source' },
+    packages: { type: 'array', items: { type: 'string' }, description: 'Python packages the code imports, beyond the standard library. '
+      + 'Approved ones run in the sandbox. Any other sends the tool to a person to approve and deploy, and it is not usable until then.' } } },
 };
+
+/** build_tool as this tenant sees it: with the packages its tools may use. */
+export function buildToolFor(allowed: string[]): ToolDef {
+  const note = allowed.length ? ` Python packages approved for the sandbox: ${allowed.join(', ')}.` : ' No Python packages are approved for the sandbox yet.';
+  return { ...BUILD_TOOL_TOOL, description: BUILD_TOOL_TOOL.description + note };
+}
 
 /** Built-in: the agent writes a skill (agent option write_skills), posted to the feed. */
 export const WRITE_SKILL_TOOL: ToolDef = {
@@ -302,7 +310,10 @@ export class Executor {
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
-    if (ctx.agent.options?.build_tools) ctx.tools.push(BUILD_TOOL_TOOL);
+    if (ctx.agent.options?.build_tools) {
+      const allowed: string[] = (await this.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [];
+      ctx.tools.push(buildToolFor(allowed));
+    }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);

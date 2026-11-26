@@ -245,3 +245,24 @@ All targets use one protocol:
 Function tools follow the same sandbox-mode rules as other external tools: shadow writes are simulated, stub runs need recordings, and a non-idempotent write that may have run before a crash fails with `AS501`.
 
 **Where code runs.** The rule is that uploaded code never runs natively inside the executor. It runs in a WebAssembly sandbox (QuickJS in-process, Pyodide in a locked-down child process) or in its own function (Lambda, an HTTP service, a local process during development). In AgentSQL-managed, the executor role may invoke only Lambda functions tagged `agentsql:tool=true`.
+
+## Python packages
+
+Two paths, depending on whether a package is on the tenant's list.
+
+**On the list: in the sandbox.**
+- Only Pyodide's prebuilt packages qualify (compiled to WebAssembly).
+- An operator fetches them onto each executor beforehand (`agentsql python-packages fetch`). Each wheel is checked against the SHA-256 in the lockfile of the bundled Pyodide release, so a wheel is exactly the one Pyodide built.
+- The sandbox process loads a tool's packages at start-up, before its lockdown, from a folder it may only read. Package loading uses the Pyodide modules that the lockdown then blocks, which is why loading comes first.
+- After that, the process is the same as for standard-library code: no network, no JavaScript bridge, no writes. A missing package fails instead of being downloaded.
+- Each set of packages gets its own process, kept per run as before.
+- The list is checked again at every call.
+
+What this doesn't change: the boundary is still WebAssembly plus a locked-down process on the executor's machine, not an OS or hardware boundary. Packages add code that runs inside that boundary, and C extensions compiled to WebAssembly stay inside it. Python in an enforced tenant is still off unless the operator sets `AGENTSQL_PYTHON_IN_ENFORCED=1`.
+
+**Not on the list: a draft, approved, then deployed by a person.**
+- `build_tool` with an unlisted package keeps the tool as a draft and asks an ADMIN for approval (`tool_draft`). The run doesn't wait for it, and cancelling or timing out the run doesn't expire it.
+- After approval, a person runs `agentsql tool deploy-draft` with their own AWS credentials. The executor never gets permission to create functions.
+- The deploy installs binary wheels only, records the versions installed, and creates a Lambda function in the given subnets.
+- Lambda runs each function in its own Firecracker microVM. With subnets that have no route out and a role limited to Lambda's network-interface permissions, the code has nowhere to send data and nothing to use.
+- Two limits remain. A warm execution environment is reused between calls of the same function, so a tool must not rely on, or leave behind, state between calls. And whoever deploys can choose `--allow-internet`.

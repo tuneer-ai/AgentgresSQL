@@ -19,7 +19,8 @@ import crypto from 'node:crypto';
 import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js';
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
-import { deployLambda, loadTool, packageLambda, placement, registration, runToolTests, scaffold, type Placement } from './toolkit.js';
+import { deployLambda, draftSpec, installedVersions, loadTool, packageLambda, placement, registration, runToolTests, scaffold, type Placement, type ToolDraft } from './toolkit.js';
+import { defaultPackageDir, fetchPackages, installedPackages, missingPackages } from './pypackages.js';
 
 const HELP = `agentsql — build, run, govern and improve agents with SQL
 
@@ -45,6 +46,16 @@ Usage:
   agentsql tool deploy <dir> --db <spec> [--target auto|sandbox|lambda|http] [--role <arn>] [--region <r>] [--skip-tests]
                                                         Test, then register: sandbox if it needs nothing else,
                                                         otherwise a Lambda function (tagged agentsql:tool=true) or HTTP endpoint
+  agentsql tool drafts --db <spec>                      Tools agents wrote that need packages not approved for the sandbox
+  agentsql tool deploy-draft <name> --db <spec> --role <arn> --subnets <ids> --security-groups <ids> [--region <r>] [--allow-internet]
+                                                        Deploy an approved draft as a Lambda function with no route out, and
+                                                        make it the agent's tool
+  agentsql python-packages fetch <name>... [--dir <d>] [--from <url|folder|pyodide-*.tar.bz2>]
+                                                        Fetch Pyodide packages (and what they need) for the sandbox, checked
+                                                        against Pyodide's lockfile; run on each executor's machine
+  agentsql python-packages list [--dir <d>]             Packages fetched on this machine
+  agentsql python-packages allowed|allow <name>|disallow <name> --db <spec>
+                                                        The packages this tenant's code tools may use (allow/disallow: ADMIN)
 
   agentsql chat <agent> --db <spec> [--thread <id>] [--no-executor] [--verbose]
                                                         Talk to an agent in the terminal, with live replies
@@ -345,7 +356,12 @@ async function main() {
       return;
     }
     case 'tool': {
+      if (pos[1] === 'drafts' || pos[1] === 'deploy-draft') { await draftCommand(pos, flags); return; }
       await toolCommand(pos, flags);
+      return;
+    }
+    case 'python-packages': {
+      await packagesCommand(pos, flags);
       return;
     }
     default:
@@ -424,6 +440,83 @@ async function toolCommand(pos: string[], flags: Record<string, string>) {
     const version = await c.createTool(reg as any);
     console.log(`registered ${spec.name} version ${version} as a ${reg.kind} tool${target ? ` → ${JSON.stringify(target)}` : ''}`);
     if (sub === 'dev') console.log('run the executor with --allow-local-functions (or AGENTSQL_ALLOW_LOCAL_FUNCTIONS=1) to let it run local tools');
+  } finally {
+    await c.close();
+  }
+}
+
+async function packagesCommand(pos: string[], flags: Record<string, string>) {
+  const sub = pos[1];
+  const names = pos.slice(2);
+  const dir = flags.dir ?? defaultPackageDir();
+  if (sub === 'fetch') {
+    if (!names.length) throw new Error('usage: agentsql python-packages fetch <name>... [--dir <d>] [--from <source>]');
+    const r = await fetchPackages(names, { dir, from: flags.from, log: (s) => console.log(`  fetched ${s}`) });
+    console.log(`${dir}: ${r.fetched.length} fetched, ${r.present.length} already there`);
+    console.log(`the executor finds them there${flags.dir ? ' when started with AGENTSQL_PYTHON_PACKAGES=' + dir : ''}; tools may use a package once an ADMIN allows it (agentsql python-packages allow <name>)`);
+    return;
+  }
+  if (sub === 'list') {
+    for (const p of installedPackages(dir)) console.log(`${p.name} ${p.version}`);
+    return;
+  }
+  const c = await open(flags);
+  try {
+    if (sub === 'allowed') {
+      const allowed: string[] = (await c.sql('SELECT agentsql.python_packages_allowed() AS p')).rows[0].p;
+      for (const p of allowed) console.log(`${p}${missingPackages([p], dir).length ? '   (not fetched on this machine)' : ''}`);
+    } else if (sub === 'allow' || sub === 'disallow') {
+      if (!names.length) throw new Error(`usage: agentsql python-packages ${sub} <name>... --db <spec>`);
+      for (const n of names) {
+        const r = (await c.sql(`SELECT agentsql.${sub}_python_package($1) AS r`, [n])).rows[0].r;
+        console.log(sub === 'allow' ? `allowed ${r}${missingPackages([n], dir).length ? ' (fetch it on each executor: agentsql python-packages fetch ' + n + ')' : ''}` : `${r ? 'disallowed' : 'was not allowed:'} ${n}`);
+      }
+    } else {
+      console.log(HELP);
+    }
+  } finally {
+    await c.close();
+  }
+}
+
+async function draftCommand(pos: string[], flags: Record<string, string>) {
+  const c = await open(flags);
+  try {
+    if (pos[1] === 'drafts') {
+      const rows = (await c.sql(`SELECT name, agent_name, status, packages, not_allowed, created_at FROM agentsql.tool_drafts
+                                 WHERE tenant_id = agentsql.tenant() AND status NOT IN ('replaced') ORDER BY created_at DESC LIMIT 100`)).rows;
+      for (const r of rows) console.log(`${r.name}  ${r.status}  by ${r.agent_name}  packages: ${r.packages.join(', ')}${r.status === 'pending' ? `  (not approved: ${r.not_allowed.join(', ')})` : ''}`);
+      if (!rows.length) console.log('no tool drafts');
+      return;
+    }
+    const name = pos[2];
+    if (!name) throw new Error('usage: agentsql tool deploy-draft <name> --db <spec> --role <arn> --subnets <ids> --security-groups <ids>');
+    const d: ToolDraft = (await c.sql('SELECT * FROM agentsql.tool_draft($1)', [name])).rows[0];
+    if (d.status !== 'approved' && d.status !== 'deployed') throw new Error(`tool draft ${d.name} is ${d.status}: only an approved draft is deployed (approve it in the studio's inbox)`);
+    // no route out: subnets without internet access, unless the person deploying it says otherwise
+    const list = (v?: string) => (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const subnetIds = list(flags.subnets ?? process.env.AGENTSQL_TOOL_SUBNETS);
+    const securityGroupIds = list(flags['security-groups'] ?? process.env.AGENTSQL_TOOL_SECURITY_GROUPS);
+    if (!flags['allow-internet'] && (!subnetIds.length || !securityGroupIds.length)) {
+      throw new Error('a draft runs in a VPC with no route out: give --subnets and --security-groups (or AGENTSQL_TOOL_SUBNETS and '
+        + 'AGENTSQL_TOOL_SECURITY_GROUPS), private subnets with no NAT gateway; or --allow-internet to deploy it without');
+    }
+    const spec = draftSpec(d);
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-tool-'));
+    try {
+      console.log(`${d.name}: written by ${d.agent_name}; installing ${d.packages.join(', ')} (binary wheels only)`);
+      const zip = packageLambda(spec, out);
+      const resolved = installedVersions(path.join(out, 'build'));
+      console.log(`  installed: ${Object.entries(resolved).map(([k, v]) => `${k} ${v}`).join(', ') || 'nothing'}`);
+      const arn = await deployLambda(spec, zip, { roleArn: flags.role, region: flags.region, log: (s) => console.log(`  ${s}`),
+        ...(subnetIds.length ? { vpc: { subnetIds, securityGroupIds } } : {}) });
+      const v = (await c.sql('SELECT agentsql.register_tool_draft($1, $2, $3, $4) AS v',
+        [d.draft_id, JSON.stringify({ lambda: arn }), JSON.stringify(resolved), spec.timeout_ms])).rows[0].v;
+      console.log(`registered ${d.name} version ${v}: agent ${d.agent_name}'s tool, running as ${arn}`);
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+      fs.rmSync(spec.dir, { recursive: true, force: true });
+    }
   } finally {
     await c.close();
   }

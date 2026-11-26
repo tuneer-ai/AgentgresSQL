@@ -578,6 +578,11 @@ BEGIN
       IF pending.policy_name = 'plan_approval' THEN
         -- the plan is the agent's whose run it is (a subagent's plan is its own, not its caller's)
         PERFORM agentsql.require('agent', r.agent_name, 'APPROVE PLAN', me, r.tenant_id);
+      ELSIF pending.policy_name = 'tool_draft' THEN
+        -- a tool that brings in packages nobody approved for the sandbox: the tenant's call
+        IF NOT agentsql.is_admin(r.tenant_id, me) THEN
+          PERFORM agentsql.raise('AS450', 'permission denied: only an ADMIN approves a tool that needs new packages');
+        END IF;
       ELSE
         -- an approval asked for by an earlier policy of that name isn't for this one's approvers
         IF pending.created_at < coalesce(agentsql.policy_since(r.tenant_id, pending.policy_name), '-infinity') AND NOT agentsql.is_admin(r.tenant_id, me) THEN
@@ -591,6 +596,8 @@ BEGIN
          decided_by = coalesce(decide_approval.decided_by, agentsql.principal()), decision_reason = reason, decided_at = clock_timestamp()
   WHERE approval_id = p_approval AND status = 'pending' RETURNING * INTO ap;
   IF ap.approval_id IS NULL THEN PERFORM agentsql.raise('AS320', 'approval not found or already decided'); END IF;
+  -- a draft's approval doesn't hold up its run: it decides the draft, nothing in the run
+  IF ap.policy_name = 'tool_draft' THEN PERFORM agentsql.decide_tool_draft(ap); RETURN; END IF;
   PERFORM agentsql.regate_step(ap.step_id);
 END $$;
 
@@ -640,7 +647,7 @@ BEGIN
   WHERE run_id IN (SELECT run_id FROM agentsql.runs WHERE status = 'cancelled')
     AND status IN ('proposed','allowed','running','awaiting_approval');
   UPDATE agentsql.approvals SET status = 'expired', decision_reason = 'run cancelled', decided_at = clock_timestamp()
-  WHERE status = 'pending' AND run_id IN (SELECT run_id FROM agentsql.runs WHERE status = 'cancelled');
+  WHERE status = 'pending' AND policy_name <> 'tool_draft' AND run_id IN (SELECT run_id FROM agentsql.runs WHERE status = 'cancelled');
   RETURN n;
 END $$;
 
@@ -658,7 +665,7 @@ END $$;
 
 -- ---------------------------------------------------------------- reaper
 CREATE OR REPLACE FUNCTION agentsql.exec_reap() RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE leases int; timers int; expired int := 0; deadlines int := 0; ap record; w record; t record;
+DECLARE leases int; timers int; expired int := 0; deadlines int := 0; ap agentsql.approvals; w record; t record;
 BEGIN
   PERFORM agentsql.require_unasserted('exec_reap');   -- executor-only
   UPDATE agentsql.runs SET status = 'runnable', lease_owner = NULL, lease_expires_at = NULL
@@ -672,9 +679,10 @@ BEGIN
     timers := timers + 1;
   END LOOP;
 
-  FOR ap IN UPDATE agentsql.approvals SET status = 'expired', decided_at = clock_timestamp()
-            WHERE status = 'pending' AND expires_at < now() RETURNING step_id LOOP
-    PERFORM agentsql.regate_step(ap.step_id);
+  FOR ap IN UPDATE agentsql.approvals a SET status = 'expired', decided_at = clock_timestamp()
+            WHERE status = 'pending' AND expires_at < now() RETURNING a.* LOOP
+    IF ap.policy_name = 'tool_draft' THEN PERFORM agentsql.decide_tool_draft(ap);
+    ELSE PERFORM agentsql.regate_step(ap.step_id); END IF;
     expired := expired + 1;
   END LOOP;
 
@@ -684,7 +692,7 @@ BEGIN
     -- nothing should keep working, or wait for a decision, on behalf of a run that has ended
     UPDATE agentsql.steps SET status = 'cancelled' WHERE run_id = t.run_id AND status IN ('proposed','allowed','running','awaiting_approval');
     UPDATE agentsql.approvals SET status = 'expired', decision_reason = 'run timed out', decided_at = clock_timestamp()
-    WHERE run_id = t.run_id AND status = 'pending';
+    WHERE run_id = t.run_id AND status = 'pending' AND policy_name <> 'tool_draft';
     PERFORM agentsql.cancel_run_tree(c.run_id, true, 'parent run timed out') FROM agentsql.runs c
     WHERE c.parent_run_id = t.run_id AND NOT agentsql.is_terminal(c.status);
   END LOOP;

@@ -60,11 +60,22 @@ process.binding = (name) => {
 const send = (m) => process.stdout.write(JSON.stringify(m) + '\n');
 let logs = [];
 const { loadPyodide } = await import(process.env.AGENTSQL_PYODIDE_MJS);
+const packages = JSON.parse(process.env.AGENTSQL_PY_PACKAGES || '[]');
 const py = await loadPyodide({
   indexURL: process.env.AGENTSQL_PYODIDE_DIR + '/',
+  // packages come only from this folder (fetched and checked against Pyodide's lockfile beforehand);
+  // with the network off, a missing one fails instead of being downloaded
+  ...(packages.length ? { packageCacheDir: process.env.AGENTSQL_PY_PACKAGE_DIR + '/' } : {}),
   jsglobals: {},
   stdout: (l) => logs.push(l), stderr: (l) => logs.push(l),
 });
+// loaded before the lockdown below, which blocks the modules Pyodide installs packages with
+if (packages.length) {
+  const errors = [];
+  await py.loadPackage(packages, { messageCallback: () => {}, errorCallback: (m) => errors.push(m), checkIntegrity: true });
+  const missing = packages.filter((p) => !(py.loadedPackages && py.loadedPackages[p]));
+  if (missing.length) { send({ fatal: 'could not load ' + missing.join(', ') + (errors.length ? ': ' + errors.join('; ') : '') }); process.exit(3); }
+}
 py.runPython(String.raw` + '`' + String.raw`
 import sys, json, importlib.abc
 _BLOCKED = ('js', 'pyodide', '_pyodide', 'pyodide_js', 'micropip', 'pyodide_http')
@@ -125,7 +136,7 @@ export class PythonSandbox {
   private queue: Promise<unknown> = Promise.resolve();
   private seq = 0;
 
-  constructor(private opts: { heapMb?: number; startTimeoutMs?: number } = {}) {}
+  constructor(private opts: { heapMb?: number; startTimeoutMs?: number; packages?: string[]; packageDir?: string } = {}) {}
 
   private start() {
     const require = createRequire(import.meta.url);
@@ -134,11 +145,14 @@ export class PythonSandbox {
     const dir = fs.realpathSync(path.dirname(require.resolve('pyodide/package.json')));
     const runner = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-py-'))), 'runner.mjs');
     fs.writeFileSync(runner, RUNNER);
+    const pkgs = this.opts.packages ?? [];
+    const pkgDir = pkgs.length ? fs.realpathSync(this.opts.packageDir ?? '') : '';
     const proc = spawn(process.execPath, [
-      '--permission', `--allow-fs-read=${dir}`, `--allow-fs-read=${runner}`,
+      '--permission', `--allow-fs-read=${dir}`, `--allow-fs-read=${runner}`, ...(pkgDir ? [`--allow-fs-read=${pkgDir}`] : []),
       `--max-old-space-size=${this.opts.heapMb ?? 256}`, runner,
     ], {
-      env: { AGENTSQL_PYODIDE_DIR: dir, AGENTSQL_PYODIDE_MJS: pathToFileURL(path.join(dir, 'pyodide.mjs')).href, PATH: '' },
+      env: { AGENTSQL_PYODIDE_DIR: dir, AGENTSQL_PYODIDE_MJS: pathToFileURL(path.join(dir, 'pyodide.mjs')).href, PATH: '',
+             ...(pkgDir ? { AGENTSQL_PY_PACKAGES: JSON.stringify(pkgs), AGENTSQL_PY_PACKAGE_DIR: pkgDir } : {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;
@@ -148,11 +162,15 @@ export class PythonSandbox {
       const t = setTimeout(() => reject(new PythonError('Python sandbox did not start in time', 'sandbox_error')), this.opts.startTimeoutMs ?? 30000);
       const onLine = (line: string) => {
         if (line.includes('"ready":true')) { clearTimeout(t); resolve(); }
+        else if (line.startsWith('{"fatal"')) { clearTimeout(t); reject(new PythonError(JSON.parse(line).fatal, 'sandbox_error')); }
       };
       this.lines(proc, onLine);
       proc.once('exit', (code) => { clearTimeout(t); reject(new PythonError(`Python sandbox exited (${code}): ${crashReason(stderr)}`, 'sandbox_error')); });
     });
-    proc.once('exit', () => { if (this.proc === proc) { this.proc = undefined; this.ready = undefined; } });
+    proc.once('exit', () => {
+      if (this.proc === proc) { this.proc = undefined; this.ready = undefined; }
+      fs.rmSync(path.dirname(runner), { recursive: true, force: true });   // its temporary folder, with the runner script
+    });
   }
 
   private listeners = new Map<number, (m: any) => void>();

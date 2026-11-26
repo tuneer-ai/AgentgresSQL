@@ -225,6 +225,8 @@ export interface LambdaDeployOptions {
   region?: string;
   roleArn?: string;
   functionName?: string;
+  /** Put the function in these subnets (with these security groups): with no route out, it has no network. */
+  vpc?: { subnetIds: string[]; securityGroupIds: string[] };
   log?: (s: string) => void;
 }
 
@@ -243,6 +245,7 @@ export async function deployLambda(spec: ToolSpec, zip: string, o: LambdaDeployO
     MemorySize: spec.lambda.memory_mb ?? 512,
     Description: `AgentSQL tool ${spec.name}: ${spec.description}`.slice(0, 256),
     Environment: { Variables: spec.lambda.environment ?? {} },
+    ...(o.vpc ? { VpcConfig: { SubnetIds: o.vpc.subnetIds, SecurityGroupIds: o.vpc.securityGroupIds } } : {}),
   };
   const tags = { 'agentsql:tool': 'true', 'agentsql:tool-name': spec.name };
   let arn: string;
@@ -324,4 +327,53 @@ export function handler(args) {
 }
 `);
   }
+}
+
+// ---------------------------------------------------------------- drafts agents wrote
+
+/** A tool an agent wrote that needs packages not approved for the sandbox (agentsql.tool_drafts). */
+export interface ToolDraft {
+  draft_id: string; name: string; agent_name: string; description: string; language: string; code: string;
+  params: ParamDef[]; packages: string[]; status: string;
+}
+
+// The draft's code runs as it would in the sandbox: arguments in `input` (and `args`), the value of the
+// last expression is the result, and what it prints comes back as logs.
+const DRAFT_HANDLER = `import ast, contextlib, io, json
+
+CODE = {code}
+
+def handler(args):
+    tree = ast.parse(CODE, filename="<tool>", mode="exec")
+    last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+    g = {"__name__": "__agentsql_tool__", "input": args, "args": args}
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(tree, "<tool>", "exec"), g)
+        value = eval(compile(ast.Expression(last.value), "<tool>", "eval"), g) if last is not None else None
+    return {"value": json.loads(json.dumps(value, default=str)), "logs": out.getvalue().splitlines()}
+`;
+
+/** Write a draft as a tool folder (handler.py and requirements.txt) and return its spec, ready to package. */
+export function draftSpec(d: ToolDraft, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-draft-'))): ToolSpec {
+  if (d.language !== 'python') throw new Error(`draft ${d.name} is ${d.language}; only Python drafts are deployed`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'handler.py'), DRAFT_HANDLER.replace('{code}', JSON.stringify(d.code)));
+  fs.writeFileSync(path.join(dir, 'requirements.txt'), d.packages.map((p) => p.trim()).filter(Boolean).join('\n') + '\n');
+  return {
+    dir, name: d.name, description: d.description, runtime: 'python', entry: 'handler.py', params: d.params ?? [],
+    side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, network: false, dependencies: d.packages.length > 0, async: false,
+    target: 'lambda', lambda: {}, http: {}, tests: [],
+  };
+}
+
+/** The packages pip installed into a build folder, with their versions (from the *.dist-info folders). */
+export function installedVersions(buildDir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!fs.existsSync(buildDir)) return out;
+  for (const f of fs.readdirSync(buildDir)) {
+    const m = /^(.+)-([^-]+)\.dist-info$/.exec(f);
+    if (m) out[m[1].toLowerCase().replace(/[-_.]+/g, '-')] = m[2];
+  }
+  return out;
 }
