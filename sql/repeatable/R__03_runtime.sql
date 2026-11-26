@@ -84,7 +84,7 @@ BEGIN
   IF p_opts ? 'replay_of' AND NOT agentsql.trusted() THEN
     PERFORM agentsql.raise('AS100', 'replay a run with replay_run');
   END IF;
-  IF p_opts->>'memory' IS NOT NULL AND coalesce((rank_of->>(p_opts->>'memory'))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
+  IF agentsql.run_memory_option(p_opts) IS NOT NULL AND coalesce((rank_of->>agentsql.run_memory_option(p_opts))::int, 9) > coalesce((rank_of->>a.memory_mode)::int, 0) THEN
     PERFORM agentsql.require('agent', p_agent, 'ALTER', p_principal, p_tenant, false, 'to give a run more memory access than the agent has');
   END IF;
   IF p_opts->>'replay_of' IS NOT NULL THEN
@@ -137,7 +137,7 @@ BEGIN
       coalesce(parent.depth + 1, 0), a.name, a.version, coalesce(p_opts->>'model', a.model),
       coalesce(parent.invoker, p_invoker), input,
       coalesce(p_opts->>'priority', parent.priority, 'interactive'),
-      coalesce(p_opts->>'memory', a.memory_mode), (p_opts->>'replay_of')::uuid,
+      coalesce(agentsql.run_memory_option(p_opts), a.memory_mode), (p_opts->>'replay_of')::uuid,
       coalesce(p_opts->>'sandbox', parent.sandbox_mode, 'live'), coalesce(p_opts->'mocks', parent.mocks),
       p_opts->>'idempotency_key', coalesce(p_opts->'tags', '{}'),
       coalesce((p_opts->>'budget_usd')::numeric, a.budget_usd), now() + a.timeout,

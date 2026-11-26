@@ -3,6 +3,17 @@
 -- ---------------------------------------------------------------- helpers
 -- Whether this runs in a trusted context: a connection that asserts no principal, or AgentSQL's own
 -- trigger code marked agentsql.internal (see R__09_grants.sql). Defined first: SQL functions use it.
+-- A run's memory option: 'off', 'read' or 'read_write' (false, as native SQL writes "memory = off", is
+-- 'off'), or NULL when it isn't given.
+CREATE OR REPLACE FUNCTION agentsql.run_memory_option(p_opts jsonb) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE v jsonb := p_opts->'memory';
+BEGIN
+  IF v IS NULL OR jsonb_typeof(v) = 'null' THEN RETURN NULL; END IF;
+  IF v = 'false'::jsonb THEN RETURN 'off'; END IF;
+  IF jsonb_typeof(v) = 'string' AND v #>> '{}' IN ('off', 'read', 'read_write') THEN RETURN v #>> '{}'; END IF;
+  PERFORM agentsql.raise('AS100', format('memory: off, read or read_write, not %s', v));
+END $$;
+
 CREATE OR REPLACE FUNCTION agentsql.trusted() RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT coalesce(current_setting('agentsql.principal', true), '') = ''
       OR coalesce(current_setting('agentsql.internal', true), '') NOT IN ('', '0')
@@ -388,7 +399,7 @@ CREATE OR REPLACE FUNCTION agentsql.create_policy(
 RETURNS int LANGUAGE plpgsql AS $$
 DECLARE
   v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]'; path text;
-  tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN '*' END);
+  tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN CASE WHEN target->>'kind' = 'tool' THEN target->>'name' ELSE '*' END END);
   cur agentsql.policies; prev_internal text;
 BEGIN
   -- the caller's right to save this policy comes first: compiling the check and running its tests
