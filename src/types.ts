@@ -108,7 +108,8 @@ export interface RunContext {
   skills: { name: string; description: string; loaded: boolean; from_feed?: boolean }[];
   model: { name: string; provider: string; options: any; secret_ref: string | null } | null;
   /** For runs on a conversation thread: the messages before this run (oldest first). */
-  thread?: { thread_id: string; history: { role: 'user' | 'agent'; content: string }[] } | null;
+  thread?: { thread_id: string; history: { role: 'user' | 'agent'; content: string }[];
+            /** A summary of the conversation before `history`, when it has grown long. */ summary?: string | null } | null;
   /** The run's last allowed turn: the model must answer now (providers force final_answer). */
   finalOnly?: boolean;
   /**
@@ -142,7 +143,7 @@ export interface ModelTurn {
 }
 
 /** Side calls the executor makes besides acting: planning, self-review and summarizing history. */
-export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'extract' | 'reuse';
+export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse';
 export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
 
 export interface ModelProvider {

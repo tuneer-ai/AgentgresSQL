@@ -273,19 +273,81 @@ BEGIN
   RETURN 'runnable';
 END $$;
 
--- Thread history for a run: messages before the run's first message, most recent last.
--- The executor's: the conversation so far, for a run's model. Anyone else needs sight of the run's trace.
-CREATE OR REPLACE FUNCTION agentsql.thread_history(p_run uuid, max_messages int DEFAULT 30) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE out jsonb;
+-- Long conversations: the oldest messages are folded into a rolling summary, kept as a system message
+-- (meta.kind 'summary', meta.upto_seq: the last message it covers). A run's model sees that summary and
+-- the messages after it, so nothing falls out of the conversation unsummarized.
+
+-- Where the conversation stands for a run: the thread, and the seq of the run's first message (the
+-- run sees what came before it).
+CREATE OR REPLACE FUNCTION agentsql.thread_start(p_run uuid, OUT thread_id uuid, OUT first_seq int) LANGUAGE sql STABLE AS $$
+  SELECT r.thread_id, coalesce((SELECT min(m.seq) FROM agentsql.messages m WHERE m.thread_id = r.thread_id AND m.run_id = r.run_id), 2147483647)
+  FROM agentsql.runs r WHERE r.run_id = p_run AND r.thread_id IS NOT NULL AND r.parent_run_id IS NULL
+$$;
+
+-- The latest summary of the conversation before a run: {summary, upto_seq}, or NULL.
+CREATE OR REPLACE FUNCTION agentsql.thread_summary(p_run uuid) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE st record; out jsonb;
 BEGIN
   IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_access(p_run, 'trace'); END IF;
-  WITH r AS (SELECT run_id, thread_id FROM agentsql.runs WHERE run_id = p_run AND thread_id IS NOT NULL AND parent_run_id IS NULL),
-  first AS (SELECT min(m.seq) AS s FROM agentsql.messages m, r WHERE m.thread_id = r.thread_id AND m.run_id = r.run_id)
+  SELECT * INTO st FROM agentsql.thread_start(p_run);
+  IF st.thread_id IS NULL THEN RETURN NULL; END IF;
+  SELECT jsonb_build_object('summary', m.content, 'upto_seq', (m.meta->>'upto_seq')::int) INTO out
+  -- the summaries of messages before the run (one may have been written by this run, at its start)
+  FROM agentsql.messages m WHERE m.thread_id = st.thread_id AND m.role = 'system' AND m.meta->>'kind' = 'summary'
+    AND (m.meta->>'upto_seq')::int < st.first_seq
+  ORDER BY (m.meta->>'upto_seq')::int DESC, m.seq DESC LIMIT 1;
+  RETURN out;
+END $$;
+
+-- Thread history for a run: the messages before the run's first message that the latest summary doesn't
+-- cover, most recent last (at most max_messages).
+-- The executor's: the conversation so far, for a run's model. Anyone else needs sight of the run's trace.
+CREATE OR REPLACE FUNCTION agentsql.thread_history(p_run uuid, max_messages int DEFAULT 30) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE out jsonb; st record; upto int;
+BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_run_access(p_run, 'trace'); END IF;
+  SELECT * INTO st FROM agentsql.thread_start(p_run);
+  IF st.thread_id IS NULL THEN RETURN '[]'; END IF;
+  upto := coalesce((agentsql.thread_summary(p_run)->>'upto_seq')::int, 0);
   SELECT coalesce(jsonb_agg(jsonb_build_object('role', x.role, 'content', left(x.content, 2000)) ORDER BY x.seq), '[]') INTO out FROM (
-    SELECT m.seq, m.role, m.content FROM agentsql.messages m, r, first
-    WHERE m.thread_id = r.thread_id AND m.seq < coalesce(first.s, 2147483647) AND m.role IN ('user','agent')
+    SELECT m.seq, m.role, m.content FROM agentsql.messages m
+    WHERE m.thread_id = st.thread_id AND m.seq < st.first_seq AND m.seq > upto AND m.role IN ('user','agent')
     ORDER BY m.seq DESC LIMIT max_messages) x;
   RETURN out;
+END $$;
+
+-- The executor's: the messages to fold into the summary, once more than p_window of them aren't covered
+-- by it. All but the newest p_keep go, so a summary is written every (p_window - p_keep) messages or so.
+-- {upto_seq, summary (the one to extend, or null), messages}, or NULL when nothing is due.
+CREATE OR REPLACE FUNCTION agentsql.thread_backlog(p_run uuid, p_window int DEFAULT 30, p_keep int DEFAULT 15) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE st record; prev jsonb; upto int; n int; msgs jsonb; last int;
+BEGIN
+  PERFORM agentsql.require_unasserted('thread_backlog');   -- executor-only
+  SELECT * INTO st FROM agentsql.thread_start(p_run);
+  IF st.thread_id IS NULL THEN RETURN NULL; END IF;
+  prev := agentsql.thread_summary(p_run);
+  upto := coalesce((prev->>'upto_seq')::int, 0);
+  SELECT count(*) INTO n FROM agentsql.messages m
+  WHERE m.thread_id = st.thread_id AND m.seq < st.first_seq AND m.seq > upto AND m.role IN ('user','agent');
+  IF n <= greatest(p_window, 1) THEN RETURN NULL; END IF;
+  SELECT jsonb_agg(jsonb_build_object('seq', x.seq, 'role', x.role, 'content', left(x.content, 4000)) ORDER BY x.seq), max(x.seq) INTO msgs, last FROM (
+    SELECT m.seq, m.role, m.content FROM agentsql.messages m
+    WHERE m.thread_id = st.thread_id AND m.seq < st.first_seq AND m.seq > upto AND m.role IN ('user','agent')
+    ORDER BY m.seq LIMIT n - least(greatest(p_keep, 0), n - 1)) x;
+  RETURN jsonb_build_object('upto_seq', last, 'summary', prev->>'summary', 'messages', msgs);
+END $$;
+
+-- The executor's: record a new summary of the conversation, covering messages up to p_upto_seq.
+CREATE OR REPLACE FUNCTION agentsql.exec_thread_summary(p_run uuid, executor text, p_summary text, p_upto_seq int) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE st record; r agentsql.runs; prev int;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_thread_summary');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  SELECT * INTO st FROM agentsql.thread_start(p_run);
+  IF st.thread_id IS NULL OR p_upto_seq >= st.first_seq THEN PERFORM agentsql.raise('AS100', 'a summary covers messages before the run'); END IF;
+  prev := coalesce((agentsql.thread_summary(p_run)->>'upto_seq')::int, 0);
+  IF p_upto_seq <= prev THEN RETURN NULL; END IF;   -- another run summarized as far already
+  RETURN agentsql.post_message(st.thread_id, 'system', p_summary, p_run, jsonb_build_object('kind', 'summary', 'upto_seq', p_upto_seq));
 END $$;
 
 -- ---------------------------------------------------------------- triggers: replies and events

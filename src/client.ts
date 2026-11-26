@@ -46,6 +46,8 @@ export class AgentSQL {
                            /** Stop calling a tool after this many identical failures in a row (default 3, 0 = off). */
                            max_repeated_failures?: number;
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
+                           /** On a conversation: messages shown word for word (default 30); older ones are folded into a rolling summary. */
+                           thread_window?: number;
                            todo?: boolean; ask_user?: boolean; plan_approval?: boolean | 'new_only'; plan_approver_role?: string; plan_approval_ttl?: string; max_plan_revisions?: number;
                            review_every?: number; review_on_error?: boolean; max_progress_reviews?: number; reviewer_model?: string;
                            /** Tool search: auto (on with more than tool_search_threshold tools or skills, default 15), always, off. */
