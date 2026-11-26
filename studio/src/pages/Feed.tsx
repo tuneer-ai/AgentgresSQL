@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Bot, ExternalLink, Hand, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Zap } from 'lucide-react';
+import { ArrowUp, BookOpen, Bot, ExternalLink, Hand, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Wrench, Zap } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Empty, ErrorBox, Markdown, PageHead, Seg, Spinner, ago, dur, go, href, money, useAction, useQuery } from '../ui';
 import { Highlighted, answerText } from '../rich';
@@ -7,11 +7,15 @@ import { Highlighted, answerText } from '../rich';
 /**
  * The feed: one post per finished run, newest first, like a timeline. New posts collect behind a
  * "Show N new posts" button so the list doesn't jump while you read. A thumbs-up or -down is real
- * feedback (it scores the learned plans the run used); a reply is a feedback note on the run.
+ * feedback (it scores the learned plans the run used); a reply is a feedback note on the run. A tool,
+ * skill or agent an agent made shows on the post of the run that made it, with how it has been used
+ * since; other runs find it in the feed with search_feed.
  */
 type Post = Record<string, any>;
-type Filter = 'all' | 'succeeded' | 'problems';
+type Filter = 'all' | 'succeeded' | 'problems' | 'made';
 const PAGE = 20;
+const MADE: Record<string, { verb: string; path: string }> = {
+  tool: { verb: 'Built tool', path: 'tools' }, skill: { verb: 'Wrote skill', path: 'skills' }, agent: { verb: 'Created agent', path: 'agents' } };
 const POLL_MS = 5000;
 
 export function Feed() {
@@ -87,7 +91,7 @@ export function Feed() {
     <div className="feed">
       <PageHead title="Feed" sub="Every agent run, posted as it finishes." />
       <div className="feed-bar">
-        <Seg value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'succeeded', label: 'Succeeded' }, { value: 'problems', label: 'Needs a look' }]} />
+        <Seg value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'succeeded', label: 'Succeeded' }, { value: 'problems', label: 'Needs a look' }, { value: 'made', label: 'Made by agents' }]} />
         <select className="select feed-agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
           <option value="">All agents</option>
           {agents.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
@@ -144,6 +148,15 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
       {long && <button className="link-btn" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
       {ans && ans.fields.length > 0 && <div className="post-fields">{ans.fields.map(([k, v]) => <span key={k}><span className="muted">{k}</span> {v}</span>)}</div>}
       {PROBLEM[p.status] && p.status_reason && <div className="post-reason">{p.status_reason}</div>}
+      {(p.made ?? []).map((m: any) => <a key={m.kind + m.name} className="post-made" href={href(`${MADE[m.kind]?.path ?? 'tools'}/${m.name}`)}>
+        {m.kind === 'skill' ? <BookOpen size={15} /> : m.kind === 'agent' ? <Bot size={15} /> : <Wrench size={15} />}
+        <div>
+          <div><span className="muted">{MADE[m.kind]?.verb ?? 'Made'}</span> <b className="mono">{m.name}</b>{m.version > 1 && <span className="muted"> v{m.version}</span>}</div>
+          <div className="small">{m.summary}</div>
+          <div className="small muted">{m.uses ? `Used ${m.uses} time${m.uses === 1 ? '' : 's'}, ${m.worked} worked` : 'Not used yet'}
+            {m.used_by.filter((a: string) => a !== m.made_by).length > 0 && ` · used by ${m.used_by.filter((a: string) => a !== m.made_by).join(', ')}`}</div>
+        </div>
+      </a>)}
       {(reused || p.blocked > 0 || p.approvals > 0 || subs || p.tools?.length > 0) && <div className="post-chips">
         {reused && <span className="chip good"><Zap size={12} />{reused}</span>}
         {p.blocked > 0 && <span className="chip bad"><ShieldAlert size={12} />{p.blocked} action{p.blocked === 1 ? '' : 's'} blocked</span>}

@@ -681,13 +681,14 @@ BEGIN
   END IF;
   -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
   -- by the gate (no grant checks) while the executor ran the tool
-  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool', 'final_answer') THEN
+  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'final_answer') THEN
     PERFORM agentsql.raise('AS103', format('"%s" is the name of a built-in tool', nm));
   END IF;
-  -- Which agent built a tool attaches it to that agent, so only exec_build_tool may say so (the executor,
-  -- for the run's agent, after checking the agent may create code tools). Anywhere else it is kept
-  -- from the version before (a person may change a built tool and it stays the agent's) or empty.
-  IF kind = 'tool' THEN
+  -- Which agent made a tool, skill or agent puts it in the feed for every agent, so only the executor's
+  -- exec_build_tool, exec_write_skill and exec_create_agent may say so (for the run's agent, after checking
+  -- the agent may create it). Anywhere else it is kept from the version before (a person may change what
+  -- an agent made and it stays the agent's) or empty.
+  IF kind IN ('tool', 'skill', 'agent') THEN
     IF coalesce(current_setting('agentsql.building_tool_for', true), '') <> '' AND agentsql.trusted()
        AND coalesce(current_setting('agentsql.principal', true), '') = '' THEN
       NEW.owner := 'agent:' || current_setting('agentsql.building_tool_for', true);
@@ -698,8 +699,9 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN
       NEW.built_by_agent := OLD.built_by_agent; NEW.built_in_run := OLD.built_in_run;
     ELSE
-      SELECT x.built_by_agent, x.built_in_run INTO NEW.built_by_agent, NEW.built_in_run FROM agentsql.tools x
-        WHERE x.tenant_id = NEW.tenant_id AND x.name = NEW.name ORDER BY x.is_current DESC, x.version DESC LIMIT 1;
+      EXECUTE format('SELECT x.built_by_agent, x.built_in_run FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2
+                      ORDER BY x.is_current DESC, x.version DESC LIMIT 1', TG_TABLE_SCHEMA, TG_TABLE_NAME)
+        INTO NEW.built_by_agent, NEW.built_in_run USING NEW.tenant_id, NEW.name;
     END IF;
   END IF;
   IF TG_OP = 'UPDATE' THEN
@@ -1148,7 +1150,7 @@ DECLARE t text := r.tenant_id; ag text := 'agent:' || r.agent_name; caller text 
         target text; skill text; via_skill boolean;
 BEGIN
   IF NOT agentsql.enforced(t) OR s.kind NOT IN ('tool', 'subagent') THEN RETURN NULL; END IF;
-  IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file', 'search_tools') THEN RETURN NULL; END IF;
+  IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file', 'search_tools', 'search_feed') THEN RETURN NULL; END IF;
   -- owner rights hold only while they would still be given: if RUN AS OWNER was turned off or its
   -- grant revoked since the run (or the owner run above it) started, the run falls back to its caller's
   IF caller IS DISTINCT FROM r.invoker AND NOT EXISTS (
@@ -1167,8 +1169,19 @@ BEGIN
     END IF;
     RETURN NULL;
   END IF;
+  IF s.tool_name IN ('write_skill', 'create_agent') THEN   -- making a skill or an agent, as for build_tool
+    IF NOT agentsql.has_privilege(t, ag, 'tenant', '*', CASE s.tool_name WHEN 'write_skill' THEN 'CREATE SKILL' ELSE 'CREATE AGENT' END) THEN
+      RETURN format('agent %s lacks %s, which %s needs', r.agent_name, CASE s.tool_name WHEN 'write_skill' THEN 'CREATE SKILL' ELSE 'CREATE AGENT' END, s.tool_name);
+    END IF;
+    IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'tenant', '*', CASE s.tool_name WHEN 'write_skill' THEN 'CREATE SKILL' ELSE 'CREATE AGENT' END) THEN
+      RETURN format('%s, who started this run, lacks %s (runs act with the caller''s rights)', caller, CASE s.tool_name WHEN 'write_skill' THEN 'CREATE SKILL' ELSE 'CREATE AGENT' END);
+    END IF;
+    RETURN NULL;
+  END IF;
   IF s.tool_name = 'load_skill' THEN
     skill := s.args->>'name';
+    -- a skill an agent wrote unlocks only tools agents built, which any agent may use: in the feed for all
+    IF agentsql.agent_written_skill(t, skill) THEN RETURN NULL; END IF;
     IF NOT agentsql.has_privilege(t, ag, 'skill', skill, 'USE') THEN
       RETURN format('agent %s lacks USE on skill %s', r.agent_name, skill);
     END IF;
@@ -1178,15 +1191,18 @@ BEGIN
     RETURN NULL;
   END IF;
   -- the agent's own grant: from its definition, its skills' tools included (backed by grants, so
-  -- revokes and deletions reach them)
-  IF NOT agentsql.has_privilege(t, ag, 'tool', s.tool_name, 'EXECUTE') THEN
+  -- revokes and deletions reach them). A sandboxed code tool an agent built is in the feed for every
+  -- agent (building took CREATE TOOL:code; it reaches nothing).
+  IF NOT agentsql.has_privilege(t, ag, 'tool', s.tool_name, 'EXECUTE')
+     AND NOT (s.tool_name = ANY (agentsql.agent_built_tools(t, (SELECT x FROM agentsql.agents x WHERE x.tenant_id = t
+                                   AND x.name = r.agent_name AND x.version = r.agent_version)))) THEN
     RETURN format('agent %s lacks EXECUTE on tool %s', r.agent_name, s.tool_name);
   END IF;
-  -- a sandboxed code tool the agent built itself reaches nothing the caller could be kept from (no
-  -- network, no files, no database): building it already took the caller's CREATE TOOL:code
+  -- a sandboxed code tool an agent built reaches nothing the caller could be kept from (no network,
+  -- no files, no database)
   IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'tool', s.tool_name, 'EXECUTE')
      AND NOT EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = t AND x.name = s.tool_name AND x.is_current
-                       AND x.kind = 'code' AND x.built_by_agent = r.agent_name) THEN
+                       AND x.kind IN ('code', 'agent') AND x.built_by_agent IS NOT NULL) THEN   -- an agent's: INVOKE below
     RETURN format('%s, who started this run, lacks EXECUTE on tool %s (runs act with the caller''s rights)', caller, s.tool_name);
   END IF;
   IF s.kind = 'subagent' THEN
@@ -1209,7 +1225,7 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
-  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'build_tool') THEN
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent') THEN
     SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
     IF cur IS DISTINCT FROM s.tool_version THEN
       RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));
