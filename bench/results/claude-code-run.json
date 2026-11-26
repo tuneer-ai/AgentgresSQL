@@ -1,0 +1,1580 @@
+{
+  "tool": "claude-code",
+  "version": "2.1.332 (Claude Code)",
+  "model": "claude-sonnet-5-5",
+  "date": "2026-11-26-05-04",
+  "tasks": 18,
+  "results": {
+    "fresh": {
+      "rows": [
+        {
+          "n": 1,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0318007,
+          "reported_cost": 0.0318007,
+          "turns": 4,
+          "seconds": 8.5,
+          "tokens_in": 72565,
+          "tokens_out": 791,
+          "cache_read": 65632,
+          "cache_write": 6923,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 234.7,
+              "p90": 439.43,
+              "mean": 241.51
+            },
+            {
+              "region": "south",
+              "median": 301.12,
+              "p90": 425.76,
+              "mean": 278.38
+            },
+            {
+              "region": "west",
+              "median": 295.27,
+              "p90": 472.7,
+              "mean": 291.3
+            }
+          ]
+        },
+        {
+          "n": 2,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0315835,
+          "reported_cost": 0.0315835,
+          "turns": 4,
+          "seconds": 8.8,
+          "tokens_in": 73101,
+          "tokens_out": 726,
+          "cache_read": 66010,
+          "cache_write": 7081,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "ACM-1000",
+              "ACM-1001"
+            ],
+            "mismatched": [
+              "ACM-1005",
+              "ACM-1007"
+            ]
+          }
+        },
+        {
+          "n": 3,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.024466400000000003,
+          "reported_cost": 0.024466400000000003,
+          "turns": 3,
+          "seconds": 6.9,
+          "tokens_in": 53612,
+          "tokens_out": 427,
+          "cache_read": 47429,
+          "cache_write": 6175,
+          "error": null,
+          "answer": 397.8
+        },
+        {
+          "n": 4,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0321579,
+          "reported_cost": 0.0321579,
+          "turns": 4,
+          "seconds": 7.1,
+          "tokens_in": 73117,
+          "tokens_out": 796,
+          "cache_read": 66079,
+          "cache_write": 7028,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 180.18,
+              "p90": 389.01,
+              "mean": 207.96
+            },
+            {
+              "region": "south",
+              "median": 255.53,
+              "p90": 412.14,
+              "mean": 245.95
+            },
+            {
+              "region": "west",
+              "median": 299.52,
+              "p90": 478.82,
+              "mean": 293.6
+            }
+          ]
+        },
+        {
+          "n": 5,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.032047900000000004,
+          "reported_cost": 0.0320479,
+          "turns": 4,
+          "seconds": 9.4,
+          "tokens_in": 73157,
+          "tokens_out": 781,
+          "cache_read": 66104,
+          "cache_write": 7043,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "GLO-1002",
+              "GLO-1012"
+            ],
+            "mismatched": [
+              "GLO-1008"
+            ]
+          }
+        },
+        {
+          "n": 6,
+          "family": "report",
+          "correct": true,
+          "cost": 0.032185,
+          "reported_cost": 0.032185,
+          "turns": 4,
+          "seconds": 8.2,
+          "tokens_in": 73200,
+          "tokens_out": 789,
+          "cache_read": 66125,
+          "cache_write": 7065,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 252.82,
+              "p90": 489.79,
+              "mean": 267.9
+            },
+            {
+              "region": "south",
+              "median": 304.87,
+              "p90": 469.28,
+              "mean": 304.63
+            },
+            {
+              "region": "west",
+              "median": 205.57,
+              "p90": 423.66,
+              "mean": 221.48
+            }
+          ]
+        },
+        {
+          "n": 7,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0233743,
+          "reported_cost": 0.0233743,
+          "turns": 3,
+          "seconds": 5,
+          "tokens_in": 53551,
+          "tokens_out": 334,
+          "cache_read": 47433,
+          "cache_write": 6110,
+          "error": null,
+          "answer": 37
+        },
+        {
+          "n": 8,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0316292,
+          "reported_cost": 0.031629199999999996,
+          "turns": 4,
+          "seconds": 9.1,
+          "tokens_in": 73034,
+          "tokens_out": 743,
+          "cache_read": 65992,
+          "cache_write": 7032,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "INI-1001"
+            ],
+            "mismatched": [
+              "INI-1004",
+              "INI-1008",
+              "INI-1011"
+            ]
+          }
+        },
+        {
+          "n": 9,
+          "family": "report",
+          "correct": true,
+          "cost": 0.031784599999999996,
+          "reported_cost": 0.0317846,
+          "turns": 4,
+          "seconds": 9.4,
+          "tokens_in": 73124,
+          "tokens_out": 761,
+          "cache_read": 66096,
+          "cache_write": 7018,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 290.74,
+              "p90": 477.08,
+              "mean": 290
+            },
+            {
+              "region": "south",
+              "median": 371.08,
+              "p90": 491.74,
+              "mean": 329.75
+            },
+            {
+              "region": "west",
+              "median": 296.33,
+              "p90": 387.85,
+              "mean": 276.24
+            }
+          ]
+        },
+        {
+          "n": 10,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0332474,
+          "reported_cost": 0.033247399999999996,
+          "turns": 4,
+          "seconds": 9.4,
+          "tokens_in": 73264,
+          "tokens_out": 867,
+          "cache_read": 66074,
+          "cache_write": 7180,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "UMB-1000",
+              "UMB-1003",
+              "UMB-1006"
+            ],
+            "mismatched": [
+              "UMB-1001",
+              "UMB-1006"
+            ]
+          }
+        },
+        {
+          "n": 11,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0316035,
+          "reported_cost": 0.03160350000000001,
+          "turns": 4,
+          "seconds": 6.9,
+          "tokens_in": 72905,
+          "tokens_out": 771,
+          "cache_read": 65985,
+          "cache_write": 6910,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 264.53,
+              "p90": 378.67,
+              "mean": 244.94
+            },
+            {
+              "region": "south",
+              "median": 302.99,
+              "p90": 443.43,
+              "mean": 281.14
+            },
+            {
+              "region": "west",
+              "median": 226.45,
+              "p90": 487.91,
+              "mean": 234.4
+            }
+          ]
+        },
+        {
+          "n": 12,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0291697,
+          "reported_cost": 0.029169699999999996,
+          "turns": 4,
+          "seconds": 8.1,
+          "tokens_in": 72703,
+          "tokens_out": 575,
+          "cache_read": 65972,
+          "cache_write": 6721,
+          "error": null,
+          "answer": "west"
+        },
+        {
+          "n": 13,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0321701,
+          "reported_cost": 0.0321701,
+          "turns": 4,
+          "seconds": 7.9,
+          "tokens_in": 73067,
+          "tokens_out": 803,
+          "cache_read": 66051,
+          "cache_write": 7006,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "HOO-1000",
+              "HOO-1003",
+              "HOO-1007"
+            ],
+            "mismatched": [
+              "HOO-1004",
+              "HOO-1006"
+            ]
+          }
+        },
+        {
+          "n": 14,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0312515,
+          "reported_cost": 0.0312515,
+          "turns": 4,
+          "seconds": 7.7,
+          "tokens_in": 72941,
+          "tokens_out": 734,
+          "cache_read": 66015,
+          "cache_write": 6916,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 231.84,
+              "p90": 417.1,
+              "mean": 275.91
+            },
+            {
+              "region": "south",
+              "median": 294.35,
+              "p90": 487.45,
+              "mean": 280.36
+            },
+            {
+              "region": "west",
+              "median": 325.46,
+              "p90": 442.86,
+              "mean": 297.18
+            }
+          ]
+        },
+        {
+          "n": 15,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.030460099999999997,
+          "reported_cost": 0.030460099999999997,
+          "turns": 4,
+          "seconds": 8.2,
+          "tokens_in": 72975,
+          "tokens_out": 649,
+          "cache_read": 66026,
+          "cache_write": 6939,
+          "error": null,
+          "answer": {
+            "duplicates": [],
+            "mismatched": [
+              "STA-1005",
+              "STA-1006",
+              "STA-1011"
+            ]
+          }
+        },
+        {
+          "n": 16,
+          "family": "report",
+          "correct": true,
+          "cost": 0.032983,
+          "reported_cost": 0.032983,
+          "turns": 4,
+          "seconds": 9.3,
+          "tokens_in": 73456,
+          "tokens_out": 830,
+          "cache_read": 66230,
+          "cache_write": 7216,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 367.23,
+              "p90": 466.64,
+              "mean": 304.34
+            },
+            {
+              "region": "south",
+              "median": 228.27,
+              "p90": 481.17,
+              "mean": 260.62
+            },
+            {
+              "region": "west",
+              "median": 228.57,
+              "p90": 396.07,
+              "mean": 232.02
+            }
+          ]
+        },
+        {
+          "n": 17,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0284269,
+          "reported_cost": 0.028426900000000005,
+          "turns": 4,
+          "seconds": 7.4,
+          "tokens_in": 72599,
+          "tokens_out": 502,
+          "cache_read": 65869,
+          "cache_write": 6720,
+          "error": null,
+          "answer": 13
+        },
+        {
+          "n": 18,
+          "family": "report",
+          "correct": true,
+          "cost": 0.031675299999999997,
+          "reported_cost": 0.031675299999999997,
+          "turns": 4,
+          "seconds": 7.3,
+          "tokens_in": 72943,
+          "tokens_out": 773,
+          "cache_read": 66003,
+          "cache_write": 6930,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 241.97,
+              "p90": 462.19,
+              "mean": 270.92
+            },
+            {
+              "region": "south",
+              "median": 249.59,
+              "p90": 384.6,
+              "mean": 258.74
+            },
+            {
+              "region": "west",
+              "median": 252.89,
+              "p90": 432.74,
+              "mean": 244.38
+            }
+          ]
+        }
+      ],
+      "files": [],
+      "claude_md": null,
+      "summary": {
+        "all": {
+          "runs": 18,
+          "accuracy": 1,
+          "cost": 0.552017,
+          "turns": 3.888888888888889,
+          "seconds": 8.033333333333337
+        },
+        "report": {
+          "first": {
+            "runs": 4,
+            "accuracy": 1,
+            "cost": 0.1279282,
+            "turns": 4,
+            "seconds": 8.299999999999999
+          },
+          "second": {
+            "runs": 4,
+            "accuracy": 1,
+            "cost": 0.1275133,
+            "turns": 4,
+            "seconds": 7.800000000000001
+          }
+        },
+        "invoices": {
+          "first": {
+            "runs": 3,
+            "accuracy": 1,
+            "cost": 0.0952606,
+            "turns": 4,
+            "seconds": 9.100000000000001
+          },
+          "second": {
+            "runs": 3,
+            "accuracy": 1,
+            "cost": 0.09587760000000001,
+            "turns": 4,
+            "seconds": 8.5
+          }
+        }
+      }
+    },
+    "kept": {
+      "rows": [
+        {
+          "n": 1,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0321225,
+          "reported_cost": 0.0321225,
+          "turns": 4,
+          "seconds": 10,
+          "tokens_in": 72495,
+          "tokens_out": 827,
+          "cache_read": 65575,
+          "cache_write": 6910,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 234.7,
+              "p90": 439.43,
+              "mean": 241.51
+            },
+            {
+              "region": "south",
+              "median": 301.12,
+              "p90": 425.76,
+              "mean": 278.38
+            },
+            {
+              "region": "west",
+              "median": 295.27,
+              "p90": 472.7,
+              "mean": 291.3
+            }
+          ]
+        },
+        {
+          "n": 2,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.028141299999999998,
+          "reported_cost": 0.0281413,
+          "turns": 4,
+          "seconds": 9.8,
+          "tokens_in": 73031,
+          "tokens_out": 796,
+          "cache_read": 67663,
+          "cache_write": 5358,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "ACM-1000",
+              "ACM-1001"
+            ],
+            "mismatched": [
+              "ACM-1005",
+              "ACM-1007"
+            ]
+          }
+        },
+        {
+          "n": 3,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.019598400000000002,
+          "reported_cost": 0.0195984,
+          "turns": 3,
+          "seconds": 5.2,
+          "tokens_in": 53508,
+          "tokens_out": 367,
+          "cache_read": 49099,
+          "cache_write": 4401,
+          "error": null,
+          "answer": 397.8
+        },
+        {
+          "n": 4,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0279457,
+          "reported_cost": 0.0279457,
+          "turns": 4,
+          "seconds": 7,
+          "tokens_in": 73047,
+          "tokens_out": 789,
+          "cache_read": 67732,
+          "cache_write": 5305,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 180.18,
+              "p90": 389.01,
+              "mean": 207.96
+            },
+            {
+              "region": "south",
+              "median": 255.53,
+              "p90": 412.14,
+              "mean": 245.95
+            },
+            {
+              "region": "west",
+              "median": 299.52,
+              "p90": 478.82,
+              "mean": 293.6
+            }
+          ]
+        },
+        {
+          "n": 5,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0280882,
+          "reported_cost": 0.028088199999999994,
+          "turns": 4,
+          "seconds": 9,
+          "tokens_in": 73256,
+          "tokens_out": 757,
+          "cache_read": 67757,
+          "cache_write": 5489,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "GLO-1002",
+              "GLO-1012"
+            ],
+            "mismatched": [
+              "GLO-1008"
+            ]
+          }
+        },
+        {
+          "n": 6,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0282878,
+          "reported_cost": 0.0282878,
+          "turns": 4,
+          "seconds": 8.9,
+          "tokens_in": 73148,
+          "tokens_out": 809,
+          "cache_read": 67778,
+          "cache_write": 5360,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 252.82,
+              "p90": 489.79,
+              "mean": 267.9
+            },
+            {
+              "region": "south",
+              "median": 304.87,
+              "p90": 469.28,
+              "mean": 304.63
+            },
+            {
+              "region": "west",
+              "median": 205.57,
+              "p90": 423.66,
+              "mean": 221.48
+            }
+          ]
+        },
+        {
+          "n": 7,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0197242,
+          "reported_cost": 0.019724199999999997,
+          "turns": 3,
+          "seconds": 7.4,
+          "tokens_in": 53510,
+          "tokens_out": 381,
+          "cache_read": 49107,
+          "cache_write": 4395,
+          "error": null,
+          "answer": 37
+        },
+        {
+          "n": 8,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.027197,
+          "reported_cost": 0.027197,
+          "turns": 4,
+          "seconds": 7,
+          "tokens_in": 72904,
+          "tokens_out": 729,
+          "cache_read": 67645,
+          "cache_write": 5249,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "INI-1001"
+            ],
+            "mismatched": [
+              "INI-1004",
+              "INI-1008",
+              "INI-1011"
+            ]
+          }
+        },
+        {
+          "n": 9,
+          "family": "report",
+          "correct": true,
+          "cost": 0.027889900000000002,
+          "reported_cost": 0.0278899,
+          "turns": 4,
+          "seconds": 7.5,
+          "tokens_in": 73049,
+          "tokens_out": 787,
+          "cache_read": 67749,
+          "cache_write": 5290,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 290.74,
+              "p90": 477.08,
+              "mean": 290
+            },
+            {
+              "region": "south",
+              "median": 371.08,
+              "p90": 491.74,
+              "mean": 329.75
+            },
+            {
+              "region": "west",
+              "median": 296.33,
+              "p90": 387.85,
+              "mean": 276.24
+            }
+          ]
+        },
+        {
+          "n": 10,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0287783,
+          "reported_cost": 0.0287783,
+          "turns": 4,
+          "seconds": 7.9,
+          "tokens_in": 73197,
+          "tokens_out": 835,
+          "cache_read": 67733,
+          "cache_write": 5454,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "UMB-1000",
+              "UMB-1003",
+              "UMB-1006"
+            ],
+            "mismatched": [
+              "UMB-1001",
+              "UMB-1006"
+            ]
+          }
+        },
+        {
+          "n": 11,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0270419,
+          "reported_cost": 0.0270419,
+          "turns": 4,
+          "seconds": 6.8,
+          "tokens_in": 72821,
+          "tokens_out": 734,
+          "cache_read": 67644,
+          "cache_write": 5167,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 264.53,
+              "p90": 378.67,
+              "mean": 244.94
+            },
+            {
+              "region": "south",
+              "median": 302.99,
+              "p90": 443.43,
+              "mean": 281.14
+            },
+            {
+              "region": "west",
+              "median": 226.45,
+              "p90": 487.91,
+              "mean": 234.4
+            }
+          ]
+        },
+        {
+          "n": 12,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.02494,
+          "reported_cost": 0.02494,
+          "turns": 4,
+          "seconds": 8.3,
+          "tokens_in": 72598,
+          "tokens_out": 575,
+          "cache_read": 67625,
+          "cache_write": 4963,
+          "error": null,
+          "answer": "west"
+        },
+        {
+          "n": 13,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0281554,
+          "reported_cost": 0.028155399999999997,
+          "turns": 4,
+          "seconds": 19,
+          "tokens_in": 72996,
+          "tokens_out": 816,
+          "cache_read": 67704,
+          "cache_write": 5282,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "HOO-1000",
+              "HOO-1003",
+              "HOO-1007"
+            ],
+            "mismatched": [
+              "HOO-1004",
+              "HOO-1006"
+            ]
+          }
+        },
+        {
+          "n": 14,
+          "family": "report",
+          "correct": true,
+          "cost": 0.027274299999999998,
+          "reported_cost": 0.0272743,
+          "turns": 4,
+          "seconds": 9.6,
+          "tokens_in": 72901,
+          "tokens_out": 743,
+          "cache_read": 67668,
+          "cache_write": 5223,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 231.84,
+              "p90": 417.1,
+              "mean": 275.91
+            },
+            {
+              "region": "south",
+              "median": 294.35,
+              "p90": 487.45,
+              "mean": 280.36
+            },
+            {
+              "region": "west",
+              "median": 325.46,
+              "p90": 442.86,
+              "mean": 297.18
+            }
+          ]
+        },
+        {
+          "n": 15,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0274054,
+          "reported_cost": 0.027405399999999996,
+          "turns": 4,
+          "seconds": 9.5,
+          "tokens_in": 73016,
+          "tokens_out": 730,
+          "cache_read": 67679,
+          "cache_write": 5327,
+          "error": null,
+          "answer": {
+            "duplicates": [],
+            "mismatched": [
+              "STA-1005",
+              "STA-1006",
+              "STA-1011"
+            ]
+          }
+        },
+        {
+          "n": 16,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0276139,
+          "reported_cost": 0.0276139,
+          "turns": 4,
+          "seconds": 7,
+          "tokens_in": 73369,
+          "tokens_out": 713,
+          "cache_read": 67889,
+          "cache_write": 5470,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 367.23,
+              "p90": 466.64,
+              "mean": 304.34
+            },
+            {
+              "region": "south",
+              "median": 228.27,
+              "p90": 481.17,
+              "mean": 260.62
+            },
+            {
+              "region": "west",
+              "median": 228.57,
+              "p90": 396.07,
+              "mean": 232.02
+            }
+          ]
+        },
+        {
+          "n": 17,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.022962200000000002,
+          "reported_cost": 0.022962199999999995,
+          "turns": 4,
+          "seconds": 7.6,
+          "tokens_in": 72444,
+          "tokens_out": 391,
+          "cache_read": 67522,
+          "cache_write": 4912,
+          "error": null,
+          "answer": 13
+        },
+        {
+          "n": 18,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0275637,
+          "reported_cost": 0.0275637,
+          "turns": 4,
+          "seconds": 7.3,
+          "tokens_in": 72887,
+          "tokens_out": 774,
+          "cache_read": 67662,
+          "cache_write": 5215,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 241.97,
+              "p90": 462.19,
+              "mean": 270.92
+            },
+            {
+              "region": "south",
+              "median": 249.59,
+              "p90": 384.6,
+              "mean": 258.74
+            },
+            {
+              "region": "west",
+              "median": 252.89,
+              "p90": 432.74,
+              "mean": 244.38
+            }
+          ]
+        }
+      ],
+      "files": [],
+      "claude_md": null,
+      "summary": {
+        "all": {
+          "runs": 18,
+          "accuracy": 1,
+          "cost": 0.48073010000000005,
+          "turns": 3.888888888888889,
+          "seconds": 8.6
+        },
+        "report": {
+          "first": {
+            "runs": 4,
+            "accuracy": 1,
+            "cost": 0.11624590000000001,
+            "turns": 4,
+            "seconds": 8.35
+          },
+          "second": {
+            "runs": 4,
+            "accuracy": 1,
+            "cost": 0.10949379999999999,
+            "turns": 4,
+            "seconds": 7.675
+          }
+        },
+        "invoices": {
+          "first": {
+            "runs": 3,
+            "accuracy": 1,
+            "cost": 0.0834265,
+            "turns": 4,
+            "seconds": 8.6
+          },
+          "second": {
+            "runs": 3,
+            "accuracy": 1,
+            "cost": 0.0843391,
+            "turns": 4,
+            "seconds": 12.133333333333333
+          }
+        }
+      }
+    },
+    "guided": {
+      "rows": [
+        {
+          "n": 1,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0423676,
+          "reported_cost": 0.0423676,
+          "turns": 4,
+          "seconds": 13.3,
+          "tokens_in": 74298,
+          "tokens_out": 1575,
+          "cache_read": 66301,
+          "cache_write": 7987,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 234.7,
+              "p90": 439.43,
+              "mean": 241.51
+            },
+            {
+              "region": "south",
+              "median": 301.12,
+              "p90": 425.76,
+              "mean": 278.38
+            },
+            {
+              "region": "west",
+              "median": 295.27,
+              "p90": 472.7,
+              "mean": 291.3
+            }
+          ]
+        },
+        {
+          "n": 2,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0362015,
+          "reported_cost": 0.036201500000000005,
+          "turns": 4,
+          "seconds": 12.9,
+          "tokens_in": 74853,
+          "tokens_out": 1387,
+          "cache_read": 68665,
+          "cache_write": 6178,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "ACM-1000",
+              "ACM-1001"
+            ],
+            "mismatched": [
+              "ACM-1005",
+              "ACM-1007"
+            ]
+          }
+        },
+        {
+          "n": 3,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.018975,
+          "reported_cost": 0.018975,
+          "turns": 3,
+          "seconds": 5.9,
+          "tokens_in": 36424,
+          "tokens_out": 389,
+          "cache_read": 31655,
+          "cache_write": 4763,
+          "error": null,
+          "answer": 397.8
+        },
+        {
+          "n": 4,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0333711,
+          "reported_cost": 0.0333711,
+          "turns": 5,
+          "seconds": 8.4,
+          "tokens_in": 76057,
+          "tokens_out": 1018,
+          "cache_read": 69561,
+          "cache_write": 6486,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 180.18,
+              "p90": 389.01,
+              "mean": 207.96
+            },
+            {
+              "region": "south",
+              "median": 255.53,
+              "p90": 412.14,
+              "mean": 245.95
+            },
+            {
+              "region": "west",
+              "median": 299.52,
+              "p90": 478.82,
+              "mean": 293.6
+            }
+          ]
+        },
+        {
+          "n": 5,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.033585699999999996,
+          "reported_cost": 0.033585699999999996,
+          "turns": 5,
+          "seconds": 10.3,
+          "tokens_in": 76043,
+          "tokens_out": 1048,
+          "cache_read": 69582,
+          "cache_write": 6451,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "GLO-1002",
+              "GLO-1012"
+            ],
+            "mismatched": [
+              "GLO-1008"
+            ]
+          }
+        },
+        {
+          "n": 6,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0344282,
+          "reported_cost": 0.0344282,
+          "turns": 5,
+          "seconds": 8.6,
+          "tokens_in": 76224,
+          "tokens_out": 1093,
+          "cache_read": 69607,
+          "cache_write": 6607,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 252.82,
+              "p90": 489.79,
+              "mean": 267.9
+            },
+            {
+              "region": "south",
+              "median": 304.87,
+              "p90": 469.28,
+              "mean": 304.63
+            },
+            {
+              "region": "west",
+              "median": 205.57,
+              "p90": 423.66,
+              "mean": 221.48
+            }
+          ]
+        },
+        {
+          "n": 7,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0190254,
+          "reported_cost": 0.019025399999999998,
+          "turns": 3,
+          "seconds": 4.9,
+          "tokens_in": 36440,
+          "tokens_out": 391,
+          "cache_read": 31659,
+          "cache_write": 4775,
+          "error": null,
+          "answer": 37
+        },
+        {
+          "n": 8,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0319361,
+          "reported_cost": 0.031936099999999995,
+          "turns": 5,
+          "seconds": 7.6,
+          "tokens_in": 76171,
+          "tokens_out": 930,
+          "cache_read": 69911,
+          "cache_write": 6250,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "INI-1001"
+            ],
+            "mismatched": [
+              "INI-1004",
+              "INI-1008",
+              "INI-1011"
+            ]
+          }
+        },
+        {
+          "n": 9,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0334249,
+          "reported_cost": 0.0334249,
+          "turns": 5,
+          "seconds": 8.4,
+          "tokens_in": 76559,
+          "tokens_out": 1015,
+          "cache_read": 70049,
+          "cache_write": 6500,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 290.74,
+              "p90": 477.08,
+              "mean": 290
+            },
+            {
+              "region": "south",
+              "median": 371.08,
+              "p90": 491.74,
+              "mean": 329.75
+            },
+            {
+              "region": "west",
+              "median": 296.33,
+              "p90": 387.85,
+              "mean": 276.24
+            }
+          ]
+        },
+        {
+          "n": 10,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.033293300000000005,
+          "reported_cost": 0.0332933,
+          "turns": 5,
+          "seconds": 11.2,
+          "tokens_in": 75975,
+          "tokens_out": 1030,
+          "cache_read": 69558,
+          "cache_write": 6407,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "UMB-1000",
+              "UMB-1003",
+              "UMB-1006"
+            ],
+            "mismatched": [
+              "UMB-1001",
+              "UMB-1006"
+            ]
+          }
+        },
+        {
+          "n": 11,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0320452,
+          "reported_cost": 0.0320452,
+          "turns": 5,
+          "seconds": 8.8,
+          "tokens_in": 76186,
+          "tokens_out": 935,
+          "cache_read": 69902,
+          "cache_write": 6274,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 264.53,
+              "p90": 378.67,
+              "mean": 244.94
+            },
+            {
+              "region": "south",
+              "median": 302.99,
+              "p90": 443.43,
+              "mean": 281.14
+            },
+            {
+              "region": "west",
+              "median": 226.45,
+              "p90": 487.91,
+              "mean": 234.4
+            }
+          ]
+        },
+        {
+          "n": 12,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0283107,
+          "reported_cost": 0.028310699999999998,
+          "turns": 4,
+          "seconds": 8.7,
+          "tokens_in": 74769,
+          "tokens_out": 689,
+          "cache_read": 68957,
+          "cache_write": 5802,
+          "error": null,
+          "answer": "west"
+        },
+        {
+          "n": 13,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0326087,
+          "reported_cost": 0.032608700000000004,
+          "turns": 5,
+          "seconds": 9,
+          "tokens_in": 76269,
+          "tokens_out": 973,
+          "cache_read": 69912,
+          "cache_write": 6347,
+          "error": null,
+          "answer": {
+            "duplicates": [
+              "HOO-1000",
+              "HOO-1003",
+              "HOO-1007"
+            ],
+            "mismatched": [
+              "HOO-1004",
+              "HOO-1006"
+            ]
+          }
+        },
+        {
+          "n": 14,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0325793,
+          "reported_cost": 0.032579300000000005,
+          "turns": 5,
+          "seconds": 9.1,
+          "tokens_in": 76331,
+          "tokens_out": 968,
+          "cache_read": 69968,
+          "cache_write": 6353,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 231.84,
+              "p90": 417.1,
+              "mean": 275.91
+            },
+            {
+              "region": "south",
+              "median": 294.35,
+              "p90": 487.45,
+              "mean": 280.36
+            },
+            {
+              "region": "west",
+              "median": 325.46,
+              "p90": 442.86,
+              "mean": 297.18
+            }
+          ]
+        },
+        {
+          "n": 15,
+          "family": "invoices",
+          "correct": true,
+          "cost": 0.0303611,
+          "reported_cost": 0.030361099999999995,
+          "turns": 4,
+          "seconds": 7.6,
+          "tokens_in": 74853,
+          "tokens_out": 886,
+          "cache_read": 69011,
+          "cache_write": 5832,
+          "error": null,
+          "answer": {
+            "duplicates": [],
+            "mismatched": [
+              "STA-1005",
+              "STA-1006",
+              "STA-1011"
+            ]
+          }
+        },
+        {
+          "n": 16,
+          "family": "report",
+          "correct": true,
+          "cost": 0.035863900000000004,
+          "reported_cost": 0.0358639,
+          "turns": 5,
+          "seconds": 9.9,
+          "tokens_in": 77001,
+          "tokens_out": 1182,
+          "cache_read": 70189,
+          "cache_write": 6802,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 367.23,
+              "p90": 466.64,
+              "mean": 304.34
+            },
+            {
+              "region": "south",
+              "median": 228.27,
+              "p90": 481.17,
+              "mean": 260.62
+            },
+            {
+              "region": "west",
+              "median": 228.57,
+              "p90": 396.07,
+              "mean": 232.02
+            }
+          ]
+        },
+        {
+          "n": 17,
+          "family": "one-off",
+          "correct": true,
+          "cost": 0.0265179,
+          "reported_cost": 0.026517899999999997,
+          "turns": 4,
+          "seconds": 6,
+          "tokens_in": 74413,
+          "tokens_out": 574,
+          "cache_read": 68854,
+          "cache_write": 5549,
+          "error": null,
+          "answer": 13
+        },
+        {
+          "n": 18,
+          "family": "report",
+          "correct": true,
+          "cost": 0.0315019,
+          "reported_cost": 0.0315019,
+          "turns": 4,
+          "seconds": 8.2,
+          "tokens_in": 74925,
+          "tokens_out": 978,
+          "cache_read": 68994,
+          "cache_write": 5921,
+          "error": null,
+          "answer": [
+            {
+              "region": "east",
+              "median": 241.97,
+              "p90": 462.19,
+              "mean": 270.92
+            },
+            {
+              "region": "south",
+              "median": 249.59,
+              "p90": 384.6,
+              "mean": 258.74
+            },
+            {
+              "region": "west",
+              "median": 252.89,
+              "p90": 432.74,
+              "mean": 244.38
+            }
+          ]
+        }
+      ],
+      "files": [
+        "CLAUDE.md",
+        "tools",
+        "tools/invoice_check.py",
+        "tools/region_stats.py"
+      ],
+      "claude_md": "# Working notes\n\nRequests like these recur (monthly reports, invoice checks). When you write code for a calculation that is likely to come up again,\nsave it as a reusable script in ./tools (taking its data as input), list it below with how to call it, and reuse the scripts listed\nhere instead of writing the code again. Don't save one-offs.\n\n## Tools\n\n- `tools/region_stats.py <orders.json>` — per-region median, nearest-rank p90, mean (2 dp) from a JSON list of `{region, amount}` (sales_data output); prints `[{region, median, p90, mean}]`. Use `-` for stdin.\n- `tools/invoice_check.py <invoices.json> [threshold=0.02]` — from a JSON list of `{invoice_no, amount, po_amount}` (invoices output); prints `{duplicates, mismatched}` (invoice numbers repeated; |amount−po|/po > threshold). Use `-` for stdin.\n",
+      "summary": {
+        "all": {
+          "runs": 18,
+          "accuracy": 1,
+          "cost": 0.5663975,
+          "turns": 4.444444444444445,
+          "seconds": 8.822222222222221
+        },
+        "report": {
+          "first": {
+            "runs": 4,
+            "accuracy": 1,
+            "cost": 0.1435918,
+            "turns": 4.75,
+            "seconds": 9.675
+          },
+          "second": {
+            "runs": 4,
+            "accuracy": 1,
+            "cost": 0.1319903,
+            "turns": 4.75,
+            "seconds": 9
+          }
+        },
+        "invoices": {
+          "first": {
+            "runs": 3,
+            "accuracy": 1,
+            "cost": 0.10172329999999999,
+            "turns": 4.666666666666667,
+            "seconds": 10.266666666666667
+          },
+          "second": {
+            "runs": 3,
+            "accuracy": 1,
+            "cost": 0.0962631,
+            "turns": 4.666666666666667,
+            "seconds": 9.266666666666666
+          }
+        }
+      }
+    }
+  }
+}
