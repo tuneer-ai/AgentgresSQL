@@ -39,6 +39,20 @@ function lit(v: string) {
   return `'${v.replace(/'/g, "''")}'`;
 }
 
+/**
+ * Postgres can't store a NUL character: in text it's an error, and in JSON "\u0000" fails with "unsupported Unicode
+ * escape sequence". Tool results (a fetched page or PDF, a file) and model output can contain one, and a single NUL
+ * would fail the whole run. So each string parameter loses its NULs: the raw character always, and the JSON escape
+ * when the string is JSON (an even number of backslashes before it, so the text "\\u0000" is left alone).
+ */
+export function pgSafe(v: unknown): unknown {
+  if (typeof v !== 'string' || (!v.includes('\0') && !v.includes('\\u0000'))) return v;
+  let s = v.replace(/\0/g, '');
+  if (/^\s*[[{"]/.test(s)) s = s.replace(/(?<=(?:^|[^\\])(?:\\\\)*)\\u0000/g, '');
+  return s;
+}
+const safeParams = (params?: unknown[]) => params?.map(pgSafe);
+
 /** Open an embedded PGlite database (in memory, or persisted to `dataDir`). */
 export async function openPGlite(dataDir?: string, settings: SessionSettings = {}): Promise<Db> {
   const { PGlite } = await import('@electric-sql/pglite');
@@ -48,19 +62,19 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
   return {
     kind: 'pglite',
     query: async (sql, params) => {
-      const r = await pg.query(sql, params as any[]);
+      const r = await pg.query(sql, safeParams(params) as any[]);
       return { rows: r.rows as any[] };
     },
     // read-only work ends in ROLLBACK: nothing to keep, and session settings it changed are undone
     queryReadOnly: async (sql, params) => pg.transaction(async (tx) => {
       await tx.exec('SET TRANSACTION READ ONLY');
-      const r = await tx.query(sql, params as any[]);
+      const r = await tx.query(sql, safeParams(params) as any[]);
       await tx.rollback();
       return { rows: r.rows as any[] };
     }),
     querySystem: async (sql, params) => pg.transaction(async (tx) => {
       await tx.query(`SELECT set_config('agentsql.principal', '', true)`);
-      const r = await tx.query(sql, params as any[]);
+      const r = await tx.query(sql, safeParams(params) as any[]);
       return { rows: r.rows as any[] };
     }),
     exec: async (sql) => {
@@ -145,7 +159,7 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       // a caller asserted, say) with it: keep it unless the error says the connection itself is gone
       const c = await pool.connect();
       let gone: unknown;
-      try { return { rows: lastRows(await c.query(sql, params as any[])) }; }
+      try { return { rows: lastRows(await c.query(sql, safeParams(params) as any[])) }; }
       catch (e) { if (connectionLost(e)) gone = e; throw e; }
       finally { c.release(gone as any); }
     },
@@ -156,7 +170,7 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       let gone: unknown;
       try {
         await c.query('BEGIN READ ONLY');
-        const r = await c.query({ text: sql, values: (params ?? []) as any[], queryMode: 'extended' } as any);
+        const r = await c.query({ text: sql, values: (safeParams(params) ?? []) as any[], queryMode: 'extended' } as any);
         await c.query('ROLLBACK');
         return { rows: r.rows };
       } catch (e) {
@@ -172,7 +186,7 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
       try {
         await c.query('BEGIN');
         await c.query(`SELECT set_config('agentsql.principal', '', true)`);
-        const r = await c.query(sql, params as any[]);
+        const r = await c.query(sql, safeParams(params) as any[]);
         await c.query('COMMIT');
         return { rows: lastRows(r) };
       } catch (e) {
