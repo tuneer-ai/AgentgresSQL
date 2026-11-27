@@ -206,6 +206,8 @@ SEARXNG_SECRET=$(openssl rand -hex 32) docker compose -f deploy/searxng/docker-c
 curl 'http://localhost:8080/search?q=postgres&format=json' | head -c 300
 ```
 
+`./run_server.sh` does this for you: if Docker is running it starts SearXNG (keeping a generated secret in `deploy/searxng/.secret`, which git ignores), waits until the JSON API answers, then starts Studio. Without Docker it prints how to turn web search on and starts Studio anyway. `WEB_SEARCH=off` skips it; `SEARXNG_URL=…` uses an instance you already run. SearXNG keeps running after Ctrl+C; stop it with `docker compose -f deploy/searxng/docker-compose.yml down`.
+
 The tool keeps five fields of each result and as many results as the model asked for:
 
 ```sql

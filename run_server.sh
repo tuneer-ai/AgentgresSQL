@@ -1,11 +1,47 @@
 #!/usr/bin/env zsh
-# dev.sh: rebuild, then start the proxy and Studio (with its executor). Ctrl+C stops everything.
+# dev.sh: rebuild, then start web search (SearXNG), the proxy and Studio (with its executor). Ctrl+C stops everything
+# except SearXNG, which keeps running in Docker (stop it with: docker compose -f deploy/searxng/docker-compose.yml down).
+#
+#   DB=postgres://…          the database (default: local Postgres on 5432)
+#   WEB_SEARCH=off           skip SearXNG; web_search then fails with "connection refused", everything else works
+#   SEARXNG_URL=http://…     use a SearXNG you already run (with format json on) instead of starting one
 set -e
 DB=${DB:-postgres://postgres:postgres@127.0.0.1:5432/postgres}
 VIA_PROXY=${DB/127.0.0.1:5432/127.0.0.1:6432}
 
 npm run build
 (cd proxy && cargo build --release -q)
+
+# ---------------------------------------------------------------- web search: SearXNG (free, open source, no API key)
+searxng_ok() { curl -fsS --max-time 3 "$1/search?q=test&format=json" 2>/dev/null | grep -q '"results"'; }
+if [[ "${WEB_SEARCH:-on}" == "off" ]]; then
+  echo "web search: off (WEB_SEARCH=off)"
+elif [[ -n "$SEARXNG_URL" ]]; then
+  if searxng_ok "$SEARXNG_URL"; then echo "web search: using $SEARXNG_URL"
+  else echo "web search: $SEARXNG_URL doesn't answer /search?format=json; check it runs and has 'json' under search.formats in settings.yml"; fi
+else
+  export SEARXNG_URL=http://localhost:8080
+  if searxng_ok "$SEARXNG_URL"; then
+    echo "web search: SearXNG already running at $SEARXNG_URL"
+  elif command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+    compose=(docker compose); docker compose version >/dev/null 2>&1 || compose=(docker-compose)
+    # a secret kept between runs, so the container isn't recreated each time
+    [[ -f deploy/searxng/.secret ]] || openssl rand -hex 32 > deploy/searxng/.secret
+    echo "web search: starting SearXNG in Docker…"
+    if SEARXNG_SECRET=$(<deploy/searxng/.secret) "${compose[@]}" -f deploy/searxng/docker-compose.yml up -d >/dev/null; then
+      for i in {1..30}; do searxng_ok "$SEARXNG_URL" && break; sleep 1; done
+      if searxng_ok "$SEARXNG_URL"; then echo "web search: SearXNG ready at $SEARXNG_URL"
+      else echo "web search: SearXNG started but isn't answering yet; see: ${compose[*]} -f deploy/searxng/docker-compose.yml logs"; fi
+    else
+      echo "web search: couldn't start SearXNG (see the Docker error above); Studio starts without it"
+    fi
+  else
+    echo "web search: Docker isn't running, so SearXNG wasn't started. To turn web search on, either"
+    echo "  - start Docker Desktop and run this script again, or"
+    echo "  - run SearXNG yourself with 'json' under search.formats (see deploy/searxng/settings.yml) and set SEARXNG_URL."
+    echo "  Studio starts anyway; web_search fails with 'connection refused' until then."
+  fi
+fi
 
 ./proxy/target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432 &
 trap 'kill %1 2>/dev/null' EXIT
