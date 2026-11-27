@@ -193,7 +193,36 @@ SELECT agentsql.create_tool('github_releases', 'http',
 
 - **Secrets:** `{{env:VAR}}` in a header value is replaced with the executor's environment variable. Secrets are allowed in headers only, never in the URL or body, and an argument can't name one: `{{env:…}}` inside an argument stays literal text. If the variable isn't set, the call isn't made and the step fails with a `config` error.
 - **Rate limits** are retried after the time the service asks for (`Retry-After`, or `x-ratelimit-reset` as GitHub sends it). That includes a 403 that carries a rate-limit signal; a plain 403 is not retried. A limit that lifts later than `retry.max_wait_ms` (default 30 s) is not waited out: the step fails with class `rate_limited` and a message saying when it resets, so the model can tell the user.
-- **`select`** keeps only the listed fields of the result, or of each item when the result is a list. Dotted paths reach into nested objects. It also works for `mcp` and `function` tools.
+- **`select`** keeps only the listed fields of the result, or of each item when the result is a list. Dotted paths reach into nested objects. `list[].field` reaches into a list inside the result: `["results[].title", "results[].url"]` gives `{"results": [{"title": …, "url": …}, …]}`. It also works for `mcp` and `function` tools.
+- **`limit`** keeps that many items of a list result, or of each list directly inside an object result, after `select`. Give a number, or `"{{arg}}"` to take it from an argument. Use it for APIs that have no page-size parameter.
+- **Errors** name the reason a request failed: "fetch failed: connection refused by localhost:8080 (is the service running?)", not just "fetch failed".
+
+### Web search with SearXNG
+
+[SearXNG](https://docs.searxng.org/) is a free, open-source (AGPL-3.0) metasearch engine you run yourself: no API key, no per-query cost. It queries engines such as DuckDuckGo, Brave, Wikipedia and Bing, and returns their results through a JSON API. `deploy/searxng/` starts a private instance with that API switched on (it is off by default in SearXNG, and a request for it then gets a 403):
+
+```bash
+SEARXNG_SECRET=$(openssl rand -hex 32) docker compose -f deploy/searxng/docker-compose.yml up -d
+curl 'http://localhost:8080/search?q=postgres&format=json' | head -c 300
+```
+
+`./run_server.sh` does this for you: if Docker is running it starts SearXNG (keeping a generated secret in `deploy/searxng/.secret`, which git ignores), waits until the JSON API answers, then starts Studio. Without Docker it prints how to turn web search on and starts Studio anyway. `WEB_SEARCH=off` skips it; `SEARXNG_URL=…` uses an instance you already run. SearXNG keeps running after Ctrl+C; stop it with `docker compose -f deploy/searxng/docker-compose.yml down`.
+
+The tool keeps five fields of each result and as many results as the model asked for:
+
+```sql
+SELECT agentsql.create_tool('web_search', 'http',
+  '[{"name":"query","type":"string"},{"name":"count","type":"integer","description":"How many results, 1 to 10"}]',
+  'Search the web (SearXNG). Returns titles, URLs and snippets.', NULL,
+  '{"url": "http://localhost:8080/search?q={{query}}&format=json&safesearch=1",
+    "select": ["results[].title", "results[].url", "results[].content", "results[].publishedDate", "results[].engine"],
+    "limit": "{{count}}"}');
+```
+
+The Atlas template (`examples/super.ts`) creates it this way; `SEARXNG_URL` at setup time points it at another instance. Notes:
+- **Enforced tenants** keep tools off local and private addresses. Run SearXNG on a host name your executors resolve (for example `searxng` on a Docker network) and list it in `AGENTSQL_HTTP_ALLOW`, rather than allowing `localhost`.
+- **Public instances** mostly have the JSON API switched off and rate-limit hard; run your own.
+- **No instance running?** The step fails with "connection refused by localhost:8080 (is the service running?)", and the agent says it couldn't search.
 
 ## Result size
 

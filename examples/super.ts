@@ -3,7 +3,7 @@
  *
  *   workspace files   SQL tools over a workspace table, one set of files per task (root run)
  *   Python            a code tool (standard library, no network or files)
- *   the web           HTTP tools: fetch a URL, search with Brave Search
+ *   the web           HTTP tools: fetch a URL, search with SearXNG (open source, self-hosted, no API key)
  *   memory            SQL tools over the memory tables: recall procedures and facts, remember facts
  *   past chats        SQL tools over the stored conversations: search_chats, read_chat (the caller's own)
  *   to-do list, asking the user    agent options (todo, ask_user)
@@ -27,6 +27,8 @@ export const SUPER_MEMORY = 'super_memory';
 export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+/** Where web_search sends queries: a SearXNG instance with JSON output on (deploy/searxng). No trailing slash. */
+export const searxngUrl = () => (process.env.SEARXNG_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 function skillsDir(): string {
   for (const c of [path.join(here, 'skills'), path.join(here, '..', '..', 'examples', 'skills')]) if (fs.existsSync(c)) return c;
   throw new Error('examples/skills not found');
@@ -320,11 +322,14 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     params: [{ name: 'url', type: 'string', description: 'An https:// URL' }],
     target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' } },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 60000 });
+  // web search through SearXNG, a free open-source metasearch engine you run yourself (see docs/guides/web-search.md);
+  // its address is fixed when the tool is created: SEARXNG_URL, else a local instance
   await client.createTool({ name: 'web_search', kind: 'http', side_effect: 'read', idempotency: 'natural',
-    description: 'Search the web (Brave Search). Returns titles, URLs and descriptions.',
+    description: 'Search the web (SearXNG). Returns titles, URLs and snippets.',
     params: [{ name: 'query', type: 'string' }, { name: 'count', type: 'integer', description: 'How many results, 1 to 10 (5 is usually enough)' }],
-    target: { url: 'https://api.search.brave.com/res/v1/web/search?q={{query}}&count={{count}}', method: 'GET',
-      headers: { accept: 'application/json', 'x-subscription-token': '{{env:BRAVE_SEARCH_API_KEY}}' }, select: ['web.results'] },
+    target: { url: `${searxngUrl()}/search?q={{query}}&format=json&safesearch=1`, method: 'GET',
+      headers: { accept: 'application/json', 'user-agent': 'AgentSQL-Atlas/1.0' },
+      select: ['results[].title', 'results[].url', 'results[].content', 'results[].publishedDate', 'results[].engine'], limit: '{{count}}' },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 24000 });
 
   // memory: procedures learned from successful runs, and facts
@@ -418,7 +423,7 @@ export function superScripts(): Record<string, Script | ScriptSet> {
       const err = lastErr('web_search') ?? lastErr('web_fetch');
       if (err) return answer(`I couldn't finish the research: ${err}`);
       if (!c.done('web_search')) return { toolCalls: [{ name: 'web_search', args: { query: text.slice(9), count: 3 } }] };
-      const results = (c.done('web_search')!.result?.['web.results'] ?? []) as { url: string; title: string }[];
+      const results = (c.done('web_search')!.result?.results ?? []) as { url: string; title: string }[];
       if (!results.length) return answer('The search found nothing.');
       if (!c.done('web_fetch')) return { toolCalls: [{ name: 'web_fetch', args: { url: results[0].url } }] };
       return answer(`From ${results[0].title} (${results[0].url}): ${String(c.done('web_fetch')!.result).slice(0, 80)}`);
@@ -511,8 +516,9 @@ export function superScripts(): Record<string, Script | ScriptSet> {
   return { [SUPER_AGENT]: { act } };
 }
 
-export const SUPER_TEMPLATE_NOTES = 'Runs on the model you pick when importing; only its own claude_sonnet model needs ANTHROPIC_API_KEY. For web_search, set BRAVE_SEARCH_API_KEY (a Brave Search API key) where the executor runs; '
-  + 'without it, searches fail with a clear message and everything else still works. The web_fetch policy blocks local, private and cloud-metadata '
+export const SUPER_TEMPLATE_NOTES = 'Runs on the model you pick when importing; only its own claude_sonnet model needs ANTHROPIC_API_KEY. web_search uses SearXNG, '
+  + 'a free open-source search engine you run yourself (docker compose -f deploy/searxng/docker-compose.yml up -d starts one at http://localhost:8080); '
+  + 'to use another instance, change the tool\'s URL. If no instance is running, searches fail with a clear message and everything else still works. The web_fetch policy blocks local, private and cloud-metadata '
   + 'addresses it can see in the URL; it can\'t see redirects or DNS, so run executors on a network that can\'t reach internal services.';
 
 /**

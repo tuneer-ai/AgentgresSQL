@@ -1,0 +1,17 @@
+# SearXNG settings for AgentSQL: the defaults, plus the JSON API that web_search calls.
+use_default_settings: true
+
+general:
+  instance_name: "AgentSQL search"
+
+search:
+  safe_search: 1            # moderate; the tool also asks for safesearch=1
+  formats:
+    - html
+    - json                  # off by default in SearXNG; web_search needs it (403 otherwise)
+
+server:
+  # secret_key comes from $SEARXNG_SECRET (see docker-compose.yml)
+  limiter: false            # a private instance for your own agents; no Valkey needed
+  image_proxy: false
+  public_instance: false
