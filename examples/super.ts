@@ -318,10 +318,11 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
-    description: 'Fetch a public web page or file over https and return its content.',
+    description: 'Fetch a public web page or file over https. HTML pages come back as their readable text (title, headings, paragraphs, lists); JSON and plain text as they are.',
     params: [{ name: 'url', type: 'string', description: 'An https:// URL' }],
-    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' } },
-    timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 60000 });
+    // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens
+    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' }, as_text: true },
+    timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 30000 });
   // web search through SearXNG, a free open-source metasearch engine you run yourself (see docs/guides/web-search.md);
   // its address is fixed when the tool is created: SEARXNG_URL, else a local instance
   await client.createTool({ name: 'web_search', kind: 'http', side_effect: 'read', idempotency: 'natural',

@@ -222,7 +222,7 @@
     {
       "name": "web_fetch",
       "kind": "http",
-      "description": "Fetch a public web page or file over https and return its content.",
+      "description": "Fetch a public web page or file over https. HTML pages come back as their readable text (title, headings, paragraphs, lists); JSON and plain text as they are.",
       "params": [
         {
           "name": "url",
@@ -233,6 +233,7 @@
       "target": {
         "url": "{{url}}",
         "method": "GET",
+        "as_text": true,
         "headers": {
           "accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5",
           "user-agent": "AgentSQL-Atlas/1.0"
@@ -245,7 +246,7 @@
         "base_ms": 500,
         "max_attempts": 2
       },
-      "max_result_bytes": 60000
+      "max_result_bytes": 30000
     },
     {
       "name": "web_search",
