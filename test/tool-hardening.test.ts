@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel } from '../src/models.js';
-import { childEnv, limitResult, rateLimit, selectFields } from '../src/tools.js';
+import { HttpToolAdapter, childEnv, limitItems, limitResult, rateLimit, selectFields } from '../src/tools.js';
 import { fileURLToPath } from 'node:url';
 import { openTestDb } from './helpers.js';
 
@@ -137,6 +137,31 @@ describe('3. result size and field selection', () => {
     expect(Buffer.byteLength(JSON.stringify(limitResult({ big: 'é'.repeat(5000) }, 1000)))).toBeLessThanOrEqual(1000);
     expect(limitResult({ a: 1 }, 1000)).toEqual({ a: 1 });
     expect(selectFields({ a: { b: 1, c: 2 }, d: 3 }, ['a.b', 'missing'])).toEqual({ 'a.b': 1 });
+  });
+
+  it('selects fields inside lists with "list[].field"', () => {
+    const res = { query: 'q', results: [{ title: 'A', url: 'u1', score: 1, meta: { lang: 'en', size: 3 } }, { title: 'B', url: 'u2', score: 2 }], suggestions: ['x'] };
+    expect(selectFields(res, ['results[].title', 'results[].url', 'results[].meta.lang', 'query']))
+      .toEqual({ query: 'q', results: [{ title: 'A', url: 'u1', 'meta.lang': 'en' }, { title: 'B', url: 'u2' }] });
+    // nested lists, and a path that isn't a list is left out
+    expect(selectFields({ a: [{ b: [{ c: 1, d: 2 }] }] }, ['a[].b[].c', 'x[].y'])).toEqual({ a: [{ b: [{ c: 1 }] }] });
+    // on a top-level list, each item is selected
+    expect(selectFields([{ r: [{ k: 1, z: 0 }] }], ['r[].k'])).toEqual([{ r: [{ k: 1 }] }]);
+  });
+
+  it('limits list items to a number or an argument', () => {
+    expect(limitItems([1, 2, 3, 4], 2)).toEqual([1, 2]);
+    expect(limitItems({ results: [1, 2, 3], query: 'q', more: [7, 8, 9] }, '{{count}}', { count: 1 })).toEqual({ results: [1], query: 'q', more: [7] });
+    expect(limitItems([1, 2, 3], '{{count}}', {})).toEqual([1, 2, 3]);         // no argument: unchanged
+    expect(limitItems([1, 2, 3], undefined)).toEqual([1, 2, 3]);
+    expect(limitItems('text', 1)).toBe('text');
+  });
+
+  it('names the reason a request failed, not just "fetch failed"', async () => {
+    const tool: any = { name: 'web_search', kind: 'http', timeout_ms: 5000, idempotency: 'natural', target: { url: 'http://localhost:8080/search?q={{query}}', method: 'GET' } };
+    const refuse = new HttpToolAdapter((async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8080'), { code: 'ECONNREFUSED' }) }); }) as any);
+    expect(await refuse.execute(tool, { query: 'x' }, { idempotencyKey: 'k' } as any)).toEqual({ ok: false,
+      error: { class: 'network', retryable: true, message: 'fetch failed: connection refused by localhost:8080 (is the service running?)' } });
   });
 });
 

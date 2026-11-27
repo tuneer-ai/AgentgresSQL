@@ -264,7 +264,7 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 |---|---|
 | Read, write, edit and list files for the task | SQL tools over a `workspace.files` table, keyed by the task's root run, so subagents share their parent's files |
 | Run Python | A code tool (standard library only, no network or files) |
-| Search the web and read pages | HTTP tools: Brave Search (`BRAVE_SEARCH_API_KEY`) and a fetch that takes the URL as its argument |
+| Search the web and read pages | HTTP tools: [SearXNG](https://docs.searxng.org/), the free open-source search engine you run yourself (`deploy/searxng`, no API key), and a fetch that takes the URL as its argument |
 | Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`) |
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
 | Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |

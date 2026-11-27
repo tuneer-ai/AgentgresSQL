@@ -38,6 +38,18 @@ function errMessage(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** A failed request, with the reason undici keeps in `cause` ("fetch failed" alone says nothing). */
+function networkMessage(e: unknown, url?: string) {
+  const c: any = (e as any)?.cause;
+  const where = (() => { try { return url ? new URL(url).host : ''; } catch { return ''; } })();
+  const why = c?.code === 'ECONNREFUSED' ? `connection refused${where ? ` by ${where}` : ''} (is the service running?)`
+    : c?.code === 'ENOTFOUND' ? `host ${c.hostname ?? where} not found`
+    : c?.code === 'ECONNRESET' ? `connection reset${where ? ` by ${where}` : ''}`
+    : c?.code ? `${c.code}${c.message ? `: ${c.message}` : ''}` : '';
+  const base = errMessage(e);
+  return why ? `${base}: ${why}` : base;
+}
+
 // ---------------------------------------------------------------- SQL tools
 /**
  * Names a SQL tool body can use for the run that called it: :run_id, :root_run_id (shared with its
@@ -188,16 +200,42 @@ function pick(v: any, path: string[]): any {
   return cur;
 }
 
-/** Keep only the listed fields ("tag_name", "author.login") of an object, or of each object in a list. */
+/**
+ * Keep only the listed fields ("tag_name", "author.login") of an object, or of each object in a list.
+ * "results[].title" reaches into a list: ["results[].title", "results[].url"] gives {results: [{title, url}, …]}.
+ */
 export function selectFields(value: unknown, fields: string[] | undefined): unknown {
   if (!fields?.length || value === null || typeof value !== 'object') return value;
+  const plain = fields.filter((f) => !f.includes('[].'));
+  const inLists = new Map<string, string[]>();
+  for (const f of fields) {
+    const i = f.indexOf('[].');
+    if (i > 0) inLists.set(f.slice(0, i), [...(inLists.get(f.slice(0, i)) ?? []), f.slice(i + 3)]);
+  }
   const one = (o: any) => {
     if (o === null || typeof o !== 'object') return o;
     const out: Record<string, unknown> = {};
-    for (const f of fields) { const v = pick(o, f.split('.')); if (v !== undefined) out[f] = v; }
+    for (const f of plain) { const v = pick(o, f.split('.')); if (v !== undefined) out[f] = v; }
+    for (const [path, sub] of inLists) {
+      const list = pick(o, path.split('.'));
+      if (Array.isArray(list)) out[path] = list.map((item) => selectFields(item, sub));
+    }
     return out;
   };
   return Array.isArray(value) ? value.map(one) : one(value);
+}
+
+/**
+ * A tool's `limit` (a number, or "{{arg}}" naming an argument) keeps that many items of a list result,
+ * or of each list directly inside an object result. For APIs that have no page-size parameter.
+ */
+export function limitItems(value: unknown, limit: unknown, args: Record<string, any> = {}): unknown {
+  const m = typeof limit === 'string' ? limit.match(/^\{\{(\w+)\}\}$/) : null;
+  const n = Math.floor(Number(m ? args[m[1]] : limit));
+  if (limit === undefined || limit === null || !(n >= 0)) return value;
+  if (Array.isArray(value)) return value.slice(0, n);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, Array.isArray(v) ? v.slice(0, n) : v]));
+  return value;
 }
 
 const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? null) ?? 'null');
@@ -308,7 +346,7 @@ export class HttpToolAdapter implements ToolAdapter {
       if (e instanceof EgressError || (e as any)?.cause instanceof EgressError) {
         return { ok: false, error: { class: 'config', message: errMessage((e as any)?.cause instanceof EgressError ? (e as any).cause : e), retryable: false } };
       }
-      return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
+      return { ok: false, error: { class: 'network', message: networkMessage(e, url0), retryable: true } };
     }
   }
 }

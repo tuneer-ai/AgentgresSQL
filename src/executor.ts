@@ -7,7 +7,7 @@ import { ReuseWorker } from './reuse.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
-import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
+import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -1069,7 +1069,7 @@ export class Executor {
     }
 
     if (!res) res = await this.callWithRetry(tool, s, run, key);
-    if (res.ok) res = { ...res, result: limitResult(selectFields(res.result, tool.target?.select), tool.max_result_bytes) };
+    if (res.ok) res = { ...res, result: limitResult(limitItems(selectFields(res.result, tool.target?.select), tool.target?.limit, s.args ?? {}), tool.max_result_bytes) };
     await this.record(s, res, Date.now() - t0, madeUp);
     this.emit('tool', run.run_id, { tool: tool.name, ok: res.ok, error: res.ok ? undefined : res.error });
     return 'done';

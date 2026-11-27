@@ -18,13 +18,18 @@ let c: AgentSQL;
 let ex: Executor;
 const fetched: { url: string; headers: Record<string, string> }[] = [];
 
-/** A stand-in for the web: Brave Search answers with two results; any other https URL returns a page. */
+/** A stand-in for the web: a local SearXNG answers like the real one (JSON API on); any other https URL returns a page. */
+let searxng: 'up' | 'down' | 'no-json' = 'up';
+const hit = (n: number) => ({ url: `https://example.org/${n}`, title: `Result ${n}`, content: `Snippet ${n}`, engine: 'duckduckgo', engines: ['duckduckgo'],
+  score: 1 / n, category: 'general', positions: [n], parsed_url: ['https', 'example.org', `/${n}`, '', '', ''], template: 'default.html' });
 const fakeFetch = (async (url: string, init: any) => {
   fetched.push({ url: String(url), headers: init?.headers ?? {} });
-  if (String(url).startsWith('https://api.search.brave.com/')) {
-    return new Response(JSON.stringify({ query: {}, web: { results: [
-      { title: 'PostgreSQL docs', url: 'https://www.postgresql.org/docs/', description: 'Manuals', age: '1d' },
-      { title: 'Other', url: 'https://example.org/', description: 'More' }] } }), { status: 200 });
+  if (String(url).startsWith('http://localhost:8080/')) {
+    if (searxng === 'down') throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8080'), { code: 'ECONNREFUSED' }) });
+    if (searxng === 'no-json') return new Response('<html>403 Forbidden</html>', { status: 403 });
+    return new Response(JSON.stringify({ query: 'postgres manuals', number_of_results: 0, results: [
+      { ...hit(1), url: 'https://www.postgresql.org/docs/', title: 'PostgreSQL docs', content: 'Manuals', publishedDate: '2026-11-01T00:00:00' },
+      hit(2), hit(3), hit(4), hit(5)], answers: [], corrections: [], infoboxes: [], suggestions: ['postgres docs'], unresponsive_engines: [] }), { status: 200 });
   }
   if (String(url) === 'https://www.postgresql.org/docs/') return new Response('<html><body>PostgreSQL 16 manual</body></html>', { status: 200 });
   return new Response('not found', { status: 404 });
@@ -225,28 +230,37 @@ describe('workspace and Python', () => {
 });
 
 describe('the web', () => {
-  it('searches with the Brave key from the environment, then reads the top result', async () => {
-    process.env.BRAVE_SEARCH_API_KEY = 'test-brave-key';
-    fetched.length = 0;
-    try {
-      const r = await run('research postgres manuals');
-      expect(r.status).toBe('succeeded');
-      expect(fetched.map((f) => f.url)).toEqual(['https://api.search.brave.com/res/v1/web/search?q=postgres%20manuals&count=3', 'https://www.postgresql.org/docs/']);
-      expect(fetched[0].headers['x-subscription-token']).toBe('test-brave-key');
-      expect(fetched[1].headers['x-subscription-token']).toBeUndefined();
-      // only the results are kept from the search response
-      expect(Object.keys(step(r, 'web_search').result)).toEqual(['web.results']);
-      expect(step(r, 'web_fetch').result).toBe('<html><body>PostgreSQL 16 manual</body></html>');
-      expect(r.output.answer).toBe('From PostgreSQL docs (https://www.postgresql.org/docs/): <html><body>PostgreSQL 16 manual</body></html>');
-    } finally { delete process.env.BRAVE_SEARCH_API_KEY; }
+  it('searches with SearXNG (no key), keeps just the fields it needs and as many results as asked, then reads the top one', async () => {
+    fetched.length = 0; searxng = 'up';
+    const r = await run('research postgres manuals');
+    expect(r.status).toBe('succeeded');
+    expect(fetched.map((f) => f.url)).toEqual(['http://localhost:8080/search?q=postgres%20manuals&format=json&safesearch=1', 'https://www.postgresql.org/docs/']);
+    expect(Object.keys(fetched[0].headers).map((h) => h.toLowerCase())).not.toContain('authorization');
+    // three of the five results, each with only the selected fields
+    expect(step(r, 'web_search').result).toEqual({ results: [
+      { title: 'PostgreSQL docs', url: 'https://www.postgresql.org/docs/', content: 'Manuals', publishedDate: '2026-11-01T00:00:00', engine: 'duckduckgo' },
+      { title: 'Result 2', url: 'https://example.org/2', content: 'Snippet 2', engine: 'duckduckgo' },
+      { title: 'Result 3', url: 'https://example.org/3', content: 'Snippet 3', engine: 'duckduckgo' }] });
+    expect(step(r, 'web_fetch').result).toBe('<html><body>PostgreSQL 16 manual</body></html>');
+    expect(r.output.answer).toBe('From PostgreSQL docs (https://www.postgresql.org/docs/): <html><body>PostgreSQL 16 manual</body></html>');
   }, 60000);
 
-  it('says the search key is missing instead of calling the API without it', async () => {
-    fetched.length = 0;
-    const r = await run('research anything');
-    expect(step(r, 'web_search')).toMatchObject({ status: 'failed', error: { class: 'config', message: 'secret env:BRAVE_SEARCH_API_KEY is not set' } });
-    expect(fetched).toEqual([]);
-    expect(r.output.answer).toMatch(/I couldn't finish the research/);
+  it('says so plainly when no SearXNG is running', async () => {
+    fetched.length = 0; searxng = 'down';
+    try {
+      const r = await run('research anything');
+      expect(step(r, 'web_search')).toMatchObject({ status: 'failed', error: { class: 'network', message: 'fetch failed: connection refused by localhost:8080 (is the service running?)' } });
+      expect(r.output.answer).toMatch(/I couldn't finish the research/);
+    } finally { searxng = 'up'; }
+  }, 60000);
+
+  it('reports a SearXNG that has its JSON API switched off', async () => {
+    fetched.length = 0; searxng = 'no-json';
+    try {
+      const r = await run('research anything');
+      expect(step(r, 'web_search')).toMatchObject({ status: 'failed' });
+      expect(JSON.stringify(step(r, 'web_search').error)).toMatch(/403/);
+    } finally { searxng = 'up'; }
   }, 60000);
 
   it('reports a page that is not there', async () => {

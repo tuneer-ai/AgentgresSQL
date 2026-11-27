@@ -1,0 +1,16 @@
+# A private SearXNG instance for AgentSQL's web_search tool: free, open source (AGPL-3.0), no API key.
+#   docker compose -f deploy/searxng/docker-compose.yml up -d
+#   curl 'http://localhost:8080/search?q=postgres&format=json'
+# Set SEARXNG_SECRET to a long random string (openssl rand -hex 32) before exposing it beyond your machine.
+services:
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: agentsql-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # local only; put it on your executors' network instead of publishing it
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8080/
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-to-a-long-random-string}
