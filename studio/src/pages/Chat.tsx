@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, FileCode2, FileText, Hand, HelpCircle, LoaderCircle, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
+import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
-import { langOfPath } from '../rich';
 import { RunActivity } from './Activity';
+import { FileIcon, FilePreview, MIME, Source, fileKind, hasPreview } from './FileView';
 import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 
 const LAST = 'agentsql.studio.agent';
@@ -117,7 +117,7 @@ export function Home() {
       </div>
     </div>
     {a && <div className="home-hints">
-      {kinds.filter((x) => x.on).map(({ k, n }) => <span key={k} className="hint-chip" title={n.join(', ')}><KindIcon kind={k} size={15} />{KIND_LABEL[k]}</span>)}
+      {kinds.filter((x) => x.on).map(({ k, n }) => <span key={k} className="hint-chip" title={n.join(', ')}><KindIcon kind={k} size={15} />{FILE_KIND_LABEL[k]}</span>)}
       {(a.skills ?? []).length > 0 && <span className="hint-chip" title={a.skills.join(', ')}><Sparkles size={15} />{a.skills.length} skill{a.skills.length === 1 ? '' : 's'}</span>}
       {a.memory_scope && <span className="hint-chip" title={`memory scope ${a.memory_scope}`}><Brain size={15} />Memory</span>}
     </div>}
@@ -311,34 +311,47 @@ function RunFiles({ runId, onOpen, open }: { runId: string; onOpen: (f: RunFile)
   return <div className="file-cards">{files.map((f) => {
     const ext = f.path.split('.').pop()?.toUpperCase() ?? '';
     return <button key={f.path} className={`file-card ${open?.path === f.path && open.content === f.content ? 'on' : ''}`} onClick={() => onOpen(f)}>
-      <span className="fc-icon">{langOfPath(f.path) === 'markdown' || !langOfPath(f.path) ? <FileText size={18} /> : <FileCode2 size={18} />}</span>
+      <span className={`fc-icon ${fileKind(f.path, f.content.slice(0, 40))}`}><FileIcon kind={fileKind(f.path, f.content.slice(0, 40))} /></span>
       <span className="fc-text"><span className="fc-name ellipsis">{f.path.split('/').pop()}</span><span className="fc-meta ellipsis">{[f.path.includes('.') ? ext : '', f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '', fmtBytes(f.bytes)].filter(Boolean).join(' · ')}</span></span>
     </button>;
   })}</div>;
 }
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
-/** A file the agent wrote, beside the conversation: Markdown as a preview (or source), other files highlighted. */
+const FILE_KIND_LABEL: Record<string, string> = { markdown: 'Markdown', html: 'HTML page', svg: 'SVG image', image: 'Image', csv: 'CSV table', tsv: 'TSV table',
+  json: 'JSON', jsonl: 'JSON lines', mermaid: 'Mermaid diagram', code: 'Code', text: 'Text' };
+
+/** A file the agent wrote, beside the conversation, shown by type: pages, images, tables, JSON, diagrams and Markdown
+ *  have a preview (and their source); code and text are highlighted. */
 function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
-  const md = langOfPath(file.path) === 'markdown';
+  const kind = fileKind(file.path, file.content.slice(0, 40));
+  const preview = hasPreview(kind);
   const [view, setView] = useState<'preview' | 'source'>('preview');
   const [copied, setCopied] = useState(false);
+  useEffect(() => { setView('preview'); }, [file.path]);
   useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
   const download = () => {
-    const url = URL.createObjectURL(new Blob([file.content], { type: 'text/plain;charset=utf-8' }));
+    const t = file.content.trim();
+    const b64 = kind === 'image' && !t.startsWith('data:') && /^[A-Za-z0-9+/=\s]+$/.test(t.slice(0, 2000));
+    const data = kind === 'image' && t.startsWith('data:') ? t.slice(t.indexOf(',') + 1) : b64 ? t : null;
+    const blob = data ? new Blob([Uint8Array.from(atob(data.replace(/\s+/g, '')), (ch) => ch.charCodeAt(0))], { type: t.startsWith('data:') ? t.slice(5, t.indexOf(';')) : 'image/' + (file.path.split('.').pop() ?? 'png') })
+      : new Blob([file.content], { type: `${MIME[kind]};charset=utf-8` });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = file.path.split('/').pop() || 'file'; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return <aside className="file-panel">
     <div className="fp-head">
-      <span className="fp-name ellipsis" title={file.path}>{file.path}</span>
-      {md && <Seg value={view} onChange={setView} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />}
+      <span className={`fc-icon sm ${kind}`}><FileIcon kind={kind} size={15} /></span>
+      <div className="fp-title"><span className="fp-name ellipsis" title={file.path}>{file.path.split('/').pop()}</span>
+        <span className="fp-sub ellipsis">{[FILE_KIND_LABEL[kind], file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '', fmtBytes(file.bytes)].filter(Boolean).join(' · ')}</span></div>
+      {preview && <Seg value={view} onChange={setView} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />}
       <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(file.content); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
       <button className="icon-btn" title="Download" onClick={download}><Download size={16} /></button>
       <button className="icon-btn" title="Close" onClick={onClose}><X size={17} /></button>
     </div>
-    <div className="fp-body">
-      {md && view === 'preview' ? <Markdown className="answer" text={file.content} /> : <CodeBlock code={file.content} lang={langOfPath(file.path) ?? 'plaintext'} wrap copy={false} />}
+    <div className={`fp-body kind-${kind} ${preview && view === 'preview' ? 'previewing' : ''}`}>
+      {preview && view === 'preview' ? <FilePreview path={file.path} content={file.content} /> : <Source path={file.path} content={file.content} />}
       {file.bytes > file.content.length && <div className="muted small mt">Showing the first {fmtBytes(file.content.length)} of {fmtBytes(file.bytes)}.</div>}
     </div>
   </aside>;
