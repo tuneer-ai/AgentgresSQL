@@ -305,9 +305,51 @@ const refusedError = (refs: string[], url?: string) => ({ ok: false as const, er
   message: `secret ${refs.join(', ')} may not be used${url ? ` towards ${(() => { try { return new URL(url).hostname; } catch { return url; } })()}` : ''}: list it in the executor's AGENTSQL_SECRET_ENV (NAME@host)` } });
 export { refusedError };
 
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', copy: '©', reg: '®', deg: '°', middot: '·', bull: '•', times: '×' };
+const decodeEntities = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+  if (e[0] === '#') { const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); try { return String.fromCodePoint(n); } catch { return m; } }
+  return ENTITIES[e.toLowerCase()] ?? m;
+});
+
+/**
+ * The readable text of an HTML page: its title, then the main content (<main>/<article> when there is one) with
+ * headings, paragraphs, list items and table rows on their own lines. Scripts, styles, navigation, headers, footers,
+ * forms and comments are dropped. A page's raw HTML is mostly markup; sent to a model it costs many times the tokens.
+ */
+export function htmlToText(html: string): string {
+  const title = decodeEntities((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').replace(/\s+/g, ' ').trim());
+  let h = html.replace(/<!--[\s\S]*?-->/g, ' ');
+  for (const tag of ['head', 'script', 'style', 'noscript', 'svg', 'template', 'iframe', 'nav', 'header', 'footer', 'aside', 'form', 'button', 'select'])
+    h = h.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'), ' ');
+  const main = /<(main|article)\b[^>]*>([\s\S]*)<\/\1>/i.exec(h)?.[2];
+  if (main && main.replace(/<[^>]+>/g, '').trim().length > 400) h = main;
+  h = h.replace(/<h([1-6])\b[^>]*>/gi, (_m, n) => `\n\n${'#'.repeat(Number(n))} `)
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<(td|th)\b[^>]*>/gi, ' | ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(p|div|section|tr|table|ul|ol|dl|dt|dd|blockquote|pre|figure|figcaption|h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+  const text = decodeEntities(h).replace(/[ \t\f\v ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return title && !text.startsWith(title) ? `${title}\n\n${text}` : text;
+}
+
+/** A bot wall (Cloudflare, Akamai, a captcha) rather than an ordinary error: retrying won't get through, so say so. */
+export function blockedBy(status: number, headers: Headers, body: string): string | undefined {
+  if (![403, 429, 503].includes(status)) return undefined;
+  const b = body.slice(0, 20000);
+  const cf = /cloudflare/i.test(headers.get('server') ?? '') || headers.has('cf-ray') || headers.get('cf-mitigated') === 'challenge';
+  if (/<title>\s*(Attention Required!|Just a moment\.\.\.)/i.test(b) || /cf-chl-|challenge-platform|cf_chl_opt/i.test(b) || (cf && /captcha|challenge|blocked/i.test(b)))
+    return 'Cloudflare bot protection';
+  if (/<title>\s*Access Denied\s*<\/title>/i.test(b) && /akamai|reference #?\d/i.test(b)) return 'Akamai bot protection';
+  if (/(g-recaptcha|h-captcha|hcaptcha\.com|captcha-delivery|px-captcha|perimeterx|datadome)/i.test(b)) return 'a captcha';
+  return undefined;
+}
+
 /**
  * target: {"method":"POST","url":"https://api/x/{{id}}","headers":{"authorization":"Bearer {{env:API_TOKEN}}"},
  *          "body":{"amount":"{{amount}}"},"select":["id","status"]}
+ * Also: "limit" (keep N list items) and "as_text": true (an HTML response comes back as its readable text).
  */
 export class HttpToolAdapter implements ToolAdapter {
   constructor(private fetchImpl: typeof fetch = fetch) {}
@@ -332,13 +374,20 @@ export class HttpToolAdapter implements ToolAdapter {
       const text = await res.text();
       let body: unknown = text;
       try { body = JSON.parse(text); } catch { /* keep text */ }
+      // as_text: an HTML page comes back as its readable text, not its markup
+      if (res.ok && t.as_text && typeof body === 'string' && (/html/i.test(res.headers.get('content-type') ?? '') || /^\s*<(!doctype|html)/i.test(text))) body = htmlToText(text);
       if (!res.ok) {
         const rl = rateLimit(res.status, res.headers, text);
         if (rl.limited) {
           const wait = rl.retryAfterMs !== undefined ? `; it resets in ${Math.ceil(rl.retryAfterMs / 1000)} s` : '';
           return { ok: false, error: { class: 'rate_limited', message: `${res.status}: rate limited${wait}: ${text.slice(0, 300)}`, retryable: true, status: res.status, ...(rl.retryAfterMs !== undefined ? { retry_after_ms: rl.retryAfterMs } : {}) } };
         }
-        return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${text.slice(0, 500)}`, retryable: res.status >= 500, status: res.status } };
+        const wall = blockedBy(res.status, res.headers, text);
+        if (wall) return { ok: false, error: { class: '4xx', retryable: false, status: res.status,
+          message: `${res.status}: ${(() => { try { return new URL(String(url0)).hostname; } catch { return 'the site'; } })()} blocks automated requests (${wall}). Its pages can't be read this way: use another source, or the site's own API if it has one.` } };
+        // an HTML error page says more as text than as its first 500 characters of markup
+        const detail = /^\s*<(!doctype|html)/i.test(text) ? htmlToText(text) : text;
+        return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${detail.slice(0, 500)}`, retryable: res.status >= 500, status: res.status } };
       }
       return { ok: true, result: body };
     } catch (e) {

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel } from '../src/models.js';
-import { HttpToolAdapter, childEnv, limitItems, limitResult, rateLimit, selectFields } from '../src/tools.js';
+import { HttpToolAdapter, blockedBy, childEnv, htmlToText, limitItems, limitResult, rateLimit, selectFields } from '../src/tools.js';
 import { fileURLToPath } from 'node:url';
 import { openTestDb } from './helpers.js';
 
@@ -155,6 +155,53 @@ describe('3. result size and field selection', () => {
     expect(limitItems([1, 2, 3], '{{count}}', {})).toEqual([1, 2, 3]);         // no argument: unchanged
     expect(limitItems([1, 2, 3], undefined)).toEqual([1, 2, 3]);
     expect(limitItems('text', 1)).toBe('text');
+  });
+
+  it('turns an HTML page into its readable text', async () => {
+    const page = `<!DOCTYPE html><html><head><title>Petroleum jelly &ndash; Wiki</title><meta charset="utf-8"><style>.x{color:red}</style>
+      <script>var big = "<p>not text</p>";</script></head><body><header>Site header</header><nav><ul><li>Home</li><li>About</li></ul></nav>
+      <!-- an ad --><main><h1>Petroleum jelly</h1><p>A semi-solid mixture of <b>hydrocarbons</b> (C<sub>25</sub>+).</p>
+      <h2>Uses</h2><ul><li>Skin care</li><li>Lubrication</li></ul><table><tr><th>Property</th><th>Value</th></tr><tr><td>Melting point</td><td>37&#8211;60 &deg;C</td></tr></table>
+      <p>Line one<br>Line two&nbsp;&amp; more&hellip;</p>${'<p>Filler text for the main body. </p>'.repeat(20)}</main><aside>Related</aside><footer>© 2026 · <form><input></form></footer></body></html>`;
+    const text = htmlToText(page);
+    expect(text.startsWith('Petroleum jelly – Wiki\n\n# Petroleum jelly\n\nA semi-solid mixture of hydrocarbons (C25+).\n\n## Uses\n\n- Skin care\n- Lubrication')).toBe(true);
+    expect(text).toContain('| Melting point | 37–60 °C');
+    expect(text).toContain('Line one\nLine two & more…');
+    for (const gone of ['Site header', 'Home', 'About', 'an ad', 'not text', 'color:red', 'Related', '© 2026']) expect(text).not.toContain(gone);
+    expect(text.length).toBeLessThan(page.length / 1.5);
+    // no <main>: the whole body
+    expect(htmlToText('<html><body><p>Hello <i>there</i></p><script>x()</script></body></html>')).toBe('Hello there');
+  });
+
+  it('as_text returns an HTML response as text, and leaves JSON and plain text alone', async () => {
+    const reply = (body: string, type: string) => new HttpToolAdapter((async () => new Response(body, { status: 200, headers: { 'content-type': type } })) as any);
+    const tool = (as_text: boolean): any => ({ name: 'web_fetch', kind: 'http', timeout_ms: 5000, idempotency: 'natural', target: { url: '{{url}}', as_text } });
+    const run = (a: HttpToolAdapter, t: any) => a.execute(t, { url: 'https://example.org/' }, { idempotencyKey: 'k' } as any);
+    const html = '<html><head><title>T</title></head><body><p>Body</p></body></html>';
+    expect(await run(reply(html, 'text/html'), tool(true))).toEqual({ ok: true, result: 'T\n\nBody' });
+    expect(await run(reply(html, 'text/html'), tool(false))).toEqual({ ok: true, result: html });
+    expect(await run(reply('{"a":1}', 'application/json'), tool(true))).toEqual({ ok: true, result: { a: 1 } });
+    expect(await run(reply('a < b and c > d', 'text/plain'), tool(true))).toEqual({ ok: true, result: 'a < b and c > d' });
+  });
+
+  it('says plainly when a site blocks automated requests, and does not retry', async () => {
+    const cfPage = '<!DOCTYPE html> <!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]--> <html class="no-js" lang="en-US"> <head> '
+      + '<title>Attention Required! | Cloudflare</title> <meta charset="UTF-8" /></head><body><div id="cf-wrapper"><h1>Sorry, you have been blocked</h1>'
+      + '<p>This website is using a security service to protect itself from online attacks.</p><span>Cloudflare Ray ID: 8a1b2c3d4e5f</span></div></body></html>';
+    let calls = 0;
+    const cf = new HttpToolAdapter((async () => { calls++; return new Response(cfPage, { status: 403, headers: { 'content-type': 'text/html', server: 'cloudflare', 'cf-ray': '8a1b-DEN' } }); }) as any);
+    const tool: any = { name: 'web_fetch', kind: 'http', timeout_ms: 5000, idempotency: 'natural', target: { url: '{{url}}', as_text: true } };
+    expect(await cf.execute(tool, { url: 'https://www.census.gov/quickfacts/CO' }, { idempotencyKey: 'k' } as any)).toEqual({ ok: false, error: { class: '4xx', retryable: false, status: 403,
+      message: "403: www.census.gov blocks automated requests (Cloudflare bot protection). Its pages can't be read this way: use another source, or the site's own API if it has one." } });
+    expect(calls).toBe(1);
+    expect(blockedBy(503, new Headers(), '<html><head><title>Just a moment...</title></head></html>')).toBe('Cloudflare bot protection');
+    expect(blockedBy(403, new Headers(), '<html><head><title>Access Denied</title></head><body>Reference #18.4f2</body></html>')).toBe('Akamai bot protection');
+    expect(blockedBy(403, new Headers(), '<div class="g-recaptcha"></div>')).toBe('a captcha');
+    expect(blockedBy(403, new Headers(), '{"error":"forbidden"}')).toBeUndefined();
+    expect(blockedBy(404, new Headers({ server: 'cloudflare' }), 'blocked')).toBeUndefined();
+    // any other HTML error page comes back as its text, not its markup
+    const plain = new HttpToolAdapter((async () => new Response('<html><head><title>Not Found</title><style>x{}</style></head><body><h1>Page missing</h1></body></html>', { status: 404, headers: { 'content-type': 'text/html' } })) as any);
+    expect(await plain.execute(tool, { url: 'https://example.org/x' }, { idempotencyKey: 'k' } as any)).toMatchObject({ ok: false, error: { message: '404: Not Found\n\n# Page missing' } });
   });
 
   it('names the reason a request failed, not just "fetch failed"', async () => {

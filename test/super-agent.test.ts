@@ -31,7 +31,9 @@ const fakeFetch = (async (url: string, init: any) => {
       { ...hit(1), url: 'https://www.postgresql.org/docs/', title: 'PostgreSQL docs', content: 'Manuals', publishedDate: '2026-11-01T00:00:00' },
       hit(2), hit(3), hit(4), hit(5)], answers: [], corrections: [], infoboxes: [], suggestions: ['postgres docs'], unresponsive_engines: [] }), { status: 200 });
   }
-  if (String(url) === 'https://www.postgresql.org/docs/') return new Response('<html><body>PostgreSQL 16 manual</body></html>', { status: 200 });
+  if (String(url) === 'https://www.postgresql.org/docs/') return new Response('<!doctype html><html><head><title>PostgreSQL docs</title><style>body{}</style><script>track()</script></head>'
+    + '<body><nav><a href="/">Home</a> · <a href="/download">Download</a></nav><main><h1>PostgreSQL 16 manual</h1><p>The official manual &amp; reference.</p></main>'
+    + '<footer>© 2026</footer></body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
   return new Response('not found', { status: 404 });
 }) as unknown as typeof fetch;
 
@@ -241,8 +243,9 @@ describe('the web', () => {
       { title: 'PostgreSQL docs', url: 'https://www.postgresql.org/docs/', content: 'Manuals', publishedDate: '2026-11-01T00:00:00', engine: 'duckduckgo' },
       { title: 'Result 2', url: 'https://example.org/2', content: 'Snippet 2', engine: 'duckduckgo' },
       { title: 'Result 3', url: 'https://example.org/3', content: 'Snippet 3', engine: 'duckduckgo' }] });
-    expect(step(r, 'web_fetch').result).toBe('<html><body>PostgreSQL 16 manual</body></html>');
-    expect(r.output.answer).toBe('From PostgreSQL docs (https://www.postgresql.org/docs/): <html><body>PostgreSQL 16 manual</body></html>');
+    // the page's readable text, not its markup: no head, script, navigation or footer
+    expect(step(r, 'web_fetch').result).toBe('PostgreSQL docs\n\n# PostgreSQL 16 manual\n\nThe official manual & reference.');
+    expect(r.output.answer).toBe('From PostgreSQL docs (https://www.postgresql.org/docs/): PostgreSQL docs\n\n# PostgreSQL 16 manual\n\nThe official manual & reference.');
   }, 60000);
 
   it('says so plainly when no SearXNG is running', async () => {
