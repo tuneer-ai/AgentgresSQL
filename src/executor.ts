@@ -314,6 +314,15 @@ export class Executor {
       : st.tool_name === 'load_skill' ? [st.args?.name] : []));
     ctx.skills = (ctx.skills ?? []).filter((k) => !k.from_feed || foundSkills.has(k.name));
     ctx.enforced = !!(await this.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
+    // a tool that calls an agent that no longer exists isn't offered: the gate would block every call, and a
+    // model that still sees it (DeepSeek, following a remembered plan) calls it again and again
+    const agentTools = ctx.tools.filter((t) => t.kind === 'agent').map((t) => t.name);
+    if (agentTools.length) {
+      const dead = new Set<string>((await this.db.query(`SELECT t.name FROM agentsql.tools t WHERE t.tenant_id = $1 AND t.is_current
+          AND t.kind = 'agent' AND t.name = ANY ($2) AND NOT EXISTS (SELECT 1 FROM agentsql.agents g WHERE g.tenant_id = t.tenant_id
+          AND g.name = t.target->>'agent' AND g.is_current)`, [ctx.run.tenant_id, agentTools])).rows.map((x: any) => x.name));
+      if (dead.size) ctx.tools = ctx.tools.filter((t) => !dead.has(t.name));
+    }
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
     if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
