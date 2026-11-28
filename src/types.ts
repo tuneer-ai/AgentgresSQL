@@ -112,6 +112,8 @@ export interface RunContext {
             /** A summary of the conversation before `history`, when it has grown long. */ summary?: string | null } | null;
   /** The run's last allowed turn: the model must answer now (providers force final_answer). */
   finalOnly?: boolean;
+  /** Model turns left before the run's max_steps (set by the executor each turn). */
+  turnsLeft?: number;
   /**
    * Tool search (agent option tool_search): the tools whose descriptions the model is sent this turn,
    * and how many more it can find with search_tools. Without it every tool in `tools` is sent.

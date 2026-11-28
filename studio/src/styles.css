@@ -589,6 +589,7 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .activity.open .act-meta { margin-left: auto; }
 .act-chev { color: var(--faint); flex: none; }
 .act-bad { display: inline-flex; align-items: center; gap: 4px; color: var(--bad); font-size: 12px; font-weight: 550; white-space: nowrap; }
+.act-bad.recovered { color: var(--faint); font-weight: 450; }
 .act-kinds { display: inline-flex; flex: none; }
 .act-k { --k: var(--accent); width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: var(--k); background: color-mix(in srgb, var(--k) 16%, var(--panel)); box-shadow: 0 0 0 2px var(--panel); }
 .act-k + .act-k { margin-left: -5px; }
@@ -705,3 +706,5 @@ button.ai-head:hover { background: var(--hover); }
 .sub-steps { margin: 6px 0 4px 2px; padding: 6px 0 2px 12px; border-left: 2px solid color-mix(in srgb, #ec4899 35%, transparent); }
 .sub-steps .ai { padding-bottom: 4px; }
 .sub-wait { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--faint); padding: 2px 0 4px; }
+
+.composer-note { max-width: 760px; margin: 0 auto 8px; padding: 8px 12px; border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-2); border-radius: 10px; font-size: 12.5px; line-height: 1.45; }
