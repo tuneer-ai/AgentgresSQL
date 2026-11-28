@@ -109,7 +109,10 @@ DECLARE cur text; n int;
 BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
   SELECT f.content INTO cur FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'no file "%" in the workspace', p_path; END IF;
+  IF NOT FOUND THEN   -- models often edit a file before creating it: say how to create it
+    RAISE EXCEPTION 'no file "%" in the workspace: create it with write_file (files: %)', p_path,
+      coalesce((SELECT string_agg(f.path, ', ' ORDER BY f.path) FROM workspace.files f WHERE f.root_run_id = p_root), 'none yet');
+  END IF;
   IF coalesce(p_old, '') = '' THEN RAISE EXCEPTION 'old_text is empty: give the exact text to replace'; END IF;
   n := (length(cur) - length(replace(cur, p_old, ''))) / length(p_old);
   IF n <> 1 THEN

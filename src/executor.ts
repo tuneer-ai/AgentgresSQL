@@ -1134,7 +1134,13 @@ export class Executor {
     if (name === 'read_skill_file') {
       const r = await this.db.query('SELECT agentsql.skill_file($1, $2, $3) AS f', [args.name, args.path, tenant]);
       const f = r.rows[0]?.f;
-      if (f === null || f === undefined) return { ok: false, error: { class: 'not_found', message: `file ${args.path} not found in skill ${args.name}` } };
+      if (f === null || f === undefined) {
+        // say what is there: models guess names like instructions.md (a skill's instructions come from load_skill)
+        const sk = (await this.db.query('SELECT agentsql.get_skill($1, NULL, $2) AS s', [args.name, tenant])).rows[0]?.s;
+        const fs = sk?.files ? (Array.isArray(sk.files) ? sk.files.map((x: any) => x?.path ?? String(x)) : Object.keys(sk.files)) : [];
+        return { ok: false, error: { class: 'not_found', message: !sk ? `skill ${args.name} not found or not active`
+          : `file ${args.path} not found in skill ${args.name} (its files: ${fs.length ? fs.join(', ') : 'none'}; its instructions come from load_skill)` } };
+      }
       return { ok: true, result: { name: args.name, path: args.path, content: f } };
     }
     return { ok: false, error: { class: 'config', message: `unknown built-in ${name}` } };
