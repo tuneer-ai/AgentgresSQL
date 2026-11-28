@@ -314,6 +314,8 @@ export class Executor {
       : st.tool_name === 'load_skill' ? [st.args?.name] : []));
     ctx.skills = (ctx.skills ?? []).filter((k) => !k.from_feed || foundSkills.has(k.name));
     ctx.enforced = !!(await this.db.query('SELECT agentsql.enforced($1) AS e', [ctx.run.tenant_id])).rows[0]?.e;
+    // a sub-agent isn't offered the agents other agents made (the gate refuses them): only its own agent's
+    if (ctx.run.depth > 0) ctx.tools = ctx.tools.filter((t) => t.kind !== 'agent' || ctx.agent.tools.includes(t.name));
     // a tool that calls an agent that no longer exists isn't offered: the gate would block every call, and a
     // model that still sees it (DeepSeek, following a remembered plan) calls it again and again
     const agentTools = ctx.tools.filter((t) => t.kind === 'agent').map((t) => t.name);

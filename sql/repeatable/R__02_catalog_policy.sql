@@ -843,6 +843,27 @@ BEGIN
       NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message', err));
       RETURN NEW;
     END IF;
+    -- An agent asking itself, or an agent above it in this task, for the work it was asked to do only passes
+    -- the work round in a circle (one agent made agents asked themselves until the depth limit, each level
+    -- repeating the same calls).
+    IF NEW.kind = 'subagent' AND EXISTS (
+         WITH RECURSIVE up AS (SELECT r.run_id, r.parent_run_id, r.agent_name
+                               UNION ALL SELECT p.run_id, p.parent_run_id, p.agent_name FROM agentsql.runs p JOIN up ON p.run_id = up.parent_run_id)
+         SELECT 1 FROM up JOIN agentsql.tools t ON t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current
+         WHERE up.agent_name = t.target->>'agent') THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message',
+        format('%s is you, or the agent that asked you: do the work yourself with your tools', NEW.tool_name)));
+      RETURN NEW;
+    END IF;
+    -- A sub-agent calls only the agents its own definition gives it, not ones agents made (the feed's): it was
+    -- given a piece of work to do, not to hand on again.
+    IF NEW.kind = 'subagent' AND r.depth > 0 AND NOT (NEW.tool_name = ANY (a.tools)) THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message',
+        format('a sub-agent can''t hand its work to %s: do it yourself with your tools', NEW.tool_name)));
+      RETURN NEW;
+    END IF;
     IF NEW.kind = 'subagent' AND r.depth + 1 > a.max_depth THEN
       NEW.status := 'blocked';
       NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny', 'message', 'max subagent depth reached'));
