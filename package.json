@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p studio --noEmit",
     "test:live": "vitest run test/live.test.ts test/live-bedrock.test.ts",
     "bench:memory": "tsx bench/memory-workload.ts",
+    "bench:basic": "tsx bench/basic-tasks.ts",
     "build:studio": "vite build -c studio/vite.config.ts",
     "dev:studio": "vite -c studio/vite.config.ts"
   },

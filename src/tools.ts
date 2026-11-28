@@ -506,7 +506,9 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
 // ---------------------------------------------------------------- code tools (sandboxed)
 export interface CodeSandboxProvider {
   run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string;
-             /** Python packages to load (from packageDir, fetched beforehand) */ packages?: string[]; packageDir?: string }): Promise<ToolResult>;
+             /** Python packages to load (from packageDir, fetched beforehand) */ packages?: string[]; packageDir?: string;
+             /** Python: files to run among (path → text); those the code creates or changes come back in result.files */
+             files?: Record<string, string> }): Promise<ToolResult>;
 }
 
 /**
@@ -568,7 +570,7 @@ export class PyodideSandbox implements CodeSandboxProvider {
   private procs = new Map<string, import('./python.js').PythonSandbox>();
   private busy = new Map<string, number>();
   constructor(private max = 4) {}
-  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; packageDir?: string }): Promise<ToolResult> {
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; packageDir?: string; files?: Record<string, string> }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
     // packages are loaded when a process starts, so each set of them has its own process
     const pkgs = [...(req.packages ?? [])].sort();
@@ -585,11 +587,11 @@ export class PyodideSandbox implements CodeSandboxProvider {
     }
     this.busy.set(key, (this.busy.get(key) ?? 0) + 1);
     try {
-      const r = await sb.run(req.code, req.input, req.timeoutMs);
-      return { ok: true, result: { value: r.value, logs: r.logs } };
+      const r = await sb.run(req.code, req.input, req.timeoutMs, req.files);
+      return { ok: true, result: { value: r.value, logs: r.logs, ...(r.files ? { files: r.files } : {}) } };
     } catch (e: any) {
       return { ok: false, error: { class: e.kind === 'timeout' ? 'timeout' : e.kind === 'sandbox_error' ? 'sandbox_error' : 'code_error', message: e.message, ...(e.detail ? { detail: e.detail } : {}) },
-        ...(e.logs?.length ? { result: { logs: e.logs } } : {}) };
+        ...(e.logs?.length || e.files ? { result: { ...(e.logs?.length ? { logs: e.logs } : {}), ...(e.files ? { files: e.files } : {}) } } : {}) };
     } finally {
       const n = (this.busy.get(key) ?? 1) - 1;
       if (n > 0) this.busy.set(key, n); else this.busy.delete(key);
@@ -634,7 +636,33 @@ export class CodeToolAdapter implements ToolAdapter {
           message: 'Python code tools are off in an enforced tenant (set AGENTSQL_PYTHON_IN_ENFORCED=1 on the executor to allow them); use JavaScript or a function tool' } };
       }
       const packages: string[] = Array.isArray(sb.packages) ? sb.packages.map(String) : [];
+      // sandbox.files {read, write}: SQL that lists the task's files ({path, content} rows) and saves one
+      // (:path, :content, and the run's :tenant_id, :root_run_id, :step_id). The code runs in a folder holding
+      // the files, and the ones it creates or changes are saved, so a page or data set the code makes never
+      // has to pass through the model to become a file. Set by whoever defines the tool: agents can't (build_tool
+      // makes a tool's sandbox from its packages only).
+      const fileSql = sb.files && ctx ? sb.files as { read?: string; write?: string } : undefined;
+      if (fileSql?.read && fileSql.write) {
+        const loaded = await new SqlToolAdapter().execute({ ...tool, body: fileSql.read, params_schema: { properties: {} }, side_effect: 'read' } as ToolDef, {}, ctx!);
+        if (!loaded.ok) return { ok: false, error: { class: 'config', retryable: false, message: `could not load the task's files: ${loaded.error?.message}` } };
+        const files: Record<string, string> = {}; let total = 0;
+        for (const f of loaded.result as { path: string; content: string }[]) {
+          total += f.content?.length ?? 0;
+          if (total > FILES_IN_MAX) break;   // a very large workspace: the rest aren't loaded
+          files[f.path] = f.content ?? '';
+        }
+        const run = packages.length ? await this.runPythonPackages(req, packages, ctx, files) : await this.python.run({ ...req, key: ctx?.run?.run_id, files });
+        return saveFiles(run, fileSql.write, tool, ctx!);
+      }
       if (!packages.length) return this.python.run({ ...req, key: ctx?.run?.run_id });
+      return this.runPythonPackages(req, packages, ctx);
+    }
+    return this.sandbox.run(req);
+  }
+
+  private async runPythonPackages(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number }, packages: string[],
+                                  ctx: ToolContext | undefined, files?: Record<string, string>): Promise<ToolResult> {
+    {
       const { defaultPackageDir, missingPackages, normalizePackage, resolvePackages } = await import('./pypackages.js');
       // the tenant's list, checked at every call: a package taken off it stops the tools that use it
       if (ctx?.db && ctx.run?.tenant_id) {
@@ -648,9 +676,27 @@ export class CodeToolAdapter implements ToolAdapter {
       if (missing.length) return { ok: false, error: { class: 'config', retryable: false,
         message: `Python package${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not installed on this executor: run agentsql python-packages fetch ${packages.join(' ')}` } };
       const names = packages.map((p) => resolvePackages([p]).packages[0].name);
-      return this.python.run({ ...req, key: ctx?.run?.run_id, packages: names, packageDir: dir });
+      return this.python.run({ ...req, key: ctx?.run?.run_id, packages: names, packageDir: dir, ...(files ? { files } : {}) });
     }
-    return this.sandbox.run(req);
   }
   close() { this.python.close?.(); }
+}
+
+const FILES_IN_MAX = 5_000_000;
+
+/** Save the files a code run created or changed (result.files) with the tool's write SQL; the result says what
+ *  was saved instead of carrying the files' contents back to the model. */
+async function saveFiles(res: ToolResult, writeSql: string, tool: ToolDef, ctx: ToolContext): Promise<ToolResult> {
+  const out = res.result as { files?: { changed: Record<string, string>; skipped: string[] } } | undefined;
+  if (!out?.files) return res;
+  const saved: { path: string; bytes: number }[] = []; const notSaved: { path: string; error: string }[] = [];
+  for (const [path, content] of Object.entries(out.files.changed)) {
+    const w = await new SqlToolAdapter().execute({ ...tool, body: writeSql, side_effect: 'write',
+      params_schema: { properties: { path: { type: 'string' }, content: { type: 'string' } } } } as ToolDef, { path, content }, ctx);
+    if (w.ok) saved.push({ path, bytes: Buffer.byteLength(content) }); else notSaved.push({ path, error: w.error?.message ?? 'not saved' });
+  }
+  const { files: _files, ...rest } = out as any;
+  const result = { ...rest, ...(saved.length ? { files_saved: saved } : {}), ...(notSaved.length ? { files_not_saved: notSaved } : {}),
+                   ...(out.files.skipped.length ? { files_skipped: out.files.skipped.map((p) => `${p} (not text)`) } : {}) };
+  return { ...res, result };
 }

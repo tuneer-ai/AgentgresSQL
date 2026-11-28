@@ -230,7 +230,7 @@ How you work:
 - For anything with more than two steps, keep a to-do list with update_plan and keep it current.
 - When a task looks familiar, use recall to see what worked before.
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this task only.
-- Use run_python for calculations and data work. It has Python's standard library only, with no network and no files: pass file contents in as input, then save results with write_file.
+- Use run_python for calculations, data work and building files. It has Python's standard library only and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result (an HTML page, a CSV, a report) straight to a file. Never copy a large result from one tool call into another by hand.
 - Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on.
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
 - Every conversation with you is stored. When the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history.
@@ -311,11 +311,17 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     body: 'SELECT * FROM workspace.list(:root_run_id)' });
 
   // Python: the model writes the code; input carries data (such as a file's content) in
+  // It runs among the task's files: open() reads them, and files it writes are saved to the workspace. Without
+  // that, a page or data set the code made had to be copied by the model, in full, into write_file, and models
+  // went round in circles re-running the code to get it out.
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
-    description: 'Run Python (standard library only; no network, no files). Data goes in through input, available as the variable input. '
-      + 'The value of the last expression is returned; print() output comes back as logs. Save results with write_file.',
-    params: [{ name: 'code', type: 'string' }, { name: 'input', type: 'string', required: false, description: 'Text or JSON to work on, e.g. a file\'s content' }],
-    sandbox: { timeout_ms: 20000, memory_mb: 128 } });
+    description: 'Run Python (standard library only; no network). It runs in this task\'s workspace folder: open(\'data.csv\') reads a '
+      + 'workspace file, and every file it writes (open(\'dashboard.html\', \'w\')) is saved to the workspace, so write pages, '
+      + 'reports and data to files here instead of returning them. The value of the last expression is returned; print() output comes back as logs.',
+    params: [{ name: 'code', type: 'string' }, { name: 'input', type: 'string', required: false, description: 'Optional text or JSON, available as the variable input' }],
+    sandbox: { timeout_ms: 20000, memory_mb: 128, files: {
+      read: 'SELECT path, content FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :root_run_id ORDER BY path',
+      write: 'SELECT * FROM workspace.write(:tenant_id, :root_run_id, :step_id, :path, :content)' } } });
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
