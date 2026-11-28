@@ -273,7 +273,8 @@ export function Thread({ id }: { id: string }) {
   </div>;
 }
 
-type RunFile = { path: string; content: string; bytes: number };
+/** truncated: the server sent only the start of the file (it cuts at 400,000 characters; bytes is the whole file's size). */
+type RunFile = { path: string; content: string; bytes: number; truncated?: boolean };
 
 function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
   if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.content}</div></div>;
@@ -352,7 +353,7 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
     </div>
     <div className={`fp-body kind-${kind} ${preview && view === 'preview' ? 'previewing' : ''}`}>
       {preview && view === 'preview' ? <FilePreview path={file.path} content={file.content} /> : <Source path={file.path} content={file.content} />}
-      {file.bytes > file.content.length && <div className="muted small mt">Showing the first {fmtBytes(file.content.length)} of {fmtBytes(file.bytes)}.</div>}
+      {file.truncated && <div className="fp-cut muted small">Showing the start of the file: the first 400,000 characters of {fmtBytes(file.bytes)}. Download it for the rest.</div>}
     </div>
   </aside>;
 }
