@@ -26,7 +26,10 @@ export class AgentSQL {
   async createTool(def: { name: string; kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'function'; description: string; params?: ParamDef[]; body?: string; target?: unknown;
                           side_effect?: 'read' | 'write'; idempotency?: 'none' | 'key' | 'natural'; timeout_ms?: number;
                           retry?: { max_attempts?: number; base_ms?: number; max_wait_ms?: number };
-                          sandbox?: { language?: 'javascript' | 'python'; timeout_ms?: number; memory_mb?: number; shadow_result?: unknown };
+                          sandbox?: { language?: 'javascript' | 'python'; timeout_ms?: number; memory_mb?: number; shadow_result?: unknown;
+                                       /** Python packages to load (approved for the tenant, fetched beforehand) */ packages?: string[];
+                                       /** Python: SQL that lists the task's files ({path, content} rows) and saves one (:path, :content) */
+                                       files?: { read: string; write: string } };
                           /** Flat form of sandbox.language. */
                           language?: 'javascript' | 'python';
                           /** Results above this many JSON bytes are cut before the model sees them (default 32768, 0 = none). */
