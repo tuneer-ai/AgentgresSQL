@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
-import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, renderSteps, renderTodo, type TodoItem } from './models.js';
+import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, planView, renderSteps, renderTodo, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
 import { ReuseWorker } from './reuse.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
@@ -815,7 +815,9 @@ export class Executor {
     let source: string;
     if (fromMemory) {
       // with sign-off, only the plan that was signed off: the goal's merged graph also holds paths nobody approved
-      text = (o.plan_approval ? planChecklist(ctx.plan!.plan) : (ctx.plan!.graph ? graphChecklist(ctx.plan!.graph) : planChecklist(ctx.plan!.plan)))
+      // the approach, not that run's things: steps this run can't take left out, its literal values as "…"
+      const view = planView(ctx);
+      text = (o.plan_approval ? planChecklist(ctx.plan!.plan, view) : (ctx.plan!.graph ? graphChecklist(ctx.plan!.graph, view) : planChecklist(ctx.plan!.plan, view)))
         || ctx.plan!.gherkin;
       source = 'memory';
     } else {

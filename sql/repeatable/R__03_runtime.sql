@@ -267,9 +267,12 @@ BEGIN
                                          'loaded', k.name = ANY (agentsql.loaded_skills(r.run_id)),
                                          'from_feed', NOT (k.name = ANY (a.skills)) AND k.built_by_agent IS DISTINCT FROM a.name) ORDER BY k.name), '[]')
                                        FROM agentsql.skills k WHERE k.tenant_id = r.tenant_id AND k.is_current AND k.status = 'active'
-                                         AND (k.name = ANY (a.skills) OR k.built_by_agent IS NOT NULL)),
+                                         AND (k.name = ANY (a.skills) OR (k.built_by_agent IS NOT NULL AND a.options->>'feed' IS DISTINCT FROM 'false'))),
                             'model', (SELECT to_jsonb(m) FROM agentsql.models m WHERE m.tenant_id = r.tenant_id AND m.name = r.model_name),
-                            'feed', EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = r.tenant_id));
+                            -- agent option feed: false keeps an agent to what it was given (no search_feed, none of
+                            -- the tools, skills or agents other agents made)
+                            'feed', a.options->>'feed' IS DISTINCT FROM 'false'
+                                    AND EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = r.tenant_id));
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_set_plan(p_run uuid, executor text, p_plan uuid, source text) RETURNS void LANGUAGE plpgsql AS $$
