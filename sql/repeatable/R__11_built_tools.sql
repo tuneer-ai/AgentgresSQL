@@ -358,6 +358,34 @@ CREATE TRIGGER steps_feed_use AFTER UPDATE OF status ON agentsql.steps FOR EACH 
   WHEN (NEW.kind IN ('tool', 'subagent') AND NEW.status IN ('committed', 'failed') AND OLD.status IS DISTINCT FROM NEW.status)
   EXECUTE FUNCTION agentsql.record_feed_use();
 
+-- A call that returned is not one that helped: a junk agent answers too. So a use counts as worked only once
+-- the request it was part of (the root run) succeeded, and stops counting if a person marks that run as
+-- failed. Settled when the root run finishes and again on feedback; the counts on each post follow.
+CREATE OR REPLACE FUNCTION agentsql.settle_feed_uses(p_root uuid, worked boolean) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE posts uuid[];
+BEGIN
+  WITH u AS (
+    UPDATE agentsql.feed_uses fu   -- a call that failed never counts, whatever became of the request
+       SET ok = worked AND coalesce((SELECT st.status = 'committed' FROM agentsql.steps st WHERE st.step_id = fu.step_id), false)
+     WHERE fu.run_id IN (SELECT x.run_id FROM agentsql.runs x WHERE x.root_run_id = p_root)
+    RETURNING fu.post_id)
+  SELECT array_agg(DISTINCT post_id) INTO posts FROM u;
+  IF posts IS NULL THEN RETURN; END IF;
+  UPDATE agentsql.feed_posts f SET successes = (SELECT count(*) FROM agentsql.feed_uses u WHERE u.post_id = f.post_id AND u.ok)
+  WHERE f.post_id = ANY (posts);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.runs_settle_feed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.settle_feed_uses(NEW.run_id, NEW.status = 'succeeded');
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS runs_settle_feed ON agentsql.runs;
+CREATE TRIGGER runs_settle_feed AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW
+  WHEN (NEW.parent_run_id IS NULL AND NEW.status IN ('succeeded', 'failed', 'cancelled', 'budget_exceeded', 'timed_out')
+        AND OLD.status IS DISTINCT FROM NEW.status)
+  EXECUTE FUNCTION agentsql.runs_settle_feed();
+
 -- A tool deleted (every version) leaves the feed; a deleted post takes its vectors with it.
 CREATE OR REPLACE FUNCTION agentsql.unpost_tool() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -402,8 +430,14 @@ BEGIN
     FROM agentsql.feed_posts f LEFT JOIN meaning m USING (post_id)
     WHERE f.tenant_id = r.tenant_id AND (p_kind IS NULL OR f.kind = p_kind)
       AND (m.similarity IS NOT NULL OR (tsq IS NOT NULL AND to_tsvector('simple', replace(agentsql.feed_text(f), '_', ' ')) @@ tsq))
-      -- used three times and never worked: broken, not offered again (its maker can rebuild it under the name)
-      AND NOT (f.uses >= 3 AND f.successes = 0)
+      -- used three times and worked less than half the time: not offered again (its maker can remake it)
+      AND NOT (f.uses >= 3 AND f.successes * 2 < f.uses)
+      -- an agent is offered once it has proved itself: it helped a request that succeeded, or it was made
+      -- from one (the after-run review); one made in a run that then failed stays out
+      AND (f.kind <> 'agent' OR f.successes > 0
+           OR EXISTS (SELECT 1 FROM agentsql.runs m JOIN agentsql.runs root ON root.run_id = m.root_run_id
+                      WHERE m.run_id = f.made_in_run AND root.status = 'succeeded'
+                        AND NOT EXISTS (SELECT 1 FROM agentsql.outcomes o WHERE o.run_id = root.run_id AND o.success = false)))
       -- still there, as what was posted: an agent-built code tool, an agent-written active skill, or an
       -- agent-created agent with the tool that calls it
       AND CASE f.kind
