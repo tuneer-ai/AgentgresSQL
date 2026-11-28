@@ -828,6 +828,16 @@ BEGIN
         RETURN NEW;
       END IF;
     END IF;
+    -- The same call (tool and arguments) twice in one turn: parallel copies all run before any fails, so the
+    -- repeated-failure limit below can't stop them, and they would only repeat the work. The first one runs.
+    IF NEW.group_seq > 0 AND EXISTS (SELECT 1 FROM agentsql.steps x WHERE x.run_id = NEW.run_id AND x.seq = NEW.seq
+                                       AND x.group_seq < NEW.group_seq AND x.tool_name = NEW.tool_name
+                                       AND coalesce(x.args, '{}') = coalesce(NEW.args, '{}')) THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'duplicate_call', 'outcome', 'deny', 'message',
+        format('the same %s call is already in this turn; its result comes once', NEW.tool_name)));
+      RETURN NEW;
+    END IF;
     -- A tool that keeps failing the same way (an outage, say) is not called again: without this a model
     -- can call it until max_steps. Failures count since the run's last successful tool call, so taking
     -- a fixing step (refreshing a session, looking something up) starts the count again.

@@ -73,6 +73,19 @@ CREATE OR REPLACE FUNCTION agentsql.build_tool_packages(args jsonb) RETURNS text
 $$;
 
 -- Why this build_tool call can't be made, or NULL. Checked by the gate and again when it runs.
+-- A model sometimes fills a field with its type or a placeholder ("string", "<code>", "{{name}}", "TODO") instead of a
+-- value; what it makes is then useless, and posted to the feed for others to call. Name the first such field, or NULL.
+CREATE OR REPLACE FUNCTION agentsql.placeholder_error(args jsonb, fields text[]) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT format('%s is %s, which is a placeholder, not a value: write the real %s', f, to_jsonb(v)::text,
+                CASE f WHEN 'code' THEN 'source code' WHEN 'name' THEN 'name' WHEN 'instructions' THEN 'instructions' ELSE f END)
+  FROM unnest(fields) WITH ORDINALITY AS u(f, o), LATERAL (SELECT btrim(args->>f) AS v) x
+  WHERE v IS NOT NULL
+    AND (lower(v) IN ('string', 'str', 'number', 'integer', 'int', 'float', 'boolean', 'bool', 'object', 'array', 'null', 'any',
+                      'value', 'text', 'todo', 'tbd', 'placeholder', 'example', 'name', 'description', 'code', 'instructions', '...', '…')
+         OR v ~ '^<[^<>]{1,40}>$' OR v ~ '^\{\{[^{}]{1,40}\}\}$' OR v ~ '^\$\{[^{}]{1,40}\}$')
+  ORDER BY o LIMIT 1
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.build_tool_error(r agentsql.runs, a agentsql.agents, args jsonb) RETURNS text LANGUAGE plpgsql STABLE AS $$
 DECLARE
   nm text := args->>'name';
@@ -94,6 +107,13 @@ BEGIN
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what the tool does, for whoever calls it'; END IF;
   IF lang NOT IN ('python', 'javascript') THEN RETURN 'language: python or javascript'; END IF;
   IF coalesce(btrim(args->>'code'), '') = '' THEN RETURN 'code: the tool''s source'; END IF;
+  IF agentsql.placeholder_error(args, ARRAY['name', 'description', 'code']) IS NOT NULL THEN
+    RETURN agentsql.placeholder_error(args, ARRAY['name', 'description', 'code']);
+  END IF;
+  -- a lone word is a name, not a program ("string" runs as an undefined name and fails every call)
+  IF btrim(args->>'code') ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN
+    RETURN format('code is just the word %s: write the function''s source; the arguments are in input, and the last expression is the result', btrim(args->>'code'));
+  END IF;
   IF args ? 'packages' AND jsonb_typeof(args->'packages') <> 'null' THEN
     IF jsonb_typeof(args->'packages') <> 'array' OR EXISTS (SELECT 1 FROM jsonb_array_elements(args->'packages') x WHERE jsonb_typeof(x) <> 'string') THEN
       RETURN 'packages: a list of package names, like ["numpy", "pandas"]';
@@ -382,6 +402,8 @@ BEGIN
     FROM agentsql.feed_posts f LEFT JOIN meaning m USING (post_id)
     WHERE f.tenant_id = r.tenant_id AND (p_kind IS NULL OR f.kind = p_kind)
       AND (m.similarity IS NOT NULL OR (tsq IS NOT NULL AND to_tsvector('simple', replace(agentsql.feed_text(f), '_', ' ')) @@ tsq))
+      -- used three times and never worked: broken, not offered again (its maker can rebuild it under the name)
+      AND NOT (f.uses >= 3 AND f.successes = 0)
       -- still there, as what was posted: an agent-built code tool, an agent-written active skill, or an
       -- agent-created agent with the tool that calls it
       AND CASE f.kind
