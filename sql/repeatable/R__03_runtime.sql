@@ -667,6 +667,11 @@ BEGIN
   INSERT INTO agentsql.outcomes (tenant_id, run_id, success, score, feedback)
   SELECT tenant_id, run_id, success, score, feedback FROM agentsql.runs WHERE run_id = p_run RETURNING outcome_id INTO oid;
   IF success IS NOT NULL THEN PERFORM memory.record_feedback(p_run, success); END IF;
+  -- the feed's counts follow what a person says about the request (feed uses only count when it worked)
+  IF success IS NOT NULL THEN
+    PERFORM agentsql.settle_feed_uses(root.run_id, success AND root.status = 'succeeded')
+      FROM agentsql.runs x JOIN agentsql.runs root ON root.run_id = x.root_run_id WHERE x.run_id = p_run;
+  END IF;
   RETURN oid;
 END $$;
 
