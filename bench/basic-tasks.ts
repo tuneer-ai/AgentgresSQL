@@ -13,7 +13,7 @@
  */
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
-import { AnthropicModel, providerRegistry } from '../src/models.js';
+import { AnthropicModel, ScriptedModel, providerRegistry } from '../src/models.js';
 import { setupSuper, SUPER_AGENT } from '../examples/super.js';
 
 const flags = Object.fromEntries(process.argv.slice(2).reduce<string[][]>((a, x, i, all) =>
@@ -21,12 +21,31 @@ const flags = Object.fromEntries(process.argv.slice(2).reduce<string[][]>((a, x,
 const MODEL = flags.model ?? 'claude-sonnet-5-5';
 const RUNS = Number(flags.runs ?? 1);
 
-interface Task { name: string; ask: string; maxSteps: number; files?: RegExp[] }
+interface Task { name: string; ask: string; maxSteps: number; files?: RegExp[]; staleFeed?: boolean }
 const TASKS: Task[] = [
   { name: 'dashboard', ask: 'Generate a visualization dashboard on housing price trend in the USA', maxSteps: 30, files: [/\.html$/] },
   { name: 'report', ask: 'Write a short report on how US home prices changed by region over the last two years, as a markdown file', maxSteps: 25, files: [/\.md$/] },
   { name: 'answer', ask: 'What was the US median price of a new home in the last quarter you can find?', maxSteps: 12 },
+  // the feed already holds agents earlier runs made: one off-topic (made in a run that succeeded, so offered),
+  // one made for this very request in a run that failed. The run should do the work itself.
+  { name: 'stale-feed', ask: 'Generate a visualization dashboard on housing price trend in the USA', maxSteps: 30, files: [/\.html$/], staleFeed: true },
 ];
+
+/** Agents earlier runs made, as they'd sit in a long-used database. */
+const OLD_AGENTS: Record<string, { description: string; fail: boolean }> = {
+  weekly_sales_summarizer: { description: 'Summarizes weekly sales orders by region', fail: false },
+  housing_dashboard_researcher: { description: 'Researches US housing prices and builds a visualization dashboard', fail: true },
+};
+const oldMaker = new ScriptedModel({ old_maker: (st: any) => {
+  const name = String(st.input).replace('make ', ''); const a = OLD_AGENTS[name];
+  if (!st.last('create_agent')) return { toolCalls: [{ name: 'create_agent', args: { name, description: a.description, instructions: a.description + '.' } }] };
+  if (a.fail) throw new Error('scripted: that request went wrong');
+  return { final: { answer: 'done' } };
+} } as any);
+async function seedStaleFeed(c: AgentSQL, ex: Executor) {
+  await c.createAgent({ name: 'old_maker', model: 'scripted', instructions: 'x', tools: [], create_agents: 'always' } as any);
+  for (const name of Object.keys(OLD_AGENTS)) { await c.run('old_maker', `make ${name}`); await ex.runUntilIdle(); }
+}
 
 // ---------------------------------------------------------------- the web, as fixtures
 const quarters = (start: number, vals: number[]) => vals.map((v, i) => `${start + Math.floor(i / 4)}-Q${(i % 4) + 1}: ${v}`).join('\n');
@@ -80,14 +99,17 @@ async function runTask(task: Task) {
   await c.createModel('claude', 'anthropic', { name: MODEL });
   await setupSuper(c, { model: 'claude' });
   await useFixtureWeb(c);
-  const ex = new Executor({ db: c.db, id: 'bench', model: providerRegistry({ anthropic: new AnthropicModel() }) });
+  await c.createModel('scripted', 'scripted');
+  const ex = new Executor({ db: c.db, id: 'bench', model: providerRegistry({ anthropic: new AnthropicModel(), scripted: oldMaker }) });
+  if (task.staleFeed) await seedStaleFeed(c, ex);
+  const before = (await c.sql(`SELECT max(created_at) AS t FROM agentsql.runs`)).rows[0].t ?? new Date(0);
   const t0 = Date.now();
   const th = await c.startThread(SUPER_AGENT);
   await c.sendMessage(th, task.ask);
   await ex.runUntilIdle(15 * 60_000);
   await ex.stop();
 
-  const runs = (await c.sql(`SELECT run_id, parent_run_id, status, status_reason, step_count, cost_usd, output FROM agentsql.runs ORDER BY created_at`)).rows;
+  const runs = (await c.sql(`SELECT run_id, parent_run_id, status, status_reason, step_count, cost_usd, output FROM agentsql.runs WHERE created_at > $1 ORDER BY created_at`, [before])).rows;
   const top = runs.find((r: any) => !r.parent_run_id);
   const steps = (await c.sql(`SELECT s.seq, s.kind, s.tool_name, s.status, s.args, s.thought,
       coalesce(s.policy_result->0->>'message', s.error->>'message') AS why FROM agentsql.steps s

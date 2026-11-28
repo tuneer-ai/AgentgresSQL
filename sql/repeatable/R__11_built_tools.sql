@@ -380,6 +380,14 @@ BEGIN
   PERFORM agentsql.settle_feed_uses(NEW.run_id, NEW.status = 'succeeded');
   RETURN NULL;
 END $$;
+-- Uses counted before this rule (any call that returned) are recounted by it, once per load of this file.
+DO $$ BEGIN
+  PERFORM agentsql.settle_feed_uses(r.run_id, r.status = 'succeeded'
+            AND NOT EXISTS (SELECT 1 FROM agentsql.outcomes o WHERE o.run_id = r.run_id AND o.success = false))
+  FROM agentsql.runs r
+  WHERE r.parent_run_id IS NULL AND r.status IN ('succeeded', 'failed', 'cancelled', 'budget_exceeded', 'timed_out')
+    AND EXISTS (SELECT 1 FROM agentsql.feed_uses u JOIN agentsql.runs x ON x.run_id = u.run_id WHERE x.root_run_id = r.run_id);
+END $$;
 DROP TRIGGER IF EXISTS runs_settle_feed ON agentsql.runs;
 CREATE TRIGGER runs_settle_feed AFTER UPDATE OF status ON agentsql.runs FOR EACH ROW
   WHEN (NEW.parent_run_id IS NULL AND NEW.status IN ('succeeded', 'failed', 'cancelled', 'budget_exceeded', 'timed_out')
