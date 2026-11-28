@@ -38,6 +38,9 @@ BEGIN
     RETURN 'description: 1 to 1024 characters saying when to use the skill';
   END IF;
   IF coalesce(btrim(args->>'instructions'), '') = '' THEN RETURN 'instructions: the skill''s steps, in Markdown'; END IF;
+  IF agentsql.placeholder_error(args, ARRAY['name', 'description', 'instructions']) IS NOT NULL THEN
+    RETURN agentsql.placeholder_error(args, ARRAY['name', 'description', 'instructions']);
+  END IF;
   IF octet_length(args->>'instructions') > max_bytes THEN
     RETURN format('instructions are %s bytes; the most a written skill may have is %s', octet_length(args->>'instructions'), max_bytes);
   END IF;
@@ -136,6 +139,9 @@ BEGIN
     RETURN 'description: 1 to 1024 characters saying what the agent does, for whoever calls it';
   END IF;
   IF coalesce(btrim(args->>'instructions'), '') = '' THEN RETURN 'instructions: what the agent is and how it works'; END IF;
+  IF agentsql.placeholder_error(args, ARRAY['name', 'description', 'instructions']) IS NOT NULL THEN
+    RETURN agentsql.placeholder_error(args, ARRAY['name', 'description', 'instructions']);
+  END IF;
   IF octet_length(args->>'instructions') > max_bytes THEN
     RETURN format('instructions are %s bytes; the most a created agent may have is %s', octet_length(args->>'instructions'), max_bytes);
   END IF;

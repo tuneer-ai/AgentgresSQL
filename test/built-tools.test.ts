@@ -32,7 +32,11 @@ const builder: Script = (s) => {
 
 class Recorder implements ModelProvider {
   sent: string[][] = [];
-  private inner = new ScriptedModel({ maker: builder, other: builder, plain: builder, secured: builder });
+  private inner = new ScriptedModel({ maker: builder, other: builder, plain: builder, secured: builder,
+    // three identical calls in one turn, then report what became of each
+    dupper: (s) => s.steps.some((x) => x.tool === 'word_count')
+      ? { final: { answer: JSON.stringify(s.steps.filter((x) => x.tool === 'word_count').map((x) => ({ status: x.status, value: x.result?.value ?? null, message: x.message }))) } }
+      : { toolCalls: [1, 2, 3].map(() => ({ name: 'word_count', args: { text: 'a b' } })) } });
   async call(ctx: RunContext) { this.sent.push(toolSchemas(ctx).map((t) => t.name)); return this.inner.call(ctx); }
   async complete(ctx: RunContext, p: any, purpose: any) { return (this.inner as any).complete(ctx, p, purpose); }
 }
@@ -55,6 +59,7 @@ beforeAll(async () => {
   await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'help', tools: [], build_tools: true });
   await c.createAgent({ name: 'other', model: 'scripted', instructions: 'help', tools: [], build_tools: true });
   await c.createAgent({ name: 'plain', model: 'scripted', instructions: 'help', tools: [] });
+  await c.createAgent({ name: 'dupper', model: 'scripted', instructions: 'help', tools: [] });
   ex = new Executor({ db: c.db, id: 'ex-build', model: rec });
 }, 60000);
 afterAll(async () => { await ex?.stop(); await c?.close(); });
@@ -246,5 +251,36 @@ describe('agents building their own tools', () => {
       await c.sql(`SELECT set_config('agentsql.principal', '', false)`);
       await c.setSecurityMode('open');
     }
+  }, 60000);
+
+  it('refuses a build whose fields are placeholders, like a model copying the parameter types ("string")', async () => {
+    const r = await run('maker', { build: { name: 'string', description: 'string', code: 'string' } });
+    expect(r.answer).toEqual({ build: 'blocked', message: 'structural: name is "string", which is a placeholder, not a value: write the real name' });
+    expect(await tool('string')).toBeUndefined();
+    const code = await run('maker', { build: { name: 'count_things', description: 'Count things', code: '<code>' } });
+    expect(code.answer.message).toBe('structural: code is "<code>", which is a placeholder, not a value: write the real source code');
+    const word = await run('maker', { build: { name: 'count_things', description: 'Count things', code: 'counter' } });
+    expect(word.answer.message).toBe("structural: code is just the word counter: write the function's source; the arguments are in input, and the last expression is the result");
+    expect(await tool('count_things')).toBeUndefined();
+  }, 60000);
+
+  it('stops offering a tool from the feed once it has been used three times and never worked', async () => {
+    const broken = { name: 'parse_receipt_total', description: 'Parse the total from a receipt', language: 'python',
+      params: [{ name: 'text', type: 'string' }], code: 'raise ValueError("cannot parse")' };
+    await run('maker', { build: broken });                                             // built, and called once: fails
+    expect((await run('other', { search: 'parse receipt total' })).answer.found.map((f: any) => f.name)).toContain('parse_receipt_total');
+    for (let i = 0; i < 2; i++) await run('other', { call: 'parse_receipt_total' });   // two more failures
+    expect(await post('parse_receipt_total')).toMatchObject({ uses: 3, successes: 0 });
+    const after = await run('other', { search: 'parse receipt total' });
+    expect((after.answer.found ?? []).map((f: any) => f.name)).not.toContain('parse_receipt_total');
+    expect(await tool('parse_receipt_total')).toBeTruthy();   // still in the catalog: hidden from the feed, not deleted
+  }, 120000);
+
+  it('runs an identical call made twice in one turn only once', async () => {
+    const r = await run('dupper', null as any);
+    expect(r.answer).toEqual([
+      { status: 'committed', value: 2, message: null },
+      { status: 'blocked', value: null, message: 'duplicate_call: the same word_count call is already in this turn; its result comes once' },
+      { status: 'blocked', value: null, message: 'duplicate_call: the same word_count call is already in this turn; its result comes once' }]);
   }, 60000);
 });
