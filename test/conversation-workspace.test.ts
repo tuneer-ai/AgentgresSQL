@@ -1,0 +1,50 @@
+// In a conversation each message is a run of its own, and the workspace was keyed by the run: a follow-up
+// ("edit the dashboard title", "now as a PDF") found no files, and edit_file / read_file failed. Now a
+// conversation's messages share one workspace; outside a conversation it stays per task. Also: tool arguments
+// sent as a JSON string (some models do) are read as the object they encode.
+import { describe, expect, it } from 'vitest';
+import { AgentSQL } from '../src/client.js';
+import { Executor } from '../src/executor.js';
+import { ScriptedModel, toolArgs } from '../src/models.js';
+import { QUERIES } from '../src/studio.js';
+import { setupSuper, SUPER_AGENT } from '../examples/super.js';
+
+describe('a conversation\'s workspace', () => {
+  it('is shared by its messages, not by other conversations; each message lists the files it wrote', async () => {
+    const c = await AgentSQL.open('pglite');
+    await c.createModel('scripted', 'scripted');
+    await setupSuper(c, { model: 'scripted' });
+    const ex = new Executor({ db: c.db, id: 'x', model: new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
+      const last = s.userSaid.at(-1);
+      if (last.startsWith('make') && !s.last('write_file')) return { toolCalls: [{ name: 'write_file', args: { path: 'dashboard.html', content: '<h1>v1</h1>' } }] };
+      if (last.startsWith('edit') && !s.last('edit_file')) return { toolCalls: [{ name: 'edit_file', args: { path: 'dashboard.html', old_text: 'v1', new_text: 'v2' } }] };
+      if (last.startsWith('list') && !s.last('list_files')) return { toolCalls: [{ name: 'list_files', args: {} }] };
+      return { final: { answer: s.last('list_files')?.result?.map((f: any) => f.path) ?? s.last('edit_file')?.status ?? 'written' } };
+    } } as any) });
+    const say = async (th: string, text: string) => { await c.sendMessage(th, text); await ex.runUntilIdle();
+      return (await c.sql(`SELECT run_id, output FROM agentsql.runs WHERE thread_id = $1 AND parent_run_id IS NULL ORDER BY created_at DESC LIMIT 1`, [th])).rows[0]; };
+    const th = await c.startThread(SUPER_AGENT);
+    const first = await say(th, 'make a dashboard');
+    const second = await say(th, 'edit the dashboard title');
+    expect(second.output).toEqual({ answer: 'committed' });
+    expect((await c.sql(`SELECT content FROM workspace.files WHERE path = 'dashboard.html'`)).rows).toEqual([{ content: '<h1>v2</h1>' }]);
+    // another conversation starts empty
+    const other = await c.startThread(SUPER_AGENT);
+    expect((await say(other, 'list files')).output).toEqual({ answer: [] });
+    // Studio: the edit was the last write, so the file shows under the second message's run, not the first's
+    const files = async (run: string) => (await QUERIES.run_files({ id: run }, { client: c, opts: {} } as any)).map((f: any) => f.path);
+    expect(await files(second.run_id)).toEqual(['dashboard.html']);
+    expect(await files(first.run_id)).toEqual([]);
+    await c.close();
+  }, 120000);
+});
+
+describe('tool arguments', () => {
+  it('sent as a JSON string, even twice encoded, are read as the object', () => {
+    expect(toolArgs({ path: 'a.md' })).toEqual({ path: 'a.md' });
+    expect(toolArgs('{"path": "a.md"}')).toEqual({ path: 'a.md' });
+    expect(toolArgs(JSON.stringify(JSON.stringify({ path: 'a.md' })))).toEqual({ path: 'a.md' });
+    expect(toolArgs('not json')).toBe('not json');
+    expect(toolArgs(undefined)).toEqual({});
+  });
+});

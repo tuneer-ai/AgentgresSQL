@@ -969,7 +969,9 @@ export class Executor {
     if (cutoff <= from) return false;
     const older = ctx.steps.filter((s) => s.seq > from && s.seq <= cutoff && !['compaction', 'plan'].includes(s.kind));
     if (!older.length) return false;
-    const text = (ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : '') + renderSteps(older);
+    // results up to 3,000 characters each: a fetched page's figures sat past the first 800, and a summary
+    // without them sent the model to fetch the same pages again
+    const text = (ctx.run.summary ? `Earlier summary:\n${ctx.run.summary}\n\n` : '') + renderSteps(older, 3000);
     const summary = (await this.complete(ctx, 'summarize', text)) ?? text.slice(-4000);
     await this.db.query('SELECT agentsql.exec_compact($1, $2, $3, $4)', [ctx.run.run_id, this.id, summary, cutoff]);
     this.emit('compacted', ctx.run.run_id, { upto_seq: cutoff, steps: older.length });

@@ -397,12 +397,12 @@ export function toolSchemas(ctx: RunContext) {
 }
 
 /** Plain-text rendering of steps, used when asking a model to summarize history. */
-export function renderSteps(steps: StepRow[]): string {
+export function renderSteps(steps: StepRow[], maxChars = 800): string {
   return steps.filter((s) => s.kind !== 'compaction').map((s) => {
     if (s.kind === 'plan') return `[plan${s.status === 'committed' ? '' : ` ${s.status}`}] ${s.thought}`;
     if (s.kind === 'note') return `[thought] ${s.thought}`;
     if (s.kind === 'check') return `[${s.args?.phase ?? 'self'}-check] ${s.args?.verdict}: ${s.args?.reason ?? ''}`;
-    return `[${s.seq}] ${s.kind === 'output' ? FINAL_TOOL : s.tool_name}(${JSON.stringify(s.args)}) -> ${stepText(s).slice(0, 800)}`;
+    return `[${s.seq}] ${s.kind === 'output' ? FINAL_TOOL : s.tool_name}(${JSON.stringify(s.args)}) -> ${stepText(s).slice(0, maxChars)}`;
   }).join('\n');
 }
 
@@ -427,7 +427,9 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
     + '- agent: a distinct, recurring kind of work best handed off whole, with its own instructions and tools. Be most sparing with this. '
     + 'args {name (snake_case), description (what it does and returns), instructions, tools (catalog tool names), skills}.\n'
     + 'Reply with JSON only: {"make":"none"|"tool"|"skill"|"agent","reason":"one sentence on why, citing the evidence","args":{...}}',
-  summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. Be concise but keep every fact needed to finish the task.',
+  summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. '
+    + 'Keep the actual figures and data you will need (numbers, dates, names), the URLs of sources, and the names of files written: you won\'t see these steps again, '
+    + 'and fetching or computing them again wastes the task\'s time. Be concise but keep every fact needed to finish the task.',
   summarize_thread: 'Summarize the earlier part of this conversation for your own future reference. Keep what the user asked for and why, '
     + 'facts, names, numbers and preferences they gave, what was decided or answered and what you committed to, and anything still open. '
     + 'Fold in the earlier summary, if there is one. Write plain notes, not a transcript. Be concise but drop nothing a later reply could need.',
@@ -494,6 +496,21 @@ const addUsage = (a: ModelTurn['usage'], b: ModelTurn['usage']) =>
   ({ tokens_in: a.tokens_in + b.tokens_in, tokens_out: a.tokens_out + b.tokens_out, usd: a.usd + b.usd });
 
 /**
+ * A tool call's arguments as an object. Some models (DeepSeek and Qwen behind compatible APIs, among others)
+ * send them as a JSON string ("{\"path\": \"a.md\"}"), sometimes encoded twice; read as they came, every
+ * field looked missing and the call was refused.
+ */
+export function toolArgs(input: unknown): any {
+  let v = input;
+  for (let i = 0; i < 2 && typeof v === 'string'; i++) {
+    const t = v.trim();
+    if (!t.startsWith('{') && !t.startsWith('"')) break;
+    try { v = JSON.parse(t); } catch { break; }
+  }
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : input ?? {};
+}
+
+/**
  * Turn the tool calls of one model response into a ModelTurn.
  * - A response cut off by max_tokens is not acted on: its last tool call may be incomplete.
  * - final_answer sent together with other tool calls is set aside: the tools run first, and the
@@ -501,6 +518,7 @@ const addUsage = (a: ModelTurn['usage'], b: ModelTurn['usage']) =>
  */
 function toTurn(uses: { name: string; input: any }[], text: string | undefined, usage: ModelTurn['usage'], truncated: boolean): ModelTurn {
   if (truncated) return { thought: text, toolCalls: [], usage, truncated: true };
+  uses = uses.map((u) => ({ ...u, input: toolArgs(u.input) }));
   const final = uses.find((u) => u.name === FINAL_TOOL);
   const others = uses.filter((u) => u.name !== FINAL_TOOL);
   if (final && !others.length) return { thought: text, final: final.input ?? {}, toolCalls: [], usage };

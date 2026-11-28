@@ -1,7 +1,7 @@
 /**
  * Atlas, the super agent: a general-purpose agent built only from AgentSQL primitives.
  *
- *   workspace files   SQL tools over a workspace table, one set of files per task (root run)
+ *   workspace files   SQL tools over a workspace table, one set of files per conversation (or task)
  *   Python            a code tool (standard library, no network or files)
  *   the web           HTTP tools: fetch a URL, search with SearXNG (open source, self-hosted, no API key)
  *   memory            SQL tools over the memory tables: recall procedures and facts, remember facts
@@ -40,17 +40,21 @@ function skillsDir(): string {
 export const SUPER_SETUP_SQL = String.raw`
 CREATE SCHEMA IF NOT EXISTS workspace;
 
--- One set of files per task: keyed by the root run, so subagents share their parent's files.
--- Deleting a run deletes its files.
+-- One set of files per conversation (or per task outside one): root_run_id holds the workspace's id, the
+-- conversation's thread_id when there is one, else the task's root run. Each message in a conversation is a
+-- run of its own, and a follow-up ("now as a PDF") works on what earlier messages made; sub-agents share
+-- their caller's files.
 CREATE TABLE IF NOT EXISTS workspace.files (
   tenant_id    text NOT NULL,
-  root_run_id  uuid NOT NULL REFERENCES agentsql.runs (run_id) ON DELETE CASCADE,
+  root_run_id  uuid NOT NULL,
   path         text NOT NULL,
   content      text NOT NULL,
   step_id      uuid,
   updated_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (root_run_id, path)
 );
+-- set up before workspaces could be a conversation's: the id was a run's, with a foreign key to it
+ALTER TABLE workspace.files DROP CONSTRAINT IF EXISTS files_root_run_id_fkey;
 
 -- SQL tools get the calling run's IDs from the executor (AgentSQL after Nov 23, 2026). An older
 -- executor leaves them empty; say so instead of failing on a NOT NULL column.
@@ -233,9 +237,9 @@ How you work:
 - When a task matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it.
 - For anything with more than two steps, keep a to-do list with update_plan and keep it current.
 - When a task looks familiar, use recall to see what worked before.
-- Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this task only.
+- Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
 - Use run_python for calculations, data work and building files. It has Python's standard library only and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result (an HTML page, a CSV, a report) straight to a file. Never copy a large result from one tool call into another by hand.
-- Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on.
+- Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on. In a long task, save the figures you find (with their source URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
 - Every conversation with you is stored. When the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history.
 - Use ask_user when only the user can decide, not to confirm things you can check yourself.
@@ -295,22 +299,23 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   if (model === 'claude_sonnet') await client.createModel('claude_sonnet', 'anthropic', { name: 'claude-sonnet-5-5' });
   await client.createMemoryScope(SUPER_MEMORY, {});
 
-  // workspace: :root_run_id, :step_id and :tenant_id come from the calling run, never from the model
+  // workspace: :workspace_id (the conversation, or the task outside one), :step_id and :tenant_id come from
+  // the calling run, never from the model
   await client.createTool({ name: 'write_file', kind: 'sql', side_effect: 'write', idempotency: 'natural',
     description: 'Create or replace a file in this task\'s workspace.',
     params: [{ name: 'path', type: 'string', description: 'Relative path, e.g. notes/summary.md' }, { name: 'content', type: 'string', description: 'The whole file' }],
-    body: 'SELECT * FROM workspace.write(:tenant_id, :root_run_id, :step_id, :path, :content)' });
+    body: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' });
   await client.createTool({ name: 'read_file', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'Read a file from this task\'s workspace.',
     params: [{ name: 'path', type: 'string' }],
-    body: 'SELECT * FROM workspace.read(:root_run_id, :path)', max_result_bytes: 131072 });
+    body: 'SELECT * FROM workspace.read(:workspace_id, :path)', max_result_bytes: 131072 });
   await client.createTool({ name: 'edit_file', kind: 'sql', side_effect: 'write', idempotency: 'none',
     description: 'Replace one exact piece of text in a workspace file. old_text must appear exactly once.',
     params: [{ name: 'path', type: 'string' }, { name: 'old_text', type: 'string' }, { name: 'new_text', type: 'string' }],
-    body: 'SELECT * FROM workspace.edit(:root_run_id, :step_id, :path, :old_text, :new_text)' });
+    body: 'SELECT * FROM workspace.edit(:workspace_id, :step_id, :path, :old_text, :new_text)' });
   await client.createTool({ name: 'list_files', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'List the files in this task\'s workspace, with sizes.', params: [],
-    body: 'SELECT * FROM workspace.list(:root_run_id)' });
+    body: 'SELECT * FROM workspace.list(:workspace_id)' });
 
   // Python: the model writes the code; input carries data (such as a file's content) in
   // It runs among the task's files: open() reads them, and files it writes are saved to the workspace. Without
@@ -322,8 +327,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       + 'reports and data to files here instead of returning them. The value of the last expression is returned; print() output comes back as logs.',
     params: [{ name: 'code', type: 'string' }, { name: 'input', type: 'string', required: false, description: 'Optional text or JSON, available as the variable input' }],
     sandbox: { timeout_ms: 20000, memory_mb: 128, files: {
-      read: 'SELECT path, content FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :root_run_id ORDER BY path',
-      write: 'SELECT * FROM workspace.write(:tenant_id, :root_run_id, :step_id, :path, :content)' } } });
+      read: 'SELECT path, content FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
+      write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' } } });
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
