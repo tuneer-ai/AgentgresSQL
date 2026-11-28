@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# dev.sh: rebuild, then start web search (SearXNG), the proxy and Studio (with its executor). Ctrl+C stops everything
+# dev.sh: install packages if a pull changed them, rebuild, then start web search (SearXNG), the proxy and Studio (with its executor). Ctrl+C stops everything
 # except SearXNG, which keeps running in Docker (stop it with: docker compose -f deploy/searxng/docker-compose.yml down).
 #
 #   DB=postgres://…          the database (default: local Postgres on 5432)
@@ -9,6 +9,12 @@ set -e
 DB=${DB:-postgres://postgres:postgres@127.0.0.1:5432/postgres}
 VIA_PROXY=${DB/127.0.0.1:5432/127.0.0.1:6432}
 
+# a pull that adds or changes packages updates package-lock.json; install them before building, or the build fails
+# ("failed to resolve import")
+if [[ ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+  echo "packages changed: npm install"
+  npm install --no-audit --no-fund
+fi
 npm run build
 (cd proxy && cargo build --release -q)
 
