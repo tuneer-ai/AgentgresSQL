@@ -664,8 +664,11 @@ button.ai-head:hover { background: var(--hover); }
 .fc-icon { --k: var(--accent); color: var(--k); background: color-mix(in srgb, var(--k) 14%, transparent); }
 .fc-icon.html { --k: #38bdf8; } .fc-icon.svg, .fc-icon.image { --k: #ec4899; } .fc-icon.csv, .fc-icon.tsv { --k: #22c55e; }
 .fc-icon.json, .fc-icon.jsonl { --k: #f59e0b; } .fc-icon.mermaid { --k: #14b8a6; } .fc-icon.code { --k: #a78bfa; } .fc-icon.text { --k: var(--muted); }
-.fp-body.previewing.kind-html { padding: 0; display: flex; }
-.fv-frame { flex: 1; width: 100%; min-height: 100%; border: 0; background: #fff; display: block; }
+/* a page fills the pane: no padding, the frame takes all the height (a note, if any, goes underneath) */
+.fp-body.previewing.kind-html { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.fv-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; display: block; }
+.fp-body.previewing.kind-html > .fp-cut { padding: 8px 14px; border-top: 1px solid var(--border); background: var(--panel); }
+.fp-cut { margin-top: 14px; }
 .fv-note { font-size: 12.5px; color: var(--warn); background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--r-sm); padding: 7px 10px; margin-bottom: 12px; }
 .fv-image { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .fv-checker { max-width: 100%; border-radius: var(--r-sm); border: 1px solid var(--border); padding: 12px; overflow: auto;
