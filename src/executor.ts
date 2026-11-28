@@ -325,7 +325,9 @@ export class Executor {
     }
     if (ctx.skills.length) ctx.tools.push(...skillBuiltins(ctx.skills));
     if (keepsPlan(ctx.agent.options)) ctx.tools.push(UPDATE_PLAN_TOOL);
-    if (ctx.run.thread_id || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
+    // A conversation's own agent can ask the person; a sub-agent asks only if its agent has ask_user. One that
+    // can't works with what its task says and answers with what it still needs, and its caller asks.
+    if ((ctx.run.thread_id && ctx.run.depth === 0) || ctx.agent.options?.ask_user) ctx.tools.push(ASK_USER_TOOL);
     if (ctx.agent.options?.build_tools) {
       const allowed: string[] = (await this.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [];
       ctx.tools.push(buildToolFor(allowed));
@@ -657,7 +659,7 @@ export class Executor {
       }
 
       const decided = (await this.db.query('SELECT agentsql.exec_propose_steps($1, $2, $3, $4) AS s',
-        [runId, this.id, JSON.stringify((t.toolCalls ?? []).map((c) => ({ tool: c.name, args: c.args }))), t.thought ?? null])).rows[0].s as StepRow[];
+        [runId, this.id, JSON.stringify(distinctCalls(t.toolCalls ?? []).map((c) => ({ tool: c.name, args: c.args }))), t.thought ?? null])).rows[0].s as StepRow[];
       for (const s of decided) {
         if (s.status === 'blocked') this.emit('blocked', runId, { tool: s.tool_name, policy_result: s.policy_result });
         if (s.status === 'awaiting_approval') this.emit('approval_requested', runId, { tool: s.tool_name, step_id: s.step_id });
@@ -1161,4 +1163,11 @@ export class Executor {
     }
     return last;
   }
+}
+
+/** The same call (tool and arguments) more than once in one turn is made once: some models repeat a call in
+ *  parallel, and each copy would only repeat the work (or, before, show as a blocked step). */
+export function distinctCalls<T extends { name: string; args?: unknown }>(calls: T[]): T[] {
+  const seen = new Set<string>();
+  return calls.filter((c) => { const k = c.name + '\u0000' + JSON.stringify(c.args ?? {}); if (seen.has(k)) return false; seen.add(k); return true; });
 }

@@ -865,6 +865,17 @@ BEGIN
         NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'tool_args', 'outcome', 'deny', 'message', 'invalid arguments: ' || err));
         RETURN NEW;
       END IF;
+      -- a required text argument left empty ({"task": ""}) passes the schema, and the call would run on nothing
+      SELECT format('%s is empty: call %s again with the real %s', k, NEW.tool_name, k) INTO err
+      FROM agentsql.tools t, jsonb_array_elements_text(coalesce(t.params_schema->'required', '[]')) AS k
+      WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current
+        AND jsonb_typeof(NEW.args->k) = 'string' AND btrim(NEW.args->>k) = ''
+      LIMIT 1;
+      IF err IS NOT NULL THEN
+        NEW.status := 'blocked';
+        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'tool_args', 'outcome', 'deny', 'message', err));
+        RETURN NEW;
+      END IF;
     END IF;
     -- The same call (tool and arguments) twice in one turn: parallel copies all run before any fails, so the
     -- repeated-failure limit below can't stop them, and they would only repeat the work. The first one runs.

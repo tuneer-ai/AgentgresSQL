@@ -18,7 +18,7 @@ const model = new ScriptedModel({
 async function setup() {
   const c = await AgentSQL.open('pglite');
   await c.createModel('scripted', 'scripted');
-  await c.createAgent({ name: 'researcher', model: 'scripted', instructions: 'x', tools: [], timeout: '10 minutes' } as any);
+  await c.createAgent({ name: 'researcher', model: 'scripted', instructions: 'x', tools: [], timeout: '10 minutes', ask_user: true } as any);
   await c.createTool({ name: 'ask_researcher', kind: 'agent', side_effect: 'read', idempotency: 'natural', description: 'ask the researcher',
     params: [{ name: 'task', type: 'string' }], target: { agent: 'researcher' } } as any);
   await c.createAgent({ name: 'boss', model: 'scripted', instructions: 'x', tools: ['ask_researcher'], timeout: '30 minutes' } as any);
