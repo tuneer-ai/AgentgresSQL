@@ -55,7 +55,7 @@ describe('sub-agents and long output', () => {
     await c.createTool({ name: 'other', kind: 'sql', description: 'other', params: [], body: 'SELECT 1 AS one' } as any);
     const model = new ScriptedModel({ maker: (s: any) => s.last('create_agent') ? { final: { answer: s.last('create_agent').status } }
       : { toolCalls: [{ name: 'create_agent', args: { name: 'dash_writer', description: 'Writes dashboards to files', instructions: 'Write dashboards.', tools: ['lookup'] } }] } } as any);
-    await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'x', tools: ['write_file', 'lookup', 'other'], create_agents: true } as any);
+    await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'x', tools: ['write_file', 'lookup', 'other'], create_agents: 'always' } as any);
     const ex = new Executor({ db: c.db, id: 'x', model });
     const id = await c.run('maker', 'go'); await ex.runUntilIdle();
     expect((await c.getRun(id)).output).toEqual({ answer: 'committed' });
