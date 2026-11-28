@@ -16,7 +16,7 @@ BEGIN
   IF NEW.parent_run_id IS NOT NULL OR NEW.sandbox_mode <> 'live' OR NEW.replay_of IS NOT NULL THEN RETURN NULL; END IF;
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = NEW.tenant_id AND name = NEW.agent_name AND version = NEW.agent_version;
   IF NOT (coalesce((a.options->>'build_tools')::boolean, false) OR coalesce((a.options->>'write_skills')::boolean, false)
-          OR coalesce((a.options->>'create_agents')::boolean, false))
+          OR coalesce(a.options->>'create_agents' IN ('true', 'always'), false))
      OR NOT coalesce((a.options->>'review_for_reuse')::boolean, true) THEN
     RETURN NULL;
   END IF;
@@ -75,7 +75,7 @@ BEGIN
   SELECT * INTO p FROM memory.plans WHERE plan_id = r.plan_id;
   goal := memory.goal_text(r.input);
   allowed := ARRAY(SELECT x FROM unnest(ARRAY['tool', 'skill', 'agent']) x
-                   WHERE coalesce((a.options->>CASE x WHEN 'tool' THEN 'build_tools' WHEN 'skill' THEN 'write_skills' ELSE 'create_agents' END)::boolean, false));
+                   WHERE coalesce(a.options->>CASE x WHEN 'tool' THEN 'build_tools' WHEN 'skill' THEN 'write_skills' ELSE 'create_agents' END IN ('true', 'always'), false));
   SELECT coalesce(jsonb_agg(jsonb_build_object('tool', s.tool_name, 'status', s.status,
            'args', CASE WHEN length(s.args::text) > 2500 THEN to_jsonb(left(s.args::text, 2500) || '…') ELSE s.args END,
            'result', CASE WHEN length(coalesce(s.result, s.error)::text) > 800 THEN to_jsonb(left(coalesce(s.result, s.error)::text, 800) || '…')

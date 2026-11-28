@@ -740,6 +740,19 @@ BEGIN
       err := agentsql.write_skill_error(r, a, NEW.args);
     ELSIF NEW.tool_name = 'create_agent' THEN   -- an agent, posted to the feed (agent option create_agents)
       err := agentsql.create_agent_error(r, a, NEW.args);
+      -- An agent is for work that recurs. Models told so in words still made one for the request in front of
+      -- them and handed it the whole job, then the feed offered that one-off agent to every later run. So a new
+      -- agent needs the request (the top of the run tree) to have come up before: a similar request that
+      -- succeeded in the last 90 days. Otherwise the agent does the work itself; if it recurs, the after-run
+      -- review (or the next run) makes the agent. Agent option create_agents: "always" skips this check.
+      IF err IS NULL AND a.options->>'create_agents' IS DISTINCT FROM 'always'
+         AND NOT EXISTS (SELECT 1 FROM agentsql.agents x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.args->>'name')
+         AND jsonb_array_length(agentsql.similar_requests(r.tenant_id, r.root_run_id,
+               (SELECT memory.goal_text(t.input) FROM agentsql.runs t WHERE t.run_id = r.root_run_id), 1)) = 0 THEN
+        err := 'nothing like this request has come up before, so an agent for it would be a one-off: do the work '
+            || 'yourself, with your tools and skills. If requests like it recur, an agent for them is made after a run '
+            || 'that succeeds.';
+      END IF;
     ELSIF NEW.tool_name = 'search_feed' THEN    -- finds what agents made; their tools are usable by any agent
       IF coalesce(btrim(NEW.args->>'query'), '') = '' THEN
         err := 'search_feed needs a query (what you want to do)';

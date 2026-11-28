@@ -143,6 +143,7 @@ export const WRITE_SKILL_TOOL: ToolDef = {
 export const CREATE_AGENT_TOOL: ToolDef = {
   name: 'create_agent', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Create an agent for a recurring kind of work best handed off whole: instructions plus any catalog tools and skills. '
+    + 'Not for the request in front of you: do that yourself. Refused unless a similar request has come up before. '
     + 'Posted to the feed; call it by name with {task}. Recreating a name you created changes it.',
   params_schema: { type: 'object', required: ['name', 'description', 'instructions'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. invoice_auditor' },
