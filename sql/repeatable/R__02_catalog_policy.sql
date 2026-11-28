@@ -697,6 +697,21 @@ BEGIN
         'message', format('The agent %s calls no longer exists. Do this part yourself with your other tools.', left(NEW.tool_name, 100))));
       RETURN NEW;
     END IF;
+    -- an argument that is its parameter's type name or a template slot ("string", "<task>", "{{query}}"):
+    -- some models copy the schema instead of filling it in, and the call would run on that word
+    SELECT format('%s is %s, the parameter''s type or a placeholder, not a value: call %s again with the real %s',
+                  k, to_jsonb(v)::text, NEW.tool_name, k) INTO err
+    FROM jsonb_each_text(CASE WHEN jsonb_typeof(NEW.args) = 'object' THEN NEW.args ELSE '{}' END) AS e(k, v0),
+         LATERAL (SELECT btrim(v0) AS v) x
+    WHERE jsonb_typeof(NEW.args->k) = 'string'
+      AND (lower(v) IN ('string', 'str', 'number', 'integer', 'int', 'float', 'boolean', 'bool', 'object', 'array', 'any', 'null')
+           OR v ~ '^<[^<>]{1,40}>$' OR v ~ '^\{\{[^{}]{1,40}\}\}$')
+    LIMIT 1;
+    IF err IS NOT NULL THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'placeholder_args', 'outcome', 'deny', 'message', err));
+      RETURN NEW;
+    END IF;
   END IF;
 
   -- A plan that needs sign-off waits for a human before the agent acts (agent option plan_approval).

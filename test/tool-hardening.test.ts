@@ -72,7 +72,7 @@ describe('1. secrets in HTTP tool headers', () => {
       target: { url: `${base}/echo`, headers: { authorization: 'Bearer {{env:HARDEN_NOT_SET}}' } } });
     const before = hits.length;
     const steps = await runCalls('secret_agent', ['echo_auth', 'echo_missing'], [
-      { name: 'echo_auth', args: { q: '{{env:HARDEN_TOKEN}}' } },   // a model trying to read the secret through an argument
+      { name: 'echo_auth', args: { q: 'token: {{env:HARDEN_TOKEN}}' } },   // a model trying to read the secret through an argument
       { name: 'echo_missing', args: {} },
     ]);
     expect(steps[0].result.auth).toBe('Bearer tok-123');

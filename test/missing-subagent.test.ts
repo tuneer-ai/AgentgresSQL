@@ -63,4 +63,38 @@ describe('a call to an agent that no longer exists', () => {
     expect(await n()).toBe(0);
     await c.close();
   }, 60000);
+
+  it('is not offered to the model', async () => {
+    const { c } = await setup();
+    await c.sql(`DELETE FROM agentsql.agents WHERE name = 'helper'`);
+    const seen: string[][] = [];
+    const inner = new ScriptedModel({ boss: () => ({ final: { answer: 'done' } }) } as any);
+    const ex = new Executor({ db: c.db, id: 'y', model: { call: (ctx: any) => { seen.push(ctx.tools.map((t: any) => t.name)); return inner.call(ctx); },
+      complete: (...a: any[]) => (inner as any).complete(...a) } as any });
+    await c.run('boss', 'go'); await ex.runUntilIdle();
+    expect(seen[0]).not.toContain('helper');
+    await c.close();
+  }, 60000);
 });
+
+describe('placeholder arguments', () => {
+  it('a call whose argument is its type name ("string") is blocked, and nothing is started', async () => {
+    const c = await AgentSQL.open('pglite');
+    await c.createModel('scripted', 'scripted');
+    await c.createAgent({ name: 'helper', model: 'scripted', instructions: 'x', tools: [] } as any);
+    await c.createTool({ name: 'helper', kind: 'agent', description: 'helps', params: [{ name: 'task', type: 'string' }], target: { agent: 'helper' } } as any);
+    await c.createTool({ name: 'echo', kind: 'sql', description: 'echo', params: [{ name: 'q', type: 'string' }], body: 'SELECT :q AS q' } as any);
+    await c.createAgent({ name: 'boss', model: 'scripted', instructions: 'x', tools: ['helper', 'echo'] } as any);
+    const ex = new Executor({ db: c.db, id: 'x', model: new ScriptedModel({ boss: (s: any) => s.last('echo')
+      ? { final: { answer: [s.last('helper').message, s.last('echo').message, s.last('echo').status] } }
+      : { toolCalls: [{ name: 'helper', args: { task: 'string' } }, { name: 'echo', args: { q: '{{query}}' } }] } } as any) });
+    const id = await c.run('boss', 'go'); await ex.runUntilIdle();
+    expect((await c.getRun(id)).output).toEqual({ answer: [
+      'placeholder_args: task is "string", the parameter\'s type or a placeholder, not a value: call helper again with the real task',
+      'placeholder_args: q is "{{query}}", the parameter\'s type or a placeholder, not a value: call echo again with the real q', 'blocked'] });
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.runs WHERE agent_name = 'helper'`)).rows[0].n).toBe(0);
+    // a real value goes through
+    await c.close();
+  }, 60000);
+});
+
