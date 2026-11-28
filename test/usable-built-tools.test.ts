@@ -31,4 +31,26 @@ describe('built tools with a bad record', () => {
     expect(offered).not.toContain('string_tool');
     await c.close();
   }, 120000);
+
+  it('an agent with feed: false gets none of what other agents made', async () => {
+    const c = await AgentSQL.open('pglite');
+    await c.createModel('scripted', 'scripted');
+    await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'x', tools: [], build_tools: true } as any);
+    await c.createAgent({ name: 'lean', model: 'scripted', instructions: 'x', tools: [], feed: false } as any);
+    let offered: string[] = [];
+    const inner = new ScriptedModel({
+      maker: (s: any) => s.last('build_tool') ? { final: { answer: s.last('build_tool').status } }
+        : { toolCalls: [{ name: 'build_tool', args: { name: 'word_count', description: 'Count words', language: 'python',
+            params: [{ name: 'text', type: 'string' }], code: 'len(input["text"].split())' } }] },
+      lean: (s: any) => s.last('word_count') ? { final: { answer: { status: s.last('word_count').status, message: s.last('word_count').message ?? null } } }
+        : { toolCalls: [{ name: 'word_count', args: { text: 'a b' } }] },
+    } as any);
+    const ex = new Executor({ db: c.db, id: 'x', model: { call: (ctx: any) => { offered = toolSchemas(ctx).map((t) => t.name); return inner.call(ctx); },
+      complete: (...a: any[]) => (inner as any).complete(...a) } as any });
+    const run = async (agent: string) => { const id = await c.run(agent, 'go'); await ex.runUntilIdle(); return (await c.getRun(id)).output.answer; };
+    expect(await run('maker')).toBe('committed');
+    expect(await run('lean')).toEqual({ status: 'blocked', message: expect.stringMatching(/word_count/) });
+    expect(offered).not.toContain('search_feed');
+    await c.close();
+  }, 120000);
 });

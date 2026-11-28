@@ -223,9 +223,28 @@ function stepText(s: StepRow) {
   return `${s.status}: ${policyMessage(s) ?? 'not executed'}`;
 }
 
+/**
+ * How a remembered plan is shown to a run: the approach, not the earlier run's things. Steps whose tools this
+ * run doesn't have (an agent since deleted, a built tool with a bad record, another agent's made agent) are
+ * left out, and the literal values a step wrote or carried (file paths and contents, code, a task handed to an
+ * agent, anything long) are shown as "…" for this run to fill in: they named files and results of that run,
+ * which aren't here. Short values for reading tools (a search query, a URL) stay, as hints.
+ */
+export interface PlanView { has(tool: string): boolean; writes(tool: string): boolean }
+export function planView(ctx: RunContext): PlanView {
+  const names = new Set(toolSchemas(ctx).map((t) => t.name));
+  const writes = new Set(ctx.tools.filter((t) => t.side_effect !== 'read' || t.kind === 'agent').map((t) => t.name));
+  return { has: (t) => names.has(t), writes: (t) => writes.has(t) };
+}
+
+/** Said with every remembered plan: it carries the approach, not that run's files, agents or results. */
+export const REMEMBERED_NOTE = 'About the plan from an earlier run: that run\'s files, agents and results are not here: make what you need in this run '
+  + '(write a file before you edit it), and fill in each "…" for this task.';
+
 /** One remembered argument: where its value came from (the request, an earlier result, or a literal). */
-function argText(name: string, src: any): string {
+function argText(name: string, src: any, tool?: string, view?: PlanView): string {
   if (!src || typeof src !== 'object') return name;
+  if ('value' in src && view && tool && (view.writes(tool) || JSON.stringify(src.value).length > 60)) return `${name} = …`;
   if ('value' in src) return `${name} = ${JSON.stringify(src.value)}`;
   if (src.from === 'input') return `${name} ← request`;
   if (src.path) return `${name} ← ${src.tool} ${src.path}`;
@@ -233,23 +252,25 @@ function argText(name: string, src: any): string {
 }
 
 /** One call in a remembered plan or graph: tool(args) or the answer's outcome fields. */
-export function callText(n: any): string {
+export function callText(n: any, view?: PlanView): string {
   if (n.kind === 'answer' || n.kind === 'stop') {
     const f = Object.entries(n.fields ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ');
     return n.kind === 'stop' ? `stop (${f || 'no answer'})` : `answer${f ? ` with ${f}` : ''}`;
   }
-  return `${n.tool}(${Object.entries(n.args ?? {}).map(([k, v]) => argText(k, v)).join(', ')})`;
+  return `${n.tool}(${Object.entries(n.args ?? {}).map(([k, v]) => argText(k, v, n.tool, view)).join(', ')})`;
 }
 
 /** A remembered plan as a short checklist (identical matches) — cheaper to carry than full Gherkin. */
-export function planChecklist(plan: any): string {
+const usable = (n: any, view?: PlanView) => !view || n.kind === 'answer' || n.kind === 'stop' || !n.tool || view.has(n.tool);
+
+export function planChecklist(plan: any, view?: PlanView): string {
   if (plan?.version === 2 && Array.isArray(plan.nodes)) {
     const groups = new Map<number, any[]>();
-    for (const n of plan.nodes) (groups.get(n.group) ?? groups.set(n.group, []).get(n.group)!).push(n);
+    for (const n of plan.nodes) if (usable(n, view)) (groups.get(n.group) ?? groups.set(n.group, []).get(n.group)!).push(n);
     return [...groups.entries()].sort((a, b) => a[0] - b[0])
-      .map(([, ns], i) => `${i + 1}. ${ns.map(callText).join(' and ')}${ns.length > 1 ? ' (in parallel)' : ''}`).join('\n');
+      .map(([, ns], i) => `${i + 1}. ${ns.map((n) => callText(n, view)).join(' and ')}${ns.length > 1 ? ' (in parallel)' : ''}`).join('\n');
   }
-  const steps: any[] = plan?.steps ?? [];
+  const steps: any[] = (plan?.steps ?? []).filter((s: any) => usable(s, view));
   if (!steps.length) return '';
   return steps.map((s, i) => `${i + 1}. ${s.tool}(${(s.args ?? []).join(', ')})`).join('\n');
 }
@@ -258,21 +279,22 @@ export function planChecklist(plan: any): string {
  * A goal's merged graph as a branching checklist: shared steps once, then one indented block per
  * branch with the condition the remembered runs saw at the branch point.
  */
-export function graphChecklist(graph: any): string {
+export function graphChecklist(graph: any, view?: PlanView): string {
   const nodes = new Map<string, any>((graph?.nodes ?? []).map((n: any) => [n.id, n]));
   const edges: any[] = graph?.edges ?? [];
   const order = new Map<string, number>((graph?.nodes ?? []).map((n: any, i: number) => [n.id, i]));
   // branches in the order they were first remembered
   const kids = (id: string | null) => edges.filter((e) => (e.from ?? null) === id).sort((a, b) => (order.get(a.to) ?? 0) - (order.get(b.to) ?? 0));
   const lines: string[] = [];
-  const walk = (id: string, indent: string, n: number) => {
+  const walk = (id: string, indent: string, n: number): void => {
     const node = nodes.get(id);
     if (!node) return;
-    const calls: any[] = node.calls ?? [];
-    lines.push(`${indent}${n}. ${calls.map(callText).join(' and ')}${calls.length > 1 ? ' (in parallel)' : ''}`);
+    const calls: any[] = (node.calls ?? []).filter((c: any) => usable(c, view));
+    if (!calls.length) return branch(kids(id), indent, n);   // nothing this run can do there: on to what follows
+    lines.push(`${indent}${n}. ${calls.map((c) => callText(c, view)).join(' and ')}${calls.length > 1 ? ' (in parallel)' : ''}`);
     branch(kids(id), indent, n + 1);
   };
-  const branch = (out: any[], indent: string, n: number) => {
+  const branch = (out: any[], indent: string, n: number): void => {
     if (out.length === 1) return walk(out[0].to, indent, n);
     for (const e of out) {
       const seen = e.seen ? ` (seen in ${e.seen} run${e.seen === 1 ? '' : 's'})` : '';
@@ -305,14 +327,18 @@ export function buildMessages(ctx: RunContext): any[] {
     : `Task input:\n${input}`;
   const ownPlan = currentPlan(ctx.steps);
   if (ctx.plan && ownPlan?.args?.source !== 'memory') {   // a remembered plan already in use is the to-do list
+    const view = planView(ctx);
+    const steps = (ctx.plan.source === 'identical' && ctx.plan.graph ? graphChecklist(ctx.plan.graph, view) : planChecklist(ctx.plan.plan, view))
+      || ctx.plan.gherkin;
     first += ctx.plan.source === 'identical'
       ? (ctx.plan.graph
-        ? `\n\nWhat worked for this kind of request before (follow the branch whose condition holds; conditions are what earlier runs saw, not rules):\n${graphChecklist(ctx.plan.graph)}`
-        : `\n\nA plan that worked for this kind of request before (follow it unless a condition fails):\n${planChecklist(ctx.plan.plan) || ctx.plan.gherkin}`)
+        ? `\n\nWhat worked for this kind of request before (follow the branch whose condition holds; conditions are what earlier runs saw, not rules):\n${steps}`
+        : `\n\nA plan that worked for this kind of request before (follow its approach unless a condition fails):\n${steps}`)
       : ctx.plan.source === 'structural'
-        ? `\n\nA procedure that worked for related requests (same tools in the same order; adapt the arguments to this task):\n${planChecklist(ctx.plan.plan) || ctx.plan.gherkin}`
-        : `\n\nA similar plan that worked before (use as an example):\n${ctx.plan.gherkin}`;
+        ? `\n\nA procedure that worked for related requests (same tools in the same order; adapt the arguments to this task):\n${steps}`
+        : `\n\nA similar plan that worked before (use as an example):\n${steps}`;
   }
+  if (ctx.plan) first += `\n\n${REMEMBERED_NOTE}`;   // also when the remembered plan became the to-do list
   if (ownPlan?.args?.items?.length) {
     first += `\n\nYour to-do list ([ ] pending, [~] in progress, [x] done, [-] dropped).`
       + `${ctx.tools.some((t) => t.name === 'update_plan') ? ' Keep it current with update_plan as you work or when the plan changes.' : ''}\n${renderTodo(ownPlan.args.items)}`;

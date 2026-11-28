@@ -96,7 +96,27 @@ describe('Anthropic provider', () => {
       run: { input: 'Order A-1 broken' } as any, agent: {} as any, tools: [], steps: [], model: null,
       plan: { plan_id: 'p', source: 'identical', plan: {}, gherkin: 'Scenario: step 1 uses get_order', score: 0.9 },
     });
-    expect(msgs[0].content[0].text).toContain('follow it unless a condition fails');
+    expect(msgs[0].content[0].text).toContain('follow its approach unless a condition fails');
     expect(msgs[0].content[0].text).toContain('Scenario: step 1 uses get_order');
+    expect(msgs[0].content[0].text).toContain('that run\'s files, agents and results are not here');
+  });
+
+  it('shows a remembered plan as its approach: steps this run can\'t take left out, that run\'s values as "…"', () => {
+    const t = (name: string, side_effect: string, kind = 'sql') => ({ name, kind, side_effect, description: name, params_schema: { type: 'object', properties: {} } });
+    const plan = { version: 2, nodes: [
+      { group: 1, tool: 'web_search', args: { query: { value: 'US median home price' } } },
+      { group: 2, tool: 'housing_dashboard_researcher', args: { task: { value: 'Build the dashboard' } } },   // a made agent, since deleted
+      { group: 3, tool: 'write_file', args: { path: { value: 'notes/sources.md' }, content: { from: 'input' } } },
+      { group: 4, tool: 'edit_file', args: { path: { value: 'notes/sources.md' }, old_text: { value: 'a' }, new_text: { value: 'b' } } },
+      { group: 5, kind: 'answer', fields: {} }] };
+    const msgs = buildMessages({
+      run: { input: 'Housing dashboard' } as any, agent: { options: {} } as any, steps: [], model: null,
+      tools: [t('web_search', 'read'), t('write_file', 'write'), t('edit_file', 'write')] as any,
+      plan: { plan_id: 'p', source: 'identical', plan, gherkin: '', score: 0.9 },
+    });
+    const text = msgs[0].content[0].text;
+    expect(text).toContain('1. web_search(query = "US median home price")\n2. write_file(path = …, content ← request)\n3. edit_file(path = …, old_text = …, new_text = …)\n4. answer');
+    expect(text).not.toContain('housing_dashboard_researcher');
+    expect(text).not.toContain('notes/sources.md');
   });
 });
