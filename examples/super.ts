@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS workspace.files (
 );
 -- set up before workspaces could be a conversation's: the id was a run's, with a foreign key to it
 ALTER TABLE workspace.files DROP CONSTRAINT IF EXISTS files_root_run_id_fkey;
+-- binary files (a PDF, a chart, a workbook) are kept as base64 text with encoding 'base64'
+ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS encoding text NOT NULL DEFAULT 'utf8';
+-- the size of a file as the person downloads it
+CREATE OR REPLACE FUNCTION workspace.size(f workspace.files) RETURNS int LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN f.encoding = 'base64' THEN octet_length(decode(f.content, 'base64')) ELSE octet_length(f.content) END
+$$;
 
 -- SQL tools get the calling run's IDs from the executor (AgentSQL after Nov 23, 2026). An older
 -- executor leaves them empty; say so instead of failing on a NOT NULL column.
@@ -74,24 +80,31 @@ BEGIN
   RETURN p_path;
 END $$;
 
-CREATE OR REPLACE FUNCTION workspace.write(p_tenant text, p_root uuid, p_step uuid, p_path text, p_content text)
+-- p_encoding: 'utf8' (text) or 'base64' (a binary file's bytes, from code). The five-argument version came first;
+-- with both, a five-argument call would be ambiguous.
+DROP FUNCTION IF EXISTS workspace.write(text, uuid, uuid, text, text);
+CREATE OR REPLACE FUNCTION workspace.write(p_tenant text, p_root uuid, p_step uuid, p_path text, p_content text, p_encoding text DEFAULT 'utf8')
 RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
-DECLARE total bigint;
+DECLARE total bigint; enc text := coalesce(p_encoding, 'utf8'); n int; lim int;
 BEGIN
   PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_root::text, 'root_run_id');
   PERFORM workspace.check_path(p_path);
-  IF octet_length(coalesce(p_content, '')) > 1000000 THEN
-    RAISE EXCEPTION 'file too large: % bytes (the limit is 1,000,000)', octet_length(p_content);
+  IF enc NOT IN ('utf8', 'base64') THEN RAISE EXCEPTION 'encoding must be utf8 or base64, not %', enc; END IF;
+  n := CASE WHEN enc = 'base64' THEN octet_length(decode(coalesce(p_content, ''), 'base64')) ELSE octet_length(coalesce(p_content, '')) END;
+  lim := CASE WHEN enc = 'base64' THEN 10000000 ELSE 1000000 END;
+  IF n > lim THEN
+    RAISE EXCEPTION 'file too large: % bytes (the limit is %)', n, to_char(lim, 'FM9,999,999,999');
   END IF;
   SELECT coalesce(sum(octet_length(f.content)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> p_path;
-  IF total + octet_length(coalesce(p_content, '')) > 20000000 THEN
-    RAISE EXCEPTION 'workspace full: this task''s files would exceed 20 MB';
+  IF total + octet_length(coalesce(p_content, '')) > 40000000 THEN
+    RAISE EXCEPTION 'workspace full: this conversation''s files would exceed 40 MB';
   END IF;
-  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id)
-  VALUES (p_tenant, p_root, p_path, coalesce(p_content, ''), p_step)
-  ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, updated_at = clock_timestamp();
-  RETURN QUERY SELECT p_path, octet_length(coalesce(p_content, ''));
+  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding)
+  VALUES (p_tenant, p_root, p_path, coalesce(p_content, ''), p_step, enc)
+  ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, encoding = EXCLUDED.encoding,
+    updated_at = clock_timestamp();
+  RETURN QUERY SELECT p_path, n;
 END $$;
 
 CREATE OR REPLACE FUNCTION workspace.read(p_root uuid, p_path text)
@@ -100,7 +113,10 @@ RETURNS TABLE (path text, content text, bytes int) LANGUAGE plpgsql STABLE AS $$
 DECLARE others text;
 BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
-  RETURN QUERY SELECT f.path, f.content, octet_length(f.content) FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
+  -- a binary file's bytes mean nothing to a model: say what it is and where to work with it
+  RETURN QUERY SELECT f.path, CASE WHEN f.encoding = 'base64'
+      THEN format('(a binary file, %s bytes: open it in run_python, e.g. open(%L, ''rb''))', workspace.size(f), f.path) ELSE f.content END,
+    workspace.size(f) FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
   IF NOT FOUND THEN
     SELECT string_agg(f.path, ', ' ORDER BY f.path) INTO others FROM workspace.files f WHERE f.root_run_id = p_root;
     RAISE EXCEPTION 'no file "%" in the workspace (files: %)', p_path, coalesce(others, 'none yet');
@@ -118,6 +134,9 @@ BEGIN
     RAISE EXCEPTION 'no file "%" in the workspace: create it with write_file (files: %)', p_path,
       coalesce((SELECT string_agg(f.path, ', ' ORDER BY f.path) FROM workspace.files f WHERE f.root_run_id = p_root), 'none yet');
   END IF;
+  IF (SELECT f.encoding FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path) = 'base64' THEN
+    RAISE EXCEPTION '% is a binary file: change it with run_python (or write it again)', p_path;
+  END IF;
   IF coalesce(p_old, '') = '' THEN RAISE EXCEPTION 'old_text is empty: give the exact text to replace'; END IF;
   n := (length(cur) - length(replace(cur, p_old, ''))) / length(p_old);
   IF n <> 1 THEN
@@ -132,7 +151,7 @@ CREATE OR REPLACE FUNCTION workspace.list(p_root uuid) RETURNS TABLE (path text,
 #variable_conflict use_column
 BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
-  RETURN QUERY SELECT f.path, octet_length(f.content), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
+  RETURN QUERY SELECT f.path, workspace.size(f), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
 END $$;
 
 -- Atlas's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
@@ -238,7 +257,7 @@ How you work:
 - For substantial work that matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it, and keep a to-do list with update_plan.
 - Use recall when you need a fact you were told before. (What worked for similar tasks is shown to you already.)
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
-- Use run_python for calculations, data work and building files. It has Python's standard library only and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result (an HTML page, a CSV, a report) straight to a file. Never copy a large result from one tool call into another by hand.
+- Use run_python for calculations, data work and building files. It has Python's standard library and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result straight to a file: an HTML page, a CSV, a PDF report (filekit.save_pdf), an Excel workbook (filekit.save_xlsx), a chart (matplotlib, when set up). Deliver the format the user asked for. Never copy a large result from one tool call into another by hand.
 - Use web_search to find sources and web_fetch to read them. If web_search fails with "connection refused", web search isn't running here: tell the user, then work from what you know or from URLs they give you; don't keep retrying. Cite the URLs you relied on. In a long task, save the figures you find (with their source URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
 - Every conversation with you is stored. Only when the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request in front of you fresh: don't pass off an earlier conversation's work as new.
@@ -323,13 +342,18 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // that, a page or data set the code made had to be copied by the model, in full, into write_file, and models
   // went round in circles re-running the code to get it out.
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
-    description: 'Run Python (standard library only; no network). It runs in this task\'s workspace folder: open(\'data.csv\') reads a '
-      + 'workspace file, and every file it writes (open(\'dashboard.html\', \'w\')) is saved to the workspace, so write pages, '
-      + 'reports and data to files here instead of returning them. The value of the last expression is returned; print() output comes back as logs.',
+    description: 'Run Python (standard library, no network). It runs in this conversation\'s workspace folder: open(\'data.csv\') reads a '
+      + 'workspace file, and every file it writes is saved there (text, and binary: PDFs, images, workbooks), so write results to files instead '
+      + 'of returning them. PDF and Excel: import filekit; filekit.save_pdf(\'report.pdf\', markdown_text, title=...) (headings, lists, tables, '
+      + '![caption](chart.png) images) and filekit.save_xlsx(\'data.xlsx\', {\'Sheet\': rows}). Charts: matplotlib, when set up here '
+      + '(plt.savefig(\'chart.png\', dpi=150)); if it isn\'t, make the chart as an SVG or HTML file. The value of the last expression is '
+      + 'returned; print() output comes back as logs.',
     params: [{ name: 'code', type: 'string' }, { name: 'input', type: 'string', required: false, description: 'Optional text or JSON, available as the variable input' }],
-    sandbox: { timeout_ms: 20000, memory_mb: 128, files: {
-      read: 'SELECT path, content FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
-      write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' } } });
+    sandbox: { timeout_ms: 60000, memory_mb: 512, files: {
+      read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
+      write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
+      // charts: loaded when the code imports them, if an ADMIN approved them and they're fetched (run_server.sh does)
+      optional_packages: ['matplotlib', 'numpy', 'pandas'] } });
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',

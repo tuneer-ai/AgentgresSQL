@@ -4,6 +4,7 @@
 #
 #   DB=postgres://…          the database (default: local Postgres on 5432)
 #   WEB_SEARCH=off           skip SearXNG; web_search then fails with "connection refused", everything else works
+#   CHARTS=off               don't fetch or approve matplotlib for the Python sandbox (charts then come out as SVG/HTML)
 #   SEARXNG_URL=http://…     use a SearXNG you already run (with format json on) instead of starting one
 set -e
 DB=${DB:-postgres://postgres:postgres@127.0.0.1:5432/postgres}
@@ -47,6 +48,19 @@ else
     echo "  - run SearXNG yourself with 'json' under search.formats (see deploy/searxng/settings.yml) and set SEARXNG_URL."
     echo "  Studio starts anyway; web_search fails with 'connection refused' until then."
   fi
+fi
+
+# ---------------------------------------------------------------- charts: matplotlib for run_python (optional)
+# Pingu's run_python draws charts with matplotlib when it's fetched here and approved for the tenant; without it,
+# everything else works (PDFs and Excel files need no packages). Fetched once, from Pyodide's release.
+CHART_PACKAGES=(matplotlib numpy pandas)
+if [[ "${CHARTS:-on}" != "off" ]]; then
+  if ! node dist/src/cli.js python-packages list 2>/dev/null | grep -qi '^matplotlib'; then
+    echo "charts: fetching ${CHART_PACKAGES[*]} for the Python sandbox (once)…"
+    node dist/src/cli.js python-packages fetch "${CHART_PACKAGES[@]}" >/dev/null 2>&1 \
+      && echo "charts: fetched" || echo "charts: couldn't fetch them (offline?); charts fall back to SVG/HTML. Retry: node dist/src/cli.js python-packages fetch ${CHART_PACKAGES[*]}"
+  fi
+  for p in "${CHART_PACKAGES[@]}"; do node dist/src/cli.js python-packages allow "$p" --db "$DB" >/dev/null 2>&1 || true; done
 fi
 
 ./proxy/target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432 &

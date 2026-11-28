@@ -29,7 +29,8 @@ export class AgentSQL {
                           sandbox?: { language?: 'javascript' | 'python'; timeout_ms?: number; memory_mb?: number; shadow_result?: unknown;
                                        /** Python packages to load (approved for the tenant, fetched beforehand) */ packages?: string[];
                                        /** Python: SQL that lists the task's files ({path, content} rows) and saves one (:path, :content) */
-                                       files?: { read: string; write: string } };
+                                       files?: { read: string; write: string };
+                                       /** Python packages loaded only when the code imports them (if approved and fetched) */ optional_packages?: string[] };
                           /** Flat form of sandbox.language. */
                           language?: 'javascript' | 'python';
                           /** Results above this many JSON bytes are cut before the model sees them (default 32768, 0 = none). */
