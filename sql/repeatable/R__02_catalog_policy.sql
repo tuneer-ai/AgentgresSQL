@@ -648,7 +648,7 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.steps_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   r agentsql.runs; a agentsql.agents; d jsonb; err text; phase text; spent numeric; b record;
-  lim int; n_fail int; n_msgs int; last_msg text; tv int; tk text; pargs jsonb;
+  lim int; n_fail int; n_msgs int; last_msg text; tv int; tk text; pargs jsonb; prev_call agentsql.steps;
 BEGIN
   IF TG_OP = 'UPDATE' AND NOT (OLD.status = 'awaiting_approval' AND NEW.status = 'proposed') THEN
     IF NEW.status = OLD.status THEN RETURN NEW; END IF;
@@ -909,21 +909,34 @@ BEGIN
       RETURN NEW;
     END IF;
     -- The same call (tool and arguments) as one that already succeeded in this run, with nothing changed since
-    -- (no other call that writes or acts has succeeded): its result would be the same. Models asked the same
-    -- sub-agent the same task a dozen times in a row. Reading a file again after editing it still works.
-    IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'final_answer') THEN
-      SELECT max(x.seq) INTO lim FROM agentsql.steps x
+    -- (no other call that writes or acts has succeeded): it isn't made again, and the earlier result is handed
+    -- back as this call's. Models asked the same sub-agent the same task a dozen times in a row; refusing the
+    -- call instead left a model whose history had been compacted (the result summarised away) asking for it
+    -- again and again. Reading a file after editing it still runs.
+    IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'final_answer', 'ask_user') THEN
+      SELECT x.* INTO prev_call FROM agentsql.steps x
       WHERE x.run_id = NEW.run_id AND x.seq < NEW.seq AND x.status = 'committed' AND x.tool_name = NEW.tool_name
-        AND coalesce(x.args, '{}') = coalesce(NEW.args, '{}');
-      IF lim IS NOT NULL AND NOT EXISTS (
+        AND coalesce(x.args, '{}') = coalesce(NEW.args, '{}')
+      ORDER BY x.seq DESC, x.group_seq DESC LIMIT 1;
+      IF prev_call.step_id IS NOT NULL AND NOT EXISTS (
            SELECT 1 FROM agentsql.steps y LEFT JOIN agentsql.tools t ON t.tenant_id = r.tenant_id AND t.name = y.tool_name AND t.version = y.tool_version
-           WHERE y.run_id = NEW.run_id AND y.seq > lim AND y.seq < NEW.seq AND y.status = 'committed' AND y.kind IN ('tool', 'subagent')
+           WHERE y.run_id = NEW.run_id AND y.seq > prev_call.seq AND y.seq < NEW.seq AND y.status = 'committed' AND y.kind IN ('tool', 'subagent')
              AND (y.kind = 'subagent' OR coalesce(t.side_effect, 'read') <> 'read')
              AND NOT (y.tool_name = NEW.tool_name AND coalesce(y.args, '{}') = coalesce(NEW.args, '{}'))) THEN
-        NEW.status := 'blocked';
-        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'repeated_call', 'outcome', 'deny', 'message',
-          format('you already made this exact %s call in this run and it succeeded; nothing has changed since, so its result '
-                 || 'would be the same. Use that result (it is in your history), or call it with different arguments.', NEW.tool_name)));
+        -- a model that only repeats calls it has the results of, turn after turn, is going round in circles
+        IF (SELECT count(*) FROM (SELECT z.policy_result FROM agentsql.steps z WHERE z.run_id = NEW.run_id AND z.kind IN ('tool', 'subagent')
+                                  ORDER BY z.seq DESC, z.group_seq DESC LIMIT 4) w
+            WHERE w.policy_result->0->>'outcome' = 'reuse') >= 4 THEN
+          NEW.status := 'blocked';
+          NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'repeated_call', 'outcome', 'deny', 'message',
+            'your last calls only repeated ones you already have the results of. Stop gathering: do the next step of the task, or give your answer now with what you have.'));
+          RETURN NEW;
+        END IF;
+        NEW.status := 'committed';
+        NEW.result := prev_call.result;
+        NEW.started_at := clock_timestamp(); NEW.ended_at := NEW.started_at; NEW.latency_ms := 0;
+        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'repeated_call', 'outcome', 'reuse', 'message',
+          format('the same call as at turn %s, with nothing changed since: its result, not run again', prev_call.seq)));
         RETURN NEW;
       END IF;
     END IF;
