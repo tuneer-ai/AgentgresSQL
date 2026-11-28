@@ -246,14 +246,20 @@ export const QUERIES: Record<string, Handler> = {
   // Files a run wrote: a workspace table if the database has one (Atlas's workspace.files), else the
   // latest content each committed write step passed (args with a path and a content).
   run_files: async (a, c) => {
-    const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root FROM agentsql.runs WHERE ${T} AND run_id = $1`, [req(a, 'id')]))[0];
+    const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws
+      FROM agentsql.runs WHERE ${T} AND run_id = $1`, [req(a, 'id')]))[0];
     if (!run) throw new HttpError(404, 'run not found');
     const ws = (await rows(c, `SELECT to_regclass('workspace.files') IS NOT NULL AS ok`))[0].ok;
     if (ws) {
       try {
-        const f = await rows(c, `SELECT path, left(content, 400000) AS content, octet_length(content) AS bytes, length(content) > 400000 AS truncated, updated_at FROM workspace.files
-          WHERE ${T} AND root_run_id = $1 ORDER BY path`, [run.root]);
-        if (f.length) return f;
+        // a conversation's files are shared by its messages: each message's run shows the ones it wrote last
+        const f = await rows(c, `SELECT path, left(content, 400000) AS content, octet_length(content) AS bytes, length(content) > 400000 AS truncated, updated_at
+          FROM workspace.files f WHERE f.${T} AND (f.root_run_id = $2 OR (f.root_run_id = $1 AND EXISTS (
+            SELECT 1 FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE s.step_id = f.step_id AND r.root_run_id = $2)))
+          ORDER BY path`, [run.ws, run.root]);
+        // an agent that uses the workspace: what it shows is the answer, even none (an earlier message's file,
+        // changed later, belongs to the later message). The steps are only for agents that never use it.
+        if (f.length || (await rows(c, `SELECT 1 FROM workspace.files WHERE ${T} AND root_run_id IN ($1, $2) LIMIT 1`, [run.ws, run.root])).length) return f;
       } catch { /* a workspace table of another shape, or no access: use the steps */ }
     }
     return rows(c, `SELECT DISTINCT ON (s.args->>'path') s.args->>'path' AS path, left(s.args->>'content', 400000) AS content,

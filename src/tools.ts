@@ -58,6 +58,9 @@ function networkMessage(e: unknown, url?: string) {
 const RUN_PARAMS: Record<string, (ctx: ToolContext) => string | null> = {
   run_id: (c) => c.run.run_id,
   root_run_id: (c) => c.run.root_run_id ?? c.run.run_id,
+  // what a task's files belong to: the conversation when there is one (each message there is a run of its own,
+  // and a follow-up works on what earlier ones made), else the task (the root run)
+  workspace_id: (c) => c.run.thread_id ?? c.run.root_run_id ?? c.run.run_id,
   step_id: (c) => c.step.step_id,
   tenant_id: (c) => c.run.tenant_id,
   invoker: (c) => c.run.invoker ?? null,
