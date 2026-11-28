@@ -700,3 +700,8 @@ button.ai-head:hover { background: var(--hover); }
 .jt-bool, .jt-null { color: var(--hl-kw); }
 .jt-punct { color: var(--muted); }
 .jt-sum { color: var(--faint); font-family: var(--sans); font-size: 12px; margin: 0 6px; }
+
+/* a subagent's steps, nested under the step that asked it */
+.sub-steps { margin: 6px 0 4px 2px; padding: 6px 0 2px 12px; border-left: 2px solid color-mix(in srgb, #ec4899 35%, transparent); }
+.sub-steps .ai { padding-bottom: 4px; }
+.sub-wait { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--faint); padding: 2px 0 4px; }

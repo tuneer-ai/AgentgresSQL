@@ -1,5 +1,5 @@
 import { secretAllowed } from './tools.js';
-import { REPLY_FIELDS, ReplyStreamer, sseEvents } from './streaming.js';
+import { REPLY_FIELDS, ReplyStreamer, StreamIdleError, sseEvents } from './streaming.js';
 import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
 
 export const FINAL_TOOL = 'final_answer';
@@ -486,6 +486,30 @@ export const LAST_TURN_NOTE = 'You have reached the step limit for this task. An
 
 // ---------------------------------------------------------------- Anthropic
 
+/**
+ * Time limits for a model request, from the model's options. A provider that accepts a request and then never
+ * answers (or stops mid-stream) would otherwise hold the run forever: its executor keeps renewing the lease, so
+ * no one takes over, and a parent waiting on it only learns at its deadline.
+ *   request_timeout_ms       a whole non-streamed request (default 300000)
+ *   connect_timeout_ms       until a streamed response starts (default 120000)
+ *   stream_idle_timeout_ms   between parts of a streamed response (default 120000)
+ * A request cut off by these is a transient error, so it's retried like a 529.
+ */
+export function modelTimeouts(o: Record<string, any> = {}) {
+  const ms = (v: unknown, d: number) => (Number(v) > 0 ? Number(v) : d);
+  return { request: ms(o.request_timeout_ms, 300_000), connect: ms(o.connect_timeout_ms, 120_000), idle: ms(o.stream_idle_timeout_ms, 120_000) };
+}
+/** fetch with a time limit; a timeout becomes a transient ModelCallError naming what timed out. */
+async function fetchWithin(f: typeof fetch, url: string, init: RequestInit, ms: number, what: string): Promise<Response> {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try { return await f(url, { ...init, signal: ac.signal }); }
+  catch (e) {
+    if (ac.signal.aborted) throw new ModelCallError(`${what}: no response within ${Math.round(ms / 1000)} s`, true);
+    throw e;
+  } finally { clearTimeout(t); }
+}
+
 /** Anthropic Messages API provider. Reads the API key from the model's secret_ref (`env:VAR`) or ANTHROPIC_API_KEY. */
 export class AnthropicModel implements ModelProvider {
   constructor(private opts: {
@@ -514,12 +538,24 @@ export class AnthropicModel implements ModelProvider {
   private async post(ctx: RunContext, body: any): Promise<any> {
     const max = this.opts.maxRetries ?? 4;
     for (let attempt = 0; ; attempt++) {
-      const res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify(body),
-      });
-      if (res.ok) return res.json();
+      // the whole request, body included, within request_timeout_ms
+      const lim = modelTimeouts(ctx.model?.options).request;
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), lim);
+      let res: Response;
+      try {
+        res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
+          method: 'POST', signal: ac.signal,
+          headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify(body),
+        });
+        if (res.ok) return await res.json();
+      } catch (e) {
+        if (!ac.signal.aborted) throw e;
+        const err = new ModelCallError(`model ${ctx.model?.name ?? ''}: no response within ${Math.round(lim / 1000)} s`, true);
+        if (attempt >= max) throw err;
+        continue;   // a timed-out request is retried straight away
+      } finally { clearTimeout(t); }
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
       if (!retryable || attempt >= max) throw new ModelCallError(`Anthropic API ${res.status}: ${await res.text()}`, retryable);
       const after = Number(res.headers.get('retry-after'));
@@ -566,13 +602,19 @@ export class AnthropicModel implements ModelProvider {
    */
   private async postStream(ctx: RunContext, body: any, onDelta: DeltaHandler): Promise<any> {
     const max = this.opts.maxRetries ?? 4;
+    const limits = modelTimeouts(ctx.model?.options);
     let res: Response;
     for (let attempt = 0; ; attempt++) {
-      res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01', ...this.betaHeader(ctx) },
-        body: JSON.stringify({ ...body, stream: true }),
-      });
+      try {
+        res = await fetchWithin(this.opts.fetchImpl ?? fetch, `${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01', ...this.betaHeader(ctx) },
+          body: JSON.stringify({ ...body, stream: true }),
+        }, limits.connect, `model ${ctx.model?.name ?? ''}`);
+      } catch (e) {
+        if (e instanceof ModelCallError && e.transient && attempt < max) continue;
+        throw e;
+      }
       if (res.ok) break;
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
       if (!retryable || attempt >= max) throw new ModelCallError(`Anthropic API ${res.status}: ${await res.text()}`, retryable);
@@ -585,7 +627,12 @@ export class AnthropicModel implements ModelProvider {
     const usage = { input_tokens: 0, output_tokens: 0 };
     let stop_reason: string | undefined;
     let incomplete = false;
-    for await (const ev of sseEvents(res!.body!)) {
+    // the fetch's own time limit ended when the response started; from here, the stream may not go quiet for long
+    const events = (async function* () {
+      try { yield* sseEvents(res!.body!, limits.idle); }
+      catch (e) { if (e instanceof StreamIdleError) throw new ModelCallError(`model ${ctx.model?.name ?? ''}: ${e.message} (stream_idle_timeout_ms)`, true); throw e; }
+    })();
+    for await (const ev of events) {
       const d = JSON.parse(ev.data);
       if (d.type === 'message_start') Object.assign(usage, d.message?.usage ?? {});
       else if (d.type === 'content_block_start') {
@@ -682,7 +729,7 @@ export class AnthropicModel implements ModelProvider {
 // ---------------------------------------------------------------- Amazon Bedrock
 
 /** Minimal client interface: a BedrockRuntimeClient, or a fake in tests. */
-export interface BedrockClientLike { send(command: any): Promise<any> }
+export interface BedrockClientLike { send(command: any, options?: { abortSignal?: AbortSignal }): Promise<any> }
 
 /** Anthropic-style message content (from buildMessages) → Bedrock Converse content blocks. */
 export function toConverseMessages(msgs: any[]): any[] {
@@ -728,11 +775,16 @@ export class BedrockModel implements ModelProvider {
   private async converse(ctx: RunContext, input: any): Promise<any> {
     const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
     const client = await this.client(ctx);
+    // a request that never answers would hold the run forever (see modelTimeouts)
+    const lim = modelTimeouts(ctx.model?.options).request;
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), lim);
     try {
-      return await client.send(new ConverseCommand(input));
+      return await client.send(new ConverseCommand(input), { abortSignal: ac.signal });
     } catch (e: any) {
+      if (ac.signal.aborted) throw new ModelCallError(`Bedrock: no response within ${Math.round(lim / 1000)} s`, true);
       throw new ModelCallError(`Bedrock ${e?.name ?? 'error'}: ${e?.message ?? String(e)}`, isTransientModelError(`${e?.name} ${e?.message} ${e?.$metadata?.httpStatusCode ?? ''}`));
-    }
+    } finally { clearTimeout(t); }
   }
 
   private modelId(ctx: RunContext, purpose?: CompletionPurpose) {

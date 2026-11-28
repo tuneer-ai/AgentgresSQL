@@ -126,7 +126,7 @@ export function Home() {
 
 // ---------------------------------------------------------------- a conversation
 
-type Step = { step_id: string; run_id: string; seq: number; depth?: number; kind: string; tool: string | null; status: string; args?: any; message?: string; error?: string; thought?: string };
+type Step = { step_id: string; run_id: string; seq: number; depth?: number; parent_step_id?: string | null; kind: string; tool: string | null; status: string; args?: any; message?: string; error?: string; thought?: string };
 
 export function Thread({ id }: { id: string }) {
   const info = useInfo();
@@ -137,7 +137,8 @@ export function Thread({ id }: { id: string }) {
   const [stream, setStream] = useState<Record<string, string>>({});
   const [think, setThink] = useState<Record<string, string>>({});   // reasoning streamed since the run's last step
   const thinkRef = useRef<Record<string, string>>({});
-  const seenLive = useRef(new Set<string>());   // runs that were live here: only they celebrate when done
+  const seenLive = useRef(new Set<string>());
+  const childRuns = useRef(new Set<string>()).current;   // subagent runs seen live: their messages get no activity block of their own   // runs that were live here: only they celebrate when done
   useEffect(() => { thinkRef.current = think; }, [think]);
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<any[]>([]);
@@ -185,13 +186,14 @@ export function Thread({ id }: { id: string }) {
     es.addEventListener('step', (e) => {
       const s = JSON.parse((e as MessageEvent).data);
       if (!s.depth) runIds.current.add(s.run_id);   // a subagent's run shows inside its caller's activity, not as a turn
+      else childRuns.add(s.run_id);
       // reasoning streamed before a step belongs to that step: keep it with the step and start afresh
       const before = !s.depth ? thinkRef.current[s.run_id] : undefined;
       setSteps((m) => ({ ...m, [s.step_id]: { ...m[s.step_id], ...s, thought: s.thought ?? m[s.step_id]?.thought ?? (before || undefined) } }));
       if (before) { thinkRef.current = { ...thinkRef.current, [s.run_id]: '' }; setThink((t) => ({ ...t, [s.run_id]: '' })); }
       if (s.status === 'awaiting_approval') void loadApprovals();
     });
-    es.addEventListener('run', (e) => { const r = JSON.parse((e as MessageEvent).data); if (!r.depth) runIds.current.add(r.run_id); setRuns((m) => ({ ...m, [r.run_id]: r.status })); if (r.status !== 'running') void loadApprovals(); });
+    es.addEventListener('run', (e) => { const r = JSON.parse((e as MessageEvent).data); if (!r.depth) runIds.current.add(r.run_id); else childRuns.add(r.run_id); setRuns((m) => ({ ...m, [r.run_id]: r.status })); if (r.status !== 'running') void loadApprovals(); });
     es.addEventListener('delta', (e) => {
       const d = JSON.parse((e as MessageEvent).data);
       if (d.depth > 0) return;
@@ -218,6 +220,13 @@ export function Thread({ id }: { id: string }) {
     for (const k of Object.keys(m)) m[k].sort((a, b) => a.seq - b.seq);
     return m;
   }, [steps]);
+  // a subagent's steps, by the step of its caller that started it (they show nested under that step)
+  const nested = useMemo(() => {
+    const m: Record<string, Step[]> = {};
+    for (const s of Object.values(steps)) if (s.parent_step_id) (m[s.parent_step_id] ??= []).push(s);
+    for (const k of Object.keys(m)) m[k].sort((a, b) => (a.run_id === b.run_id ? a.seq - b.seq : a.run_id < b.run_id ? -1 : 1));
+    return m;
+  }, [steps]);
   const answered = new Set(messages.filter((m) => m.role !== 'user' && m.run_id).map((m) => m.run_id));
   const lastAsked = [...messages].reverse().find((m) => m.role === 'user' && m.run_id)?.run_id;
   const live = [...runIds.current].filter((r) => !answered.has(r) && (byRun[r]?.length || stream[r] !== undefined || think[r]
@@ -239,13 +248,13 @@ export function Thread({ id }: { id: string }) {
         <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span>{agentName && <a className="muted small" href={href(`agents/${agentName}`)}><AgentAvatar name={agentName} size={16} />{agentName}</a>}</div>
         {messages.map((m, i) => <div key={m.seq}>
           {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead agent={agentName} state="done" animate={seenLive.current.has(m.run_id)} />}
-          {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} />}
+          {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && !childRuns.has(m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} />}
           {!(data?.open_question && m.role !== 'user' && m.run_id === data.open_question.run_id && m.content?.trim() === data.open_question.question?.trim())
             && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
         </div>)}
         {live.map((r) => <div key={r}>
           {agentName && <TurnHead agent={agentName} state={mascotState(r)} />}
-          <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} />
+          <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} nested={nested} />
           {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><Markdown className="text answer cursor" text={stream[r]} /></div>}
         </div>)}
         {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !data?.open_question && <div>

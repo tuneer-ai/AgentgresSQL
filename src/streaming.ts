@@ -49,13 +49,29 @@ export function decodePartialString(s: string, start: number): string {
   return out;
 }
 
-/** Parse a text/event-stream body into {event, data} records. */
-export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<{ event: string; data: string }> {
+/** A stream that went quiet for longer than its idle limit. */
+export class StreamIdleError extends Error {
+  constructor(readonly idleMs: number) { super(`the stream sent nothing for ${Math.round(idleMs / 1000)} s`); this.name = 'StreamIdleError'; }
+}
+
+/**
+ * Parse a text/event-stream body into {event, data} records. With idleMs, a stream that sends nothing for that
+ * long is cancelled and StreamIdleError thrown: a server that keeps the connection open but stops sending would
+ * otherwise hold the caller forever.
+ */
+export async function* sseEvents(body: ReadableStream<Uint8Array>, idleMs?: number): AsyncGenerator<{ event: string; data: string }> {
   const reader = body.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  const read = () => {
+    if (!idleMs) return reader.read();
+    let t: NodeJS.Timeout | undefined;
+    const quiet = new Promise<never>((_, rej) => { // reject first: cancelling ends the pending read as done, which would otherwise win the race as a normal end
+    t = setTimeout(() => { rej(new StreamIdleError(idleMs)); void reader.cancel().catch(() => {}); }, idleMs); });
+    return Promise.race([reader.read(), quiet]).finally(() => clearTimeout(t));
+  };
   for (;;) {
-    const { value, done } = await reader.read();
+    const { value, done } = await read();
     if (value) buf += dec.decode(value, { stream: true });
     let i: number;
     while ((i = buf.indexOf('\n\n')) >= 0) {
