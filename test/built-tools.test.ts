@@ -278,9 +278,7 @@ describe('agents building their own tools', () => {
 
   it('runs an identical call made twice in one turn only once', async () => {
     const r = await run('dupper', null as any);
-    expect(r.answer).toEqual([
-      { status: 'committed', value: 2, message: null },
-      { status: 'blocked', value: null, message: 'duplicate_call: the same word_count call is already in this turn; its result comes once' },
-      { status: 'blocked', value: null, message: 'duplicate_call: the same word_count call is already in this turn; its result comes once' }]);
+    // the copies are dropped before they become steps, so the timeline shows one call
+    expect(r.answer).toEqual([{ status: 'committed', value: 2, message: null }]);
   }, 60000);
 });

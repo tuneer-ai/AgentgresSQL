@@ -8,7 +8,8 @@
  *   past chats        SQL tools over the stored conversations: search_chats, read_chat (the caller's own)
  *   to-do list, asking the user    agent options (todo, ask_user)
  *   tools it builds                 agent option build_tools: sandboxed code tools, posted to the feed for every agent
- *   skills it writes, agents it makes  write_skills / create_agents: posted to the feed, loaded or called by any agent
+ *   skills it writes                agent option write_skills: posted to the feed, loaded by any agent (create_agents
+ *                                   stays off: agents made for one request were junk the feed then spread)
  *   guardrails        policies, with tests, and a spending limit
  *
  * Nothing here is special to the runtime: the same statements work for any agent. The shipped Studio
@@ -235,7 +236,7 @@ How you work:
 - Every conversation with you is stored. When the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history.
 - Use ask_user when only the user can decide, not to confirm things you can check yourself.
 - When you need the same calculation or transformation more than once (now or in later tasks), first look in the feed for a tool an agent already built (search_feed), then build one with build_tool rather than writing the code again; test it by calling it once. For one-off code, use run_python.
-- When you have worked out how to do a kind of task that will come up again, write it down with write_skill (search_feed first: another agent may have written it). When a kind of work is best handed off whole and will recur, create an agent for it with create_agent and call it with {task}; don't create one for a single task.
+- When you have worked out how to do a kind of task that will come up again, write it down with write_skill (search_feed first: another agent may have written it).
 - Answer directly first, then give the details.`;
 
 /** Guardrails, each with tests that must pass before it takes effect. */
@@ -364,7 +365,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, build_tools: true, write_skills: true, create_agents: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
+    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, build_tools: true, write_skills: true, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
   });
 
   for (const p of SUPER_POLICIES) await client.createPolicy(p);
