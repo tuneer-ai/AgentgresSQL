@@ -141,6 +141,7 @@ BEGIN
   WHERE wait_id = w.wait_id;
   UPDATE agentsql.steps SET status = 'committed', result = jsonb_build_object('answer', content), ended_at = clock_timestamp()
   WHERE step_id = w.step_id AND status = 'running';
+  PERFORM agentsql.credit_person_wait(p_run, w.created_at);   -- waiting for the answer isn't the run's time
   IF NOT EXISTS (SELECT 1 FROM agentsql.waits WHERE run_id = p_run AND NOT resolved AND kind <> 'timer')
      AND NOT EXISTS (SELECT 1 FROM agentsql.steps WHERE run_id = p_run AND status = 'awaiting_approval') THEN
     UPDATE agentsql.runs SET status = 'runnable' WHERE run_id = p_run AND status = 'waiting';

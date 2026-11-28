@@ -604,6 +604,7 @@ BEGIN
   IF ap.approval_id IS NULL THEN PERFORM agentsql.raise('AS320', 'approval not found or already decided'); END IF;
   -- a draft's approval doesn't hold up its run: it decides the draft, nothing in the run
   IF ap.policy_name = 'tool_draft' THEN PERFORM agentsql.decide_tool_draft(ap); RETURN; END IF;
+  PERFORM agentsql.credit_person_wait(ap.run_id, ap.created_at);   -- waiting for the decision isn't the run's time
   PERFORM agentsql.regate_step(ap.step_id);
 END $$;
 
@@ -669,6 +670,33 @@ BEGIN
   RETURN oid;
 END $$;
 
+-- ---------------------------------------------------------------- time spent waiting on a person
+-- A run's deadline is for its work. Waiting for someone to answer a question (ask_user) or decide an approval
+-- isn't work: while a run, or any subagent under it, waits on a person it isn't timed out, and when the answer
+-- or decision comes, the run and every run above it get the time they waited back. Otherwise a question asked
+-- near the deadline, or answered after a coffee, ends the run, and the answer starts a new run that knows
+-- nothing of the old one. (Approvals still expire on their own: approvals.expires_at.)
+CREATE OR REPLACE FUNCTION agentsql.awaiting_person(p_run uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  WITH RECURSIVE tree AS (
+    SELECT run_id FROM agentsql.runs WHERE run_id = p_run
+    UNION ALL
+    SELECT c.run_id FROM agentsql.runs c JOIN tree t ON c.parent_run_id = t.run_id WHERE NOT agentsql.is_terminal(c.status)
+  )
+  SELECT EXISTS (SELECT 1 FROM agentsql.waits w JOIN tree USING (run_id) WHERE w.kind = 'user_reply' AND NOT w.resolved)
+      OR EXISTS (SELECT 1 FROM agentsql.approvals a JOIN tree USING (run_id) WHERE a.status = 'pending' AND a.policy_name <> 'tool_draft')
+$$;
+
+-- give a run, and the runs above it, back the time since `since`
+CREATE OR REPLACE FUNCTION agentsql.credit_person_wait(p_run uuid, since timestamptz) RETURNS void LANGUAGE sql AS $$
+  WITH RECURSIVE up AS (
+    SELECT run_id, parent_run_id FROM agentsql.runs WHERE run_id = p_run
+    UNION ALL
+    SELECT p.run_id, p.parent_run_id FROM agentsql.runs p JOIN up ON p.run_id = up.parent_run_id
+  )
+  UPDATE agentsql.runs r SET deadline_at = r.deadline_at + greatest(clock_timestamp() - since, interval '0')
+  FROM up WHERE r.run_id = up.run_id AND r.deadline_at IS NOT NULL AND NOT agentsql.is_terminal(r.status)
+$$;
+
 -- ---------------------------------------------------------------- reaper
 CREATE OR REPLACE FUNCTION agentsql.exec_reap() RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE leases int; timers int; expired int := 0; deadlines int := 0; ap agentsql.approvals; w record; t record;
@@ -693,7 +721,9 @@ BEGIN
   END LOOP;
 
   FOR t IN UPDATE agentsql.runs SET status = 'timed_out', status_reason = 'deadline passed'
-           WHERE NOT agentsql.is_terminal(status) AND deadline_at < now() RETURNING run_id LOOP
+           WHERE NOT agentsql.is_terminal(status) AND deadline_at < now()
+             AND NOT agentsql.awaiting_person(run_id)   -- the time it waits on a person is given back (see above)
+           RETURNING run_id LOOP
     deadlines := deadlines + 1;
     -- nothing should keep working, or wait for a decision, on behalf of a run that has ended
     UPDATE agentsql.steps SET status = 'cancelled' WHERE run_id = t.run_id AND status IN ('proposed','allowed','running','awaiting_approval');
