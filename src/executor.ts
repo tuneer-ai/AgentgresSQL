@@ -615,8 +615,19 @@ export class Executor {
       this.emit('model_call', runId, { usage: t.usage, tools: (t.toolCalls ?? []).map((c) => c.name), final: !!t.final, truncated: !!t.truncated });
 
       if (t.truncated) {
+        // Each cut-off turn was already retried with up to 16x the output budget, which on a slow model is minutes
+        // of writing. A second one in a row means the model is still trying to write something too long in one
+        // reply (a whole report or page as its answer): stop, rather than spend the run's time writing it again.
+        const files = ctx.tools.some((x) => x.name === 'write_file');
+        const prev = ctx.steps[ctx.steps.length - 1];
+        if (prev?.kind === 'note' && prev.args?.reason === 'max_tokens') {
+          await this.finish(runId, 'failed', 'answers were cut off by the output limit twice in a row: what was asked for is too long for one '
+            + 'reply' + (files ? '. Write long content to a file with write_file and answer with its path' : '; ask for something shorter, or for it to be written to a file'));
+          return;
+        }
         await this.note(ctx, 'note', 'Your last response was cut off by the output limit before it was complete, so none of it was used. '
-          + 'Give a shorter answer, or split the work into smaller steps.', { source: 'system', reason: 'max_tokens' });
+          + (files ? 'Write long content (a report, page or data) to a file with write_file and answer with its path and a short summary. '
+                   : 'Give a shorter answer, or split the work into smaller steps.'), { source: 'system', reason: 'max_tokens' });
         continue;
       }
 
