@@ -6,8 +6,10 @@ import { AgentAvatar, KindIcon, Markdown, Value, dur, href, useQuery } from '../
 export type ActStep = {
   step_id: string; run_id: string; seq: number; depth?: number; kind: string; tool?: string | null; tool_name?: string | null; status: string;
   args?: any; result?: any; error?: any; message?: string; thought?: string | null; policy_result?: any[]; latency_ms?: number | null;
-  started_at?: string | null; ended_at?: string | null;
+  started_at?: string | null; ended_at?: string | null; parent_step_id?: string | null;
 };
+/** Subagents' steps seen live, by the step of the caller that started them. */
+export type Nested = Record<string, ActStep[]>;
 
 type Item =
   | { type: 'thought'; key: string; text: string; streaming?: boolean }
@@ -48,7 +50,7 @@ function items(steps: ActStep[], streaming?: string): Item[] {
 }
 
 /** What a run did before it answered: reasoning and tool calls, collapsed to one line once it's done. */
-export function RunActivity({ runId, live, thinking, running }: { runId: string; live?: ActStep[]; thinking?: string; running?: boolean }) {
+export function RunActivity({ runId, live, thinking, running, nested }: { runId: string; live?: ActStep[]; thinking?: string; running?: boolean; nested?: Nested }) {
   const tools = useQuery<any[]>('tools').data ?? [];
   const full = useQuery<any>(running ? null : 'run', { id: runId, done: running ? 0 : 1 }).data;
   const [open, setOpen] = useState<boolean | null>(null);
@@ -58,6 +60,9 @@ export function RunActivity({ runId, live, thinking, running }: { runId: string;
   const agentOf = (s: ActStep) => tools.find((t) => t.name === nameOf(s))?.target?.agent as string | undefined;
   const calls = list.filter((i): i is Extract<Item, { type: 'tool' }> => i.type === 'tool');
   if (!running && !list.length) return null;
+  if (full?.parent_run_id) return null;   // a subagent's run shows nested under its caller's step, not on its own
+  // a finished run's subagents, by the step that started them (their steps are loaded when that row opens)
+  const childOf: Record<string, string> = Object.fromEntries((full?.children ?? []).filter((c: any) => c.parent_step_id).map((c: any) => [c.parent_step_id, c.run_id]));
 
   const isOpen = open ?? !!running;
   const bad = calls.filter((c) => ['failed', 'blocked'].includes(c.step.status));
@@ -82,7 +87,7 @@ export function RunActivity({ runId, live, thinking, running }: { runId: string;
     </button>
     {isOpen && <div className="act-body">
       {list.map((it) => it.type === 'tool'
-        ? <ToolRow key={it.key} s={it.step} count={it.count} kind={kindOf(it.step)} agent={agentOf(it.step)} />
+        ? <ToolRow key={it.key} s={it.step} count={it.count} kind={kindOf(it.step)} agent={agentOf(it.step)} nested={nested} childRun={childOf[it.step.step_id]} tools={tools} />
         : <ThoughtRow key={it.key} text={it.text} plan={it.type === 'plan'} streaming={it.type === 'thought' && it.streaming} />)}
       {running && !list.length && <div className="ai"><span className="ai-icon"><LoaderCircle size={13} className="spin" /></span><div className="ai-main"><div className="ai-head static muted">Starting…</div></div></div>}
       {!running && <a className="act-run" href={href(`runs/${runId}`)}>Open the full run<ExternalLink size={12} /></a>}
@@ -105,8 +110,10 @@ function ThoughtRow({ text, plan, streaming }: { text: string; plan?: boolean; s
   </div>;
 }
 
-function ToolRow({ s, count, kind, agent }: { s: ActStep; count: number; kind: string; agent?: string }) {
+function ToolRow({ s, count, kind, agent, nested, childRun, tools }: { s: ActStep; count: number; kind: string; agent?: string; nested?: Nested; childRun?: string; tools?: any[] }) {
   const [open, setOpen] = useState(false);
+  const sub = kind === 'agent' ? (nested?.[s.step_id] ?? []) : [];
+  const working = s.status === 'running';
   const pending = !['committed', 'failed', 'blocked', 'awaiting_approval', 'cancelled', 'compensated'].includes(s.status);
   const err = errText(s);
   const policies = (s.policy_result ?? []).filter((p: any) => p.outcome && p.outcome !== 'pass');
@@ -126,13 +133,47 @@ function ToolRow({ s, count, kind, agent }: { s: ActStep; count: number; kind: s
         {open ? <ChevronDown size={13} className="act-chev" /> : <ChevronRight size={13} className="act-chev" />}
       </button>
       {err && !open && <div className="ai-err">{err}</div>}
+      {/* a subagent at work: its steps as they happen, so a long wait shows what it is doing */}
+      {kind === 'agent' && working && !open && <SubSteps live={sub} tools={tools ?? []} nested={nested} working />}
       {open && <div className="ai-detail">
         {s.args !== undefined && <div><div className="ai-label">Input</div><Value v={s.args ?? {}} tool={nameOf(s)} /></div>}
         {s.result !== undefined && s.result !== null && <div><div className="ai-label">Output</div><Value v={s.result} tool={nameOf(s)} /></div>}
         {err && <div><div className="ai-label">{s.status === 'blocked' ? 'Why it was blocked' : 'Error'}</div><div className="ai-err">{err}</div></div>}
         {policies.length > 0 && <div><div className="ai-label">Policy decisions</div>{policies.map((p: any, i: number) => <div key={i} className="row small"><ShieldAlert size={12} /><code>{p.policy}</code><span className="muted">{p.outcome}</span></div>)}</div>}
         {kind === 'skill' && s.args?.name && <div className="row small muted"><BookOpen size={12} />skill {String(s.args.name)}</div>}
+        {kind === 'agent' && (sub.length > 0 || childRun) && <div><div className="ai-label">What {agent ?? nameOf(s)} did</div>
+          {childRun && !working ? <ChildRunSteps runId={childRun} tools={tools ?? []} /> : <SubSteps live={sub} tools={tools ?? []} nested={nested} working={working} />}</div>}
       </div>}
     </div>
+  </div>;
+}
+
+/** A subagent's own steps, compact: reasoning, calls (nested further for its own subagents) and failures. */
+function SubSteps({ live, tools, working, nested }: { live: ActStep[]; tools: any[]; working?: boolean; nested?: Nested }) {
+  const list = items(live);
+  const kindOf = (x: ActStep) => x.kind === 'subagent' ? 'agent' : tools.find((t) => t.name === nameOf(x))?.kind ?? BUILTIN_KIND[nameOf(x)] ?? 'builtin';
+  const agentOf = (x: ActStep) => tools.find((t) => t.name === nameOf(x))?.target?.agent as string | undefined;
+  return <div className="sub-steps">
+    {list.map((it) => it.type === 'tool'
+      ? <ToolRow key={it.key} s={it.step} count={it.count} kind={kindOf(it.step)} agent={agentOf(it.step)} nested={nested} tools={tools} />
+      : <ThoughtRow key={it.key} text={it.text} plan={it.type === 'plan'} />)}
+    {working && <div className="sub-wait"><LoaderCircle size={12} className="spin" />{list.length ? 'still working…' : 'starting…'}</div>}
+  </div>;
+}
+
+/** A finished subagent's steps, loaded from its run. */
+function ChildRunSteps({ runId, tools }: { runId: string; tools: any[] }) {
+  const r = useQuery<any>('run', { id: runId }).data;
+  if (!r) return <div className="sub-wait"><LoaderCircle size={12} className="spin" />loading…</div>;
+  const childOf: Record<string, string> = Object.fromEntries((r.children ?? []).filter((c: any) => c.parent_step_id).map((c: any) => [c.parent_step_id, c.run_id]));
+  const list = items((r.steps ?? []) as ActStep[]);
+  const kindOf = (x: ActStep) => x.kind === 'subagent' ? 'agent' : tools.find((t) => t.name === nameOf(x))?.kind ?? BUILTIN_KIND[nameOf(x)] ?? 'builtin';
+  const agentOf = (x: ActStep) => tools.find((t) => t.name === nameOf(x))?.target?.agent as string | undefined;
+  return <div className="sub-steps">
+    {list.map((it) => it.type === 'tool'
+      ? <ToolRow key={it.key} s={it.step} count={it.count} kind={kindOf(it.step)} agent={agentOf(it.step)} childRun={childOf[it.step.step_id]} tools={tools} />
+      : <ThoughtRow key={it.key} text={it.text} plan={it.type === 'plan'} />)}
+    {!list.length && <div className="sub-wait">No steps.</div>}
+    <div className="sub-wait">{r.agent_name} {r.status === 'succeeded' ? 'finished' : `ended: ${r.status}${r.status_reason ? ` (${r.status_reason})` : ''}`}</div>
   </div>;
 }

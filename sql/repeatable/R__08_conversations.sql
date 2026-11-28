@@ -361,7 +361,7 @@ BEGIN
   prev := coalesce(current_setting('agentsql.internal', true), '');
   PERFORM set_config('agentsql.internal', '1', true);
   PERFORM agentsql.emit_event(NEW.thread_id, jsonb_build_object('type', 'run', 'run_id', NEW.run_id, 'thread_id', NEW.thread_id,
-            'status', NEW.status, 'reason', NEW.status_reason, 'agent', NEW.agent_name, 'depth', NEW.depth));
+            'status', NEW.status, 'reason', NEW.status_reason, 'agent', NEW.agent_name, 'depth', NEW.depth, 'parent_step_id', NEW.parent_step_id));
   IF NEW.parent_run_id IS NULL AND agentsql.is_terminal(NEW.status) AND NOT agentsql.is_terminal(OLD.status) THEN
     IF NEW.status = 'succeeded' THEN
       PERFORM agentsql.post_message(NEW.thread_id, 'agent', agentsql.reply_text(NEW.output), NEW.run_id, jsonb_build_object('kind', 'answer', 'output', NEW.output));
@@ -418,15 +418,15 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.steps_event() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE th uuid; dep int; prev text;
+DECLARE th uuid; dep int; pstep uuid; prev text;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.status = OLD.status THEN RETURN NULL; END IF;
-  SELECT thread_id, depth INTO th, dep FROM agentsql.runs WHERE run_id = NEW.run_id;
+  SELECT thread_id, depth, parent_step_id INTO th, dep, pstep FROM agentsql.runs WHERE run_id = NEW.run_id;
   IF th IS NULL THEN RETURN NULL; END IF;   -- only conversation runs publish step events
   prev := coalesce(current_setting('agentsql.internal', true), '');
   PERFORM set_config('agentsql.internal', '1', true);
   PERFORM agentsql.emit_event(th, jsonb_build_object('type', 'step', 'run_id', NEW.run_id, 'thread_id', th, 'step_id', NEW.step_id,
-            'seq', NEW.seq, 'depth', dep, 'kind', NEW.kind, 'tool', NEW.tool_name, 'status', NEW.status,
+            'seq', NEW.seq, 'depth', dep, 'parent_step_id', pstep, 'kind', NEW.kind, 'tool', NEW.tool_name, 'status', NEW.status,
             'args', CASE WHEN octet_length(coalesce(NEW.args::text, '')) <= 2000 THEN NEW.args END,
             'message', (SELECT string_agg(p->>'message', '; ') FROM jsonb_array_elements(NEW.policy_result) p WHERE p->>'outcome' NOT IN ('pass','warn')),
             'error', CASE WHEN NEW.error IS NOT NULL THEN left(coalesce(NEW.error->>'message', NEW.error::text), 500) END));

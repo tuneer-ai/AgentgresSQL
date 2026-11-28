@@ -140,7 +140,11 @@ BEGIN
       coalesce(agentsql.run_memory_option(p_opts), a.memory_mode), (p_opts->>'replay_of')::uuid,
       coalesce(p_opts->>'sandbox', parent.sandbox_mode, 'live'), coalesce(p_opts->'mocks', parent.mocks),
       p_opts->>'idempotency_key', coalesce(p_opts->'tags', '{}'),
-      coalesce((p_opts->>'budget_usd')::numeric, a.budget_usd), now() + a.timeout,
+      coalesce((p_opts->>'budget_usd')::numeric, a.budget_usd),
+      -- a subagent ends at least 2 minutes before its parent (and has at least 1), so the parent gets a turn
+      -- to answer with what it has, rather than timing out while it waits
+      CASE WHEN parent.deadline_at IS NULL THEN now() + a.timeout
+           ELSE least(now() + a.timeout, greatest(now() + interval '1 minute', parent.deadline_at - interval '2 minutes')) END,
       coalesce((p_opts->>'thread_id')::uuid, parent.thread_id))
   RETURNING * INTO r;
 
