@@ -20,7 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export interface PythonResult { value: unknown; logs: string[] }
+/** files: with files passed in, those the code created or changed (text), and binary ones it skipped. */
+export interface PythonResult { value: unknown; logs: string[]; files?: { changed: Record<string, string>; skipped: string[] } }
 export class PythonError extends Error {
   constructor(message: string, readonly kind: 'timeout' | 'code_error' | 'sandbox_error') { super(message); }
 }
@@ -94,10 +95,40 @@ class _Block(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, _Block())
 def __agentsql_json(v):
     return json.dumps(v, default=str)
+import os as _os, shutil as _shutil
+def __agentsql_files_in(files):
+    # the task's files, in a folder of their own that the code runs in
+    _shutil.rmtree('/work', ignore_errors=True)
+    _os.makedirs('/work')
+    for p, c in json.loads(files).items():
+        full = _os.path.join('/work', p)
+        _os.makedirs(_os.path.dirname(full), exist_ok=True)
+        with open(full, 'w', encoding='utf-8') as f:
+            f.write(c)
+    _os.chdir('/work')
+def __agentsql_files_out(files):
+    # files the code created or changed (text only), then the folder is cleared for the next call
+    before = json.loads(files); changed = {}; skipped = []
+    for root, _, names in _os.walk('/work'):
+        for n in names:
+            full = _os.path.join(root, n); rel = _os.path.relpath(full, '/work')
+            with open(full, 'rb') as f:
+                data = f.read()
+            try:
+                text = data.decode('utf-8')
+            except UnicodeDecodeError:
+                skipped.append(rel); continue
+            if before.get(rel) != text:
+                changed[rel] = text
+    _os.chdir('/')
+    _shutil.rmtree('/work', ignore_errors=True)
+    return json.dumps({'changed': changed, 'skipped': skipped})
 ` + '`' + String.raw`);
 const toJson = py.globals.get('__agentsql_json');
+const filesIn = py.globals.get('__agentsql_files_in');
+const filesOut = py.globals.get('__agentsql_files_out');
 const dict = py.globals.get('dict');
-py.globals.delete('__agentsql_json');
+for (const k of ['__agentsql_json', '__agentsql_files_in', '__agentsql_files_out']) py.globals.delete(k);
 send({ ready: true });
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -105,16 +136,22 @@ for await (const line of rl) {
   const req = JSON.parse(line);
   logs = [];
   const g = dict();
+  const files = req.files ? JSON.stringify(req.files) : null;
+  let out = null;
   try {
+    if (files) filesIn(files);
     const input = py.toPy(req.input ?? null);
     g.set('input', input); g.set('args', input);
     const r = py.runPython(req.code, { globals: g });
     const json = toJson(r);
     if (r && typeof r.destroy === 'function') r.destroy();
-    send({ id: req.id, ok: true, value: JSON.parse(json), logs });
+    if (files) out = JSON.parse(filesOut(files));
+    send({ id: req.id, ok: true, value: JSON.parse(json), logs, ...(out ? { files: out } : {}) });
   } catch (e) {
     const msg = String(e && e.message || e).trim().split('\n').filter(Boolean);
-    send({ id: req.id, ok: false, error: msg[msg.length - 1] ?? 'error', detail: msg.slice(-6).join('\n'), logs });
+    // files written before the error are kept too: a long script that fails at the end shouldn't lose them
+    if (files && !out) { try { out = JSON.parse(filesOut(files)); } catch {} }
+    send({ id: req.id, ok: false, error: msg[msg.length - 1] ?? 'error', detail: msg.slice(-6).join('\n'), logs, ...(out ? { files: out } : {}) });
   } finally {
     g.destroy();
   }
@@ -191,14 +228,15 @@ export class PythonSandbox {
     });
   }
 
-  /** Run code with `input` (and its alias `args`) set; the value of the last expression is returned. */
-  run(code: string, input: unknown, timeoutMs = 5000): Promise<PythonResult> {
-    const job = this.queue.then(() => this.runNow(code, input, timeoutMs));
+  /** Run code with `input` (and its alias `args`) set; the value of the last expression is returned. With files,
+   *  the code runs in a folder holding them, and the files it creates or changes come back. */
+  run(code: string, input: unknown, timeoutMs = 5000, files?: Record<string, string>): Promise<PythonResult> {
+    const job = this.queue.then(() => this.runNow(code, input, timeoutMs, files));
     this.queue = job.catch(() => undefined);
     return job;
   }
 
-  private async runNow(code: string, input: unknown, timeoutMs: number): Promise<PythonResult> {
+  private async runNow(code: string, input: unknown, timeoutMs: number, files?: Record<string, string>): Promise<PythonResult> {
     if (!this.proc) this.start();
     await this.ready;
     const proc = this.proc!;
@@ -217,10 +255,10 @@ export class PythonSandbox {
         clearTimeout(timer);
         proc.off('exit', onExit);
         this.listeners.delete(id);
-        if (m.ok) resolve({ value: m.value, logs: m.logs });
-        else reject(Object.assign(new PythonError(m.error, 'code_error'), { detail: m.detail, logs: m.logs }));
+        if (m.ok) resolve({ value: m.value, logs: m.logs, ...(m.files ? { files: m.files } : {}) });
+        else reject(Object.assign(new PythonError(m.error, 'code_error'), { detail: m.detail, logs: m.logs, files: m.files }));
       });
-      proc.stdin.write(JSON.stringify({ id, code, input }) + '\n');
+      proc.stdin.write(JSON.stringify({ id, code, input, ...(files ? { files } : {}) }) + '\n');
     });
   }
 
