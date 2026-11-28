@@ -133,6 +133,7 @@ export function Thread({ id }: { id: string }) {
   const toast = useToast();
   const { data, reload } = useQuery<any>('thread', { id });
   const [messages, setMessages] = useState<any[]>([]);
+  const [justAnswered, setJustAnswered] = useState<string | null>(null);   // run|question answered here, before the reload shows it
   const [steps, setSteps] = useState<Record<string, Step>>({});
   const [stream, setStream] = useState<Record<string, string>>({});
   const [think, setThink] = useState<Record<string, string>>({});   // reasoning streamed since the run's last step
@@ -210,6 +211,7 @@ export function Thread({ id }: { id: string }) {
   const send = async () => {
     if (!msg.trim()) return;
     const t = msg; setMsg('');
+    if (question) setJustAnswered(`${question.run_id}|${question.question}`);   // a typed answer, the same as a clicked one
     await act(() => api.a('send_message', { thread_id: id, text: t }));
   };
 
@@ -227,10 +229,14 @@ export function Thread({ id }: { id: string }) {
     for (const k of Object.keys(m)) m[k].sort((a, b) => (a.run_id === b.run_id ? a.seq - b.seq : a.run_id < b.run_id ? -1 : 1));
     return m;
   }, [steps]);
-  const answered = new Set(messages.filter((m) => m.role !== 'user' && m.run_id).map((m) => m.run_id));
+  // a run has answered once it posts a reply; a question it asked doesn't count (once answered, it carries on)
+  const answered = new Set(messages.filter((m) => m.role !== 'user' && m.run_id && m.meta?.kind !== 'question').map((m) => m.run_id));
+  // the question on screen, unless it was just answered here (the card goes at once, not at the next reload)
+  const question = data?.open_question && `${data.open_question.run_id}|${data.open_question.question}` !== justAnswered ? data.open_question : null;
   const lastAsked = [...messages].reverse().find((m) => m.role === 'user' && m.run_id)?.run_id;
   const live = [...runIds.current].filter((r) => !answered.has(r) && (byRun[r]?.length || stream[r] !== undefined || think[r]
-    || ['pending', 'running', 'runnable', 'waiting'].includes(runs[r] ?? '') || (r === lastAsked && !runs[r])));
+    || ['pending', 'running', 'runnable', 'waiting'].includes(runs[r] ?? '') || (r === lastAsked && !runs[r]))
+    && r !== question?.run_id);   // waiting on the person: the question card says so
   // the mascot's face: working while a tool call is in flight or the answer is being written, thinking otherwise
   for (const r of live) seenLive.current.add(r);
   const mascotState = (r: string): MascotState => stream[r] || (byRun[r] ?? []).some((s) => !s.depth && s.tool && !['committed', 'failed', 'blocked', 'cancelled', 'compensated'].includes(s.status)) ? 'working' : 'thinking';
@@ -248,8 +254,9 @@ export function Thread({ id }: { id: string }) {
         <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span>{agentName && <a className="muted small" href={href(`agents/${agentName}`)}><AgentAvatar name={agentName} size={16} />{agentName}</a>}</div>
         {messages.map((m, i) => <div key={m.seq}>
           {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead agent={agentName} state="done" animate={seenLive.current.has(m.run_id)} />}
-          {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && !childRuns.has(m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} />}
-          {!(data?.open_question && m.role !== 'user' && m.run_id === data.open_question.run_id && m.content?.trim() === data.open_question.question?.trim())
+          {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && !childRuns.has(m.run_id)
+            && !live.includes(m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} />}
+          {!(question && m.role !== 'user' && m.run_id === question.run_id && m.content?.trim() === question.question?.trim())
             && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
         </div>)}
         {live.map((r) => <div key={r}>
@@ -257,17 +264,18 @@ export function Thread({ id }: { id: string }) {
           <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} nested={nested} />
           {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><Markdown className="text answer cursor" text={stream[r]} /></div>}
         </div>)}
-        {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !data?.open_question && <div>
+        {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !question && <div>
           <TurnHead agent={agentName} state="thinking" /><RunActivity runId="" running />
         </div>}
         {approvals.filter((x) => x.status === 'pending').map((ap) => <ApprovalCard key={ap.approval_id} ap={ap} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />)}
-        {data?.open_question && <QuestionCard q={data.open_question} onAnswer={(t) => { setMsg(''); void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
+        {question && <QuestionCard q={question} onAnswer={(t) => { setMsg(''); setJustAnswered(`${question.run_id}|${question.question}`);
+          void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
         <div ref={end} />
       </div>
     </div>
     <div className="chat-foot">
       <div className="composer small">
-        <textarea value={msg} placeholder={data?.open_question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44 }}
+        <textarea value={msg} placeholder={question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44 }}
           title="Messages sent while the agent works are queued for it"
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
         <div className="composer-bar">
