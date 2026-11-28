@@ -196,6 +196,12 @@ BEGIN
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'create_agent', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
+  -- Sub-agents share the task's workspace (it is keyed by the root run), so a created agent also gets the
+  -- creator's workspace tools: without write_file, a sub-agent asked for a report or page must write it all
+  -- into its answer, which runs past the output limit turn after turn.
+  tools := tools || ARRAY(SELECT t.name FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
+                            AND t.name = ANY (a.tools) AND t.kind = 'sql' AND t.body LIKE '%:root_run_id%'
+                            AND NOT t.name = ANY (tools) ORDER BY t.name);
   PERFORM agentsql.making_as(r, a, true, prev);
   BEGIN
     v := agentsql.create_agent(nm, coalesce(p_args->>'model', a.model), p_args->>'instructions', tools, NULL,
