@@ -125,7 +125,7 @@ DECLARE
   max_agents int := coalesce((a.options->>'max_created_agents')::int, 10);
   other_agent agentsql.agents; other_tool agentsql.tools; x text;
 BEGIN
-  IF coalesce((a.options->>'create_agents')::boolean, false) IS NOT TRUE THEN
+  IF coalesce(a.options->>'create_agents' IN ('true', 'always'), false) IS NOT TRUE THEN
     RETURN format('agent %s can''t create agents (agent option create_agents is off)', a.name);
   END IF;
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN

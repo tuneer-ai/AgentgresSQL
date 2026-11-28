@@ -57,7 +57,7 @@ export class AgentSQL {
                            /** The agent may write skills (write_skill), posted to the feed. Limits: max_written_skills (20), max_written_skill_bytes (20000). */
                            write_skills?: boolean; max_written_skills?: number; max_written_skill_bytes?: number;
                            /** The agent may create agents (create_agent), posted to the feed and called like tools. Limits: max_created_agents (10), max_created_agent_bytes (20000). */
-                           create_agents?: boolean; max_created_agents?: number; max_created_agent_bytes?: number;
+                           create_agents?: boolean | 'always'; max_created_agents?: number; max_created_agent_bytes?: number;
                            checks?: ({ name: string; message?: string } & ({ sql: string } | { code: string; timeout_ms?: number }))[]; max_revisions?: number;
                            require_eval?: { eval: string; op?: '>=' | '>'; threshold: number } }) {
     const { name, model, instructions, tools, output_schema, ...options } = def;
