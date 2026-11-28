@@ -16,9 +16,30 @@ $$;
 -- reaches nothing (no network, no files, no database), and the tools that call agents agents created
 -- (with grants enforced, calling one still needs INVOKE on its agent). The model is shown another
 -- agent's only once the run finds it in the feed (search_feed); the agent that made one always sees it.
+-- Whether what agents made is still worth offering, judged by how it has done (feed uses count as worked only
+-- when the request succeeded): used three times and worked less than half the time, it isn't; an agent is
+-- offered once it has proved itself (helped a request that succeeded, or was made from one by the after-run
+-- review), so one made in a run that then failed stays out.
+CREATE OR REPLACE FUNCTION agentsql.feed_post_reliable(f agentsql.feed_posts) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT NOT (f.uses >= 3 AND f.successes * 2 < f.uses)
+$$;
+CREATE OR REPLACE FUNCTION agentsql.feed_post_usable(f agentsql.feed_posts) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT agentsql.feed_post_reliable(f)
+     AND (f.kind <> 'agent' OR f.successes > 0
+          OR EXISTS (SELECT 1 FROM agentsql.runs m JOIN agentsql.runs root ON root.run_id = m.root_run_id
+                     WHERE m.run_id = f.made_in_run AND root.status = 'succeeded'
+                       AND NOT EXISTS (SELECT 1 FROM agentsql.outcomes o WHERE o.run_id = root.run_id AND o.success = false)))
+$$;
+
+-- The tools agents made that any run may use without having them attached. Only ones with a record that
+-- isn't bad (an agent not yet proven can still be used, e.g. in the run that made it; the feed doesn't offer it):
+-- a broken built tool (the "string" tool DeepSeek made, failing every call) was attached to every run and
+-- called again and again, whatever the feed said of it.
 CREATE OR REPLACE FUNCTION agentsql.agent_built_tools(p_tenant text, a agentsql.agents) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
   WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind IN ('code', 'agent', 'function')
+    AND NOT EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = t.tenant_id AND f.name = t.name
+                      AND f.kind = CASE t.kind WHEN 'agent' THEN 'agent' ELSE 'tool' END AND NOT agentsql.feed_post_reliable(f))
 $$;
 
 -- ---------------------------------------------------------------- Python packages
@@ -438,14 +459,7 @@ BEGIN
     FROM agentsql.feed_posts f LEFT JOIN meaning m USING (post_id)
     WHERE f.tenant_id = r.tenant_id AND (p_kind IS NULL OR f.kind = p_kind)
       AND (m.similarity IS NOT NULL OR (tsq IS NOT NULL AND to_tsvector('simple', replace(agentsql.feed_text(f), '_', ' ')) @@ tsq))
-      -- used three times and worked less than half the time: not offered again (its maker can remake it)
-      AND NOT (f.uses >= 3 AND f.successes * 2 < f.uses)
-      -- an agent is offered once it has proved itself: it helped a request that succeeded, or it was made
-      -- from one (the after-run review); one made in a run that then failed stays out
-      AND (f.kind <> 'agent' OR f.successes > 0
-           OR EXISTS (SELECT 1 FROM agentsql.runs m JOIN agentsql.runs root ON root.run_id = m.root_run_id
-                      WHERE m.run_id = f.made_in_run AND root.status = 'succeeded'
-                        AND NOT EXISTS (SELECT 1 FROM agentsql.outcomes o WHERE o.run_id = root.run_id AND o.success = false)))
+      AND agentsql.feed_post_usable(f)
       -- still there, as what was posted: an agent-built code tool, an agent-written active skill, or an
       -- agent-created agent with the tool that calls it
       AND CASE f.kind
