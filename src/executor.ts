@@ -1074,8 +1074,15 @@ export class Executor {
 
     const madeUp = !!res;
     if (!res && tool.kind === 'agent') {
-      await this.db.query('SELECT agentsql.exec_spawn_children($1, $2, $3, $4, false)',
-        [s.step_id, this.id, JSON.stringify([{ agent: tool.target.agent, input: s.args }]), 'all']);
+      try {
+        await this.db.query('SELECT agentsql.exec_spawn_children($1, $2, $3, $4, false)',
+          [s.step_id, this.id, JSON.stringify([{ agent: tool.target.agent, input: s.args }]), 'all']);
+      } catch (e: any) {
+        // the agent can't be started (deleted, or not allowed): that call fails, not the whole run
+        if (!/^AS[1-4]\d\d:/.test(String(e?.message ?? ''))) throw e;
+        await this.record(s, { ok: false, error: { class: 'subagent_failed', message: String(e.message ?? e), retryable: false } }, Date.now() - t0);
+        return 'done';
+      }
       this.emit('subagent', run.run_id, { agent: tool.target.agent });
       return 'yield';
     }

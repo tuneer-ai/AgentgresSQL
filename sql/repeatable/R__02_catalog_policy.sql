@@ -687,6 +687,16 @@ BEGIN
       RETURN NEW;
     END IF;
     NEW.tool_version := tv; NEW.kind := tk;
+    -- an agent tool whose agent was deleted: the model is told, and the run goes on (spawning it would
+    -- fail the whole run; a remembered plan or an old feed post can still name it)
+    IF tk = 'subagent' AND NOT EXISTS (SELECT 1 FROM agentsql.tools x JOIN agentsql.agents g ON g.tenant_id = x.tenant_id
+                                         AND g.name = x.target->>'agent' AND g.is_current
+                                       WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current) THEN
+      NEW.status := 'blocked';
+      NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'unknown_agent', 'outcome', 'deny',
+        'message', format('The agent %s calls no longer exists. Do this part yourself with your other tools.', left(NEW.tool_name, 100))));
+      RETURN NEW;
+    END IF;
   END IF;
 
   -- A plan that needs sign-off waits for a human before the agent acts (agent option plan_approval).

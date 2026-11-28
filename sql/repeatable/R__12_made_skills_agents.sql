@@ -235,6 +235,11 @@ BEGIN
   EXECUTE format('SELECT 1 FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2 LIMIT 1', TG_TABLE_SCHEMA, TG_TABLE_NAME) USING OLD.tenant_id, OLD.name;
   IF NOT FOUND THEN
     DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind = TG_ARGV[0] AND f.name = OLD.name;
+    -- and an agent that agents made takes the tool that called it along
+    IF TG_ARGV[0] = 'agent' AND OLD.built_by_agent IS NOT NULL THEN
+      DELETE FROM agentsql.tools t WHERE t.tenant_id = OLD.tenant_id AND t.kind = 'agent' AND t.target->>'agent' = OLD.name
+        AND t.built_by_agent IS NOT NULL;
+    END IF;
   END IF;
   RETURN NULL;
 END $$;
