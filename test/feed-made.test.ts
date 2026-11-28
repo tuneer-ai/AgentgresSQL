@@ -67,7 +67,7 @@ beforeAll(async () => {
   await c.createAgent({ name: 'builder', model: 'scripted', instructions: 'help', tools: [], build_tools: true });
   await c.createAgent({ name: 'writer', model: 'scripted', instructions: 'help', tools: [], write_skills: true });
   await c.createAgent({ name: 'creator', model: 'scripted', instructions: 'help', tools: [], create_agents: true });
-  await c.createAgent({ name: 'plain', model: 'scripted', instructions: 'help', tools: [] });
+  await c.createAgent({ name: 'plain', model: 'scripted', instructions: 'help', tools: [], feed: true } as any);
   ex = new Executor({ db: c.db, id: 'ex-made', model: rec });
   await run('builder', { build: TALLY });
 }, 60000);

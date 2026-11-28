@@ -38,7 +38,7 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.agent_built_tools(p_tenant text, a agentsql.agents) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM agentsql.tools t
   WHERE t.tenant_id = p_tenant AND t.built_by_agent IS NOT NULL AND t.is_current AND t.kind IN ('code', 'agent', 'function')
-    AND a.options->>'feed' IS DISTINCT FROM 'false'   -- agent option feed: false: only what it was given
+    AND agentsql.uses_feed(a)   -- only agents that use the feed (off unless they opt in or contribute)
     AND NOT EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = t.tenant_id AND f.name = t.name
                       AND f.kind = CASE t.kind WHEN 'agent' THEN 'agent' ELSE 'tool' END AND NOT agentsql.feed_post_reliable(f))
 $$;

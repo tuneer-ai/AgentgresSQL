@@ -15,7 +15,7 @@ async function setup(scripts: Record<string, any>) {
   await c.createModel('scripted', 'scripted');
   for (const n of ['boss', 'helper', 'other']) await c.createTool({ name: n, kind: 'agent', description: n, params: [{ name: 'task', type: 'string' }], target: { agent: n } } as any);
   await c.createAgent({ name: 'boss', model: 'scripted', instructions: 'x', tools: ['helper', 'boss'] } as any);
-  await c.createAgent({ name: 'helper', model: 'scripted', instructions: 'x', tools: ['boss'] } as any);
+  await c.createAgent({ name: 'helper', model: 'scripted', instructions: 'x', tools: ['boss'], feed: true } as any);
   await c.createAgent({ name: 'other', model: 'scripted', instructions: 'x', tools: [] } as any);
   // an agent that agents made: callable by any agent at the top of a task
   await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'x', tools: [], create_agents: 'always' } as any);

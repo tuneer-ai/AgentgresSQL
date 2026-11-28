@@ -58,8 +58,8 @@ beforeAll(async () => {
   await c.createModel('scripted', 'scripted');
   await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'help', tools: [], build_tools: true });
   await c.createAgent({ name: 'other', model: 'scripted', instructions: 'help', tools: [], build_tools: true });
-  await c.createAgent({ name: 'plain', model: 'scripted', instructions: 'help', tools: [] });
-  await c.createAgent({ name: 'dupper', model: 'scripted', instructions: 'help', tools: [] });
+  await c.createAgent({ name: 'plain', model: 'scripted', instructions: 'help', tools: [], feed: true } as any);
+  await c.createAgent({ name: 'dupper', model: 'scripted', instructions: 'help', tools: [], feed: true } as any);
   ex = new Executor({ db: c.db, id: 'ex-build', model: rec });
 }, 60000);
 afterAll(async () => { await ex?.stop(); await c?.close(); });
