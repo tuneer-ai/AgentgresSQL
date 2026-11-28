@@ -908,6 +908,25 @@ BEGIN
         format('the same %s call is already in this turn; its result comes once', NEW.tool_name)));
       RETURN NEW;
     END IF;
+    -- The same call (tool and arguments) as one that already succeeded in this run, with nothing changed since
+    -- (no other call that writes or acts has succeeded): its result would be the same. Models asked the same
+    -- sub-agent the same task a dozen times in a row. Reading a file again after editing it still works.
+    IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'final_answer') THEN
+      SELECT max(x.seq) INTO lim FROM agentsql.steps x
+      WHERE x.run_id = NEW.run_id AND x.seq < NEW.seq AND x.status = 'committed' AND x.tool_name = NEW.tool_name
+        AND coalesce(x.args, '{}') = coalesce(NEW.args, '{}');
+      IF lim IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM agentsql.steps y LEFT JOIN agentsql.tools t ON t.tenant_id = r.tenant_id AND t.name = y.tool_name AND t.version = y.tool_version
+           WHERE y.run_id = NEW.run_id AND y.seq > lim AND y.seq < NEW.seq AND y.status = 'committed' AND y.kind IN ('tool', 'subagent')
+             AND (y.kind = 'subagent' OR coalesce(t.side_effect, 'read') <> 'read')
+             AND NOT (y.tool_name = NEW.tool_name AND coalesce(y.args, '{}') = coalesce(NEW.args, '{}'))) THEN
+        NEW.status := 'blocked';
+        NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'repeated_call', 'outcome', 'deny', 'message',
+          format('you already made this exact %s call in this run and it succeeded; nothing has changed since, so its result '
+                 || 'would be the same. Use that result (it is in your history), or call it with different arguments.', NEW.tool_name)));
+        RETURN NEW;
+      END IF;
+    END IF;
     -- A tool that keeps failing the same way (an outage, say) is not called again: without this a model
     -- can call it until max_steps. Failures count since the run's last successful tool call, so taking
     -- a fixing step (refreshing a session, looking something up) starts the count again.
