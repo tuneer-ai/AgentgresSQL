@@ -229,12 +229,12 @@ export function selectFields(value: unknown, fields: string[] | undefined): unkn
 }
 
 /**
- * A tool's `limit` (a number, or "{{arg}}" naming an argument) keeps that many items of a list result,
+ * A tool's `limit` (a number, or "{{arg}}" naming an argument, "{{arg|5}}" with a default) keeps that many items of a list result,
  * or of each list directly inside an object result. For APIs that have no page-size parameter.
  */
 export function limitItems(value: unknown, limit: unknown, args: Record<string, any> = {}): unknown {
-  const m = typeof limit === 'string' ? limit.match(/^\{\{(\w+)\}\}$/) : null;
-  const n = Math.floor(Number(m ? args[m[1]] : limit));
+  const m = typeof limit === 'string' ? limit.match(/^\{\{(\w+)(?:\|(\d+))?\}\}$/) : null;   // "{{count}}", or "{{count|5}}" with a default
+  const n = Math.floor(Number(m ? args[m[1]] ?? m[2] : limit));
   if (limit === undefined || limit === null || !(n >= 0)) return value;
   if (Array.isArray(value)) return value.slice(0, n);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, Array.isArray(v) ? v.slice(0, n) : v]));

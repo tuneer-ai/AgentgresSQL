@@ -241,6 +241,7 @@ export function Thread({ id }: { id: string }) {
   for (const r of live) seenLive.current.add(r);
   const mascotState = (r: string): MascotState => stream[r] || (byRun[r] ?? []).some((s) => !s.depth && s.tool && !['committed', 'failed', 'blocked', 'cancelled', 'compensated'].includes(s.status)) ? 'working' : 'thinking';
   const agentName = data?.thread?.agent_name;
+  const search = useQuery<any>(agentName ? 'web_search_status' : null, { agent: agentName }).data;
 
   const lastAnswer = [...messages].reverse().find((m) => m.role !== 'user' && m.run_id)?.seq;
   const retry = (m: any) => {   // ask again: the user message that started this answer's run
@@ -274,6 +275,9 @@ export function Thread({ id }: { id: string }) {
       </div>
     </div>
     <div className="chat-foot">
+      {search?.has_search && !search.reachable && <div className="composer-note" role="status">
+        Web search is off: nothing answers at {search.origin ?? 'the search address'}. Start Docker and run run_server.sh again (it starts SearXNG), or set SEARXNG_URL. Until then, the agent works without searching.
+      </div>}
       <div className="composer small">
         <textarea value={msg} placeholder={question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44 }}
           title="Messages sent while the agent works are queued for it"

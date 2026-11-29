@@ -594,12 +594,17 @@ export class Executor {
         return;
       }
 
-      if (ctx.run.step_count >= ctx.agent.max_steps) {
+      // max_steps counts the agent's own turns. The system's notes (a cut-off reply, a check, a summary) and
+      // messages the person sent mid-run used to count too, so a run in trouble lost turns to the system's own
+      // bookkeeping. The step counter still has a ceiling, in case notes pile up on their own.
+      const turns = turnsUsed(ctx.steps);
+      if (turns >= ctx.agent.max_steps || ctx.run.step_count >= ctx.agent.max_steps * 3) {
         await this.finish(runId, 'failed', `max_steps (${ctx.agent.max_steps}) reached`);
         return;
       }
-      // the last allowed step is kept for an answer, so a run that ran out of steps still says what it found
-      if (ctx.agent.max_steps > 1 && ctx.run.step_count >= ctx.agent.max_steps - 1) ctx.finalOnly = true;
+      ctx.turnsLeft = ctx.agent.max_steps - turns;
+      // the last allowed turn is kept for an answer, so a run that ran out of turns still says what it found
+      if (ctx.agent.max_steps > 1 && turns >= ctx.agent.max_steps - 1) ctx.finalOnly = true;
       if (await this.overBudget(ctx)) {
         await this.finish(runId, 'budget_exceeded', `run budget of $${ctx.run.budget_usd} reached`);
         return;
@@ -1182,4 +1187,14 @@ export class Executor {
 export function distinctCalls<T extends { name: string; args?: unknown }>(calls: T[]): T[] {
   const seen = new Set<string>();
   return calls.filter((c) => { const k = c.name + '\u0000' + JSON.stringify(c.args ?? {}); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+/** The model turns a run has taken: its tool calls (parallel ones are one turn), its answer, and turns where it
+ *  only wrote text. Not the notes the system adds, or messages the person sends mid-run. */
+export function turnsUsed(steps: StepRow[]): number {
+  const seqs = new Set<number>();
+  for (const s of steps) {
+    if (s.kind === 'tool' || s.kind === 'subagent' || s.kind === 'output' || (s.kind === 'note' && !(s.args as any)?.source)) seqs.add(s.seq);
+  }
+  return seqs.size;
 }

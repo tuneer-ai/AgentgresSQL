@@ -81,7 +81,10 @@ export function RunActivity({ runId, live, thinking, running, nested }: { runId:
       {running ? <span className="act-spark"><LoaderCircle size={14} className="spin" /></span>
         : <span className="act-kinds">{kinds.length ? kinds.map((k) => <span key={k} className={`act-k ${k}`}><KindIcon kind={k} size={11} /></span>) : <span className="act-k"><Brain size={11} /></span>}</span>}
       <span className={`act-title ${running ? 'shimmer' : ''}`}>{title}{running ? '…' : ''}</span>
-      {bad.length > 0 && <span className="act-bad"><CircleAlert size={12} />{[['failed', 'failed'], ['blocked', 'blocked']].map(([st, w]) => { const k = bad.filter((b) => b.step.status === st).reduce((a, b) => a + b.count, 0); return k ? `${k} ${w}` : ''; }).filter(Boolean).join(' · ')}</span>}
+      {/* calls that failed or were refused: alarming only if the request did; most are recoveries (a site
+          blocked a fetch, so another source was used), so a run that succeeded shows them quietly */}
+      {bad.length > 0 && <span className={`act-bad ${full?.status === 'succeeded' ? 'recovered' : ''}`}
+        title={full?.status === 'succeeded' ? 'Some calls didn\'t work; the agent worked around them' : undefined}><CircleAlert size={12} />{[['failed', 'failed'], ['blocked', 'blocked']].map(([st, w]) => { const k = bad.filter((b) => b.step.status === st).reduce((a, b) => a + b.count, 0); return k ? `${k} ${w}` : ''; }).filter(Boolean).join(' · ')}</span>}
       {meta && <span className="act-meta">{meta}</span>}
       {isOpen ? <ChevronDown size={14} className="act-chev" /> : <ChevronRight size={14} className="act-chev" />}
     </button>

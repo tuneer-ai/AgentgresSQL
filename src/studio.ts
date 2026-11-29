@@ -65,6 +65,16 @@ const rows = async (c: Ctx, sql: string, params: unknown[] = []) => (await c.cli
 
 /** Named reads. Arguments come from the query string. */
 export const QUERIES: Record<string, Handler> = {
+  // Whether an agent's web_search can reach its search server: when it can't (SearXNG not running), every
+  // search fails, and the chat says so up front instead of the agent finding out call by call.
+  web_search_status: async (a, c) => {
+    const t = (await rows(c, `SELECT t.target FROM agentsql.tools t JOIN agentsql.agents g ON g.${T} AND g.is_current AND g.name = $1
+      WHERE t.${T} AND t.is_current AND t.name = 'web_search' AND t.kind = 'http' AND t.name = ANY (g.tools)`, [req(a, 'agent')]))[0];
+    if (!t?.target?.url) return { has_search: false };
+    let origin = ''; try { origin = new URL(String(t.target.url).replace(/\{\{[^}]*\}\}/g, 'x')).origin; } catch { return { has_search: true, reachable: false, origin: null }; }
+    const ok = await fetch(origin, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+    return { has_search: true, reachable: ok, origin };
+  },
   overview: async (_a, c) => {
     const [counts] = await rows(c, `SELECT
       (SELECT count(*) FROM agentsql.agents WHERE ${T} AND is_current)::int AS agents,

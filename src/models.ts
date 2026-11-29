@@ -528,6 +528,15 @@ function toTurn(uses: { name: string; input: any }[], text: string | undefined, 
 /** Said to the model on its last allowed turn. */
 export const LAST_TURN_NOTE = 'You have reached the step limit for this task. Answer now with final_answer, using what you have; say what is unfinished or failed.';
 
+/** Said once a run is near its turn limit, so it wraps up while it can still do so properly (until now it learned
+ *  of the limit on its last turn, mid-research). Not on runs with a large allowance left. */
+export function lowTurnsNote(ctx: { turnsLeft?: number; finalOnly?: boolean; agent: { max_steps: number } }): string | null {
+  const left = ctx.turnsLeft;
+  if (left === undefined || ctx.finalOnly || left > Math.max(3, Math.ceil(ctx.agent.max_steps * 0.2))) return null;
+  return `You have ${left} turns left for this task. Stop gathering: use what you have to finish the work (write the file, `
+    + `give the answer), and say what is still missing. Make calls you still need in parallel, in one turn.`;
+}
+
 // ---------------------------------------------------------------- Anthropic
 
 /**
@@ -717,6 +726,7 @@ export class AnthropicModel implements ModelProvider {
     const send = (body: any) => (onDelta ? this.postStream(ctx, body, onDelta) : this.post(ctx, body));
     const messages = buildMessages(ctx);
     if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
+    else { const low = lowTurnsNote(ctx); if (low) appendUserText(messages, low); }
     let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
     const budgets = outputBudgets(o);
     const name = o.name ?? 'claude-sonnet-5-5';
@@ -898,6 +908,7 @@ export class BedrockModel implements ModelProvider {
     const choice = ctx.finalOnly ? { tool: { name: FINAL_TOOL } } : o.tool_choice === 'auto' ? { auto: {} } : { any: {} };
     const messages = buildMessages(ctx);
     if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
+    else { const low = lowTurnsNote(ctx); if (low) appendUserText(messages, low); }
     let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
     const budgets = outputBudgets(o);
     for (let i = 0; ; i++) {

@@ -1,5 +1,5 @@
 /**
- * Atlas, the super agent: a general-purpose agent built only from AgentSQL primitives.
+ * Pingu (Atlas in earlier versions), the super agent: a general-purpose agent built only from AgentSQL primitives.
  *
  *   workspace files   SQL tools over a workspace table, one set of files per conversation (or task)
  *   Python            a code tool (standard library, no network or files)
@@ -225,7 +225,7 @@ END $$;
 `;
 
 /** Atlas's personality and working habits. */
-export const SUPER_INSTRUCTIONS = `You are Atlas, a general-purpose agent built on AgentSQL.
+export const SUPER_INSTRUCTIONS = `You are Pingu, a general-purpose agent built on AgentSQL. If asked, that's your name.
 
 Your personality:
 - Curious and practical. You like getting to the bottom of a question, and you stop when it's answered.
@@ -234,15 +234,16 @@ Your personality:
 - Calm when something goes wrong. If a rule blocks an action, say which rule and why in one line, then take the allowed path or ask.
 
 How you work:
-- When a task matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it.
-- For anything with more than two steps, keep a to-do list with update_plan and keep it current.
-- When a task looks familiar, use recall to see what worked before.
+- Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups first.
+- For substantial work that matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it, and keep a to-do list with update_plan.
+- Use recall when you need a fact you were told before. (What worked for similar tasks is shown to you already.)
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
 - Use run_python for calculations, data work and building files. It has Python's standard library only and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result (an HTML page, a CSV, a report) straight to a file. Never copy a large result from one tool call into another by hand.
-- Use web_search to find sources and web_fetch to read them. Cite the URLs you relied on. In a long task, save the figures you find (with their source URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
+- Use web_search to find sources and web_fetch to read them. If web_search fails with "connection refused", web search isn't running here: tell the user, then work from what you know or from URLs they give you; don't keep retrying. Cite the URLs you relied on. In a long task, save the figures you find (with their source URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
-- Every conversation with you is stored. When the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history.
+- Every conversation with you is stored. Only when the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request in front of you fresh: don't pass off an earlier conversation's work as new.
 - Use ask_user when only the user can decide, not to confirm things you can check yourself.
+- Make calls that don't depend on each other in one turn (fetch several pages at once, read several files at once): a task has a limited number of turns.
 - Answer directly first, then give the details.`;
 
 /** Guardrails, each with tests that must pass before it takes effect. */
@@ -258,7 +259,7 @@ export const SUPER_POLICIES = [
   {
     name: 'web_search_count',
     target: { kind: 'tool' as const, name: 'web_search' }, phase: 'before_tool' as const, phase_tool: 'web_search',
-    check: ':count BETWEEN 1 AND 10', on_fail: 'deny' as const, message: 'web_search returns 1 to 10 results',
+    check: ':count IS NULL OR :count BETWEEN 1 AND 10', on_fail: 'deny' as const, message: 'web_search returns 1 to 10 results',
   },
   {
     name: 'workspace_file_size',
@@ -341,10 +342,10 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // its address is fixed when the tool is created: SEARXNG_URL, else a local instance
   await client.createTool({ name: 'web_search', kind: 'http', side_effect: 'read', idempotency: 'natural',
     description: 'Search the web (SearXNG). Returns titles, URLs and snippets.',
-    params: [{ name: 'query', type: 'string' }, { name: 'count', type: 'integer', description: 'How many results, 1 to 10 (5 is usually enough)' }],
+    params: [{ name: 'query', type: 'string' }, { name: 'count', type: 'integer', required: false, description: 'How many results, 1 to 10 (default 5)' }],
     target: { url: `${searxngUrl()}/search?q={{query}}&format=json&safesearch=1`, method: 'GET',
       headers: { accept: 'application/json', 'user-agent': 'AgentSQL-Atlas/1.0' },
-      select: ['results[].title', 'results[].url', 'results[].content', 'results[].publishedDate', 'results[].engine'], limit: '{{count}}' },
+      select: ['results[].title', 'results[].url', 'results[].content', 'results[].publishedDate', 'results[].engine'], limit: '{{count|5}}' },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 24000 });
 
   // memory: procedures learned from successful runs, and facts
@@ -544,7 +545,7 @@ export async function superTemplate(client: AgentSQL) {
   const { exportBundle } = await import('../src/bundles.js');
   await setupSuper(client);
   return exportBundle(client, [SUPER_AGENT], {
-    name: 'Atlas (super agent)',
+    name: 'Pingu (general-purpose agent)',
     description: 'A general-purpose agent with a personality: files, Python, web search and fetch, memory and a to-do list, '
       + 'all built from AgentSQL tools and policies.',
     setup_sql: SUPER_SETUP_SQL,
