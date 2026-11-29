@@ -4,6 +4,19 @@ description: How to write a document (memo, plan, brief, guide, summary) in the 
 license: Apache-2.0
 metadata:
   owner: atlas
+  # the steps a run follows when it loads this skill (each with the file it produces); file names adjust to the task
+  plan:
+    - task: Outline the document from the template (title, summary, headings that make a point)
+      output: docs/document.md
+    - task: Draft each section in place
+      inputs: [docs/document.md]
+      check: no placeholder is left
+    - task: Edit for the reader and check facts, names and length
+      inputs: [docs/document.md]
+    - task: Deliver the format asked (Markdown, or a PDF made from the file in run_python)
+      output: docs/document.md
+    - task: Answer with a two-sentence summary and the file's path
+      output: answer
 ---
 
 # Write a document

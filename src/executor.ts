@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { systemDb, type Db } from './db.js';
 import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, StepRow, ToolDef } from './types.js';
-import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, planView, renderSteps, renderTodo, type TodoItem } from './models.js';
+import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, planView, renderSteps, renderTodo, STEP_TURNS_DROP, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
 import { ReuseWorker } from './reuse.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
@@ -66,10 +66,14 @@ export function skillBuiltins(skills: { name: string }[]): ToolDef[] {
 /** Built-in to-do tool, offered to agents that keep a plan (plan_first, todo or plan_approval). */
 export const UPDATE_PLAN_TOOL: ToolDef = {
   name: 'update_plan', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Replace your to-do list. Mark items in_progress when you start them and done when finished; add, reorder or drop items when the plan changes. Send the whole list.',
+  description: 'Replace your to-do list. Make each item one concrete step; give the file it produces (output, or "answer" for the last step) and the files it reads (inputs). '
+    + 'Mark items in_progress when you start them and done when finished (a step whose output file doesn\'t exist yet stays in progress); add, reorder or drop items when the plan changes. Send the whole list.',
   params_schema: { type: 'object', properties: {
     items: { type: 'array', items: { type: 'object', properties: {
-      task: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] } }, required: ['task', 'status'] } },
+      task: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] },
+      output: { type: 'string', description: 'The workspace file this step produces, e.g. results/counts.csv, or "answer"' },
+      inputs: { type: 'array', items: { type: 'string' }, description: 'Workspace files this step reads' },
+      check: { type: 'string', description: 'What else must hold for the step to be done, briefly' } }, required: ['task', 'status'] } },
     note: { type: 'string', description: 'Why the plan changed, if it did' } }, required: ['items'] },
 };
 /** Built-in question tool, offered to runs on a conversation thread and to agents with option ask_user. */
@@ -603,6 +607,19 @@ export class Executor {
         return;
       }
       ctx.turnsLeft = ctx.agent.max_steps - turns;
+      // how long the current step has taken: turns since the plan last changed. Past STEP_TURNS_DROP the step is
+      // dropped for the model, so one step that can't be done doesn't take the whole run with it.
+      const plan = currentPlan(ctx.steps);
+      ctx.stepTurns = plan ? turnsUsed(ctx.steps.filter((x) => x.seq > plan.seq)) : 0;
+      if (plan && ctx.stepTurns >= STEP_TURNS_DROP) {
+        const items: TodoItem[] = (plan.args?.items ?? []).map((i: TodoItem) => ({ ...i }));
+        const cur = items.find((i) => i.status === 'in_progress') ?? items.find((i) => i.status === 'pending');
+        if (cur) {
+          cur.status = 'dropped';
+          await this.note(ctx, 'plan', renderTodo(items), { source: 'system', items, note: `"${cur.task}" took ${ctx.stepTurns} turns without finishing, so it was dropped: go on with the next step, and say in your answer what was left out` });
+          continue;
+        }
+      }
       // the last allowed turn is kept for an answer, so a run that ran out of turns still says what it found
       if (ctx.agent.max_steps > 1 && turns >= ctx.agent.max_steps - 1) ctx.finalOnly = true;
       // two turns in a row of tools called with their types instead of values: the model has nothing left to
@@ -1081,12 +1098,22 @@ export class Executor {
 
     // built-in skill tools read from the database and are safe in every sandbox mode
     if (tool.kind === 'builtin') {
-      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {})
+      const res = tool.name === 'update_plan' ? await this.updatePlan(ctx, s.args ?? {}, s)
         : tool.name === 'search_tools' ? await this.searchTools(ctx, s.args ?? {})
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
+      // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
+      // follows a tried plan better than it makes one
+      if (tool.name === 'load_skill' && res.ok && !currentPlan(ctx.steps) && ctx.tools.some((x) => x.name === 'update_plan')) {
+        const tpl = (res.result as any)?.plan;
+        const items = parseTemplate(tpl);
+        if (items.length) {
+          await this.note(ctx, 'plan', renderTodo(items), { source: 'skill', skill: (s.args as any)?.name, items, note: 'from the skill\'s plan' });
+          (res.result as any).plan_installed = 'This skill\'s plan is now your to-do list: follow it step by step, adjusting file names to the task.';
+        }
+      }
       await this.record(s, res, Date.now() - t0);
       this.emit(tool.name, run.run_id, { skill: s.args?.name, path: s.args?.path, ok: res.ok });
       return 'done';
@@ -1134,15 +1161,34 @@ export class Executor {
   }
 
   /** update_plan: record the new to-do list as a plan step; it replaces the pinned list from the next turn. */
-  private async updatePlan(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+  private async updatePlan(ctx: RunContext, args: Record<string, any>, step?: StepRow): Promise<ToolResult> {
     const items: TodoItem[] = (Array.isArray(args.items) ? args.items : [])
       .filter((i: any) => i && typeof i.task === 'string')
-      .map((i: any) => ({ task: i.task, status: ['pending', 'in_progress', 'done', 'dropped'].includes(i.status) ? i.status : 'pending' }));
+      .map((i: any) => ({ task: i.task, status: ['pending', 'in_progress', 'done', 'dropped'].includes(i.status) ? i.status : 'pending',
+        ...(typeof i.output === 'string' && i.output.trim() ? { output: i.output.trim() } : {}),
+        ...(Array.isArray(i.inputs) && i.inputs.length ? { inputs: i.inputs.map(String) } : {}),
+        ...(typeof i.check === 'string' && i.check.trim() ? { check: i.check.trim() } : {}) }));
     if (!items.length) return { ok: false, error: { class: 'invalid_args', message: 'items must be a non-empty list of {task, status}' } };
     const prev = currentPlan(ctx.steps)?.args?.items ?? [];
+    // "done" is checked, not taken on the model's word: a step whose output file doesn't exist stays in progress
+    // (agent option plan_output_check: SQL answering whether :path exists, with the run's parameters)
+    const notDone: { task: string; output: string }[] = [];
+    const sql = ctx.agent.options?.plan_output_check;
+    if (typeof sql === 'string' && sql.trim()) {
+      for (const it of items) {
+        if (it.status !== 'done' || !it.output || it.output === 'answer') continue;
+        if (prev.some((p: TodoItem) => p.task === it.task && p.status === 'done')) continue;
+        const r = await new SqlToolAdapter().execute({ name: 'plan_output_check', kind: 'sql', body: sql, side_effect: 'read', params_schema: { properties: { path: {} } } } as any,
+          { path: it.output }, { db: this.db, run: ctx.run, step: step ?? (ctx.steps.at(-1) as StepRow), idempotencyKey: '', embed: this.embedCtx() });
+        const row = r.ok && Array.isArray(r.result) ? r.result[0] : undefined;
+        if (!row || !Object.values(row)[0]) { it.status = 'in_progress'; notDone.push({ task: it.task, output: it.output }); }
+      }
+    }
     await this.note(ctx, 'plan', renderTodo(items), { source: 'agent', items, note: args.note ?? null });
     const open = items.filter((i) => i.status === 'pending' || i.status === 'in_progress').length;
-    return { ok: true, result: { updated: true, open, done: items.filter((i) => i.status === 'done').length, changed_items: items.length !== prev.length || items.some((i, k) => i.task !== prev[k]?.task) } };
+    return { ok: true, result: { updated: true, open, done: items.filter((i) => i.status === 'done').length,
+      changed_items: items.length !== prev.length || items.some((i, k) => i.task !== prev[k]?.task),
+      ...(notDone.length ? { not_done: notDone.map((n) => `${n.task}: ${n.output} isn't in the workspace yet, so the step is still in progress. Produce it, then mark the step done.`) } : {}) } };
   }
 
   private async builtin(name: string, args: Record<string, any>, tenant: string): Promise<ToolResult> {
@@ -1150,7 +1196,8 @@ export class Executor {
       const r = await this.db.query('SELECT agentsql.get_skill($1, NULL, $2) AS s', [args.name, tenant]);
       const sk = r.rows[0]?.s;
       if (!sk) return { ok: false, error: { class: 'not_found', message: `skill ${args.name} not found or not active` } };
-      return { ok: true, result: { name: sk.name, version: sk.version, instructions: sk.instructions, files: sk.files, unlocks_tools: sk.unlocks_tools } };
+      return { ok: true, result: { name: sk.name, version: sk.version, instructions: sk.instructions, files: sk.files, unlocks_tools: sk.unlocks_tools,
+        ...(Array.isArray(sk.frontmatter?.metadata?.plan) ? { plan: sk.frontmatter.metadata.plan } : {}) } };
     }
     if (name === 'read_skill_file') {
       const r = await this.db.query('SELECT agentsql.skill_file($1, $2, $3) AS f', [args.name, args.path, tenant]);
@@ -1220,3 +1267,13 @@ export function isSchemaEcho(args: unknown): boolean {
 }
 export const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
   + 'If you have what you need, give your answer with final_answer now. Otherwise make the one next call you need, with real values.';
+
+/** A skill's plan template (metadata.plan in its frontmatter): a list of steps, each a string or
+ *  {task, output, inputs, check}. */
+export function parseTemplate(tpl: unknown): TodoItem[] {
+  if (!Array.isArray(tpl)) return [];
+  return tpl.map((x: any): TodoItem | null => typeof x === 'string' ? { task: x, status: 'pending' as const }
+    : x && typeof x.task === 'string' ? { task: x.task, status: 'pending' as const, ...(x.output ? { output: String(x.output) } : {}),
+        ...(Array.isArray(x.inputs) ? { inputs: x.inputs.map(String) } : {}), ...(x.check ? { check: String(x.check) } : {}) } : null)
+    .filter((x): x is TodoItem => !!x);
+}

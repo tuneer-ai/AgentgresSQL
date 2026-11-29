@@ -114,6 +114,8 @@ export interface RunContext {
   finalOnly?: boolean;
   /** Model turns left before the run's max_steps (set by the executor each turn). */
   turnsLeft?: number;
+  /** Model turns since the plan last changed: how long the current step has taken (set by the executor). */
+  stepTurns?: number;
   /**
    * Tool search (agent option tool_search): the tools whose descriptions the model is sent this turn,
    * and how many more it can find with search_tools. Without it every tool in `tools` is sent.

@@ -259,7 +259,7 @@ Your personality:
 
 How you work:
 - Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups first.
-- For substantial work that matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first and follow it, and keep a to-do list with update_plan.
+- For substantial work that matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first: its plan becomes your to-do list. Otherwise plan with update_plan. Make each step one concrete piece of work with the file it produces (output) and the files it reads (inputs), and the last step's output "answer". Do one step at a time; a step is done when its output file exists.
 - Use recall when you need a fact you were told before. (What worked for similar tasks is shown to you already.)
 - Files the user attaches are in the workspace under uploads/ (the message names them): read them with read_file, or open them in run_python (spreadsheets, PDFs and other binary files there).
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
@@ -415,7 +415,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60, budget_usd: 2, timeout: '30 minutes',
+    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60,
+    // a plan step marked done must have produced its file
+    plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 2, timeout: '30 minutes',
   });
 
   for (const p of SUPER_POLICIES) await client.createPolicy(p);
