@@ -62,6 +62,7 @@ export class AgentSQL {
                            /** The agent may write skills (write_skill), posted to the feed. Limits: max_written_skills (20), max_written_skill_bytes (20000). */
                            write_skills?: boolean; max_written_skills?: number; max_written_skill_bytes?: number;
                            /** use the shared feed (search_feed, and what other agents made). Default: only if the agent builds tools, writes skills or creates agents */ feed?: boolean;
+                           /** SQL answering whether a plan step's output (:path) exists, with the run's parameters: a step marked done without it stays in progress */ plan_output_check?: string;
                            /** The agent may create agents (create_agent), posted to the feed and called like tools. Limits: max_created_agents (10), max_created_agent_bytes (20000). */
                            create_agents?: boolean | 'always'; max_created_agents?: number; max_created_agent_bytes?: number;
                            checks?: ({ name: string; message?: string } & ({ sql: string } | { code: string; timeout_ms?: number }))[]; max_revisions?: number;

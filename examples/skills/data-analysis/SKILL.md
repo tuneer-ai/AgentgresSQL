@@ -4,6 +4,19 @@ description: How to answer a question from tabular data (CSV, TSV or Excel) - pr
 license: Apache-2.0
 metadata:
   owner: atlas
+  # the steps a run follows when it loads this skill (each with the file it produces); file names adjust to the task
+  plan:
+    - task: Find the data (attached under uploads/, or fetched with save_as) and profile it with the skill's profiler
+      check: you know its columns, types, blanks and row count
+    - task: Calculate the answer in Python, opening the file by its path
+      output: results/result.csv
+    - task: Check the numbers another way (totals add up, row counts match)
+      check: the two ways agree, or you know why not
+    - task: Make what was asked in Python (a chart, a PDF, an Excel file, or a short write-up)
+      output: reports/analysis.md
+      inputs: [results/result.csv]
+    - task: Answer with the key numbers, the caveats and the file paths
+      output: answer
 ---
 
 # Data analysis

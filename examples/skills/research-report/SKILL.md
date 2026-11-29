@@ -4,6 +4,19 @@ description: How to research a question on the web and write a cited report in t
 license: Apache-2.0
 metadata:
   owner: atlas
+  # the steps a run follows when it loads this skill (each with the file it produces); file names adjust to the task
+  plan:
+    - task: Search from 2 to 4 angles and pick the best sources
+      check: you have 3 to 6 good sources
+    - task: Read the sources (in one turn), noting each one's URL, date and the figures you will use
+      output: notes/sources.md
+    - task: Write the report in the format asked (Markdown, or a PDF with filekit)
+      output: reports/report.md
+      inputs: [notes/sources.md]
+    - task: Check every claim against the notes and fix what doesn't match
+      inputs: [reports/report.md, notes/sources.md]
+    - task: Answer with the short answer, how sure you are, and the report's path
+      output: answer
 ---
 
 # Research report

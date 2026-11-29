@@ -33,7 +33,9 @@ export interface ScriptContext {
   done(tool: string): { args: any; result: any } | undefined;
   last(tool: string): { status: string; message: string | null; result: any } | undefined;
 }
-export interface TodoItem { task: string; status: 'pending' | 'in_progress' | 'done' | 'dropped' }
+/** A step of the plan. output: the workspace file it produces (or "answer"); inputs: files it reads; check: what
+ *  else must hold. With them a step is a contract the runtime checks, not just a line to tick. */
+export interface TodoItem { task: string; status: 'pending' | 'in_progress' | 'done' | 'dropped'; output?: string; inputs?: string[]; check?: string }
 export interface Review { verdict: 'approve' | 'revise' | 'continue' | 'adjust'; reason: string; plan?: string[] }
 export type ScriptTurn = { thought?: string; toolCalls?: ToolCall[]; final?: Record<string, unknown> };
 export type Script = (c: ScriptContext) => ScriptTurn;
@@ -116,7 +118,34 @@ export function currentPlan(steps: StepRow[]): StepRow | undefined {
 const MARK: Record<string, string> = { pending: '[ ]', in_progress: '[~]', done: '[x]', dropped: '[-]' };
 /** Render to-do items as a checklist. */
 export function renderTodo(items: TodoItem[]): string {
-  return items.map((i) => `${MARK[i.status] ?? '[ ]'} ${i.task}`).join('\n');
+  return items.map((i) => `${MARK[i.status] ?? '[ ]'} ${i.task}${i.output ? ` → ${i.output}` : ''}`).join('\n');
+}
+
+/** Turns on one step before the model is told to change approach, and before the runtime drops it. */
+export const STEP_TURNS_WARN = 8, STEP_TURNS_DROP = 16;
+
+/**
+ * The step to work on now, said at the end of every turn while the plan has one open: what it reads, what it
+ * produces, when it's done. A weak model kept to one concrete step at a time doesn't wander, and one that has
+ * spent too long on a step is told to change approach (and the runtime drops it later).
+ */
+export function currentStepNote(ctx: { steps: StepRow[]; finalOnly?: boolean; stepTurns?: number }): string | null {
+  if (ctx.finalOnly) return null;
+  const items: TodoItem[] = currentPlan(ctx.steps)?.args?.items ?? [];
+  const cur = items.find((i) => i.status === 'in_progress') ?? items.find((i) => i.status === 'pending');
+  if (!cur) return null;
+  const n = items.indexOf(cur) + 1;
+  let t = `Current step (${n} of ${items.length}): ${cur.task}.`;
+  if (cur.inputs?.length) t += ` It reads ${cur.inputs.join(', ')}.`;
+  if (cur.output === 'answer') t += ' It ends with your answer.';
+  else if (cur.output) t += ` It produces ${cur.output}: it is done when that file exists${cur.check ? ` and ${cur.check}` : ''}.`;
+  else if (cur.check) t += ` It is done when ${cur.check}.`;
+  t += ' Work on this step only, and mark it done with update_plan when it is finished.';
+  if ((ctx.stepTurns ?? 0) >= STEP_TURNS_WARN) {
+    t += ` This step has taken ${ctx.stepTurns} turns: change your approach (rewrite the step with update_plan) or mark it dropped and go on; `
+      + `after ${STEP_TURNS_DROP} it is dropped for you.`;
+  }
+  return t;
 }
 /** Turn a plan written as a numbered or bulleted list into to-do items. */
 export function parsePlanItems(text: string): TodoItem[] {
@@ -315,6 +344,18 @@ export function appendUserText(msgs: any[], text: string) {
   const last = msgs[msgs.length - 1];
   if (last?.role === 'user') last.content.push({ type: 'text', text });
   else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
+}
+
+/** The messages for a model turn: the conversation, then this turn's notes (the current plan step, turns left,
+ *  or that this is the last turn). */
+export function turnMessages(ctx: RunContext): any[] {
+  const messages = buildMessages(ctx);
+  if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
+  else {
+    const step = currentStepNote(ctx); if (step) appendUserText(messages, step);
+    const low = lowTurnsNote(ctx); if (low) appendUserText(messages, low);
+  }
+  return messages;
 }
 
 export function buildMessages(ctx: RunContext): any[] {
@@ -724,9 +765,7 @@ export class AnthropicModel implements ModelProvider {
   async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const o = ctx.model?.options ?? {};
     const send = (body: any) => (onDelta ? this.postStream(ctx, body, onDelta) : this.post(ctx, body));
-    const messages = buildMessages(ctx);
-    if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
-    else { const low = lowTurnsNote(ctx); if (low) appendUserText(messages, low); }
+    const messages = turnMessages(ctx);
     let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
     const budgets = outputBudgets(o);
     const name = o.name ?? 'claude-sonnet-5-5';
@@ -906,9 +945,7 @@ export class BedrockModel implements ModelProvider {
   async call(ctx: RunContext, onDelta?: DeltaHandler): Promise<ModelTurn> {
     const o = ctx.model?.options ?? {};
     const choice = ctx.finalOnly ? { tool: { name: FINAL_TOOL } } : o.tool_choice === 'auto' ? { auto: {} } : { any: {} };
-    const messages = buildMessages(ctx);
-    if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
-    else { const low = lowTurnsNote(ctx); if (low) appendUserText(messages, low); }
+    const messages = turnMessages(ctx);
     let usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
     const budgets = outputBudgets(o);
     for (let i = 0; ; i++) {
