@@ -493,12 +493,12 @@ Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeo
 
 ### Python packages
 
-Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more) once two things are true:
+Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more), and the libraries for working with files: openpyxl (Excel), xlsxwriter, python-docx (Word), python-pptx (PowerPoint) and pypdf (PDF). Pyodide doesn't build those, so AgentSQL pins their PyPI wheels by version and SHA-256 and checks them exactly like Pyodide's. A package is used once two things are true:
 
-1. **The tenant allows them.** An ADMIN keeps the list: `SELECT agentsql.allow_python_package('pandas')`, `disallow_python_package`, `python_packages_allowed()`, or `agentsql python-packages allow pandas --db …`. The executor checks the list before every call, so taking a package off it stops the tools that use it.
+1. **The tenant allows them.** An ADMIN keeps the list: `SELECT agentsql.allow_python_package('pandas')`, `disallow_python_package`, `python_packages_allowed()`, or `agentsql python-packages allow pandas --db …`. The file libraries (and Pillow and lxml, which they use) are on it unless an ADMIN disallows one. The executor checks the list before every call, so taking a package off it stops the tools that use it.
 2. **The executor has them.** On each executor's machine, `agentsql python-packages fetch pandas` downloads the wheels, and everything they depend on, into `~/.agentsql/python-packages/<pyodide version>` (or `AGENTSQL_PYTHON_PACKAGES`). Every file is checked against the SHA-256 in the lockfile of the Pyodide release AgentSQL ships with. `--from` takes another URL, a folder of wheels, or a Pyodide release archive, for machines without internet access.
 
-Nothing is installed while an agent runs. The sandbox loads a tool's packages from that folder when its process starts, before it locks itself down: the network stays off, a missing package fails instead of being downloaded, and the JavaScript bridge stays blocked. Each set of packages gets its own process.
+A package a tool lists in `optional_packages` that's allowed but not on the machine yet is fetched by the executor the first time code imports it, with the same checks (and once more if the code fails with `No module named …` for it, for imports the executor can't see in the code). Set `AGENTSQL_PYTHON_FETCH=0` on executors that must use only what an operator fetched, and `AGENTSQL_PYTHON_PACKAGES_FROM` for another source. The sandbox itself never downloads anything: it loads a tool's packages from that folder when its process starts, before it locks itself down, so the network stays off and the JavaScript bridge stays blocked. Each set of packages gets its own process.
 
 A tool names its packages in its sandbox settings, and an agent that builds tools names them in `build_tool` (`"packages": ["pandas"]`):
 

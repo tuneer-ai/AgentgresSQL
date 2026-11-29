@@ -12,7 +12,7 @@ export { FunctionToolAdapter, sign, verifySignature, interpret, type FunctionReq
 export { PythonSandbox, PythonError } from './python.js';
 export { PyodideSandbox } from './tools.js';
 export { loadTool, placement, runToolTests, packageLambda, deployLambda, registration, scaffold, sandboxCode, localCommand, draftSpec, installedVersions, type ToolSpec, type Placement, type ToolDraft } from './toolkit.js';
-export { fetchPackages, resolvePackages, missingPackages, installedPackages, defaultPackageDir, normalizePackage, pyodideLock } from './pypackages.js';
+export { fetchPackages, fetchOnDemand, resolvePackages, missingPackages, installedPackages, defaultPackageDir, normalizePackage, pyodideLock, packageCatalog, PYPI_WHEELS, FILE_LIBRARIES } from './pypackages.js';
 export { MemoryWorker, extractionInput, parseExtraction, placeholderize, type ExtractionOutcome } from './memory.js';
 export { runExtractionEval, scoreExtraction, defaultExtractionCases, type ExtractionCase, type CaseScore } from './extraction-eval.js';
 export { runChat, type ChatOptions } from './chat.js';

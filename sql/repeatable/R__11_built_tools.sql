@@ -51,12 +51,24 @@ CREATE OR REPLACE FUNCTION agentsql.normalize_python_package(p text) RETURNS tex
   FROM (SELECT regexp_replace(lower(btrim(coalesce(p, ''))), '[-_.]+', '-', 'g') AS n) x
 $$;
 
--- The packages a tenant's code tools may use in the sandbox.
+-- The libraries for working with files, allowed in every tenant unless an ADMIN disallows one: Excel (openpyxl,
+-- xlsxwriter), Word (python-docx), PowerPoint (python-pptx), PDF (pypdf), images (pillow), with their dependencies.
+-- The executor pins each by version and SHA-256 (src/pypackages.ts) and runs them in the sandbox like any code.
+CREATE OR REPLACE FUNCTION agentsql.python_file_libraries() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT ARRAY['et-xmlfile', 'lxml', 'openpyxl', 'pillow', 'pypdf', 'python-docx', 'python-pptx', 'typing-extensions', 'xlsxwriter']
+$$;
+
+-- The packages a tenant's code tools may use in the sandbox: the ones an ADMIN allowed, and the file libraries
+-- unless disallowed.
 CREATE OR REPLACE FUNCTION agentsql.python_packages_allowed(p_tenant text DEFAULT NULL) RETURNS text[] LANGUAGE plpgsql STABLE AS $$
 DECLARE t text := coalesce(p_tenant, agentsql.tenant());
 BEGIN
   IF t IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN '{}'; END IF;
-  RETURN (SELECT coalesce(array_agg(name ORDER BY name), '{}') FROM agentsql.python_packages WHERE tenant_id = t);
+  RETURN (SELECT coalesce(array_agg(n ORDER BY n), '{}') FROM (
+    SELECT name AS n FROM agentsql.python_packages WHERE tenant_id = t AND allowed
+    UNION
+    SELECT d FROM unnest(agentsql.python_file_libraries()) d
+     WHERE NOT EXISTS (SELECT 1 FROM agentsql.python_packages p WHERE p.tenant_id = t AND p.name = d AND NOT p.allowed)) x);
 END $$;
 
 -- Which packages tools may use is the tenant's decision: an ADMIN's (anyone's in an open tenant).
@@ -72,8 +84,8 @@ DECLARE n text := agentsql.normalize_python_package(p_name);
 BEGIN
   IF n IS NULL THEN PERFORM agentsql.raise('AS100', format('%L is not a package name', p_name)); END IF;
   PERFORM agentsql.require_package_admin('decide which Python packages tools may use');
-  INSERT INTO agentsql.python_packages (tenant_id, name, allowed_by) VALUES (agentsql.tenant(), n, agentsql.principal())
-  ON CONFLICT DO NOTHING;
+  INSERT INTO agentsql.python_packages (tenant_id, name, allowed_by, allowed) VALUES (agentsql.tenant(), n, agentsql.principal(), true)
+  ON CONFLICT (tenant_id, name) DO UPDATE SET allowed = true, allowed_by = EXCLUDED.allowed_by;
   RETURN n;
 END $$;
 
@@ -83,7 +95,13 @@ CREATE OR REPLACE FUNCTION agentsql.disallow_python_package(p_name text) RETURNS
 DECLARE n text := agentsql.normalize_python_package(p_name); k int;
 BEGIN
   PERFORM agentsql.require_package_admin('decide which Python packages tools may use');
-  DELETE FROM agentsql.python_packages WHERE tenant_id = agentsql.tenant() AND name = n;
+  IF n = ANY (agentsql.python_file_libraries()) THEN
+    -- allowed by default: kept as disallowed
+    INSERT INTO agentsql.python_packages (tenant_id, name, allowed_by, allowed) VALUES (agentsql.tenant(), n, agentsql.principal(), false)
+    ON CONFLICT (tenant_id, name) DO UPDATE SET allowed = false, allowed_by = EXCLUDED.allowed_by WHERE agentsql.python_packages.allowed;
+  ELSE
+    DELETE FROM agentsql.python_packages WHERE tenant_id = agentsql.tenant() AND name = n;
+  END IF;
   GET DIAGNOSTICS k = ROW_COUNT;
   RETURN k > 0;
 END $$;

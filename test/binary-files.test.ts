@@ -45,7 +45,7 @@ describe('PDF, Excel and other binary files', () => {
 
   it('code that imports a package that isn\'t set up says so', async () => {
     const { out } = await run([{ name: 'run_python', args: { code: 'import matplotlib.pyplot as plt\n1' } }]);
-    expect(out[0].error).toMatch(/No module named 'matplotlib'.*matplotlib isn't set up for this sandbox/);
+    expect(out[0].error).toMatch(/No module named 'matplotlib': matplotlib can't be loaded here: it isn't approved for this tenant/);
   }, 180000);
 
   // needs matplotlib fetched on this machine (run_server.sh does it; CI may not have it)

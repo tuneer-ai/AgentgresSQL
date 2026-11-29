@@ -63,6 +63,16 @@ if [[ "${CHARTS:-on}" != "off" ]]; then
   for p in "${CHART_PACKAGES[@]}"; do node dist/src/cli.js python-packages allow "$p" --db "$DB" >/dev/null 2>&1 || true; done
 fi
 
+# ---------------------------------------------------------------- file libraries for run_python
+# openpyxl, python-docx, python-pptx, pypdf, xlsxwriter (pinned PyPI wheels) and Pillow/lxml: allowed by default and
+# fetched the first time code imports one; fetched here once so the first .docx or .pptx doesn't wait for them.
+FILE_PACKAGES=(openpyxl xlsxwriter python-docx python-pptx pypdf)
+if ! node dist/src/cli.js python-packages list 2>/dev/null | grep -qi '^python-pptx'; then
+  echo "files: fetching ${FILE_PACKAGES[*]} for the Python sandbox (once)…"
+  node dist/src/cli.js python-packages fetch "${FILE_PACKAGES[@]}" >/dev/null 2>&1 \
+    && echo "files: fetched" || echo "files: couldn't fetch them now; they're fetched when first used"
+fi
+
 ./proxy/target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432 &
 trap 'kill %1 2>/dev/null' EXIT
 

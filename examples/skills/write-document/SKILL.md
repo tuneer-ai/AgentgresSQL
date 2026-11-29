@@ -13,7 +13,7 @@ metadata:
       check: no placeholder is left
     - task: Edit for the reader and check facts, names and length
       inputs: [docs/document.md]
-    - task: Deliver the format asked (Markdown, or a PDF made from the file in run_python)
+    - task: Deliver the format asked (Markdown, or a PDF or Word file made from it in run_python)
       output: docs/document.md
     - task: Answer with a two-sentence summary and the file's path
       output: answer
@@ -30,5 +30,5 @@ metadata:
    - Use a list or table only where the reader will scan or compare.
    - Every section earns its place; cut the ones that don't.
 5. **Check it.** Read the whole file with `read_file`: facts and numbers are right, names are consistent, it fits the length, and the summary still matches the body.
-6. **Deliver the format asked for.** Markdown by default. A PDF: in `run_python`, `filekit.save_pdf('docs/<short-name>.pdf', open('docs/<short-name>.md').read(), title=...)` (it reads the file itself; don't paste the text). An HTML page: have Python write it from the Markdown.
+6. **Deliver the format asked for.** Markdown by default. A PDF: in `run_python`, `filekit.save_pdf('docs/<short-name>.pdf', open('docs/<short-name>.md').read(), title=...)` (it reads the file itself; don't paste the text). A Word document: `filekit.save_docx('docs/<short-name>.docx', open('docs/<short-name>.md').read(), title=...)`. A web page: `filekit.save_html(...)` the same way (`style='page'` for a designed one-pager). Slides: `filekit.save_pptx('docs/<short-name>.pptx', [{'title': ..., 'bullets': [...]}, ...], title=...)`, one slide per section.
 7. **Answer** with a two-sentence summary of the document and its path.

@@ -526,6 +526,8 @@ export async function resolveStub(db: Db, run: RunRow, tool: string, args: any):
 export interface CodeSandboxProvider {
   run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string;
              /** Python packages to load (from packageDir, fetched beforehand) */ packages?: string[]; packageDir?: string;
+             /** Python: pure-Python wheels in packageDir to unpack, dependencies first, each checked against its SHA-256 */
+             wheels?: { file: string; sha256: string }[];
              /** Python: files to run among (path → text); those the code creates or changes come back in result.files */
              files?: Record<string, SandboxFile> }): Promise<ToolResult>;
 }
@@ -589,14 +591,17 @@ export class PyodideSandbox implements CodeSandboxProvider {
   private procs = new Map<string, import('./python.js').PythonSandbox>();
   private busy = new Map<string, number>();
   constructor(private max = 4) {}
-  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; packageDir?: string; files?: Record<string, SandboxFile> }): Promise<ToolResult> {
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; wheels?: { file: string; sha256: string }[];
+                packageDir?: string; files?: Record<string, SandboxFile> }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
     // packages are loaded when a process starts, so each set of them has its own process
     const pkgs = [...(req.packages ?? [])].sort();
-    const key = (req.key ?? 'default') + (pkgs.length ? '|' + pkgs.join(',') : '');
+    const wheels = req.wheels ?? [];
+    const all = [...pkgs, ...wheels.map((w) => w.file)];
+    const key = (req.key ?? 'default') + (all.length ? '|' + all.join(',') : '');
     let sb = this.procs.get(key);
     if (sb) this.procs.delete(key);   // re-insert: most recently used last
-    sb ??= new PythonSandbox(pkgs.length ? { packages: pkgs, packageDir: req.packageDir, startTimeoutMs: 120000 } : {});
+    sb ??= new PythonSandbox(all.length ? { packages: pkgs, wheels, packageDir: req.packageDir, startTimeoutMs: 120000 } : {});
     this.procs.set(key, sb);
     // close the least recently used idle processes beyond the limit (a busy one is never killed for
     // another run's sake)
@@ -663,51 +668,72 @@ export class CodeToolAdapter implements ToolAdapter {
         return { ok: false, error: { class: 'config', retryable: false,
           message: 'Python code tools are off in an enforced tenant (set AGENTSQL_PYTHON_IN_ENFORCED=1 on the executor to allow them); use JavaScript or a function tool' } };
       }
+      const pk = await import('./pypackages.js');
       const packages: string[] = Array.isArray(sb.packages) ? sb.packages.map(String) : [];
-      // sandbox.optional_packages: loaded only when the code imports them and they're approved and fetched here;
-      // otherwise the code runs without them (a tool that only sometimes draws a chart still works everywhere)
+      // sandbox.optional_packages: loaded when they're allowed and on this machine; one the code imports that's
+      // allowed but not fetched yet is fetched now (outside the sandbox, checked against its pinned hash), so working
+      // with a .docx or .xlsx doesn't wait for an operator. Otherwise the code runs without them. Every call of a run
+      // uses the same set (all of them that are set up), so the same process, and variables carry over between calls.
       const optional: string[] = Array.isArray(sb.optional_packages) ? sb.optional_packages.map(String) : [];
-      const unavailable: string[] = [];
-      if (optional.length) {
-        const { defaultPackageDir, missingPackages, normalizePackage, pyodideLock } = await import('./pypackages.js');
-        const lock = pyodideLock();
-        const imported = optional.filter((p) => (lock.packages[normalizePackage(p)]?.imports ?? [p]).some((m) =>
-          new RegExp(`^\\s*(?:import|from)\\s+${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'm').test(req.code)));
-        // every call of a run uses the same set (all optional packages that are set up), so the same process,
-        // and variables from one call are there in the next whether or not it imports them
-        const allowed: string[] = ctx?.db && ctx.run?.tenant_id
-          ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [] : [];
-        const missing = missingPackages(optional, this.packageDir ?? defaultPackageDir());
-        for (const p of optional) {
-          if (allowed.includes(normalizePackage(p)) && !missing.includes(p)) packages.push(p);
-          else if (imported.includes(p)) unavailable.push(p);
-        }
-      }
-      const hint = (r: ToolResult): ToolResult => {   // an optional package the code needed but this executor can't load
-        if (r.ok || !unavailable.length || !/No module named/.test(`${r.error?.message} ${(r.error as any)?.detail ?? ''}`)) return r;
-        return { ...r, error: { ...r.error!, message: `No module named '${unavailable[0]}': ${unavailable.join(', ')} ${unavailable.length > 1 ? 'aren\'t' : 'isn\'t'} set up for this sandbox `
-          + `(an ADMIN approves it with agentsql python-packages allow, and it's fetched with agentsql python-packages fetch). Do without it.` } };
+      const allowed: string[] = optional.length && ctx?.db && ctx.run?.tenant_id
+        ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [] : [];
+      const isAllowed = (p: string) => allowed.includes(pk.normalizePackage(p));
+      const dir = this.packageDir ?? pk.defaultPackageDir();
+      const installed: string[] = []; const why: Record<string, string> = {};
+      const prepare = async (needed: string[]) => {
+        const fetchNow = needed.filter((p) => isAllowed(p) && pk.missingPackages([p], dir).length && !(p in why));
+        if (fetchNow.length) { const got = await pk.fetchOnDemand(fetchNow, dir); installed.push(...got.ok); Object.assign(why, got.failed); }
+        return [...packages, ...optional.filter((p) => isAllowed(p) && !pk.missingPackages([p], dir).length)];
       };
+      const modules = pk.importedModules(req.code);
+      const needed = optional.filter((p) => (pk.packageCatalog()[pk.normalizePackage(p)]?.imports ?? [p]).some((m) => modules.has(m))
+        || pk.IMPLIED_IMPORTS[pk.normalizePackage(p)]?.test(req.code));
+      let use = await prepare(needed);
+
       // sandbox.files {read, write}: SQL that lists the task's files ({path, content} rows) and saves one
       // (:path, :content, and the run's :tenant_id, :root_run_id, :step_id). The code runs in a folder holding
       // the files, and the ones it creates or changes are saved, so a page or data set the code makes never
       // has to pass through the model to become a file. Set by whoever defines the tool: agents can't (build_tool
       // makes a tool's sandbox from its packages only).
       const fileSql = sb.files && ctx ? sb.files as { read?: string; write?: string } : undefined;
+      let files: Record<string, SandboxFile> | undefined;
       if (fileSql?.read && fileSql.write) {
         const loaded = await new SqlToolAdapter().execute({ ...tool, body: fileSql.read, params_schema: { properties: {} }, side_effect: 'read' } as ToolDef, {}, ctx!);
         if (!loaded.ok) return { ok: false, error: { class: 'config', retryable: false, message: `could not load the task's files: ${loaded.error?.message}` } };
-        const files: Record<string, SandboxFile> = {}; let total = 0;
+        files = {}; let total = 0;
         for (const f of loaded.result as { path: string; content: string; encoding?: string }[]) {
           total += f.content?.length ?? 0;
           if (total > FILES_IN_MAX) break;   // a very large workspace: the rest aren't loaded
           files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
         }
-        const run = packages.length ? await this.runPythonPackages(req, packages, ctx, files) : await this.python.run({ ...req, key: ctx?.run?.run_id, files });
-        return hint(await saveFiles(run, fileSql.write, tool, ctx!));
       }
-      if (!packages.length) return hint(await this.python.run({ ...req, key: ctx?.run?.run_id }));
-      return hint(await this.runPythonPackages(req, packages, ctx));
+      const exec = (pkgs: string[]) => pkgs.length ? this.runPythonPackages(req, pkgs, ctx, files)
+        : this.python.run({ ...req, key: ctx?.run?.run_id, ...(files ? { files } : {}) });
+      const missingModule = (r: ToolResult) => r.ok ? undefined : `${r.error?.message} ${(r.error as any)?.detail ?? ''}`.match(/No module named '([\w.]+)'/)?.[1];
+      let r = await exec(use);
+      // the code imported a module in a way the check above can't see (importlib, an import inside exec): if it's
+      // one of the optional packages and allowed, fetch it and run the code once more (nothing from the failed run is
+      // saved, so it doesn't run twice in effect)
+      const mod = missingModule(r);
+      const wanted = mod && optional.find((o) => pk.normalizePackage(o) === pk.normalizePackage(pk.packageForImport(mod) ?? mod));
+      if (wanted && !use.includes(wanted) && isAllowed(wanted)) {
+        use = await prepare([wanted]);
+        if (use.includes(wanted)) r = await exec(use);
+      }
+      // a package the code needed that can't be loaded here: say which, and why
+      const m2 = missingModule(r);
+      if (m2) {
+        const pkg = pk.packageForImport(m2);
+        const opt = optional.find((o) => pk.normalizePackage(o) === pk.normalizePackage(pkg ?? m2));
+        const reason = opt && (why[opt] ?? (isAllowed(opt) ? `it isn't fetched on this executor (agentsql python-packages fetch ${opt})`
+          : `it isn't approved for this tenant (an ADMIN approves it with agentsql python-packages allow ${opt})`));
+        const message = opt ? `No module named '${m2}': ${opt} can't be loaded here: ${reason}. Do without it (filekit reads CSV and Excel, and writes Excel and PDF, with the standard library).`
+          : pkg ? `No module named '${m2}': it's the ${pkg} package, which this tool doesn't load. Do without it.` : undefined;
+        if (message) r = { ...r, error: { ...r.error!, message } };
+      } else if (r.ok && installed.length) {
+        r = { ...r, result: { ...(r.result as object), installed: `${installed.join(', ')} installed for this run. Python restarted to load ${installed.length > 1 ? 'them' : 'it'}, so define again any variables from earlier calls.` } };
+      }
+      return fileSql?.read && fileSql.write ? saveFiles(r, fileSql.write, tool, ctx!) : r;
     }
     return this.sandbox.run(req);
   }
@@ -727,8 +753,11 @@ export class CodeToolAdapter implements ToolAdapter {
       const missing = missingPackages(packages, dir);
       if (missing.length) return { ok: false, error: { class: 'config', retryable: false,
         message: `Python package${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not installed on this executor: run agentsql python-packages fetch ${packages.join(' ')}` } };
-      const names = packages.map((p) => resolvePackages([p]).packages[0].name);
-      return this.python.run({ ...req, key: ctx?.run?.run_id, packages: names, packageDir: dir, ...(files ? { files } : {}) });
+      // Pyodide's packages load by name; PyPI wheels (and their order: dependencies first) are unpacked from files
+      const all = resolvePackages(packages).packages;
+      const names = all.filter((p) => !p.url).map((p) => p.name);
+      const wheels = all.filter((p) => p.url).map((p) => ({ file: p.file_name, sha256: p.sha256 }));
+      return this.python.run({ ...req, key: ctx?.run?.run_id, packages: names, wheels, packageDir: dir, ...(files ? { files } : {}) });
     }
   }
   close() { this.python.close?.(); }
