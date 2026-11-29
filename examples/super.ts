@@ -263,7 +263,15 @@ How you work:
 - Use recall when you need a fact you were told before. (What worked for similar tasks is shown to you already.)
 - Files the user attaches are in the workspace under uploads/ (the message names them): read them with read_file, or open them in run_python. An attached PDF, Word or PowerPoint file comes with its text beside it (uploads/<name>.txt, named in the message): read that; Python here can't open those formats.
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
-- Use run_python for calculations, data work and building files. It has Python's standard library and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result straight to a file: an HTML page, a CSV, a PDF report (filekit.save_pdf), an Excel workbook (filekit.save_xlsx), a chart (matplotlib, when set up). Deliver the format the user asked for. Never copy a large result from one tool call into another by hand.
+- Start a task's Python work by setting up its environment: on the first run_python call, list the packages the task needs in requirements (pandas, matplotlib, python-docx, or any pure-Python package from PyPI). They are installed once and every later call runs with them; add one later the same way if you find you need it. The result's environment says what was installed and what couldn't be.
+- Use run_python for calculations, data work and building files. It has Python's standard library and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result straight to a file with filekit, one call for each kind of output:
+  - a document: filekit.save_pdf, save_docx (Word) or save_html, each from Markdown text;
+  - a spreadsheet: filekit.save_xlsx (cells starting with = are formulas);
+  - slides: filekit.save_pptx(path, [{'title', 'bullets', 'chart', 'image', 'table', 'notes'}, ...], title=...);
+  - data: filekit.save_dashboard(path, title, cards=..., charts=..., tables=...) or save_chart (an SVG chart);
+  - a design (a landing page, a poster, a one-pager): filekit.save_html(path, markdown, title=..., subtitle=..., style='page');
+  - a whiteboard: filekit.save_diagram(path, ['A -> B', 'B -> C: label']) for a flowchart, save_board(path, {'Column': [notes]}) for sticky notes.
+  help(filekit.<name>) shows the arguments. For more control, use the file's library: openpyxl (Excel), python-docx (import docx: Word), python-pptx (import pptx: PowerPoint), pypdf (reading PDFs); they load the first time you import them. Deliver the format the user asked for. Never copy a large result from one tool call into another by hand.
 - Use web_search to find sources and web_fetch to read them. If web_search fails with "connection refused", web search isn't running here: tell the user, then work from what you know or from URLs they give you; don't keep retrying. Cite the URLs you relied on. In a long task, save the figures you find (with their source URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
 - Every conversation with you is stored. Only when the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request in front of you fresh: don't pass off an earlier conversation's work as new.
@@ -350,18 +358,25 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
     description: 'Run Python (standard library, no network). It runs in this conversation\'s workspace folder: open(\'data.csv\') reads a '
       + 'workspace file, and every file it writes is saved there (text, and binary: PDFs, images, workbooks), so write results to files instead '
-      + 'of returning them. PDF and Excel: import filekit; filekit.save_pdf(\'report.pdf\', markdown_text, title=...) (headings, lists, tables, '
-      + '![caption](chart.png) images) and filekit.save_xlsx(\'data.xlsx\', {\'Sheet\': rows}). Charts: matplotlib, when set up here '
+      + 'of returning them. import filekit for one call per kind of output: save_pdf / save_docx / save_html(path, markdown, title=...) '
+      + '(headings, lists, tables, ![caption](chart.png) images), save_xlsx(path, {\'Sheet\': rows}), save_pptx(path, slides, title=...), '
+      + 'save_dashboard(path, title, cards=, charts=, tables=), save_chart(path, type, labels, series), save_html(..., style=\'page\') for a designed page, '
+      + 'save_diagram(path, [\'A -> B\']) and save_board(path, {\'Column\': notes}) for whiteboards. Libraries for files, loaded when the code imports them: '
+      + 'openpyxl (Excel, and pandas.read_excel), python-docx (import docx: Word), python-pptx (import pptx: PowerPoint), pypdf (reading PDFs), '
+      + 'xlsxwriter, PIL (images). Charts: matplotlib, when set up here '
       + '(plt.savefig(\'chart.png\', dpi=150)); if it isn\'t, make the chart as an SVG or HTML file. The value of the last expression is '
       + 'returned; print() output comes back as logs. Variables you define stay for later run_python calls in the same task.',
     params: [{ name: 'code', type: 'string', required: false, description: 'Python to run. Or leave it out and give script.' },
       { name: 'script', type: 'string', required: false, description: 'Run a script by reference instead of pasting it: skill:<skill>/<path> (a skill\'s script) or a workspace path' },
-      { name: 'input', type: 'string', required: false, description: 'Optional: a value for the code, available as the variable input (e.g. a file path for a skill script). Never paste file contents here; open the file in the code.' }],
-    sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', files: {
+      { name: 'input', type: 'string', required: false, description: 'Optional: a value for the code, available as the variable input (e.g. a file path for a skill script). Never paste file contents here; open the file in the code.' },
+      { name: 'requirements', type: 'array', items: { type: 'string' }, required: false,
+        description: 'Packages this task needs (e.g. ["pandas", "tabulate", "python-docx==1.2.0"]). Give them on your first run_python call of the task: they are installed into this task\'s Python environment, which every later call runs in.' }],
+    sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', requirements_param: 'requirements', files: {
       read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
       write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
-      // charts: loaded when the code imports them, if an ADMIN approved them and they're fetched (run_server.sh does)
-      optional_packages: ['matplotlib', 'numpy', 'pandas'] } });
+      // loaded when the code imports them. The file libraries are allowed by default and fetched the first time
+      // they're needed; charts and data frames need an ADMIN's approval (run_server.sh fetches them)
+      optional_packages: ['openpyxl', 'xlsxwriter', 'python-docx', 'python-pptx', 'pypdf', 'pillow', 'matplotlib', 'numpy', 'pandas'] } });
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',

@@ -128,7 +128,8 @@ export const BUILD_TOOL_TOOL: ToolDef = {
 
 /** build_tool as this tenant sees it: with the packages its tools may use. */
 export function buildToolFor(allowed: string[]): ToolDef {
-  const note = allowed.length ? ` Python packages approved for the sandbox: ${allowed.join(', ')}.` : ' No Python packages are approved for the sandbox yet.';
+  const note = allowed.includes('*') ? ' Any Python package can be used in the sandbox: one of Pyodide\'s, or a pure-Python one from PyPI.'
+    : allowed.length ? ` Python packages approved for the sandbox: ${allowed.join(', ')}.` : ' No Python packages are approved for the sandbox yet.';
   return { ...BUILD_TOOL_TOOL, description: BUILD_TOOL_TOOL.description + note };
 }
 

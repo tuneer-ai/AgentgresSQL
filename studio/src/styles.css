@@ -712,6 +712,14 @@ button.ai-head:hover { background: var(--hover); }
 .composer-note { width: 100%; max-width: 760px; margin: 0 0 8px; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-2); border-radius: 10px; font-size: 12.5px; line-height: 1.45; }
 .fv-pdf { background: #525659; }
 .fv-binary { display: flex; gap: 14px; align-items: center; padding: 28px; margin: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2); color: var(--text-2); }
+/* Word and PowerPoint previews: the text, in order */
+.fv-office { padding: 18px 22px; }
+.fv-slides { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.fv-slide { position: relative; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); padding: 14px 16px 12px 46px; aspect-ratio: 16 / 9; max-height: 340px; overflow: auto; }
+.fv-slide h3 { margin: 0 0 8px; font-size: 16px; }
+.fv-slide ul { margin: 0 0 8px; padding-left: 18px; }
+.fv-slide-n { position: absolute; left: 14px; top: 14px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.fv-slide-notes { margin-top: 8px; color: var(--muted); font-size: 12px; border-top: 1px dashed var(--border); padding-top: 6px; }
 .fv-sheets { display: flex; gap: 4px; padding: 10px 14px 0; flex-wrap: wrap; }
 .fv-sheets button { border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
 .fv-sheets button.on { color: var(--text); border-color: var(--accent-ring); background: var(--accent-bg); }

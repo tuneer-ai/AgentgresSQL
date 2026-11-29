@@ -1,6 +1,7 @@
 import { migrate, openDb, type Db, type PoolOptions, type SessionSettings } from './db.js';
 
-export interface ParamDef { name: string; type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'; required?: boolean; description?: string; enum?: unknown[] }
+export interface ParamDef { name: string; type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'; required?: boolean; description?: string; enum?: unknown[];
+  /** for an array: the schema of its items (default: strings) */ items?: Record<string, unknown> }
 
 const j = (v: unknown) => JSON.stringify(v ?? null);
 const TERMINAL = ['succeeded', 'failed', 'cancelled', 'budget_exceeded', 'timed_out'];
@@ -31,7 +32,8 @@ export class AgentSQL {
                                        /** Python: SQL that lists the task's files ({path, content} rows) and saves one (:path, :content) */
                                        files?: { read: string; write: string };
                                        /** Python packages loaded only when the code imports them (if approved and fetched) */ optional_packages?: string[];
-                                       /** an argument naming a script to run instead of code: skill:<skill>/<path>, or a workspace path */ script_param?: string };
+                                       /** an argument naming a script to run instead of code: skill:<skill>/<path>, or a workspace path */ script_param?: string;
+                                       /** an argument listing the packages a task needs: installed once into the run's Python environment */ requirements_param?: string };
                           /** Flat form of sandbox.language. */
                           language?: 'javascript' | 'python';
                           /** Results above this many JSON bytes are cut before the model sees them (default 32768, 0 = none). */

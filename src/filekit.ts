@@ -1,11 +1,16 @@
 /**
- * filekit: a Python module, built into the code sandbox, that writes PDF and Excel files with the standard
- * library only (the sandbox has no reportlab or openpyxl). People ask for reports "in PDF" and tables "in
- * Excel"; without this an agent could only write text files.
+ * filekit: a Python module, built into the code sandbox, with one call for each kind of output people ask for:
+ * documents (PDF, Word, a web page), spreadsheets (Excel, with formulas), slides (PowerPoint, with native charts),
+ * data (charts and dashboards), designed pages, and whiteboards (flowcharts and sticky-note boards). A weak model
+ * gets a good file by filling in a few arguments, instead of writing a file format by hand.
  *
  *   import filekit
  *   filekit.save_pdf('report.pdf', markdown_text, title='Housing prices')
  *   filekit.save_xlsx('data.xlsx', {'Prices': [['Year', 'Median'], [2024, 412300]]})
+ *   filekit.save_pptx('deck.pptx', [{'title': 'Why now', 'bullets': [...]}, ...], title='Board update')
+ *
+ * Everything is standard library except Word and PowerPoint, which use python-docx and python-pptx (fetched the
+ * first time they're needed; see pypackages.ts).
  *
  * Kept as a TypeScript string so it travels inside the sandbox's runner script (that process can read only
  * Pyodide's own files). No backticks or template placeholders in it.
@@ -27,11 +32,29 @@ save_xlsx(path, sheets)
 read_table(path, sheet=None)
     A CSV, TSV or Excel (.xlsx) file as a list of dicts keyed by its header row (Excel: the first sheet,
     or the one named). CSV values are text; Excel numbers come back as numbers.
+
+One call for each kind of output:
+  Docs        save_docx(path, markdown, title=None)        Word, from the same Markdown as save_pdf
+              save_html(path, markdown, title=None)         a web page to read
+  Sheets      save_xlsx(path, sheets)                       cells starting with = are formulas ('=SUM(B2:B9)')
+  Slides      save_pptx(path, slides, title=None, subtitle=None)
+              slides: a list of dicts {title, bullets: [...], text, image: 'chart.png', table: rows,
+              chart: {type: 'bar'|'line'|'pie', labels: [...], series: {'name': [numbers]}}, notes},
+              or Markdown with one '# Title' per slide (and '---' between slides) and '- bullets'.
+  Data        save_dashboard(path, title, cards=None, charts=None, tables=None, text=None)
+              cards: [{label, value, note}]; charts: [{type, title, labels, series}]; tables: [{title, rows}]
+              save_chart(path, type, labels, series, title=None)   an SVG chart (.svg, or .html)
+  Design      save_html(path, markdown, title=None, subtitle=None, style='page')   a designed page:
+              a hero header and each ## section as a card (style='document' for plain reading)
+  Whiteboard  save_diagram(path, edges, title=None, direction='LR', nodes=None)
+              edges: ['Order placed -> Paid', 'Paid -> Shipped: courier', ...] or (a, b[, label]) tuples;
+              nodes: optional {id: label}. An SVG flowchart, laid out for you.
+              save_board(path, columns, title=None)   sticky notes in columns: {'Went well': [...], ...}
 """
 import re, io, csv, zlib, struct, zipfile, datetime
 from xml.sax.saxutils import escape as _xml_escape
 
-__all__ = ['save_pdf', 'save_xlsx', 'read_table']
+__all__ = ['save_pdf', 'save_xlsx', 'read_table', 'save_docx', 'save_pptx', 'save_html', 'save_chart', 'save_dashboard', 'save_diagram', 'save_board']
 
 # ---------------------------------------------------------------- PDF
 _W, _H, _M = 612.0, 792.0, 56.0          # US Letter, margins
@@ -368,6 +391,8 @@ def save_xlsx(path, sheets):
             for c, v in enumerate(row, 1):
                 ref = '%s%d' % (_col(c), r); st = ' s="1"' if r == 1 else ''
                 if v is None or v == '': continue
+                if isinstance(v, str) and v.startswith('=') and len(v) > 1:   # a formula, computed when the file opens
+                    cells.append('<c r="%s"%s><f>%s</f></c>' % (ref, st, _xml_escape(v[1:]))); widths[c] = max(widths.get(c, 8), 12); continue
                 if isinstance(v, bool):
                     cells.append('<c r="%s" t="b"%s><v>%d</v></c>' % (ref, st, v)); txt = str(v)
                 elif isinstance(v, (int, float)) and v == v and abs(v) != float('inf'):
@@ -407,5 +432,481 @@ def save_xlsx(path, sheets):
         z.writestr('[Content_Types].xml', ct); z.writestr('_rels/.rels', rels); z.writestr('xl/workbook.xml', wb)
         z.writestr('xl/_rels/workbook.xml.rels', wbrels); z.writestr('xl/styles.xml', styles)
         for k, x in enumerate(xml_sheets): z.writestr('xl/worksheets/sheet%d.xml' % (k + 1), x)
+    return path
+
+
+# ---------------------------------------------------------------- shared: Markdown blocks
+import os as _os, base64 as _b64, html as _html, math as _math
+
+def _out(path):
+    d = _os.path.dirname(str(path))
+    if d: _os.makedirs(d, exist_ok=True)
+    return path
+
+def _blocks(content):
+    """Markdown-like text as blocks: ('h', level, text) ('p', text) ('ul', text) ('ol', n, text) ('table', rows)
+    ('img', caption, path) ('break',)."""
+    out = []; lines = str(content or '').replace('\r\n', '\n').split('\n'); i = 0; para = []
+    def flush():
+        if para: out.append(('p', ' '.join(x.strip() for x in para))); para.clear()
+    while i < len(lines):
+        t = lines[i].strip()
+        m_h = re.match(r'^(#{1,4})\s+(.*)', t); m_img = re.match(r'^!\[([^\]]*)\]\(([^)]+)\)$', t)
+        if not t: flush()
+        elif t in ('---', '***', '___'): flush(); out.append(('break',))
+        elif m_h: flush(); out.append(('h', min(len(m_h.group(1)), 3), m_h.group(2).strip()))
+        elif m_img: flush(); out.append(('img', m_img.group(1), m_img.group(2)))
+        elif t.startswith('|'):
+            flush(); rows = []
+            while i < len(lines) and lines[i].strip().startswith('|'):
+                cells = [c.strip() for c in lines[i].strip().strip('|').split('|')]
+                if not all(re.fullmatch(r':?-{2,}:?', c) for c in cells if c): rows.append(cells)
+                i += 1
+            out.append(('table', rows)); continue
+        elif re.match(r'^[-*+]\s+', t): flush(); out.append(('ul', re.sub(r'^[-*+]\s+', '', t)))
+        elif re.match(r'^\d+[.)]\s+', t): flush(); out.append(('ol', re.match(r'^(\d+)', t).group(1), re.sub(r'^\d+[.)]\s+', '', t)))
+        else: para.append(t)
+        i += 1
+    flush(); return out
+
+def _bold_parts(text):
+    """[(text, bold)] from **bold** markers."""
+    parts = str(text).split('**')
+    return [(x, k % 2 == 1) for k, x in enumerate(parts) if x]
+
+# ---------------------------------------------------------------- Docs: Word
+def save_docx(path, content, title=None):
+    """Write a Word document from Markdown-like text (as save_pdf: headings, paragraphs, **bold**, lists,
+    | tables |, ![caption](image.png), --- page breaks). Returns the path."""
+    import docx
+    from docx.shared import Inches
+    d = docx.Document()
+    if title: d.add_heading(str(title), 0)
+    def runs(par, text):
+        for t, b in _bold_parts(text): par.add_run(t).bold = b or None
+        return par
+    for b in _blocks(content):
+        k = b[0]
+        if k == 'h': d.add_heading(b[2].replace('**', ''), b[1])
+        elif k == 'p': runs(d.add_paragraph(), b[1])
+        elif k == 'ul': runs(d.add_paragraph(style='List Bullet'), b[1])
+        elif k == 'ol': runs(d.add_paragraph(style='List Number'), b[2])
+        elif k == 'break': d.add_page_break()
+        elif k == 'table' and b[1]:
+            rows = b[1]; n = max(len(r) for r in rows)
+            t = d.add_table(rows=len(rows), cols=n); t.style = 'Table Grid'
+            for r, row in enumerate(rows):
+                for c in range(n):
+                    cell = t.cell(r, c); cell.text = ''
+                    runs(cell.paragraphs[0], (row[c] if c < len(row) else '').replace('**', '') if r == 0 else (row[c] if c < len(row) else ''))
+                    if r == 0:
+                        for run in cell.paragraphs[0].runs: run.bold = True
+            d.add_paragraph()
+        elif k == 'img':
+            try:
+                d.add_picture(b[2], width=Inches(6))
+                if b[1]: d.add_paragraph(b[1], style='Caption')
+            except Exception as e: d.add_paragraph('[image %s could not be placed: %s]' % (b[2], e))
+    d.save(_out(path)); return path
+
+# ---------------------------------------------------------------- Slides: PowerPoint
+_PALETTE = ['#2F6FDE', '#E8743B', '#19A979', '#945ECF', '#ED4A7B', '#13A4B4', '#BF399E', '#6C8893']
+
+def _md_slides(text):
+    slides = []; cur = None
+    for raw in str(text).replace('\r\n', '\n').split('\n'):
+        t = raw.strip()
+        if t in ('---', '***'): cur = None; continue
+        m = re.match(r'^#{1,2}\s+(.*)', t)
+        if m: cur = {'title': m.group(1), 'bullets': []}; slides.append(cur); continue
+        if not t: continue
+        if cur is None: cur = {'title': '', 'bullets': []}; slides.append(cur)
+        mi = re.match(r'^!\[([^\]]*)\]\(([^)]+)\)$', t)
+        if mi: cur['image'] = mi.group(2); continue
+        mb = re.match(r'^(\s*)[-*+]\s+(.*)', raw)
+        if mb: cur['bullets'].append((mb.group(2), 1 if len(mb.group(1)) >= 2 else 0))
+        else: cur['bullets'].append((t, 0))
+    return slides
+
+def save_pptx(path, slides, title=None, subtitle=None):
+    """Write a 16:9 PowerPoint deck. slides: a list of dicts {title, bullets, text, image, table, chart, notes}
+    (any of them), or Markdown ('# Title' per slide, '- bullet', '  - sub-bullet', ![](image.png)).
+    title/subtitle add a title slide first. Charts are native (editable in PowerPoint). Returns the path."""
+    import pptx
+    from pptx.util import Inches, Pt, Emu
+    from pptx.dml.color import RGBColor
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+    if isinstance(slides, str): slides = _md_slides(slides)
+    prs = pptx.Presentation(); prs.slide_width = Inches(13.333); prs.slide_height = Inches(7.5)
+    blank = prs.slide_layouts[6]
+    rgb = lambda h: RGBColor.from_string(h.lstrip('#'))
+    def box(slide, x, y, w, h, text, size, bold=False, color='#1F2937', align=None):
+        tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h)); tf = tb.text_frame; tf.word_wrap = True
+        p = tf.paragraphs[0]; r = p.add_run(); r.text = str(text); r.font.size = Pt(size); r.font.bold = bold; r.font.color.rgb = rgb(color)
+        if align is not None: p.alignment = align
+        return tb
+    def bar(slide):
+        s = slide.shapes.add_shape(1, 0, 0, prs.slide_width, Inches(0.12)); s.fill.solid(); s.fill.fore_color.rgb = rgb(_PALETTE[0]); s.line.fill.background()
+    if title:
+        sl = prs.slides.add_slide(blank); bar(sl)
+        box(sl, 0.9, 2.6, 11.5, 1.4, title, 40, True)
+        if subtitle: box(sl, 0.9, 3.9, 11.5, 1.0, subtitle, 20, False, '#4B5563')
+    for spec in slides or []:
+        if isinstance(spec, str): spec = {'title': spec}
+        sl = prs.slides.add_slide(blank); bar(sl)
+        box(sl, 0.6, 0.35, 12.1, 0.9, spec.get('title', ''), 32, True)
+        bullets = [(x, 0) if isinstance(x, str) else (str(x[0]), int(x[1]) if len(x) > 1 else 0) for x in (spec.get('bullets') or [])]
+        if spec.get('text'): bullets = [(spec['text'], 0)] + bullets
+        visual = spec.get('image') or spec.get('chart') or spec.get('table')
+        bx, by, bw, bh = 0.7, 1.45, (5.6 if visual else 11.9), 5.6
+        if bullets:
+            tb = sl.shapes.add_textbox(Inches(bx), Inches(by), Inches(bw), Inches(bh)); tf = tb.text_frame; tf.word_wrap = True
+            for k, (t, lvl) in enumerate(bullets):
+                p = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
+                p.level = min(lvl, 4); p.space_after = Pt(10)
+                for t2, b in _bold_parts(('• ' if lvl == 0 else '– ') + t):
+                    r = p.add_run(); r.text = t2; r.font.bold = b; r.font.size = Pt(24 if lvl == 0 else 18); r.font.color.rgb = rgb('#1F2937' if lvl == 0 else '#4B5563')
+        vx, vy, vw, vh = (6.7, 1.5, 6.0, 5.5) if bullets else (0.9, 1.5, 11.5, 5.6)
+        if spec.get('image'):
+            try:
+                pic = sl.shapes.add_picture(spec['image'], Inches(vx), Inches(vy))
+                sc = min(Inches(vw) / pic.width, Inches(vh) / pic.height)
+                pic.width, pic.height = int(pic.width * sc), int(pic.height * sc)
+            except Exception as e: box(sl, vx, vy, vw, 1, '[image %s could not be placed: %s]' % (spec['image'], e), 12)
+        elif spec.get('chart'):
+            ch = spec['chart']; cd = CategoryChartData(); cd.categories = [str(x) for x in ch.get('labels', [])]
+            series = ch.get('series') or {}
+            if not isinstance(series, dict): series = {ch.get('title') or 'Series': series}
+            for name, vals in series.items(): cd.add_series(str(name), [float(v) if v is not None else None for v in vals])
+            kind = {'bar': XL_CHART_TYPE.COLUMN_CLUSTERED, 'column': XL_CHART_TYPE.COLUMN_CLUSTERED, 'hbar': XL_CHART_TYPE.BAR_CLUSTERED,
+                    'line': XL_CHART_TYPE.LINE_MARKERS, 'pie': XL_CHART_TYPE.PIE, 'donut': XL_CHART_TYPE.DOUGHNUT}.get(str(ch.get('type', 'bar')).lower(), XL_CHART_TYPE.COLUMN_CLUSTERED)
+            chart = sl.shapes.add_chart(kind, Inches(vx), Inches(vy), Inches(vw), Inches(vh), cd).chart
+            chart.has_legend = len(series) > 1 or kind in (XL_CHART_TYPE.PIE, XL_CHART_TYPE.DOUGHNUT)
+            if chart.has_legend: chart.legend.position = XL_LEGEND_POSITION.BOTTOM; chart.legend.include_in_layout = False
+            if ch.get('title'): chart.has_title = True; chart.chart_title.text_frame.text = str(ch['title'])
+            else: chart.has_title = False
+            try:   # the deck's palette, not Office's default
+                if kind in (XL_CHART_TYPE.PIE, XL_CHART_TYPE.DOUGHNUT):
+                    for i, pt in enumerate(chart.plots[0].series[0].points): pt.format.fill.solid(); pt.format.fill.fore_color.rgb = rgb(_PALETTE[i % 8])
+                else:
+                    for i, sr in enumerate(chart.plots[0].series):
+                        if kind == XL_CHART_TYPE.LINE_MARKERS: sr.format.line.color.rgb = rgb(_PALETTE[i % 8]); sr.format.line.width = Pt(2.5); sr.smooth = False
+                        else: sr.format.fill.solid(); sr.format.fill.fore_color.rgb = rgb(_PALETTE[i % 8])
+                chart.font.size = Pt(14)
+            except Exception: pass
+        elif spec.get('table'):
+            rows = _rows(spec['table']); n = max(len(r) for r in rows) if rows else 0
+            if n:
+                tbl = sl.shapes.add_table(len(rows), n, Inches(vx), Inches(vy), Inches(vw), Inches(min(vh, 0.45 * len(rows)))).table
+                for r, row in enumerate(rows):
+                    for c in range(n):
+                        cell = tbl.cell(r, c); cell.text = str(row[c]) if c < len(row) and row[c] is not None else ''
+                        for p in cell.text_frame.paragraphs:
+                            for run in p.runs: run.font.size = Pt(14 if len(rows) < 8 else 11); run.font.bold = r == 0
+        if spec.get('notes'): sl.notes_slide.notes_text_frame.text = str(spec['notes'])
+    prs.save(_out(path)); return path
+
+# ---------------------------------------------------------------- Data: charts and dashboards (SVG, no libraries)
+def _num(v):
+    try: return float(v)
+    except (TypeError, ValueError): return 0.0
+
+def _fmt(v):
+    v = float(v)
+    for d, s in ((1e9, 'B'), (1e6, 'M'), (1e3, 'k')):
+        if abs(v) >= d: return ('%.1f' % (v / d)).rstrip('0').rstrip('.') + s
+    return ('%.2f' % v).rstrip('0').rstrip('.') if v != int(v) else str(int(v))
+
+def _nice(hi):
+    if hi <= 0: return 1.0
+    e = 10 ** _math.floor(_math.log10(hi)); f = hi / e
+    return (1 if f <= 1 else 2 if f <= 2 else 2.5 if f <= 2.5 else 5 if f <= 5 else 10) * e
+
+def _esc(s): return _html.escape(str(s), quote=True)
+
+def _svg_chart(type, labels, series, title=None, w=640, h=360):
+    type = str(type or 'bar').lower(); labels = [str(x) for x in (labels or [])]
+    if not isinstance(series, dict): series = {'': list(series or [])}
+    names = list(series.keys()); vals = {n: [_num(v) for v in series[n]] for n in names}
+    o = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" font-family="Helvetica, Arial, sans-serif">' % (w, h, w, h),
+         '<rect width="100%%" height="100%%" fill="#ffffff"/>']
+    top = 36 if title else 14
+    if title: o.append('<text x="16" y="24" font-size="17" font-weight="600" fill="#111827">%s</text>' % _esc(title))
+    legend = len(names) > 1 or type in ('pie', 'donut')
+    if type in ('pie', 'donut'):
+        v = vals[names[0]]; tot = sum(x for x in v if x > 0) or 1.0
+        cx, cy, r = w * 0.36, top + (h - top) / 2, min(w * 0.3, (h - top) / 2 - 14); a0 = -_math.pi / 2
+        for k, x in enumerate(v):
+            if x <= 0: continue
+            a1 = a0 + 2 * _math.pi * x / tot; big = 1 if a1 - a0 > _math.pi else 0
+            if x >= tot: o.append('<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s"/>' % (cx, cy, r, _PALETTE[k % 8]))
+            else: o.append('<path d="M%.1f,%.1f L%.1f,%.1f A%.1f,%.1f 0 %d 1 %.1f,%.1f Z" fill="%s" stroke="#fff" stroke-width="1.5"/>' % (
+                cx, cy, cx + r * _math.cos(a0), cy + r * _math.sin(a0), r, r, big, cx + r * _math.cos(a1), cy + r * _math.sin(a1), _PALETTE[k % 8]))
+            a0 = a1
+        if type == 'donut': o.append('<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#fff"/>' % (cx, cy, r * 0.58))
+        for k, lab in enumerate(labels):
+            y = top + 20 + k * 22
+            o.append('<rect x="%.1f" y="%d" width="12" height="12" rx="2" fill="%s"/><text x="%.1f" y="%d" font-size="14" fill="#374151">%s (%s, %.0f%%)</text>' % (
+                w * 0.7, y - 10, _PALETTE[k % 8], w * 0.7 + 18, y, _esc(lab), _fmt(v[k] if k < len(v) else 0), 100 * (v[k] if k < len(v) else 0) / tot))
+        o.append('</svg>'); return '\n'.join(o)
+    allv = [x for n in names for x in vals[n]] or [0]
+    hi = _nice(max(max(allv), 0)); lo = 0.0 if min(allv) >= 0 else -_nice(-min(allv))
+    L, R, B = 56, 16, 44 + (22 if legend else 0); T = top + 6
+    pw, ph = w - L - R, h - T - B
+    Y = lambda v: T + ph * (hi - v) / ((hi - lo) or 1)
+    for k in range(5):
+        v = lo + (hi - lo) * k / 4; y = Y(v)
+        o.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#E5E7EB"/><text x="%d" y="%.1f" font-size="12.5" fill="#6B7280" text-anchor="end">%s</text>' % (L, w - R, y, y, L - 6, y + 4, _fmt(v)))
+    n = max(len(labels), max(len(vals[x]) for x in names)); step = pw / max(n, 1)
+    every = max(1, int(_math.ceil(n * 48 / pw)))
+    for i, lab in enumerate(labels):
+        if i % every == 0: o.append('<text x="%.1f" y="%d" font-size="12.5" fill="#6B7280" text-anchor="middle">%s</text>' % (L + step * (i + 0.5), T + ph + 18, _esc(lab[:14])))
+    if type == 'line':
+        for k, nme in enumerate(names):
+            pts = ' '.join('%.1f,%.1f' % (L + step * (i + 0.5), Y(x)) for i, x in enumerate(vals[nme]))
+            o.append('<polyline points="%s" fill="none" stroke="%s" stroke-width="2.5"/>' % (pts, _PALETTE[k % 8]))
+            for i, x in enumerate(vals[nme]):
+                o.append('<circle cx="%.1f" cy="%.1f" r="3" fill="%s"><title>%s %s: %s</title></circle>' % (L + step * (i + 0.5), Y(x), _PALETTE[k % 8], _esc(nme), _esc(labels[i] if i < len(labels) else i), _fmt(x)))
+    else:
+        gw = step * 0.72; bw = gw / len(names)
+        for k, nme in enumerate(names):
+            for i, x in enumerate(vals[nme]):
+                x0 = L + step * i + (step - gw) / 2 + k * bw; y0, y1 = Y(max(x, 0)), Y(min(x, 0))
+                o.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s"><title>%s %s: %s</title></rect>' % (x0, y0, max(bw - 2, 1), max(y1 - y0, 0.5), _PALETTE[k % 8], _esc(nme), _esc(labels[i] if i < len(labels) else i), _fmt(x)))
+    o.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#9CA3AF"/>' % (L, w - R, Y(0), Y(0)))
+    if legend:
+        x = L
+        for k, nme in enumerate(names):
+            o.append('<rect x="%d" y="%d" width="12" height="12" rx="2" fill="%s"/><text x="%d" y="%d" font-size="13.5" fill="#374151">%s</text>' % (x, h - 18, _PALETTE[k % 8], x + 17, h - 8, _esc(nme)))
+            x += 30 + 7 * len(str(nme))
+    o.append('</svg>'); return '\n'.join(o)
+
+def save_chart(path, type, labels, series, title=None):
+    """An SVG chart: type 'bar', 'line', 'pie' or 'donut'; labels on the x axis; series {'name': [numbers]}
+    (or one list). Saved as .svg, or wrapped in a page if the path ends in .html. Returns the path."""
+    svg = _svg_chart(type, labels, series, title)
+    if str(path).lower().endswith(('.html', '.htm')): svg = _page(title or 'Chart', '<div class="card">%s</div>' % svg)
+    with open(_out(path), 'w', encoding='utf-8') as f: f.write(svg)
+    return path
+
+_CSS = """*{box-sizing:border-box}body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#1F2937;background:#F5F6F8}
+main{max-width:1120px;margin:0 auto;padding:32px 24px 56px}h1{font-size:30px;margin:0 0 6px;letter-spacing:-.01em}h2{font-size:20px;margin:28px 0 10px}h3{font-size:16px;margin:20px 0 8px}
+.sub{color:#6B7280;margin:0 0 24px;font-size:16px}.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.charts{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(460px,1fr))}
+.card{background:#fff;border:1px solid #E5E7EB;border-radius:12px;padding:18px 20px;box-shadow:0 1px 2px rgba(0,0,0,.04);overflow:auto}.card svg{width:100%;height:auto}.card>h2:first-child,.card>h3:first-child{margin-top:0}.hero h1,.hero .sub{padding:0 24px}
+.kpi .label{color:#6B7280;font-size:13px;text-transform:uppercase;letter-spacing:.04em}.kpi .value{font-size:30px;font-weight:650;margin-top:4px}.kpi .note{color:#6B7280;font-size:13px;margin-top:2px}
+.up{color:#15803D}.down{color:#B91C1C}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #E5E7EB}th{background:#F9FAFB;font-weight:600}
+td.n{text-align:right;font-variant-numeric:tabular-nums}img{max-width:100%;border-radius:8px}figure{margin:16px 0}figcaption{color:#6B7280;font-size:13px}
+.hero{background:linear-gradient(135deg,#1E3A8A,#2F6FDE);color:#fff;padding:72px 24px 64px}.hero h1{font-size:44px;max-width:1120px;margin:0 auto}.hero .sub{color:#DBEAFE;max-width:1120px;margin:12px auto 0;font-size:19px}
+.doc main{max-width:760px;background:#fff;margin:32px auto;border-radius:12px;border:1px solid #E5E7EB;padding:40px 48px}"""
+
+def _page(title, body, cls=''):
+    return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>%s</title><style>%s</style></head><body class="%s">%s</body></html>' % (_esc(title), _CSS, cls, body))
+
+def _inline_html(text):
+    return ''.join('<strong>%s</strong>' % _esc(t) if b else _esc(t) for t, b in _bold_parts(text))
+
+def _img_src(p):
+    try:
+        with open(p, 'rb') as f: data = f.read()
+    except OSError: return _esc(p)
+    ext = str(p).rsplit('.', 1)[-1].lower(); mime = {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'svg': 'image/svg+xml', 'gif': 'image/gif', 'webp': 'image/webp'}.get(ext, 'image/png')
+    return 'data:%s;base64,%s' % (mime, _b64.b64encode(data).decode())
+
+def _table_html(rows):
+    rows = _rows(rows)
+    if not rows: return ''
+    isnum = lambda v: isinstance(v, (int, float)) or bool(re.fullmatch(r'[-+$€£]?[\d,]+(\.\d+)?%?', str(v).strip()))
+    h = '<tr>%s</tr>' % ''.join('<th>%s</th>' % _inline_html('' if v is None else v) for v in rows[0])
+    b = ''.join('<tr>%s</tr>' % ''.join('<td%s>%s</td>' % (' class="n"' if isnum(v) else '', _inline_html('' if v is None else v)) for v in r) for r in rows[1:])
+    return '<table>%s%s</table>' % (h, b)
+
+def _md_html(content):
+    o = []; lst = None
+    for b in _blocks(content):
+        k = b[0]
+        if k in ('ul', 'ol'):
+            if lst != k:
+                if lst: o.append('</%s>' % lst)
+                o.append('<%s>' % k); lst = k
+            o.append('<li>%s</li>' % _inline_html(b[-1])); continue
+        if lst: o.append('</%s>' % lst); lst = None
+        if k == 'h': o.append('<h%d>%s</h%d>' % (b[1] + 1, _inline_html(b[2]), b[1] + 1))
+        elif k == 'p': o.append('<p>%s</p>' % _inline_html(b[1]))
+        elif k == 'table': o.append(_table_html(b[1]))
+        elif k == 'img': o.append('<figure><img src="%s" alt="%s">%s</figure>' % (_img_src(b[2]), _esc(b[1]), '<figcaption>%s</figcaption>' % _esc(b[1]) if b[1] else ''))
+        elif k == 'break': o.append('<hr>')
+    if lst: o.append('</%s>' % lst)
+    return '\n'.join(o)
+
+def save_html(path, content, title=None, subtitle=None, style='document'):
+    """A self-contained web page from Markdown-like text (images are embedded). style='document' for reading;
+    style='page' for a designed page: a hero header, and each ## section as a card. Returns the path."""
+    if style == 'page':
+        secs = re.split(r'(?m)^##\s+', str(content or ''))
+        intro, rest = secs[0], secs[1:]
+        cards = ''.join('<section class="card"><h2>%s</h2>%s</section>' % (_inline_html(s.split('\n', 1)[0].strip()), _md_html(s.split('\n', 1)[1] if '\n' in s else '')) for s in rest)
+        body = ('<header class="hero"><h1>%s</h1>%s</header><main>%s<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">%s</div></main>'
+                % (_esc(title or ''), '<p class="sub">%s</p>' % _esc(subtitle) if subtitle else '', _md_html(intro), cards))
+        html_ = _page(title or 'Page', body)
+    else:
+        body = '<main>%s%s%s</main>' % ('<h1>%s</h1>' % _esc(title) if title else '', '<p class="sub">%s</p>' % _esc(subtitle) if subtitle else '', _md_html(content))
+        html_ = _page(title or 'Document', body, 'doc')
+    with open(_out(path), 'w', encoding='utf-8') as f: f.write(html_)
+    return path
+
+def save_dashboard(path, title, cards=None, charts=None, tables=None, text=None, subtitle=None):
+    """A self-contained dashboard page (no scripts): cards [{label, value, note}] (a note starting with + or -
+    is colored), charts [{type, title, labels, series}] (as save_chart), tables [{title, rows}], and text
+    (Markdown, shown first). Returns the path."""
+    o = ['<main><h1>%s</h1>' % _esc(title), '<p class="sub">%s</p>' % _esc(subtitle) if subtitle else '']
+    if text: o.append('<div class="card" style="margin-bottom:16px">%s</div>' % _md_html(text))
+    if cards:
+        o.append('<div class="grid" style="margin-bottom:16px">')
+        for c in cards:
+            if not isinstance(c, dict): c = {'label': c[0], 'value': c[1], 'note': c[2] if len(c) > 2 else ''}
+            note = str(c.get('note') or ''); cls = ' up' if note.startswith('+') else ' down' if note.startswith('-') or note.startswith('−') else ''
+            v = c.get('value'); v = _fmt(v) if isinstance(v, (int, float)) and abs(v) >= 10000 else v
+            o.append('<div class="card kpi"><div class="label">%s</div><div class="value">%s</div>%s</div>' % (_esc(c.get('label', '')), _esc(v), '<div class="note%s">%s</div>' % (cls, _esc(note)) if note else ''))
+        o.append('</div>')
+    if charts:
+        o.append('<div class="charts" style="margin-bottom:16px">')
+        for ch in charts: o.append('<div class="card">%s</div>' % _svg_chart(ch.get('type', 'bar'), ch.get('labels'), ch.get('series', {}), ch.get('title')))
+        o.append('</div>')
+    for t in tables or []:
+        if not isinstance(t, dict): t = {'rows': t}
+        o.append('<div class="card" style="margin-bottom:16px">%s%s</div>' % ('<h3 style="margin-top:0">%s</h3>' % _esc(t['title']) if t.get('title') else '', _table_html(t.get('rows', []))))
+    o.append('</main>')
+    with open(_out(path), 'w', encoding='utf-8') as f: f.write(_page(title, ''.join(o)))
+    return path
+
+# ---------------------------------------------------------------- Whiteboard: diagrams and boards
+def _wrap_px(text, width, size=13):
+    words = str(text).split(); lines = []; cur = ''
+    for wd in words:
+        t = (cur + ' ' + wd).strip()
+        if len(t) * size * 0.55 > width and cur: lines.append(cur); cur = wd
+        else: cur = t
+    if cur: lines.append(cur)
+    return lines or ['']
+
+def save_diagram(path, edges, title=None, direction='LR', nodes=None):
+    """An SVG flowchart, laid out for you. edges: ['A -> B', 'B -> C: label', ...] or (a, b[, label]) tuples;
+    nodes: optional {id: label} (or a list of ids, for nodes with no edges). direction 'LR' or 'TB'.
+    Saved as .svg, or wrapped in a page if the path ends in .html. Returns the path."""
+    E = []
+    for e in edges or []:
+        if isinstance(e, str):
+            m = re.match(r'^\s*(.+?)\s*-+>\s*(.+?)\s*(?::\s*(.+))?$', e)
+            if m: E.append((m.group(1), m.group(2), m.group(3) or ''))
+        elif len(e) >= 2: E.append((str(e[0]), str(e[1]), str(e[2]) if len(e) > 2 and e[2] else ''))
+    labels = dict(nodes) if isinstance(nodes, dict) else {}
+    order = []
+    for n in (list(nodes) if isinstance(nodes, (list, tuple)) else list(labels)) + [x for a, b, _ in E for x in (a, b)]:
+        if n not in order: order.append(n)
+    succ = {n: [] for n in order}; pred = {n: [] for n in order}
+    for a, b, _ in E: succ[a].append(b); pred[b].append(a)
+    # layers: longest path from the sources, ignoring edges that close a cycle
+    layer = {}; state = {}; back = set()
+    def visit(n):
+        state[n] = 1
+        for m in succ[n]:
+            if state.get(m) == 1: back.add((n, m)); continue
+            if state.get(m) != 2: visit(m)
+        state[n] = 2
+    for n in order:
+        if not state.get(n): visit(n)
+    for n in order: layer[n] = 0
+    for _ in range(len(order)):
+        changed = False
+        for a, b, _l in E:
+            if (a, b) not in back and layer[b] < layer[a] + 1: layer[b] = layer[a] + 1; changed = True
+        if not changed: break
+    cols = {}
+    for n in order: cols.setdefault(layer[n], []).append(n)
+    for k in sorted(cols):   # order each layer by where its predecessors sit
+        if k == 0: continue
+        prev = {n: i for i, n in enumerate(cols.get(k - 1, []))}
+        cols[k].sort(key=lambda n: sum(prev.get(p, 0) for p in pred[n]) / max(1, len([p for p in pred[n] if p in prev])) if any(p in prev for p in pred[n]) else 1e9)
+    BW = 170; size = {}
+    for n in order: size[n] = (BW, 20 + 18 * len(_wrap_px(labels.get(n, n), BW - 20)))
+    lr = str(direction).upper() != 'TB'; G1, G2 = 90, 30; top = 50 if title else 20
+    pos = {}; spans = []
+    for k in sorted(cols):
+        spans.append(sum((size[n][1] if lr else size[n][0]) + G2 for n in cols[k]) - G2)
+    span = max(spans or [0])
+    for k in sorted(cols):
+        tot = sum((size[n][1] if lr else size[n][0]) + G2 for n in cols[k]) - G2; off = (span - tot) / 2
+        for n in cols[k]:
+            if lr: pos[n] = (20 + k * (BW + G1), top + off); off += size[n][1] + G2
+            else: pos[n] = (20 + off, top + k * (max(s[1] for s in size.values()) + G1)); off += size[n][0] + G2
+    W0 = max([x + size[n][0] for n, (x, y) in pos.items()] + [300]); H0 = max([y + size[n][1] for n, (x, y) in pos.items()] + [80])
+    back_lane = {e: k for k, e in enumerate(sorted(back))}
+    W = int(W0 + 20 + (0 if lr else 16 * len(back) + 40)); H = int(H0 + 20 + (16 * len(back) + 24 if lr and back else 0))
+    o = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" font-family="Helvetica, Arial, sans-serif">' % (W, H, W, H),
+         '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6B7280"/></marker></defs>',
+         '<rect width="100%" height="100%" fill="#FAFAF9"/>']
+    if title: o.append('<text x="20" y="30" font-size="17" font-weight="600" fill="#111827">%s</text>' % _esc(title))
+    ctr = lambda n: (pos[n][0] + size[n][0] / 2, pos[n][1] + size[n][1] / 2)
+    def edge_pt(n, tx, ty):   # where the line from the box's center towards (tx, ty) leaves the box
+        cx, cy = ctr(n); w, h = size[n][0] / 2, size[n][1] / 2; dx, dy = tx - cx, ty - cy
+        if dx == 0 and dy == 0: return cx, cy
+        s = min(w / abs(dx) if dx else 1e9, h / abs(dy) if dy else 1e9); return cx + dx * s, cy + dy * s
+    for a, b, lab in E:
+        (ax, ay), (bx, by) = ctr(a), ctr(b)
+        if a == b:
+            x, y = pos[a]; o.append('<path d="M%.1f,%.1f c40,-50 80,-10 40,20" fill="none" stroke="#6B7280" stroke-width="1.6" marker-end="url(#arrow)"/>' % (x + size[a][0] - 20, y)); continue
+        x1, y1 = edge_pt(a, bx, by); x2, y2 = edge_pt(b, ax, ay)
+        if (a, b) in back:   # a loop back: around the outside (below, or to the right), clear of the boxes
+            k = back_lane[(a, b)]
+            if lr:
+                sx, sy, tx, ty = ax, pos[a][1] + size[a][1], bx, pos[b][1] + size[b][1]; ly = H0 + 18 + 16 * k
+                o.append('<path d="M%.1f,%.1f L%.1f,%.1f L%.1f,%.1f L%.1f,%.1f" fill="none" stroke="#6B7280" stroke-width="1.6" stroke-dasharray="5 4" stroke-linejoin="round" marker-end="url(#arrow)"/>' % (sx, sy, sx, ly, tx, ly, tx, ty))
+                mx, my = (sx + tx) / 2, ly
+            else:
+                sx, sy, tx, ty = pos[a][0] + size[a][0], ay, pos[b][0] + size[b][0], by; lx = W0 + 18 + 16 * k
+                o.append('<path d="M%.1f,%.1f L%.1f,%.1f L%.1f,%.1f L%.1f,%.1f" fill="none" stroke="#6B7280" stroke-width="1.6" stroke-dasharray="5 4" stroke-linejoin="round" marker-end="url(#arrow)"/>' % (sx, sy, lx, sy, lx, ty, tx, ty))
+                mx, my = lx, (sy + ty) / 2
+        else:
+            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+            o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#6B7280" stroke-width="1.6" marker-end="url(#arrow)"/>' % (x1, y1, x2, y2))
+        if lab:
+            tw = len(lab) * 6.2 + 10
+            o.append('<rect x="%.1f" y="%.1f" width="%.1f" height="18" rx="4" fill="#FAFAF9"/><text x="%.1f" y="%.1f" font-size="11.5" fill="#4B5563" text-anchor="middle">%s</text>' % (mx - tw / 2, my - 10, tw, mx, my + 3, _esc(lab)))
+    for k, n in enumerate(order):
+        x, y = pos[n]; w, h = size[n]; color = _PALETTE[layer[n] % 8]
+        o.append('<rect x="%.1f" y="%.1f" width="%d" height="%d" rx="10" fill="#FFFFFF" stroke="%s" stroke-width="2"/>' % (x, y, w, h, color))
+        for i, ln in enumerate(_wrap_px(labels.get(n, n), w - 20)):
+            o.append('<text x="%.1f" y="%.1f" font-size="13" fill="#111827" text-anchor="middle">%s</text>' % (x + w / 2, y + 24 + 18 * i, _esc(ln)))
+    o.append('</svg>'); svg = '\n'.join(o)
+    if str(path).lower().endswith(('.html', '.htm')): svg = _page(title or 'Diagram', '<main><div class="card" style="max-width:%dpx">%s</div></main>' % (W + 42, svg))
+    with open(_out(path), 'w', encoding='utf-8') as f: f.write(svg)
+    return path
+
+_STICKY = ['#FEF3C7', '#DBEAFE', '#DCFCE7', '#FCE7F3', '#EDE9FE', '#FFEDD5']
+def save_board(path, columns, title=None):
+    """A whiteboard of sticky notes in columns (a retro, a brainstorm, a kanban): {'Column': ['note', ...]}.
+    Saved as .html (or .svg). Returns the path."""
+    cols = list((columns or {}).items()) if isinstance(columns, dict) else [('', list(columns or []))]
+    if str(path).lower().endswith('.svg'):
+        CW, NH = 220, 86; heights = [len(v) for _, v in cols] or [0]
+        W = 20 + len(cols) * (CW + 20); H = (60 if title else 20) + 40 + max(heights) * (NH + 12) + 20; y0 = 60 if title else 20
+        o = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" font-family="Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" fill="#FAFAF9"/>' % (W, H, W, H)]
+        if title: o.append('<text x="20" y="34" font-size="18" font-weight="600" fill="#111827">%s</text>' % _esc(title))
+        for c, (name, notes) in enumerate(cols):
+            x = 20 + c * (CW + 20); o.append('<text x="%d" y="%d" font-size="14" font-weight="600" fill="#374151">%s</text>' % (x, y0 + 16, _esc(name)))
+            for i, nt in enumerate(notes):
+                y = y0 + 34 + i * (NH + 12); o.append('<rect x="%d" y="%d" width="%d" height="%d" rx="6" fill="%s" stroke="#E5E7EB"/>' % (x, y, CW, NH, _STICKY[c % 6]))
+                for j, ln in enumerate(_wrap_px(nt, CW - 20)[:4]): o.append('<text x="%d" y="%d" font-size="13" fill="#1F2937">%s</text>' % (x + 10, y + 22 + 17 * j, _esc(ln)))
+        o.append('</svg>'); out = '\n'.join(o)
+    else:
+        body = '<main>%s<div style="display:grid;gap:18px;grid-template-columns:repeat(%d,minmax(200px,1fr))">%s</div></main>' % (
+            '<h1>%s</h1>' % _esc(title) if title else '', max(1, len(cols)),
+            ''.join('<div><h3>%s <span style="color:#9CA3AF;font-weight:400">%d</span></h3>%s</div>' % (_esc(name), len(notes), ''.join(
+                '<div style="background:%s;border-radius:8px;padding:12px 14px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.08);transform:rotate(%.1fdeg)">%s</div>' % (_STICKY[c % 6], ((i * 7 + c * 3) % 5 - 2) * 0.4, _inline_html(nt))
+                for i, nt in enumerate(notes))) for c, (name, notes) in enumerate(cols)))
+        out = _page(title or 'Board', body)
+    with open(_out(path), 'w', encoding='utf-8') as f: f.write(out)
     return path
 `;

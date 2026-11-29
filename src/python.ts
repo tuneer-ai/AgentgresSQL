@@ -77,9 +77,25 @@ const py = await loadPyodide({
 if (packages.length) {
   const errors = [];
   await py.loadPackage(packages, { messageCallback: () => {}, errorCallback: (m) => errors.push(m), checkIntegrity: true });
-  const missing = packages.filter((p) => !(py.loadedPackages && py.loadedPackages[p]));
+  // names as Python packaging compares them: the lockfile says Pillow, the package is pillow
+  const norm = (n) => String(n).toLowerCase().replace(/[-_.]+/g, '-');
+  const loaded = new Set(Object.keys(py.loadedPackages || {}).map(norm));
+  const missing = packages.filter((p) => !loaded.has(norm(p)));
   if (missing.length) { send({ fatal: 'could not load ' + missing.join(', ') + (errors.length ? ': ' + errors.join('; ') : '') }); process.exit(3); }
 }
+// pure-Python wheels from PyPI (the file libraries): checked against their pinned SHA-256 again here, then
+// unpacked into site-packages, dependencies first
+const wheels = JSON.parse(process.env.AGENTSQL_PY_WHEELS || '[]');
+if (wheels.length) try {
+  const { createHash } = await import('node:crypto');
+  const site = py.runPython("import sysconfig; sysconfig.get_paths()['purelib']");
+  for (const w of wheels) {
+    const bytes = fsmod.readFileSync(process.env.AGENTSQL_PY_PACKAGE_DIR + '/' + w.file);
+    if (createHash('sha256').update(bytes).digest('hex') !== w.sha256) { send({ fatal: w.file + " doesn't match its pinned SHA-256" }); process.exit(3); }
+    py.unpackArchive(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), 'wheel', { extractDir: site });
+  }
+  py.runPython('import importlib; importlib.invalidate_caches()');
+} catch (e) { send({ fatal: 'could not install ' + wheels.map((w) => w.file).join(', ') + ': ' + String(e && e.message || e).slice(0, 500) }); process.exit(3); }
 // filekit (PDF and Excel with the standard library), importable by the code
 py.FS.mkdirTree('/agentsql_lib');
 py.FS.writeFile('/agentsql_lib/filekit.py', ` + JSON.stringify(FILEKIT_PY) + String.raw`);
@@ -237,7 +253,7 @@ export class PythonSandbox {
   private queue: Promise<unknown> = Promise.resolve();
   private seq = 0;
 
-  constructor(private opts: { heapMb?: number; startTimeoutMs?: number; packages?: string[]; packageDir?: string } = {}) {}
+  constructor(private opts: { heapMb?: number; startTimeoutMs?: number; packages?: string[]; wheels?: { file: string; sha256: string }[]; packageDir?: string } = {}) {}
 
   private start() {
     const require = createRequire(import.meta.url);
@@ -247,13 +263,14 @@ export class PythonSandbox {
     const runner = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-py-'))), 'runner.mjs');
     fs.writeFileSync(runner, RUNNER);
     const pkgs = this.opts.packages ?? [];
-    const pkgDir = pkgs.length ? fs.realpathSync(this.opts.packageDir ?? '') : '';
+    const wheels = this.opts.wheels ?? [];
+    const pkgDir = pkgs.length || wheels.length ? fs.realpathSync(this.opts.packageDir ?? '') : '';
     const proc = spawn(process.execPath, [
       '--permission', `--allow-fs-read=${dir}`, `--allow-fs-read=${runner}`, ...(pkgDir ? [`--allow-fs-read=${pkgDir}`] : []),
       `--max-old-space-size=${this.opts.heapMb ?? 256}`, runner,
     ], {
       env: { AGENTSQL_PYODIDE_DIR: dir, AGENTSQL_PYODIDE_MJS: pathToFileURL(path.join(dir, 'pyodide.mjs')).href, PATH: '',
-             ...(pkgDir ? { AGENTSQL_PY_PACKAGES: JSON.stringify(pkgs), AGENTSQL_PY_PACKAGE_DIR: pkgDir } : {}) },
+             ...(pkgDir ? { AGENTSQL_PY_PACKAGES: JSON.stringify(pkgs), AGENTSQL_PY_WHEELS: JSON.stringify(wheels), AGENTSQL_PY_PACKAGE_DIR: pkgDir } : {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;
