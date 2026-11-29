@@ -6,6 +6,8 @@
 #   WEB_SEARCH=off           skip SearXNG; web_search then fails with "connection refused", everything else works
 #   CHARTS=off               don't fetch or approve matplotlib for the Python sandbox (charts then come out as SVG/HTML)
 #   PACKAGES=listed          run_python installs only packages allowed by name (default: any, with allow '*')
+#   AGENTSQL_FILE_STORE=...  where files over 1 MB keep their bytes: a folder (default ~/.agentsql/files),
+#                            s3://bucket/prefix (with AGENTSQL_S3_ENDPOINT for MinIO), or off (all in the database)
 #   SEARXNG_URL=http://…     use a SearXNG you already run (with format json on) instead of starting one
 set -e
 DB=${DB:-postgres://postgres:postgres@127.0.0.1:5432/postgres}

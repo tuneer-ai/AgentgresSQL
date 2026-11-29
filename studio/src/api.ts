@@ -27,5 +27,15 @@ export const api = {
   },
   a: <T = any>(name: string, body: Record<string, unknown> = {}) => call<T>('POST', `/api/a/${name}`, body),
   sql: (sql: string) => call<{ rows: any[]; ms: number; native: boolean }>('POST', '/api/sql', { sql }),
+  /** A workspace file's bytes (whole, or streamed in ranges by a <video>): usable as a link or a src. */
+  fileUrl: (workspace: string, path: string) => `/api/file?${new URLSearchParams({ workspace, path, ...(token ? { token } : {}) })}`,
+  /** Attach a file to a conversation: its raw bytes, no base64. */
+  upload: async (thread_id: string, file: File) => {
+    const res = await fetch(`/api/upload?${new URLSearchParams({ thread_id, name: file.name })}`, { method: 'POST', body: file,
+      headers: { 'content-type': file.type || 'application/octet-stream', ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(data.error ?? res.statusText, res.status, data.code);
+    return data as { path: string; bytes: number; text_path?: string };
+  },
   events: (threadId: string, after = 0) => new EventSource(`/v1/threads/${threadId}/events?after=${after}${token ? `&token=${encodeURIComponent(token)}` : ''}`),
 };

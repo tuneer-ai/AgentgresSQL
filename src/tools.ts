@@ -380,13 +380,23 @@ export class HttpToolAdapter implements ToolAdapter {
     const headers: Record<string, string> = { 'content-type': 'application/json', ...filled.headers };
     if (tool.idempotency === 'key') headers['Idempotency-Key'] = ctx.idempotencyKey;
     const method = (t.method ?? 'GET').toUpperCase();
+    // target.save {param, write, write_ref}: with that argument set ("save_as": "data/prices.csv"), the response goes
+    // to a workspace file and the model gets the path and a preview, so a page or a download never sits in its
+    // context. A download (a PDF, a video, a dataset) is saved as its bytes; one over 1 MB goes to the file store.
+    const save = t.save as { param?: string; write?: string; write_ref?: string } | undefined;
+    const to = save?.param ? args[save.param] : undefined;
+    const saving = !!(save?.write && typeof to === 'string' && to.trim());
     try {
       const res = await toolFetch(fill(t.url, args), {
         method, headers,
         body: method === 'GET' ? undefined : JSON.stringify(t.body ? fill(t.body, args) : args),
-        signal: AbortSignal.timeout(tool.timeout_ms),
+        signal: AbortSignal.timeout(saving ? Math.max(tool.timeout_ms, 120_000) : tool.timeout_ms),
       }, { enforced, toolHeaders: Object.keys(t.headers ?? {}), fetchImpl: this.fetchImpl === fetch ? undefined : this.fetchImpl });
-      const text = await res.text();
+      const raw = Buffer.from(await res.arrayBuffer());
+      const ctype = res.headers.get('content-type') ?? '';
+      const binary = !/^(text\/|application\/(json|xml|javascript|csv|x-ndjson|ld\+json|xhtml)|[^;]*\+(json|xml))/i.test(ctype)
+        && (!!ctype || raw.subarray(0, 4096).includes(0));
+      const text = binary ? '' : raw.toString('utf8');
       let body: unknown = text;
       try { body = JSON.parse(text); } catch { /* keep text */ }
       // as_text: an HTML page comes back as its readable text, not its markup
@@ -404,20 +414,13 @@ export class HttpToolAdapter implements ToolAdapter {
         const detail = /^\s*<(!doctype|html)/i.test(text) ? htmlToText(text) : text;
         return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${detail.slice(0, 500)}`, retryable: res.status >= 500, status: res.status } };
       }
-      // target.save {param, write}: with that argument set ("save_as": "data/prices.txt"), the response goes to a
-      // file through the write SQL (:path, :content, run parameters) and the model gets the path and a preview.
-      // A fetched page then doesn't have to sit in the model's context, or be copied by it into a file.
-      const save = t.save as { param?: string; write?: string } | undefined;
-      const to = save?.param ? args[save.param] : undefined;
-      if (save?.write && typeof to === 'string' && to.trim()) {
-        const full = typeof body === 'string' ? body : JSON.stringify(body, null, 2);
-        const content = full.length > 1_000_000 ? full.slice(0, 1_000_000) : full;
-        const w = await new SqlToolAdapter().execute({ ...tool, kind: 'sql', body: save.write, side_effect: 'write',
-          params_schema: { properties: { path: { type: 'string' }, content: { type: 'string' }, encoding: { type: 'string' } } } } as ToolDef,
-          { path: to.trim(), content, encoding: 'utf8' }, ctx);
-        if (!w.ok) return { ok: false, error: { class: 'bad_args', retryable: false, message: `fetched, but not saved to ${to}: ${w.error?.message}` } };
-        return { ok: true, result: { saved: to.trim(), bytes: Buffer.byteLength(content), ...(content.length < full.length ? { cut_at_bytes: 1_000_000 } : {}),
-          preview: content.slice(0, 1500), note: 'The full text is in the file: read it in run_python (open(path)) or with read_file.' } };
+      if (saving) {
+        const data = binary ? raw : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body, null, 2), 'utf8');
+        const w = await writeFile(save!, tool, ctx, to.trim(), data, binary ? 'base64' : 'utf8');
+        if (!w.ok) return { ok: false, error: { class: 'bad_args', retryable: false, message: `fetched, but not saved to ${to}: ${w.error}` } };
+        return { ok: true, result: { saved: to.trim(), bytes: data.length, ...(w.cut ? { cut_at_bytes: w.cut } : {}),
+          ...(binary ? { kind: ctype || 'binary', note: 'Open it in run_python, e.g. open(path, "rb").' }
+            : { preview: data.subarray(0, 4000).toString('utf8').slice(0, 1500), note: 'The full text is in the file: read it in run_python (open(path)) or with read_file.' }) } };
       }
       return { ok: true, result: body };
     } catch (e) {
@@ -710,15 +713,26 @@ export class CodeToolAdapter implements ToolAdapter {
         // PDF is base64) never keeps the others out; only a file that doesn't fit is left out, and named if the code
         // looks for it.
         const named = `${req.code}\n${typeof args.input === 'string' ? args.input : JSON.stringify(args.input ?? '')}\n${sb.script_param ? String(args[sb.script_param] ?? '') : ''}`;
-        const rows = (loaded.result as { path: string; content: string; encoding?: string }[])
-          .map((f) => ({ ...f, named: named.includes(f.path) || named.includes(f.path.split('/').pop()!) }))
-          .sort((a, b) => Number(b.named) - Number(a.named) || (a.content?.length ?? 0) - (b.content?.length ?? 0));
+        // A file whose bytes are in the file store (blob_key) is fetched from it only once picked. Named files may
+        // use the larger budget (a 300 MB dataset the code opens by name), the others the smaller one.
+        const rows = (loaded.result as { path: string; content: string; encoding?: string; blob_key?: string | null; bytes?: number }[])
+          .map((f) => ({ ...f, named: named.includes(f.path) || named.includes(f.path.split('/').pop()!),
+            // its size in transfer characters (binary goes as base64)
+            size: f.blob_key ? Math.ceil(Number(f.bytes ?? 0) * (f.encoding === 'base64' ? 4 / 3 : 1)) : (f.content?.length ?? 0) }))
+          .sort((a, b) => Number(b.named) - Number(a.named) || a.size - b.size);
         files = {}; let total = 0;
+        const { fileStore } = await import('./filestore.js');
         for (const f of rows) {
-          const n = f.content?.length ?? 0;
-          if (total + n > FILES_IN_MAX) { leftOut.push(f.path); continue; }
-          total += n;
-          files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
+          if (total + f.size > (f.named ? FILES_NAMED_MAX : FILES_IN_MAX)) { leftOut.push(f.path); continue; }
+          if (f.blob_key) {
+            const store = fileStore();
+            if (!store) { leftOut.push(f.path); continue; }
+            try {
+              const data = await store.get(f.blob_key);
+              files[f.path] = f.encoding === 'base64' ? { base64: data.toString('base64') } : data.toString('utf8');
+            } catch { leftOut.push(f.path); continue; }
+          } else files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
+          total += f.size;
         }
       }
 
@@ -834,7 +848,7 @@ export class CodeToolAdapter implements ToolAdapter {
       }
       const envReport = envMode ? environment() : undefined;
       if (envReport) r = r.ok ? { ...r, result: { ...(r.result as object), environment: envReport } } : { ...r, result: { ...((r as any).result ?? {}), environment: envReport } };
-      return fileSql?.read && fileSql.write ? saveFiles(r, fileSql.write, tool, ctx!) : r;
+      return fileSql?.read && fileSql.write ? saveFiles(r, fileSql as { write: string; write_ref?: string }, tool, ctx!) : r;
     }
     return this.sandbox.run(req);
   }
@@ -866,6 +880,8 @@ export class CodeToolAdapter implements ToolAdapter {
 }
 
 const FILES_IN_MAX = 30_000_000;
+/** With the files a call names: a large dataset or video the code opens by path still fits. */
+const FILES_NAMED_MAX = 300_000_000;
 
 /** Requirements as a model sends them: a list, or one string separated by commas, spaces or lines. */
 function requirementList(v: unknown): string[] {
@@ -901,25 +917,49 @@ async function scriptByRef(ref: string, sb: any, tool: ToolDef, ctx?: ToolContex
 
 /** Save the files a code run created or changed (result.files) with the tool's write SQL; the result says what
  *  was saved instead of carrying the files' contents back to the model. */
-async function saveFiles(res: ToolResult, writeSql: string, tool: ToolDef, ctx: ToolContext): Promise<ToolResult> {
+async function saveFiles(res: ToolResult, sql: { write: string; write_ref?: string }, tool: ToolDef, ctx: ToolContext): Promise<ToolResult> {
   const out = res.result as { files?: { changed: Record<string, SandboxFile>; skipped: string[] } } | undefined;
   if (!out?.files) return res;
   const saved: { path: string; bytes: number }[] = []; const notSaved: { path: string; error: string }[] = [];
   // binary files (a PDF, a chart, a workbook) go as base64 with :encoding = 'base64'; a write SQL that doesn't
   // take :encoding can only keep text
-  const takesEncoding = /:encoding\b/.test(writeSql);
+  const takesEncoding = /:encoding\b/.test(sql.write);
   for (const [path, v] of Object.entries(out.files.changed)) {
     const binary = typeof v !== 'string';
     if (binary && !takesEncoding) { notSaved.push({ path, error: 'a binary file, and this workspace keeps text only' }); continue; }
-    const content = binary ? v.base64 : v;
-    const w = await new SqlToolAdapter().execute({ ...tool, body: writeSql, side_effect: 'write',
-      params_schema: { properties: { path: { type: 'string' }, content: { type: 'string' }, encoding: { type: 'string' } } } } as ToolDef,
-      { path, content, encoding: binary ? 'base64' : 'utf8' }, ctx);
-    if (w.ok) saved.push({ path, bytes: binary ? Buffer.from(content, 'base64').length : Buffer.byteLength(content) });
-    else notSaved.push({ path, error: w.error?.message ?? 'not saved' });
+    const data = binary ? Buffer.from(v.base64, 'base64') : Buffer.from(v, 'utf8');
+    const w = await writeFile(sql, tool, ctx, path, data, binary ? 'base64' : 'utf8');
+    if (w.ok) saved.push({ path, bytes: data.length });
+    else notSaved.push({ path, error: w.error ?? 'not saved' });
   }
   const { files: _files, ...rest } = out as any;
   const result = { ...rest, ...(saved.length ? { files_saved: saved } : {}), ...(notSaved.length ? { files_not_saved: notSaved } : {}),
-                   ...(out.files.skipped.length ? { files_skipped: out.files.skipped.map((p) => `${p} (over 20 MB)`) } : {}) };
+                   ...(out.files.skipped.length ? { files_skipped: out.files.skipped.map((p) => `${p} (over 200 MB)`) } : {}) };
   return { ...res, result };
+}
+
+/**
+ * Save a file to the workspace through the tool's SQL: write (:path, :content, :encoding) for a small one; for one
+ * over INLINE_MAX, when there's a file store and write_ref SQL, its bytes go to the store and write_ref records it
+ * (:path, :blob_key, :bytes, :sha256, :encoding, :preview). Without a store, a text file over the database's 1 MB
+ * is cut there (and the result says so).
+ */
+async function writeFile(sql: { write?: string; write_ref?: string }, tool: ToolDef, ctx: ToolContext, path: string, data: Buffer,
+                         encoding: 'utf8' | 'base64'): Promise<{ ok: boolean; error?: string; cut?: number }> {
+  const { fileStore, fileKey, INLINE_MAX, previewOf } = await import('./filestore.js');
+  const store = data.length > INLINE_MAX && sql.write_ref && ctx.run?.tenant_id ? fileStore() : null;
+  const run = (body: string, args: Record<string, unknown>) => new SqlToolAdapter().execute({ ...tool, kind: 'sql', body, side_effect: 'write',
+    params_schema: { properties: Object.fromEntries(Object.keys(args).map((k) => [k, {}])) } } as ToolDef, args, ctx);
+  if (store) {
+    const ws = String(RUN_PARAMS.workspace_id(ctx));
+    const { key, sha256 } = fileKey(ctx.run.tenant_id, ws, data);
+    try { await store.put(key, data); } catch (e: any) { return { ok: false, error: `the file store (${store.where}) refused it: ${e?.message ?? e}` }; }
+    const w = await run(sql.write_ref!, { path, blob_key: key, bytes: data.length, sha256, encoding, preview: previewOf(data, encoding) });
+    return w.ok ? { ok: true } : { ok: false, error: w.error?.message };
+  }
+  let content = encoding === 'base64' ? data.toString('base64') : data.toString('utf8');
+  let cut: number | undefined;
+  if (encoding === 'utf8' && data.length > 1_000_000) { content = data.subarray(0, 1_000_000).toString('utf8'); cut = 1_000_000; }
+  const w = await run(sql.write!, { path, content, encoding });
+  return w.ok ? { ok: true, ...(cut ? { cut } : {}) } : { ok: false, error: w.error?.message };
 }
