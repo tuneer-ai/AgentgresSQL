@@ -1,6 +1,6 @@
 ---
 name: data-analysis
-description: How to answer a question from tabular data (CSV) - profile it, calculate in Python, check the numbers, and save the results and a short write-up to the workspace. Use when asked to analyze, total, compare or summarize data.
+description: How to answer a question from tabular data (CSV, TSV or Excel) - profile it, calculate in Python, check the numbers, and deliver the results (a chart, a PDF or Excel file, or an answer). Use when asked to analyze, total, compare, chart or summarize data.
 license: Apache-2.0
 metadata:
   owner: atlas
@@ -8,11 +8,29 @@ metadata:
 
 # Data analysis
 
-1. **Get the data into the workspace.** If the user pasted it, save it with `write_file` (e.g. `data/input.csv`). If it's at a public https URL, fetch it with `web_fetch` and save it. Keep the original unchanged; write cleaned versions to new files.
-2. **Profile it before answering anything.** Read `scripts/profile.py` with `read_skill_file`, then run it with `run_python`, passing the script as `code` and the file's content (from `read_file`) as `input`. It returns the row count and, per column, the type, blanks, distinct values, and numeric stats or the most common values. Look for blanks, odd types and duplicates; say what you found.
-3. **Calculate.** Write Python for the specific question, standard library only (`csv`, `statistics`, `collections`, `datetime`). Make the last expression the result, e.g. a dict of totals.
-4. **Check the numbers another way.** For example, totals per group add up to the overall total, or the row count matches the profile. If they don't agree, find out why before going on.
-5. **Save the results.** Write tables as CSV under `results/` and a short write-up to `reports/analysis.md`: the question, the answer with the key numbers, how you got them, and caveats (blanks dropped, assumptions made).
-6. **Answer.** Give the answer and the key numbers first, then the method in a sentence or two, the caveats, and the file paths.
+Data moves by file path, never by copying: don't paste a file's contents into a tool call, and don't rewrite a file
+to move it. Python (`run_python`) opens workspace files directly and saves every file it writes.
 
-**Limits:** Python here has no network, no files and no packages (no pandas). Data reaches it through `input`. If a file is larger than about 200 KB, ask for a smaller extract or work through it in parts, and say so.
+1. **Find the data.** An attached file is already in the workspace under `uploads/` (the message names it). Data at a
+   public https URL: fetch it with `web_fetch` and `save_as` (e.g. `data/input.csv`). Data pasted into the message:
+   save it once with `write_file`. Never change the original; write cleaned versions to new files.
+2. **Profile it before answering anything.** Run the profiler by reference, with the file's path as input:
+   `run_python(script="skill:data-analysis/scripts/profile.py", input="uploads/sales.csv")`. It reads CSV, TSV and
+   Excel and returns the row count and, per column, the type, blanks, distinct values, and numeric stats or the most
+   common values. Look for blanks, odd types and duplicates; say what you found.
+3. **Calculate.** Write Python for the specific question that opens the file itself:
+   `rows = filekit.read_table('uploads/sales.csv')` (a list of dicts; Excel too), then `csv`, `statistics`,
+   `collections`, `datetime` (pandas when it's set up). Make the last expression the result, e.g. a dict of totals.
+4. **Check the numbers another way.** For example, totals per group add up to the overall total, or the row count
+   matches the profile. If they don't agree, find out why before going on.
+5. **Deliver what was asked, from Python, straight to files:**
+   - a chart: matplotlib if it's set up (`plt.savefig('results/chart.png', dpi=150)`), else an SVG or HTML chart;
+   - a PDF: `filekit.save_pdf('reports/analysis.pdf', markdown, title=...)` (tables, and the chart as `![...](results/chart.png)`);
+   - Excel: `filekit.save_xlsx('results/summary.xlsx', {'Summary': rows})`;
+   - otherwise tables as CSV under `results/` and a short write-up in `reports/analysis.md`.
+   The write-up says the question, the answer with the key numbers, how you got them, and caveats.
+6. **Answer.** Give the answer and the key numbers first, then the method in a sentence or two, the caveats, and the
+   file paths.
+
+**Limits:** no network in Python. Files up to 10 MB each. A very large file: work through it in parts in Python
+(read it in chunks) rather than reading it into a tool result.

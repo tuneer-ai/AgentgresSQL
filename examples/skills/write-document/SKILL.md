@@ -17,4 +17,5 @@ metadata:
    - Use a list or table only where the reader will scan or compare.
    - Every section earns its place; cut the ones that don't.
 5. **Check it.** Read the whole file with `read_file`: facts and numbers are right, names are consistent, it fits the length, and the summary still matches the body.
-6. **Answer** with a two-sentence summary of the document and its path.
+6. **Deliver the format asked for.** Markdown by default. A PDF: in `run_python`, `filekit.save_pdf('docs/<short-name>.pdf', open('docs/<short-name>.md').read(), title=...)` (it reads the file itself; don't paste the text). An HTML page: have Python write it from the Markdown.
+7. **Answer** with a two-sentence summary of the document and its path.

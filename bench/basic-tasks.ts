@@ -137,7 +137,7 @@ async function runTask(task: Task) {
   const runs = (await c.sql(`SELECT run_id, parent_run_id, status, status_reason, step_count, cost_usd, output FROM agentsql.runs WHERE created_at > $1 ORDER BY created_at`, [before])).rows;
   const tops = runs.filter((r: any) => !r.parent_run_id);   // one per message
   const top = tops[tops.length - 1];
-  const steps = (await c.sql(`SELECT s.run_id, s.seq, s.kind, s.tool_name, s.status, s.args, s.thought,
+  const steps = (await c.sql(`SELECT s.run_id, s.seq, s.kind, s.tool_name, s.status, s.args, s.thought, s.result,
       coalesce(s.policy_result->0->>'message', s.error->>'message') AS why FROM agentsql.steps s
       JOIN agentsql.runs r ON r.run_id = s.run_id WHERE r.root_run_id = ANY ($1) ORDER BY s.created_at`, [tops.map((r: any) => r.run_id)])).rows;
   const files = (await c.sql(`SELECT path, workspace.size(f) AS bytes FROM workspace.files f WHERE root_run_id = $1 ORDER BY path`, [th])).rows;
@@ -149,6 +149,11 @@ async function runTask(task: Task) {
   const failed = calls.filter((s: any) => s.status === 'failed').map((s: any) => `${s.tool_name}: ${String(s.why).slice(0, 140)}`);
   const empty = calls.filter((s: any) => s.args && Object.values(s.args).some((v) => typeof v === 'string' && !v.trim())).map((s: any) => s.tool_name);
   const echoes = steps.filter((s: any) => s.kind === 'note' && s.args?.reason === 'schema_echo').length;
+  // data copied by hand: a long argument whose text already appeared in an earlier result or the person's message
+  // (it should have moved by file path)
+  const seen = [task.attach?.content ?? '', ...steps.map((x: any) => JSON.stringify(x.result ?? ''))].join('\n');
+  const copied = calls.filter((x: any) => Object.values(x.args ?? {}).some((v) => typeof v === 'string' && v.length > 2000
+    && [0, 0.5].some((at) => seen.includes(v.slice(Math.floor(v.length * at), Math.floor(v.length * at) + 300))))).map((x: any) => x.tool_name);
   const cost = runs.reduce((a: number, r: any) => a + Number(r.cost_usd), 0);
   const answer = String(top.output?.reply ?? top.output?.answer ?? JSON.stringify(top.output ?? null));
   const problems = [
@@ -160,6 +165,7 @@ async function runTask(task: Task) {
     blocked.length && `blocked: ${blocked.join('; ')}`,
     empty.length && `empty arguments: ${empty.join(', ')}`,
     echoes && `${echoes} turn(s) calling tools with their types instead of values`,
+    copied.length && `data copied by hand into ${copied.join(', ')} (should move by file path)`,
     task.answerHas && !task.answerHas.test(answer) && `answer doesn't mention ${task.answerHas}`,
     ...(task.files ?? []).filter((re) => !files.some((f: any) => re.test(f.path))).map((re) => `no file matching ${re}`),
   ].filter(Boolean) as string[];

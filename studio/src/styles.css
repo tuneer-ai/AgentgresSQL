@@ -623,6 +623,7 @@ button.ai-head:hover { background: var(--hover); }
 .ai-st.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
 .ai-time { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ai-err { color: var(--bad); font-size: 12.5px; margin: 2px 0 4px; overflow-wrap: anywhere; }
+.ai-err.reused { color: var(--faint); }
 .ai-thought { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin: 2px 0 2px; }
 .ai-thought .md p { margin-bottom: .4em; }
 .ai-thought.clamp { max-height: 4.8em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }

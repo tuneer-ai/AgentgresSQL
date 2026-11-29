@@ -30,7 +30,8 @@ export class AgentSQL {
                                        /** Python packages to load (approved for the tenant, fetched beforehand) */ packages?: string[];
                                        /** Python: SQL that lists the task's files ({path, content} rows) and saves one (:path, :content) */
                                        files?: { read: string; write: string };
-                                       /** Python packages loaded only when the code imports them (if approved and fetched) */ optional_packages?: string[] };
+                                       /** Python packages loaded only when the code imports them (if approved and fetched) */ optional_packages?: string[];
+                                       /** an argument naming a script to run instead of code: skill:<skill>/<path>, or a workspace path */ script_param?: string };
                           /** Flat form of sandbox.language. */
                           language?: 'javascript' | 'python';
                           /** Results above this many JSON bytes are cut before the model sees them (default 32768, 0 = none). */
