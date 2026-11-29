@@ -371,3 +371,91 @@ export async function installRequirements(reqs: string[], dir = defaultPackageDi
   if (toFetch.length) Object.assign(failed, (await fetchOnDemand(toFetch, dir)).failed);
   return { ready: names.filter((n) => !failed[n] && !missingPackages([n], dir).length), failed };
 }
+
+// ---------------------------------------------------------------- the environment a task needs
+
+/** Python's standard library (and filekit, built into the sandbox): never installed. */
+const STDLIB = new Set([
+  'abc annotationlib antigravity argparse array ast asyncio atexit base64 bdb binascii bisect builtins bz2',
+  'cProfile calendar cmath cmd code codecs codeop collections colorsys compileall compression concurrent',
+  'configparser contextlib contextvars copy copyreg csv ctypes curses dataclasses datetime dbm decimal difflib',
+  'dis doctest email encodings ensurepip enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib',
+  'functools gc genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html http idlelib',
+  'imaplib importlib inspect io ipaddress itertools json keyword linecache locale logging lzma mailbox marshal',
+  'math mimetypes mmap modulefinder msvcrt multiprocessing netrc nt ntpath nturl2path numbers opcode operator',
+  'optparse os pathlib pdb pickle pickletools pkgutil platform plistlib poplib posix posixpath pprint profile',
+  'pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat queue quopri random re readline reprlib resource',
+  'rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtplib socket socketserver',
+  'sqlite3 sre_compile sre_constants sre_parse ssl stat statistics string stringprep struct subprocess symtable',
+  'sys sysconfig syslog tabnanny tarfile tempfile termios textwrap this threading time timeit tkinter token',
+  'tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types typing unicodedata unittest urllib',
+  'uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xml xmlrpc zipapp zipfile zipimport zlib',
+  'zoneinfo',
+].join(' ').split(' ').concat(['filekit']));
+
+/** Import names whose package is named differently (and isn't in Pyodide's import table). */
+const IMPORT_ALIASES: Record<string, string> = {
+  sklearn: 'scikit-learn', yaml: 'pyyaml', bs4: 'beautifulsoup4', PIL: 'pillow', cv2: 'opencv-python', dateutil: 'python-dateutil',
+  docx: 'python-docx', pptx: 'python-pptx', skimage: 'scikit-image', Crypto: 'pycryptodome', jwt: 'pyjwt', dotenv: 'python-dotenv',
+  magic: 'python-magic', serial: 'pyserial', attr: 'attrs', google: 'protobuf', fitz: 'pymupdf',
+};
+
+/** The package that provides an import (seaborn → seaborn, sklearn → scikit-learn, docx → python-docx), or undefined
+ *  for the standard library. Unknown names are taken to be the package's own name, as they usually are. */
+export function packageForModule(module: string, dir?: string): string | undefined {
+  const top = module.split('.')[0];
+  if (!top || STDLIB.has(top) || top.startsWith('_')) return undefined;
+  const cat = packageCatalog(dir);
+  const known = Object.values(cat).find((p) => (p.imports ?? []).includes(top));
+  if (known) return known.name;
+  return IMPORT_ALIASES[top] ?? top;
+}
+
+/** Modules of the sandbox itself, which no package provides (and which are blocked). */
+const SANDBOX_MODULES = new Set(['js', 'pyodide', 'pyodide_js', 'micropip', 'pyodide_http']);
+
+/** Whether a package is known without asking PyPI by name: Pyodide's, the pinned file libraries, one resolved here
+ *  before, or a common library under another import name. Code that imports anything else gets it only by
+ *  listing it in requirements, so a typo (import pandsa) never installs whatever PyPI has under that name. */
+export function knownPackage(name: string, dir?: string): boolean {
+  const n = normalizePackage(name);
+  return !!packageCatalog(dir)[n] || Object.values(IMPORT_ALIASES).some((a) => normalizePackage(a) === n)
+    || Object.values(NAMED_LIBRARIES).some((a) => normalizePackage(a) === n);
+}
+
+/** The packages code needs: what it imports, beyond the standard library, the sandbox's own modules and the
+ *  workspace's own modules (localFiles: helpers.py is imported as helpers). Only known packages (see knownPackage);
+ *  the others are in unknown. */
+export function packagesForCode(code: string, dir?: string, localFiles: string[] = []): string[] & { unknown?: string[] } {
+  const local = new Set(localFiles.map((f) => f.replace(/\/__init__\.py$/, '').replace(/\.py$/, '').split('/')[0]));
+  const out = new Set<string>(); const unknown: string[] = [];
+  for (const m of importedModules(code)) {
+    if (SANDBOX_MODULES.has(m) || local.has(m)) continue;
+    const p = packageForModule(m, dir);
+    if (!p) continue;
+    if (knownPackage(p, dir)) out.add(p); else unknown.push(p);
+  }
+  return Object.assign([...out], { unknown });
+}
+
+/** The libraries for files of each kind: attaching one means the task will open it. */
+const FILE_TYPE_PACKAGES: Record<string, string[]> = {
+  xlsx: ['openpyxl'], xlsm: ['openpyxl'], docx: ['python-docx'], pptx: ['python-pptx'], pdf: ['pypdf'],
+  parquet: ['pandas', 'pyarrow'], png: ['pillow'], jpg: ['pillow'], jpeg: ['pillow'],
+};
+/** Libraries a request can name outright ("plot it with matplotlib", "a pandas pivot"): words, not guesses. */
+const NAMED_LIBRARIES: Record<string, string> = {
+  pandas: 'pandas', numpy: 'numpy', scipy: 'scipy', matplotlib: 'matplotlib', seaborn: 'seaborn', sklearn: 'scikit-learn',
+  'scikit-learn': 'scikit-learn', statsmodels: 'statsmodels', sympy: 'sympy', networkx: 'networkx', openpyxl: 'openpyxl',
+  'python-docx': 'python-docx', 'python-pptx': 'python-pptx', pypdf: 'pypdf', beautifulsoup: 'beautifulsoup4', bs4: 'beautifulsoup4',
+  pyarrow: 'pyarrow', plotly: 'plotly', tabulate: 'tabulate', xlsxwriter: 'xlsxwriter', shapely: 'shapely', 'pyyaml': 'pyyaml',
+};
+
+/** The packages a task's use case calls for, from its request and its files: the libraries for the kinds of files it
+ *  has (an attached workbook needs openpyxl) and the libraries the request names. */
+export function packagesForUseCase(request: string, files: string[]): string[] {
+  const out = new Set<string>();
+  for (const f of files) for (const p of FILE_TYPE_PACKAGES[f.split('.').pop()?.toLowerCase() ?? ''] ?? []) out.add(p);
+  for (const w of request.toLowerCase().match(/[a-z][a-z0-9-]+/g) ?? []) if (NAMED_LIBRARIES[w]) out.add(NAMED_LIBRARIES[w]);
+  return [...out];
+}

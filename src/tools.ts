@@ -682,42 +682,6 @@ export class CodeToolAdapter implements ToolAdapter {
       // with a .docx or .xlsx doesn't wait for an operator. Otherwise the code runs without them. Every call of a run
       // uses the same set (all of them that are set up), so the same process, and variables carry over between calls.
       const optional: string[] = Array.isArray(sb.optional_packages) ? sb.optional_packages.map(String) : [];
-      const runKey = ctx?.run?.run_id;
-      const saved = (runKey && this.envs.get(runKey)) || { packages: [], failed: {} };
-      const env = saved.packages;
-      const policy = (optional.length || reqs.length || env.length) && ctx?.db && ctx.run?.tenant_id
-        ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p, agentsql.python_packages_denied($1) AS d', [ctx.run.tenant_id])).rows[0] : undefined;
-      const isAllowed = packagePolicy(policy?.p ?? [], policy?.d ?? [], pk.normalizePackage);
-      const dir = this.packageDir ?? pk.defaultPackageDir();
-      const installed: string[] = []; const why: Record<string, string> = { ...saved.failed };
-      // the task's environment: requirements set up now join the ones from earlier calls of the run
-      let environment: Record<string, unknown> | undefined;
-      if (reqs.length) {
-        const name = (r: string) => pk.parseRequirement(r)?.name ?? r;
-        const refused = reqs.filter((r) => !isAllowed(name(r)));
-        for (const r of refused) why[name(r)] = `it isn't approved for this tenant (an ADMIN approves it with agentsql python-packages allow ${name(r)}, or allows any with allow '*')`;
-        const got = await pk.installRequirements(reqs.filter((r) => !refused.includes(r)), dir);
-        Object.assign(why, got.failed);
-        for (const n of got.ready) {
-          delete why[n];
-          if (!env.some((e) => pk.normalizePackage(e) === pk.normalizePackage(n))) { env.push(n); installed.push(n); }
-        }
-        const failed = { ...saved.failed, ...Object.fromEntries(reqs.map(name).filter((n) => why[n]).map((n) => [n, why[n]])) };
-        for (const n of got.ready) delete failed[n];
-        if (runKey) { this.envs.delete(runKey); this.envs.set(runKey, { packages: env, failed }); if (this.envs.size > 500) this.envs.delete(this.envs.keys().next().value!); }
-        const notInstalled = Object.fromEntries(reqs.map(name).filter((n) => why[n]).map((n) => [n, why[n]]));
-        environment = { packages: [...env], ...(Object.keys(notInstalled).length ? { not_installed: notInstalled } : {}) };
-      }
-      packages.push(...env.filter((e) => !packages.includes(e)));
-      const prepare = async (needed: string[]) => {
-        const fetchNow = needed.filter((p) => isAllowed(p) && pk.missingPackages([p], dir).length && !(p in why));
-        if (fetchNow.length) { const got = await pk.fetchOnDemand(fetchNow, dir); installed.push(...got.ok); Object.assign(why, got.failed); }
-        return [...packages, ...optional.filter((p) => isAllowed(p) && !pk.missingPackages([p], dir).length)];
-      };
-      const modules = pk.importedModules(req.code);
-      const needed = optional.filter((p) => (pk.packageCatalog()[pk.normalizePackage(p)]?.imports ?? [p]).some((m) => modules.has(m))
-        || pk.IMPLIED_IMPORTS[pk.normalizePackage(p)]?.test(req.code));
-      let use = await prepare(needed);
 
       // sandbox.files {read, write}: SQL that lists the task's files ({path, content} rows) and saves one
       // (:path, :content, and the run's :tenant_id, :root_run_id, :step_id). The code runs in a folder holding
@@ -736,36 +700,114 @@ export class CodeToolAdapter implements ToolAdapter {
           files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
         }
       }
+
+      // The task's environment (sandbox.requirements_param): built before the code runs, from the use case, then the
+      // sandbox locks down. On the run's first call, the task's files and request say what it needs (an attached
+      // workbook needs openpyxl; "use pandas" names pandas); on every call, so do the code's own imports; and the model
+      // can list requirements. Each is installed on the executor (resolved, pinned, checked against its hash) if the
+      // tenant allows it, kept for the rest of the run, and loaded by the sandbox before it shuts off the network.
+      const envMode = !!sb.requirements_param;
+      const runKey = ctx?.run?.run_id;
+      const saved = (runKey && this.envs.get(runKey)) || { packages: [] as string[], failed: {} as Record<string, string> };
+      const firstCall = !(runKey && this.envs.has(runKey));
+      const env = saved.packages;
+      const dir = this.packageDir ?? pk.defaultPackageDir();
+      const policy = (optional.length || envMode || env.length) && ctx?.db && ctx.run?.tenant_id
+        ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p, agentsql.python_packages_denied($1) AS d', [ctx.run.tenant_id])).rows[0] : undefined;
+      const isAllowed = packagePolicy(policy?.p ?? [], policy?.d ?? [], pk.normalizePackage);
+      const installed: string[] = []; const why: Record<string, string> = { ...saved.failed };
+      const name = (r: string) => pk.parseRequirement(r)?.name ?? r;
+      const same = (a: string, b: string) => pk.normalizePackage(a) === pk.normalizePackage(b);
+      const inEnv = (n: string) => env.some((e) => same(e, n));
+      const notApproved = (n: string) => `it isn't approved for this tenant (an ADMIN approves it with agentsql python-packages allow ${n}, or allows any with allow '*')`;
+      const added: Record<string, string[]> = {};
+      /** Install packages into the run's environment: those allowed, not there yet, and not already failed. */
+      const install = async (list: { req: string; why: string }[]) => {
+        for (const x of list) if (x.why === 'requested') delete why[name(x.req)];   // asked for by name: try again
+        const todo = list.filter((x, k) => !inEnv(name(x.req)) && !(name(x.req) in why) && list.findIndex((y) => same(name(y.req), name(x.req))) === k);
+        for (const x of todo.filter((x) => !isAllowed(name(x.req)))) if (x.why !== 'use case') why[name(x.req)] = notApproved(name(x.req));
+        const ok = todo.filter((x) => isAllowed(name(x.req)));
+        if (!ok.length) return [];
+        const got = await pk.installRequirements(ok.map((x) => x.req), dir);
+        Object.assign(why, got.failed);
+        for (const n of got.ready) {
+          delete why[n]; env.push(n); installed.push(n);
+          (added[ok.find((x) => same(name(x.req), n))?.why ?? 'requested'] ??= []).push(n);
+        }
+        return got.ready;
+      };
+      const forCode = envMode ? pk.packagesForCode(req.code, dir, Object.keys(files ?? {})) : Object.assign([] as string[], { unknown: [] as string[] });
+      if (envMode) {
+        const request = typeof ctx?.run?.input === 'string' ? ctx.run.input : JSON.stringify(ctx?.run?.input ?? '');
+        await install([
+          ...reqs.map((r) => ({ req: r, why: 'requested' })),
+          ...(firstCall ? pk.packagesForUseCase(request, Object.keys(files ?? {})).map((p) => ({ req: p, why: 'use case' })) : []),
+          ...forCode.map((p) => ({ req: p, why: 'imported by the code' })),
+        ]);
+        for (const u of forCode.unknown ?? []) if (!inEnv(u)) why[u] ??= `it isn't one of the sandbox's known packages, so it isn't installed by import alone: list it in ${sb.requirements_param} to install it from PyPI`;
+      }
+      const remember = () => {
+        if (!runKey || !envMode) return;
+        const failed = Object.fromEntries(Object.entries(why).filter(([n]) => !inEnv(n)));
+        this.envs.delete(runKey); this.envs.set(runKey, { packages: env, failed });
+        if (this.envs.size > 500) this.envs.delete(this.envs.keys().next().value!);
+      };
+      remember();
+      const environment = () => {
+        const asked = reqs.map(name);
+        const notInstalled = Object.fromEntries(Object.entries(why).filter(([n]) => asked.some((a) => same(a, n)) || [...forCode, ...(forCode.unknown ?? [])].some((c) => same(c, n))));
+        if (!Object.keys(added).length && !Object.keys(notInstalled).length && !reqs.length) return undefined;
+        return { packages: [...env], ...(Object.keys(added).length ? { installed: added } : {}), ...(Object.keys(notInstalled).length ? { not_installed: notInstalled } : {}) };
+      };
+      packages.push(...env.filter((e) => !packages.includes(e)));
+
+      // optional_packages (tools without an environment): loaded when allowed and on this machine, fetched when the
+      // code imports one
+      const prepare = async (needed: string[]) => {
+        const fetchNow = needed.filter((p) => isAllowed(p) && pk.missingPackages([p], dir).length && !(p in why));
+        if (fetchNow.length) { const got = await pk.fetchOnDemand(fetchNow, dir); installed.push(...got.ok); Object.assign(why, got.failed); }
+        return [...packages, ...optional.filter((p) => isAllowed(p) && !pk.missingPackages([p], dir).length && !packages.includes(p))];
+      };
+      const modules = pk.importedModules(req.code);
+      const needed = optional.filter((p) => (pk.packageCatalog()[pk.normalizePackage(p)]?.imports ?? [p]).some((m) => modules.has(m))
+        || pk.IMPLIED_IMPORTS[pk.normalizePackage(p)]?.test(req.code));
+      let use = await prepare(needed);
+
       const exec = (pkgs: string[]) => pkgs.length ? this.runPythonPackages(req, pkgs, ctx, files)
         : this.python.run({ ...req, key: ctx?.run?.run_id, ...(files ? { files } : {}) });
       const missingModule = (r: ToolResult) => r.ok ? undefined : `${r.error?.message} ${(r.error as any)?.detail ?? ''}`.match(/No module named '([\w.]+)'/)?.[1];
       let r = await exec(use);
-      // the code imported a module in a way the check above can't see (importlib, an import inside exec): if it's
-      // one of the optional packages and allowed, fetch it and run the code once more (nothing from the failed run is
-      // saved, so it doesn't run twice in effect)
+      // the code imported a module in a way the checks above can't see (importlib, an import inside exec): install it
+      // (into the environment, or as an optional package) and run the code once more. Nothing from the failed run is
+      // saved, so it doesn't run twice in effect.
       const mod = missingModule(r);
-      const wanted = mod && optional.find((o) => pk.normalizePackage(o) === pk.normalizePackage(pk.packageForImport(mod) ?? mod));
-      if (wanted && !use.includes(wanted) && isAllowed(wanted)) {
-        use = await prepare([wanted]);
-        if (use.includes(wanted)) r = await exec(use);
+      if (mod) {
+        const pkg = pk.packageForModule(mod, dir) ?? mod;
+        const opt = optional.find((o) => same(o, pk.packageForImport(mod) ?? pkg));
+        if (envMode && !inEnv(pkg) && pk.knownPackage(pkg, dir) && (await install([{ req: pkg, why: 'imported by the code' }])).length) {
+          remember(); packages.push(pkg); use = [...use, pkg]; r = await exec(use);
+        } else if (opt && !use.includes(opt) && isAllowed(opt)) {
+          use = await prepare([opt]);
+          if (use.includes(opt)) r = await exec(use);
+        }
       }
       // a package the code needed that can't be loaded here: say which, and why
       const m2 = missingModule(r);
       if (m2) {
-        const pkg = pk.packageForImport(m2);
-        const opt = optional.find((o) => pk.normalizePackage(o) === pk.normalizePackage(pkg ?? m2));
-        const failedReq = Object.keys(why).find((n) => pk.normalizePackage(n) === pk.normalizePackage(pkg ?? m2));
-        const reason = opt && (why[opt] ?? (isAllowed(opt) ? `it isn't fetched on this executor (agentsql python-packages fetch ${opt})`
-          : `it isn't approved for this tenant (an ADMIN approves it with agentsql python-packages allow ${opt})`));
-        const message = opt ? `No module named '${m2}': ${opt} can't be loaded here: ${reason}. Do without it (filekit reads CSV and Excel, and writes Excel and PDF, with the standard library).`
-          : failedReq ? `No module named '${m2}': ${failedReq} couldn't be installed: ${why[failedReq]}.`
-          : sb.requirements_param ? `No module named '${m2}': add the package it comes from${pkg ? ` (${pkg})` : ''} to ${sb.requirements_param}, and it's installed for this task.`
-          : pkg ? `No module named '${m2}': it's the ${pkg} package, which this tool doesn't load. Do without it.` : undefined;
-        if (message) r = { ...r, error: { ...r.error!, message } };
-      } else if (r.ok && installed.length && !environment) {
+        const pkg = pk.packageForModule(m2, dir) ?? m2;
+        const opt = optional.find((o) => same(o, pk.packageForImport(m2) ?? pkg));
+        const failed = Object.keys(why).find((n) => same(n, pkg));
+        const reason = opt && (why[opt] ?? (isAllowed(opt) ? `it isn't fetched on this executor (agentsql python-packages fetch ${opt})` : notApproved(opt)));
+        const message = failed ? `No module named '${m2}': ${pkg} can't be installed here: ${why[failed]}.`
+          : opt ? `No module named '${m2}': ${opt} can't be loaded here: ${reason}. Do without it (filekit reads CSV and Excel, and writes Excel and PDF, with the standard library).`
+          : envMode ? `No module named '${m2}': ${pkg} isn't installed for this task${isAllowed(pkg) ? '' : `: ${notApproved(pkg)}`}.`
+          : `No module named '${m2}': it's the ${pkg} package, which this tool doesn't load. Do without it.`;
+        r = { ...r, error: { ...r.error!, message } };
+      } else if (r.ok && installed.length && !envMode) {
         r = { ...r, result: { ...(r.result as object), installed: `${installed.join(', ')} installed for this run. Python restarted to load ${installed.length > 1 ? 'them' : 'it'}, so define again any variables from earlier calls.` } };
       }
-      if (environment) r = r.ok ? { ...r, result: { ...(r.result as object), environment } } : { ...r, result: { ...((r as any).result ?? {}), environment } };
+      const envReport = envMode ? environment() : undefined;
+      if (envReport) r = r.ok ? { ...r, result: { ...(r.result as object), environment: envReport } } : { ...r, result: { ...((r as any).result ?? {}), environment: envReport } };
       return fileSql?.read && fileSql.write ? saveFiles(r, fileSql.write, tool, ctx!) : r;
     }
     return this.sandbox.run(req);
