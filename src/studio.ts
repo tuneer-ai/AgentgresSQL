@@ -45,7 +45,7 @@ class HttpError extends Error { constructor(public status: number, message: stri
 async function readBody(req: http.IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
   let n = 0;
-  for await (const c of req) { n += c.length; if (n > 5_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
+  for await (const c of req) { n += c.length; if (n > 15_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
   if (!chunks.length) return {};
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'body must be JSON'); }
 }
@@ -416,6 +416,22 @@ export const ACTIONS: Record<string, Handler> = {
   start_thread: async (a, c) => ({ thread_id: await c.client.startThread(req(a, 'agent'), a.title || undefined, a.model ? { model: String(a.model) } : {}) }),
   set_thread_model: async (a, c) => { await c.client.setThreadModel(req(a, 'thread_id'), a.model ? String(a.model) : null); return { ok: true }; },
   send_message: async (a, c) => c.client.sendMessage(req(a, 'thread_id'), req(a, 'text')),
+  // A file the person attaches in a chat: saved to the conversation's workspace (Pingu's workspace.files,
+  // keyed by the thread) under uploads/, where the agent's file tools and run_python find it.
+  attach_file: async (a, c) => {
+    const th = (await rows(c, `SELECT thread_id FROM agentsql.threads WHERE ${T} AND thread_id = $1`, [req(a, 'thread_id')]))[0];
+    if (!th) throw new HttpError(404, 'conversation not found');
+    if (!(await rows(c, `SELECT to_regclass('workspace.files') IS NOT NULL AS ok`))[0].ok) throw new HttpError(400, 'this database has no workspace for files');
+    const encoding = a.encoding === 'base64' ? 'base64' : 'utf8';
+    const base = String(req(a, 'name')).split(/[\\/]/).pop()!.normalize('NFKD').replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[._-]+/, '').slice(0, 120) || 'file';
+    let path = `uploads/${base}`;
+    for (let i = 2; (await rows(c, `SELECT 1 FROM workspace.files WHERE root_run_id = $1 AND path = $2`, [th.thread_id, path])).length; i++) {
+      const dot = base.lastIndexOf('.');
+      path = `uploads/${dot > 0 ? `${base.slice(0, dot)}-${i}${base.slice(dot)}` : `${base}-${i}`}`;
+    }
+    const r = (await rows(c, `SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, $2, $3, $4)`, [th.thread_id, path, String(a.content ?? ''), encoding]))[0];
+    return { path: r.path, bytes: r.bytes };
+  },
 
   queue_extraction: async (a, c) => ({ queued: (await rows(c, 'SELECT memory.queue_extraction($1) AS n', [req(a, 'scope')]))[0].n }),
   create_scope: async (a, c) => { await c.client.createMemoryScope(req(a, 'name'), a.options ?? {}); return { ok: true }; },

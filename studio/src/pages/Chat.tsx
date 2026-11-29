@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
+import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
@@ -53,6 +53,7 @@ export function Home() {
   const tools = useMemo(() => toolRows ?? [], [toolRows]);
   const [agent, setAgent] = useState<string | undefined>(remember.get());
   const [msg, setMsg] = useState('');
+  const [files, setFiles] = useState<Pending[]>([]);
   const [plus, setPlus] = useState(false);
   const [shadow, setShadow] = useState(false);
   const [model, setModel] = useState<string | undefined>();
@@ -69,12 +70,14 @@ export function Home() {
     setAgent((agents.find((x) => !called.has(x.name)) ?? agents[0]).name);
   }, [agents, toolRows]);
   const a = agents?.find((x) => x.name === agent);
+  // attaching needs a workspace the agent reads files from (Pingu's write_file/read_file over workspace.files)
+  const canAttach = !shadow && !!a?.tools?.includes('read_file');
   const kinds = useMemo(() => {
     const used = new Set(tools.filter((t) => a?.tools?.includes(t.name)).map((t) => t.kind));
     return ['sql', 'code', 'function', 'http', 'mcp', 'agent'].map((k) => ({ k, on: used.has(k), n: tools.filter((t) => t.kind === k && a?.tools?.includes(t.name)).map((t) => t.name) }));
   }, [a, tools]);
   const send = async () => {
-    if (!agent || !msg.trim()) return;
+    if (!agent || (!msg.trim() && !files.length)) return;
     remember.set(agent);
     if (shadow) {
       const r = await run(() => api.a('run_agent', { agent, input: msg, options: { sandbox: 'shadow', ...(model ? { model } : {}) } }));
@@ -82,10 +85,12 @@ export function Home() {
       return;
     }
     const t = await run(async () => {
-      const { thread_id } = await api.a('start_thread', { agent, title: msg.slice(0, 80), model });
-      await api.a('send_message', { thread_id, text: msg });
+      const { thread_id } = await api.a('start_thread', { agent, title: (msg.trim() || files.map((f) => f.name).join(', ')).slice(0, 80), model });
+      const note = await uploadAll(thread_id, files);
+      await api.a('send_message', { thread_id, text: (msg.trim() || 'Here are the attached files.') + note });
       return thread_id;
     });
+    setFiles([]);
     if (t) go(`chat/${t}`);
   };
   if (agents && !agents.length) return <div className="home">
@@ -99,6 +104,7 @@ export function Home() {
     <Mascot state={busy ? 'thinking' : 'idle'} size={112} />
     <h1><span>Ask <span className="grad-text">{MASCOT_NAME}</span> anything</span></h1>
     <div className="composer">
+      <PendingFiles files={files} onRemove={(i) => setFiles(files.filter((_, k) => k !== i))} />
       <textarea autoFocus value={msg} placeholder="How can I help you today?" onChange={(e) => setMsg(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
       <div className="composer-bar">
@@ -109,11 +115,12 @@ export function Home() {
             {agent && <div className="item" onClick={() => go(`agents/${agent}`)}><AgentAvatar name={agent} size={18} />Open {agent}</div>}
           </div></div>}
         </div>
+        {canAttach && <AttachButton onPick={(f) => setFiles([...files, ...f])} />}
         {agents && <AgentPicker agents={agents} value={agent} onChange={setAgent} />}
         {shadow && <Badge kind="warn">shadow</Badge>}
         <span className="grow" />
         {a && <ModelPicker models={models} agentModel={a.model} value={model} onChange={setModel} right />}
-        <button className="send" disabled={!msg.trim() || busy || !agent} onClick={() => void send()} title="Send">{busy ? <LoaderCircle size={18} className="spin" /> : <ArrowUp size={20} />}</button>
+        <button className="send" disabled={(!msg.trim() && !files.length) || busy || !agent} onClick={() => void send()} title="Send">{busy ? <LoaderCircle size={18} className="spin" /> : <ArrowUp size={20} />}</button>
       </div>
     </div>
     {a && <div className="home-hints">
@@ -122,6 +129,47 @@ export function Home() {
       {a.memory_scope && <span className="hint-chip" title={`memory scope ${a.memory_scope}`}><Brain size={15} />Memory</span>}
     </div>}
   </div>;
+}
+
+// ---------------------------------------------------------------- attachments
+/** A file picked in the composer, read in the browser: text as is, anything else as base64. */
+type Pending = { name: string; size: number; content: string; encoding: 'utf8' | 'base64' };
+const TEXT_EXT = /\.(csv|tsv|txt|md|markdown|json|jsonl|ndjson|html?|xml|ya?ml|sql|py|js|ts|tsx|jsx|css|log|ini|toml|svg)$/i;
+async function readForUpload(f: File): Promise<Pending> {
+  const buf = new Uint8Array(await f.arrayBuffer());
+  if (TEXT_EXT.test(f.name) || f.type.startsWith('text/')) {
+    try { return { name: f.name, size: f.size, content: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf8' }; } catch { /* not UTF-8: as bytes */ }
+  }
+  let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { name: f.name, size: f.size, content: btoa(bin), encoding: 'base64' };
+}
+/** Save the files to the conversation's workspace; the line the message carries so the agent knows they're there. */
+async function uploadAll(thread_id: string, files: Pending[]): Promise<string> {
+  const paths: string[] = [];
+  for (const f of files) paths.push((await api.a('attach_file', { thread_id, name: f.name, content: f.content, encoding: f.encoding })).path);
+  return paths.length ? `\n\n[Attached files, in the workspace: ${paths.join(', ')}]` : '';
+}
+const ATTACHED = /\n*\[Attached files, in the workspace: ([^\]]+)\]\s*$/;
+const MAX_ATTACH = 10_000_000;
+
+function AttachButton({ onPick }: { onPick: (f: Pending[]) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const toast = useToast();
+  return <>
+    <button className="icon-btn" title="Attach files" onClick={() => ref.current?.click()}><Paperclip size={18} /></button>
+    <input ref={ref} type="file" multiple hidden onChange={async (e) => {
+      const picked = [...(e.target.files ?? [])]; e.target.value = '';
+      const big = picked.filter((f) => f.size > MAX_ATTACH);
+      if (big.length) toast(`${big.map((f) => f.name).join(', ')}: files are limited to 10 MB`, 'bad');
+      onPick(await Promise.all(picked.filter((f) => f.size <= MAX_ATTACH).map(readForUpload)));
+    }} />
+  </>;
+}
+function PendingFiles({ files, onRemove }: { files: Pending[]; onRemove: (i: number) => void }) {
+  if (!files.length) return null;
+  return <div className="attach-row">{files.map((f, i) => <span key={i} className="attach-chip"><Paperclip size={13} />{f.name}
+    <span className="muted">{f.size < 1024 ? `${f.size} B` : `${(f.size / 1024).toFixed(0)} KB`}</span>
+    <button title="Remove" onClick={() => onRemove(i)}><X size={13} /></button></span>)}</div>;
 }
 
 // ---------------------------------------------------------------- a conversation
@@ -209,10 +257,10 @@ export function Thread({ id }: { id: string }) {
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [messages.length, Object.keys(steps).length, JSON.stringify(stream).length, JSON.stringify(think).length, approvals.length]);
 
   const send = async () => {
-    if (!msg.trim()) return;
-    const t = msg; setMsg('');
+    if (!msg.trim() && !files.length) return;
+    const t = msg.trim() || 'Here are the attached files.'; const att = files; setMsg(''); setFiles([]);
     if (question) setJustAnswered(`${question.run_id}|${question.question}`);   // a typed answer, the same as a clicked one
-    await act(() => api.a('send_message', { thread_id: id, text: t }));
+    await act(async () => api.a('send_message', { thread_id: id, text: t + await uploadAll(id, att) }));
   };
 
   // steps grouped under the run they belong to
@@ -241,6 +289,8 @@ export function Thread({ id }: { id: string }) {
   for (const r of live) seenLive.current.add(r);
   const mascotState = (r: string): MascotState => stream[r] || (byRun[r] ?? []).some((s) => !s.depth && s.tool && !['committed', 'failed', 'blocked', 'cancelled', 'compensated'].includes(s.status)) ? 'working' : 'thinking';
   const agentName = data?.thread?.agent_name;
+  const [files, setFiles] = useState<Pending[]>([]);
+  const canAttach = !!agentRow?.tools?.includes('read_file');
   const search = useQuery<any>(agentName ? 'web_search_status' : null, { agent: agentName }).data;
 
   const lastAnswer = [...messages].reverse().find((m) => m.role !== 'user' && m.run_id)?.seq;
@@ -279,10 +329,12 @@ export function Thread({ id }: { id: string }) {
         Web search is off: nothing answers at {search.origin ?? 'the search address'}. Start Docker and run run_server.sh again (it starts SearXNG), or set SEARXNG_URL. Until then, the agent works without searching.
       </div>}
       <div className="composer small">
+        <PendingFiles files={files} onRemove={(i) => setFiles(files.filter((_, k) => k !== i))} />
         <textarea value={msg} placeholder={question ? 'Answer the question…' : 'Reply…'} onChange={(e) => setMsg(e.target.value)} style={{ minHeight: 44 }}
           title="Messages sent while the agent works are queued for it"
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
         <div className="composer-bar">
+          {canAttach && <AttachButton onPick={(f) => setFiles([...files, ...f])} />}
           {agentName && <a className="chip-btn" href={href(`agents/${agentName}`)} title={`Open ${agentName}`} style={{ textDecoration: 'none' }}><AgentAvatar name={agentName} size={20} />{agentName}</a>}
           <span className="grow" />
           <ModelPicker models={models} agentModel={agentRow?.model} value={data?.thread?.options?.model} onChange={(m) => void chooseModel(m)} right />
@@ -298,7 +350,13 @@ export function Thread({ id }: { id: string }) {
 type RunFile = { path: string; content: string; bytes: number; truncated?: boolean; encoding?: string };
 
 function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
-  if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.content}</div></div>;
+  if (m.role === 'user') {
+    const att = String(m.content ?? '').match(ATTACHED);
+    const text = att ? String(m.content).replace(ATTACHED, '') : m.content;
+    return <div className="msg user"><div className="bubble">{text}
+      {att && <div className="attach-row in-bubble">{att[1].split(', ').map((p) => <span key={p} className="attach-chip"><Paperclip size={13} />{p.replace(/^uploads\//, '')}</span>)}</div>}
+    </div></div>;
+  }
   if (m.role === 'system' && m.meta?.kind === 'summary') return <div className="msg system"><details className="text">
     <summary>Earlier conversation summarized, for the agent (messages it no longer sees word for word)</summary><Markdown text={m.content} /></details></div>;
   if (m.role === 'system') return <div className="msg system"><div className="text">{m.content}</div></div>;
