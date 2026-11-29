@@ -714,3 +714,8 @@ button.ai-head:hover { background: var(--hover); }
 .fv-sheets { display: flex; gap: 4px; padding: 10px 14px 0; flex-wrap: wrap; }
 .fv-sheets button { border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
 .fv-sheets button.on { color: var(--text); border-color: var(--accent-ring); background: var(--accent-bg); }
+.attach-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.attach-row.in-bubble { margin: 8px 0 0; }
+.attach-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px; border: 1px solid var(--border-2); border-radius: 999px; font-size: 12px; background: var(--panel-2); color: var(--text-2); }
+.attach-chip button { display: inline-flex; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px; border-radius: 50%; }
+.attach-chip button:hover { color: var(--text); background: var(--hover-2); }
