@@ -146,7 +146,10 @@ async function readForUpload(f: File): Promise<Pending> {
 /** Save the files to the conversation's workspace; the line the message carries so the agent knows they're there. */
 async function uploadAll(thread_id: string, files: Pending[]): Promise<string> {
   const paths: string[] = [];
-  for (const f of files) paths.push((await api.a('attach_file', { thread_id, name: f.name, content: f.content, encoding: f.encoding })).path);
+  for (const f of files) {
+    const r = await api.a('attach_file', { thread_id, name: f.name, content: f.content, encoding: f.encoding });
+    paths.push(r.text_path ? `${r.path} (its text: ${r.text_path})` : r.path);
+  }
   return paths.length ? `\n\n[Attached files, in the workspace: ${paths.join(', ')}]` : '';
 }
 const ATTACHED = /\n*\[Attached files, in the workspace: ([^\]]+)\]\s*$/;
@@ -354,7 +357,7 @@ function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; o
     const att = String(m.content ?? '').match(ATTACHED);
     const text = att ? String(m.content).replace(ATTACHED, '') : m.content;
     return <div className="msg user"><div className="bubble">{text}
-      {att && <div className="attach-row in-bubble">{att[1].split(', ').map((p) => <span key={p} className="attach-chip"><Paperclip size={13} />{p.replace(/^uploads\//, '')}</span>)}</div>}
+      {att && <div className="attach-row in-bubble">{att[1].split(/, (?=uploads\/)/).map((p) => <span key={p} className="attach-chip"><Paperclip size={13} />{p.replace(/ \(its text: [^)]*\)$/, '').replace(/^uploads\//, '')}</span>)}</div>}
     </div></div>;
   }
   if (m.role === 'system' && m.meta?.kind === 'summary') return <div className="msg system"><details className="text">

@@ -672,7 +672,7 @@ export class Executor {
       // A turn of calls whose arguments are only their parameters' types ({"path": "string"}, "string (optional)"):
       // a model required to call a tool, with no real next step, fills in the schemas. Each would be refused, and
       // a model refused call by call just sends the same batch again. Nothing runs; it gets one note instead.
-      const calls = distinctCalls(t.toolCalls ?? []);
+      const calls = distinctCalls(t.toolCalls ?? []).map((c) => ({ ...c, args: dropEmptyOptional(c.args, ctx.tools.find((x) => x.name === c.name)) }));
       if (calls.length && calls.every((c) => isSchemaEcho(c.args))) {
         await this.note(ctx, 'note', SCHEMA_ECHO_NOTE, { source: 'system', reason: 'schema_echo', tools: calls.map((c) => c.name) });
         continue;
@@ -1220,3 +1220,16 @@ export function isSchemaEcho(args: unknown): boolean {
 }
 export const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
   + 'If you have what you need, give your answer with final_answer now. Otherwise make the one next call you need, with real values.';
+
+/** An optional argument filled with "null", "None", "undefined" or nothing means "not given" (models fill every
+ *  parameter they see); refusing the call over it only cost a turn. Required ones are left for the gate. */
+export function dropEmptyOptional(args: unknown, tool?: { params_schema?: any }): any {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !tool?.params_schema?.properties) return args;
+  const required: string[] = tool.params_schema.required ?? [];
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
+    if (!required.includes(k) && (v === null || (typeof v === 'string' && /^\s*(null|none|undefined|nil)?\s*$/i.test(v)))) continue;
+    out[k] = v;
+  }
+  return out;
+}
