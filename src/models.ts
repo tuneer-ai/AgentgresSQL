@@ -431,8 +431,9 @@ export function toolSchemas(ctx: RunContext) {
   const tools = (ctx.toolSearch?.offered ?? ctx.tools).map((t) => ({ name: t.name, description: t.description, input_schema: t.params_schema }));
   tools.push({
     name: FINAL_TOOL,
-    description: 'Return the final answer for this task. Call this once, when you are done.',
-    input_schema: ctx.agent.output_schema ?? { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
+    description: 'Give your final answer and end the task. Call it once, when the work is done (or when you can do no more: then say what is missing).',
+    input_schema: ctx.agent.output_schema ?? { type: 'object', properties: { answer: { type: 'string',
+      description: 'Your reply to the person who asked (Markdown): the answer first, then the details, and the paths of files you made' } }, required: ['answer'] },
   });
   return tools;
 }

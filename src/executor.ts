@@ -56,24 +56,27 @@ export function skillBuiltins(skills: { name: string }[]): ToolDef[] {
   const names = skills.map((k) => k.name);
   const base = { version: 0, kind: 'builtin' as const, side_effect: 'read' as const, idempotency: 'natural' as const, timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null };
   return [
-    { ...base, name: 'load_skill', description: 'Load the full instructions of one of your skills. Do this before doing a task the skill covers; it may also unlock tools.',
+    { ...base, name: 'load_skill', description: 'Load one of your skills: its full instructions and the names of its files. Load it before doing a task it covers. '
+        + 'It may unlock tools, and if you have no to-do list yet, its plan becomes yours.',
       params_schema: { type: 'object', properties: { name: { type: 'string', enum: names } }, required: ['name'] } },
-    { ...base, name: 'read_skill_file', description: 'Read a file bundled with a skill you have loaded (for example references/...).',
-      params_schema: { type: 'object', properties: { name: { type: 'string', enum: names }, path: { type: 'string' } }, required: ['name', 'path'] } },
+    { ...base, name: 'read_skill_file', description: 'Read a file that comes with a skill, such as a template or a reference its instructions name.',
+      params_schema: { type: 'object', properties: { name: { type: 'string', enum: names },
+        path: { type: 'string', description: 'The file\'s path in the skill, e.g. templates/report.md' } }, required: ['name', 'path'] } },
   ];
 }
 
 /** Built-in to-do tool, offered to agents that keep a plan (plan_first, todo or plan_approval). */
 export const UPDATE_PLAN_TOOL: ToolDef = {
   name: 'update_plan', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Replace your to-do list. Make each item one concrete step; give the file it produces (output, or "answer" for the last step) and the files it reads (inputs). '
-    + 'Mark items in_progress when you start them and done when finished (a step whose output file doesn\'t exist yet stays in progress); add, reorder or drop items when the plan changes. Send the whole list.',
+  description: 'Replace your to-do list; send the whole list each time. Each item is one concrete step, with the file it produces (output, '
+    + 'or "answer" for the last step) and the files it reads (inputs). Mark a step in_progress when you start it and done when it is finished: '
+    + 'a step whose output file doesn\'t exist yet stays in progress. Change, reorder or drop steps when the plan changes.',
   params_schema: { type: 'object', properties: {
     items: { type: 'array', items: { type: 'object', properties: {
-      task: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] },
+      task: { type: 'string', description: 'The step, as an instruction, e.g. "Count companies per city"' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] },
       output: { type: 'string', description: 'The workspace file this step produces, e.g. results/counts.csv, or "answer"' },
       inputs: { type: 'array', items: { type: 'string' }, description: 'Workspace files this step reads' },
-      check: { type: 'string', description: 'What else must hold for the step to be done, briefly' } }, required: ['task', 'status'] } },
+      check: { type: 'string', description: 'Anything else that must be true for the step to be done, briefly' } }, required: ['task', 'status'] } },
     note: { type: 'string', description: 'Why the plan changed, if it did' } }, required: ['items'] },
 };
 /** Built-in question tool, offered to runs on a conversation thread and to agents with option ask_user. */
@@ -1112,7 +1115,7 @@ export class Executor {
         const items = parseTemplate(tpl);
         if (items.length) {
           await this.note(ctx, 'plan', renderTodo(items), { source: 'skill', skill: (s.args as any)?.name, items, note: 'from the skill\'s plan' });
-          (res.result as any).plan_installed = 'This skill\'s plan is now your to-do list: follow it step by step, adjusting file names to the task.';
+          (res.result as any).plan_installed = 'This skill\'s plan is now your to-do list: follow it one step at a time, using the file names it gives.';
         }
       }
       await this.record(s, res, Date.now() - t0);

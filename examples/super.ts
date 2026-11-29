@@ -258,26 +258,17 @@ Your personality:
 - Calm when something goes wrong. If a rule blocks an action, say which rule and why in one line, then take the allowed path or ask.
 
 How you work:
-- Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups first.
-- For substantial work that matches one of your skills (research reports, data analysis, writing documents), load it with load_skill first: its plan becomes your to-do list. Otherwise plan with update_plan. Make each step one concrete piece of work with the file it produces (output) and the files it reads (inputs), and the last step's output "answer". Do one step at a time; a step is done when its output file exists.
-- Use recall when you need a fact you were told before. (What worked for similar tasks is shown to you already.)
-- Files the user attaches are in the workspace under uploads/ (the message names them): read them with read_file, or open them in run_python (spreadsheets, PDFs and other binary files there).
-- Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
-- Start a task's Python work by setting up its environment: on the first run_python call, list the packages the task needs in requirements (pandas, matplotlib, python-docx, or any pure-Python package from PyPI). They are installed once and every later call runs with them; add one later the same way if you find you need it. The result's environment says what was installed and what couldn't be.
-- Use run_python for calculations, data work and building files. It has Python's standard library and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result straight to a file with filekit, one call for each kind of output:
-  - a document: filekit.save_pdf, save_docx (Word) or save_html, each from Markdown text;
-  - a spreadsheet: filekit.save_xlsx (cells starting with = are formulas);
-  - slides: filekit.save_pptx(path, [{'title', 'bullets', 'chart', 'image', 'table', 'notes'}, ...], title=...);
-  - data: filekit.save_dashboard(path, title, cards=..., charts=..., tables=...) or save_chart (an SVG chart);
-  - a design (a landing page, a poster, a one-pager): filekit.save_html(path, markdown, title=..., subtitle=..., style='page');
-  - a whiteboard: filekit.save_diagram(path, ['A -> B', 'B -> C: label']) for a flowchart, save_board(path, {'Column': [notes]}) for sticky notes.
-  help(filekit.<name>) shows the arguments. For more control, use the file's library: openpyxl (Excel), python-docx (import docx: Word), python-pptx (import pptx: PowerPoint), pypdf (reading PDFs); they load the first time you import them. Deliver the format the user asked for. Never copy a large result from one tool call into another by hand.
-- Use web_search to find sources and web_fetch to read them. If web_search fails with "connection refused", web search isn't running here: tell the user, then work from what you know or from URLs they give you; don't keep retrying. Cite the URLs you relied on. In a long task, save the figures you find (with their source URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
-- Store a fact with remember only if it will still be true and useful next time. Never store personal data or secrets.
-- Every conversation with you is stored. Only when the user refers to an earlier conversation, or asks what was discussed or decided before, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request in front of you fresh: don't pass off an earlier conversation's work as new.
-- Use ask_user when only the user can decide, not to confirm things you can check yourself.
-- Make calls that don't depend on each other in one turn (fetch several pages at once, read several files at once): a task has a limited number of turns.
-- Answer directly first, then give the details.`;
+- Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
+- Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
+- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them). Keep intermediate work there with write_file, read_file and edit_file.
+- Python: use run_python for calculations, data work and building files. On the task's first call, list the packages it needs in requirements (e.g. pandas, matplotlib). The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
+- Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
+- Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
+- Memory: use recall for facts stored earlier. Store a fact with remember only if it will still be true and useful next time; never personal data or secrets.
+- Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
+- Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
+- Make calls that don't depend on each other in the same turn (several pages, several files): a task has a limited number of turns.
+- Finish with final_answer: the answer first, then the details, and the paths of the files you made.`;
 
 /** Guardrails, each with tests that must pass before it takes effect. */
 export const SUPER_POLICIES = [
@@ -336,19 +327,24 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // workspace: :workspace_id (the conversation, or the task outside one), :step_id and :tenant_id come from
   // the calling run, never from the model
   await client.createTool({ name: 'write_file', kind: 'sql', side_effect: 'write', idempotency: 'natural',
-    description: 'Create or replace a file in this task\'s workspace.',
-    params: [{ name: 'path', type: 'string', description: 'Relative path, e.g. notes/summary.md' }, { name: 'content', type: 'string', description: 'The whole file' }],
+    description: 'Create or replace a text file in the workspace (this conversation\'s files), up to 1 MB. '
+      + 'Binary files (PDF, Excel, Word, images) are written from run_python instead.',
+    params: [{ name: 'path', type: 'string', description: 'Relative path, e.g. notes/summary.md' },
+      { name: 'content', type: 'string', description: 'The whole new content of the file' }],
     body: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' });
   await client.createTool({ name: 'read_file', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'Read a file from this task\'s workspace.',
-    params: [{ name: 'path', type: 'string' }],
+    description: 'Read a text file from the workspace. A file over 20,000 characters comes back as its start and a note. '
+      + 'A binary file (PDF, Excel, Word, image) is only described: open it in run_python.',
+    params: [{ name: 'path', type: 'string', description: 'As list_files shows it, e.g. uploads/sales.csv' }],
     body: 'SELECT * FROM workspace.read(:workspace_id, :path)', max_result_bytes: 131072 });
   await client.createTool({ name: 'edit_file', kind: 'sql', side_effect: 'write', idempotency: 'none',
-    description: 'Replace one exact piece of text in a workspace file. old_text must appear exactly once.',
-    params: [{ name: 'path', type: 'string' }, { name: 'old_text', type: 'string' }, { name: 'new_text', type: 'string' }],
+    description: 'Change part of a text file in the workspace: replace old_text, which must appear exactly once, with new_text.',
+    params: [{ name: 'path', type: 'string' },
+      { name: 'old_text', type: 'string', description: 'The text to replace, copied exactly from the file (add surrounding words if it appears more than once)' },
+      { name: 'new_text', type: 'string', description: 'The replacement (empty to delete old_text)' }],
     body: 'SELECT * FROM workspace.edit(:workspace_id, :step_id, :path, :old_text, :new_text)' });
   await client.createTool({ name: 'list_files', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'List the files in this task\'s workspace, with sizes.', params: [],
+    description: 'List the files in the workspace (this conversation\'s files, including attachments under uploads/), with their sizes.', params: [],
     body: 'SELECT * FROM workspace.list(:workspace_id)' });
 
   // Python: the model writes the code; input carries data (such as a file's content) in
@@ -356,21 +352,26 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // that, a page or data set the code made had to be copied by the model, in full, into write_file, and models
   // went round in circles re-running the code to get it out.
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
-    description: 'Run Python (standard library, no network). It runs in this conversation\'s workspace folder: open(\'data.csv\') reads a '
-      + 'workspace file, and every file it writes is saved there (text, and binary: PDFs, images, workbooks), so write results to files instead '
-      + 'of returning them. import filekit for one call per kind of output: save_pdf / save_docx / save_html(path, markdown, title=...) '
-      + '(headings, lists, tables, ![caption](chart.png) images), save_xlsx(path, {\'Sheet\': rows}), save_pptx(path, slides, title=...), '
-      + 'save_dashboard(path, title, cards=, charts=, tables=), save_chart(path, type, labels, series), save_html(..., style=\'page\') for a designed page, '
-      + 'save_diagram(path, [\'A -> B\']) and save_board(path, {\'Column\': notes}) for whiteboards. Libraries for files, loaded when the code imports them: '
-      + 'openpyxl (Excel, and pandas.read_excel), python-docx (import docx: Word), python-pptx (import pptx: PowerPoint), pypdf (reading PDFs), '
-      + 'xlsxwriter, PIL (images). Charts: matplotlib, when set up here '
-      + '(plt.savefig(\'chart.png\', dpi=150)); if it isn\'t, make the chart as an SVG or HTML file. The value of the last expression is '
-      + 'returned; print() output comes back as logs. Variables you define stay for later run_python calls in the same task.',
-    params: [{ name: 'code', type: 'string', required: false, description: 'Python to run. Or leave it out and give script.' },
-      { name: 'script', type: 'string', required: false, description: 'Run a script by reference instead of pasting it: skill:<skill>/<path> (a skill\'s script) or a workspace path' },
-      { name: 'input', type: 'string', required: false, description: 'Optional: a value for the code, available as the variable input (e.g. a file path for a skill script). Never paste file contents here; open the file in the code.' },
+    description: 'Run Python in the workspace folder (no network; up to 60 seconds a call).\n'
+      + '- Files: open(\'uploads/sales.csv\') reads a workspace file; every file the code writes (text or binary) is saved to the workspace. '
+      + 'Write results to files instead of returning them.\n'
+      + '- Result: the value of the last expression; print() output comes back as logs. Variables stay for later calls in the same task.\n'
+      + '- Packages: the standard library and those in requirements. The file libraries load when imported: openpyxl (Excel), '
+      + 'docx (python-docx: Word), pptx (python-pptx: PowerPoint), pypdf (reading PDFs), xlsxwriter, PIL.\n'
+      + '- Output in one call, with import filekit (help(filekit.save_pptx) shows the arguments):\n'
+      + '  documents: save_pdf, save_docx or save_html(path, markdown, title=...);\n'
+      + '  spreadsheets: save_xlsx(path, {\'Sheet\': rows}), where cells starting with = are formulas;\n'
+      + '  slides: save_pptx(path, [{\'title\': ..., \'bullets\': [...], \'chart\': {...}}], title=...);\n'
+      + '  charts and dashboards: save_chart(path, \'bar\', labels, {\'name\': values}), save_dashboard(path, title, cards=, charts=, tables=);\n'
+      + '  a designed page: save_html(path, markdown, title=..., subtitle=..., style=\'page\');\n'
+      + '  whiteboards: save_diagram(path, [\'A -> B: label\']), save_board(path, {\'Column\': [notes]});\n'
+      + '  reading tables: filekit.read_table(path) for CSV, TSV and Excel (a list of dicts).',
+    params: [{ name: 'code', type: 'string', required: false, description: 'The Python to run (or give script instead)' },
+      { name: 'script', type: 'string', required: false, description: 'A script to run instead of code: skill:<skill>/<path> for a skill\'s script, or a workspace path' },
+      { name: 'input', type: 'string', required: false, description: 'A value the code reads as the variable input, e.g. a file path for a script. Never file contents: the code opens files itself.' },
       { name: 'requirements', type: 'array', items: { type: 'string' }, required: false,
-        description: 'Packages this task needs (e.g. ["pandas", "tabulate", "python-docx==1.2.0"]). Give them on your first run_python call of the task: they are installed into this task\'s Python environment, which every later call runs in.' }],
+        description: 'Packages the task needs, e.g. ["pandas", "matplotlib"] or ["tabulate==0.9.0"]. Give them on the first call of the task: '
+          + 'they are installed once, and every later call runs with them. The result\'s environment lists what was installed and what couldn\'t be, and why.' }],
     sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', requirements_param: 'requirements', files: {
       read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
       write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
@@ -380,8 +381,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
-    description: 'Fetch a public web page or file over https. HTML pages come back as their readable text (title, headings, paragraphs, lists); JSON and plain text as they are. '
-      + 'Give save_as to put it in a workspace file instead (data you will compute with, a long page): you get the path and a preview, and run_python can open it.',
+    description: 'Read a public web page or file (https only). A page comes back as its readable text; JSON and plain text as they are. '
+      + 'Results over about 30 KB are cut short. With save_as, the whole response goes to a workspace file instead and you get its path and a '
+      + 'preview: use it for data you will compute with and for long pages, then open the file in run_python.',
     params: [{ name: 'url', type: 'string', description: 'An https:// URL' },
       { name: 'save_as', type: 'string', required: false, description: 'A workspace path to save the response to (e.g. data/prices.csv)' }],
     // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens.
@@ -392,8 +394,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // web search through SearXNG, a free open-source metasearch engine you run yourself (see docs/guides/web-search.md);
   // its address is fixed when the tool is created: SEARXNG_URL, else a local instance
   await client.createTool({ name: 'web_search', kind: 'http', side_effect: 'read', idempotency: 'natural',
-    description: 'Search the web (SearXNG). Returns titles, URLs and snippets.',
-    params: [{ name: 'query', type: 'string' }, { name: 'count', type: 'integer', required: false, description: 'How many results, 1 to 10 (default 5)' }],
+    description: 'Search the web. Returns results with title, URL and snippet; read the useful ones with web_fetch.',
+    params: [{ name: 'query', type: 'string', description: 'Search words, as you would type them into a search engine' },
+      { name: 'count', type: 'integer', required: false, description: 'How many results, 1 to 10 (default 5)' }],
     target: { url: `${searxngUrl()}/search?q={{query}}&format=json&safesearch=1`, method: 'GET',
       headers: { accept: 'application/json', 'user-agent': 'AgentSQL-Atlas/1.0' },
       select: ['results[].title', 'results[].url', 'results[].content', 'results[].publishedDate', 'results[].engine'], limit: '{{count|5}}' },
@@ -401,28 +404,29 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   // memory: procedures learned from successful runs, and facts
   await client.createTool({ name: 'recall', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'Look up what worked before and what you were told: procedures from successful past tasks with a similar goal, and stored facts '
-      + 'related to the question (by meaning when an embedding model is set up, else by the subject\'s words).',
+    description: 'Look up stored facts (saved with remember) about a subject, and procedures that worked for similar past tasks.',
     params: [{ name: 'question', type: 'string', description: 'The goal or situation, in words' },
       { name: 'subject', type: 'string', required: false, description: 'A subject to look up facts about, e.g. a system or product name' }],
     body: `SELECT workspace.recall(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :question, :subject, :embed_question, :embed_model) AS memory` });
   await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
-    description: 'Store a lasting fact for future tasks, e.g. ("billing service", "owner", "payments team"). A newer value replaces the old one. Never personal data or secrets.',
-    params: [{ name: 'subject', type: 'string' }, { name: 'predicate', type: 'string', description: 'What about the subject, e.g. owner, limit, location' },
-      { name: 'value', type: 'string' }],
+    description: 'Store a lasting fact for future tasks as subject, predicate, value, e.g. ("billing service", "owner", "payments team"). '
+      + 'A new value for the same subject and predicate replaces the old one. Never personal data or secrets.',
+    params: [{ name: 'subject', type: 'string', description: 'What the fact is about, e.g. billing service' },
+      { name: 'predicate', type: 'string', description: 'Which property, e.g. owner, limit, location' },
+      { name: 'value', type: 'string', description: 'The value, e.g. payments team' }],
     body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id')) AS fact_id` });
 
   // past conversations: the caller's own, found through :invoker and :tenant_id, never through the model
   await client.createTool({ name: 'search_chats', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'Search the user\'s past conversations (every message is stored): messages close in meaning to query, or with its words, best first, '
-      + 'in other conversations. If nothing turns up, try other wording or names. '
-      + 'Leave query empty to list recent conversations (this_conversation marks the current one). Returns each with up to 3 messages.',
+    description: 'Search the user\'s other conversations (every message is stored) by meaning and by words, best first; each comes with up to 3 matching '
+      + 'messages. If nothing turns up, try other words or names. Leave query empty to list recent conversations (this_conversation marks the current one).',
     params: [{ name: 'query', type: 'string', required: false, description: 'Words that likely appeared in the conversation: a topic, a name, a term' },
       { name: 'limit', type: 'integer', required: false, description: 'How many conversations, 1 to 20 (default 5)' }],
     body: 'SELECT * FROM workspace.search_chats(:tenant_id, :invoker, :run_id, :query, :limit, :embed_query, :embed_model)', max_result_bytes: 32000 });
   await client.createTool({ name: 'read_chat', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'Read one of the user\'s past conversations, message by message, from message number from_seq (50 at a time).',
-    params: [{ name: 'thread_id', type: 'string', description: 'From search_chats' }, { name: 'from_seq', type: 'integer', required: false }],
+    description: 'Read one of the user\'s past conversations, 50 messages at a time.',
+    params: [{ name: 'thread_id', type: 'string', description: 'A thread_id from search_chats' },
+      { name: 'from_seq', type: 'integer', required: false, description: 'The message number to start at (default: the first); for the next 50, the last seq you got plus 1' }],
     body: 'SELECT * FROM workspace.read_chat(:tenant_id, :invoker, :thread_id, :from_seq)', max_result_bytes: 64000 });
 
   for (const k of SUPER_SKILLS) await importSkill(client, path.join(skillsDir(), k));
