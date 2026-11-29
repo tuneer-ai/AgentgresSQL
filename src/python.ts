@@ -100,6 +100,43 @@ class _Block(importlib.abc.MetaPathFinder):
             raise ImportError(f"module {name!r} is not available in the sandbox")
         return None
 sys.meta_path.insert(0, _Block())
+# matplotlib's default backend here draws into a browser page through the blocked modules: plots go to files
+import os as _os0
+_os0.environ['MPLBACKEND'] = 'Agg'
+# writing a file in a folder that isn't there yet creates the folder (open('results/x.csv', 'w'), savefig,
+# filekit): models write to new folders all the time, and FileNotFoundError taught them nothing useful
+import builtins as _bi, io as _io0
+_open0 = _bi.open
+def _open(file, mode='r', *a, **k):
+    if isinstance(file, (str, bytes, _os0.PathLike)) and any(m in mode for m in 'wax'):
+        d = _os0.path.dirname(_os0.fspath(file))
+        if d and not _os0.path.isdir(d):
+            try: _os0.makedirs(d, exist_ok=True)
+            except OSError: pass
+    return _open0(file, mode, *a, **k)
+_bi.open = _open; _io0.open = _open
+# pandas.read_excel needs openpyxl, which this Python doesn't have: when it's missing, Excel files are read with
+# filekit (models reach for pd.read_excel as soon as an .xlsx is attached)
+import importlib.util as _ilu
+class _PandasExcel(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name != 'pandas': return None
+        sys.meta_path.remove(self)
+        try: spec = _ilu.find_spec('pandas')
+        finally: sys.meta_path.insert(1, self)
+        if spec is None or spec.loader is None: return None
+        run = spec.loader.exec_module
+        def exec_module(module):
+            run(module)
+            if _ilu.find_spec('openpyxl') is None:
+                def read_excel(io, sheet_name=0, **kw):
+                    import filekit
+                    rows = filekit.read_table(io, None if isinstance(sheet_name, int) else sheet_name)
+                    return module.DataFrame(rows)
+                module.read_excel = read_excel
+        spec.loader.exec_module = exec_module
+        return spec
+sys.meta_path.insert(1, _PandasExcel())
 def __agentsql_json(v):
     return json.dumps(v, default=str)
 import os as _os, shutil as _shutil, base64 as _b64
@@ -141,11 +178,14 @@ const dict = py.globals.get('dict');
 for (const k of ['__agentsql_json', '__agentsql_files_in', '__agentsql_files_out']) py.globals.delete(k);
 send({ ready: true });
 
+// One set of globals for the process, and the process is one run's: what a call defines, the next can use,
+// as models expect from a notebook (each call starting blank failed with NameError on the second call).
+const g = dict();
+g.set('__name__', '__main__');   // scripts guarded by if __name__ == "__main__": run
 const rl = readline.createInterface({ input: process.stdin });
 for await (const line of rl) {
   const req = JSON.parse(line);
   logs = [];
-  const g = dict();
   const files = req.files ? JSON.stringify(req.files) : null;
   let out = null;
   try {
@@ -159,14 +199,18 @@ for await (const line of rl) {
     send({ id: req.id, ok: true, value: JSON.parse(json), logs, ...(out ? { files: out } : {}) });
   } catch (e) {
     const msg = String(e && e.message || e).trim().split('\n').filter(Boolean);
+    // sys.exit() / exit() with no code or 0: the script finished
+    if (msg.some((l) => /^SystemExit(: (0|None))?$/.test(l.trim()))) {
+      if (files && !out) { try { out = JSON.parse(filesOut(files)); } catch {} }
+      send({ id: req.id, ok: true, value: null, logs, ...(out ? { files: out } : {}) });
+      continue;
+    }
     // files written before the error are kept too: a long script that fails at the end shouldn't lose them
     if (files && !out) { try { out = JSON.parse(filesOut(files)); } catch {} }
     // the error's own line: Pyodide adds advice after some ("See https://pyodide.org/...", how to install a
     // package) that doesn't apply in the sandbox and would send a model the wrong way
     const errLine = [...msg].reverse().find((l) => /^\w*(Error|Exception)\b/.test(l)) ?? msg[msg.length - 1] ?? 'error';
     send({ id: req.id, ok: false, error: errLine, detail: msg.slice(-6).join('\n'), logs, ...(out ? { files: out } : {}) });
-  } finally {
-    g.destroy();
   }
 }
 `;

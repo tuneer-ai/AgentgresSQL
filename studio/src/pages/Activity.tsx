@@ -119,6 +119,8 @@ function ToolRow({ s, count, kind, agent, nested, childRun, tools }: { s: ActSte
   const working = s.status === 'running';
   const pending = !['committed', 'failed', 'blocked', 'awaiting_approval', 'cancelled', 'compensated'].includes(s.status);
   const err = errText(s);
+  // a repeat handed the earlier result (not an error: nothing went wrong, and nothing ran twice)
+  const reused = s.status === 'committed' && (s.policy_result ?? []).some((p: any) => p.outcome === 'reuse');
   const policies = (s.policy_result ?? []).filter((p: any) => p.outcome && p.outcome !== 'pass');
   const time = s.latency_ms != null ? `${s.latency_ms} ms` : s.started_at && s.ended_at ? ms(s.started_at, s.ended_at) : '';
   return <div className={`ai tool-row ${s.status}`}>
@@ -135,13 +137,13 @@ function ToolRow({ s, count, kind, agent, nested, childRun, tools }: { s: ActSte
         {time && <span className="ai-time">{time}</span>}
         {open ? <ChevronDown size={13} className="act-chev" /> : <ChevronRight size={13} className="act-chev" />}
       </button>
-      {err && !open && <div className="ai-err">{err}</div>}
+      {err && !open && <div className={`ai-err ${reused ? 'reused' : ''}`}>{reused ? 'Same result as before, not run again' : err}</div>}
       {/* a subagent at work: its steps as they happen, so a long wait shows what it is doing */}
       {kind === 'agent' && working && !open && <SubSteps live={sub} tools={tools ?? []} nested={nested} working />}
       {open && <div className="ai-detail">
         {s.args !== undefined && <div><div className="ai-label">Input</div><Value v={s.args ?? {}} tool={nameOf(s)} /></div>}
         {s.result !== undefined && s.result !== null && <div><div className="ai-label">Output</div><Value v={s.result} tool={nameOf(s)} /></div>}
-        {err && <div><div className="ai-label">{s.status === 'blocked' ? 'Why it was blocked' : 'Error'}</div><div className="ai-err">{err}</div></div>}
+        {err && <div><div className="ai-label">{s.status === 'blocked' ? 'Why it was blocked' : reused ? 'Not run again' : 'Error'}</div><div className={`ai-err ${reused ? 'reused' : ''}`}>{err}</div></div>}
         {policies.length > 0 && <div><div className="ai-label">Policy decisions</div>{policies.map((p: any, i: number) => <div key={i} className="row small"><ShieldAlert size={12} /><code>{p.policy}</code><span className="muted">{p.outcome}</span></div>)}</div>}
         {kind === 'skill' && s.args?.name && <div className="row small muted"><BookOpen size={12} />skill {String(s.args.name)}</div>}
         {kind === 'agent' && (sub.length > 0 || childRun) && <div><div className="ai-label">What {agent ?? nameOf(s)} did</div>

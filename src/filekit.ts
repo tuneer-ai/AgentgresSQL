@@ -24,11 +24,14 @@ save_pdf(path, content, title=None)
 save_xlsx(path, sheets)
     sheets: {'Sheet name': rows} where rows is a list of lists (first row = header), or a pandas
     DataFrame; or just rows / a DataFrame for one sheet. Numbers stay numbers.
+read_table(path, sheet=None)
+    A CSV, TSV or Excel (.xlsx) file as a list of dicts keyed by its header row (Excel: the first sheet,
+    or the one named). CSV values are text; Excel numbers come back as numbers.
 """
-import re, zlib, struct, zipfile, datetime
+import re, io, csv, zlib, struct, zipfile, datetime
 from xml.sax.saxutils import escape as _xml_escape
 
-__all__ = ['save_pdf', 'save_xlsx']
+__all__ = ['save_pdf', 'save_xlsx', 'read_table']
 
 # ---------------------------------------------------------------- PDF
 _W, _H, _M = 612.0, 792.0, 56.0          # US Letter, margins
@@ -284,6 +287,59 @@ def save_pdf(path, content, title=None):
     out += b'trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objs) + 1, cat, info, x)
     with open(path, 'wb') as f: f.write(bytes(out))
     return path
+
+# ---------------------------------------------------------------- reading tables
+def _xlsx_rows(path, sheet=None):
+    import xml.etree.ElementTree as ET
+    ns = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+          'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
+    z = zipfile.ZipFile(path)
+    names = set(z.namelist())
+    shared = []
+    if 'xl/sharedStrings.xml' in names:
+        for si in ET.fromstring(z.read('xl/sharedStrings.xml')).findall('m:si', ns):
+            shared.append(''.join(t.text or '' for t in si.iter('{%s}t' % ns['m'])))
+    wb = ET.fromstring(z.read('xl/workbook.xml'))
+    rels = {r.get('Id'): r.get('Target') for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
+    sheets = wb.findall('m:sheets/m:sheet', ns)
+    if not sheets: return []
+    pick = next((x for x in sheets if sheet is None or x.get('name') == sheet), None)
+    if pick is None: raise ValueError('no sheet %r (sheets: %s)' % (sheet, ', '.join(x.get('name') for x in sheets)))
+    target = rels[pick.get('{%s}id' % ns['r'])].lstrip('/')
+    target = target if target.startswith('xl/') else 'xl/' + target
+    out = []
+    for row in ET.fromstring(z.read(target)).iter('{%s}row' % ns['m']):
+        vals = {}
+        for c in row.findall('m:c', ns):
+            ref = re.match(r'([A-Z]+)', c.get('r', 'A')).group(1)
+            col = 0
+            for ch in ref: col = col * 26 + ord(ch) - 64
+            t = c.get('t'); v = c.find('m:v', ns)
+            if t == 's' and v is not None: val = shared[int(v.text)]
+            elif t == 'inlineStr': val = ''.join(x.text or '' for x in c.iter('{%s}t' % ns['m']))
+            elif t == 'b' and v is not None: val = v.text == '1'
+            elif v is not None and v.text is not None:
+                try: f = float(v.text); val = int(f) if f.is_integer() and 'E' not in v.text.upper() else f
+                except ValueError: val = v.text
+            else: val = None
+            vals[col - 1] = val
+        if vals: out.append([vals.get(i) for i in range(max(vals) + 1)])
+    return out
+
+def read_table(path, sheet=None):
+    """A CSV, TSV or .xlsx file as a list of dicts keyed by its header row."""
+    if path.lower().endswith(('.xlsx', '.xlsm')):
+        rows = _xlsx_rows(path, sheet)
+        if not rows: return []
+        head = [str(h) if h is not None else 'column_%d' % (i + 1) for i, h in enumerate(rows[0])]
+        return [dict(zip(head, r + [None] * (len(head) - len(r)))) for r in rows[1:]]
+    with open(path, newline='', encoding='utf-8-sig') as f:
+        text = f.read()
+    if path.lower().endswith(('.tsv', '.tab')): delim = '\t'
+    else:
+        try: delim = csv.Sniffer().sniff(text[:5000], delimiters=',;\t|').delimiter
+        except csv.Error: delim = ','
+    return list(csv.DictReader(io.StringIO(text), delimiter=delim))
 
 # ---------------------------------------------------------------- Excel
 def _rows(v):

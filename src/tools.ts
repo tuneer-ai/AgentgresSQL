@@ -393,6 +393,21 @@ export class HttpToolAdapter implements ToolAdapter {
         const detail = /^\s*<(!doctype|html)/i.test(text) ? htmlToText(text) : text;
         return { ok: false, error: { class: res.status >= 500 ? '5xx' : '4xx', message: `${res.status}: ${detail.slice(0, 500)}`, retryable: res.status >= 500, status: res.status } };
       }
+      // target.save {param, write}: with that argument set ("save_as": "data/prices.txt"), the response goes to a
+      // file through the write SQL (:path, :content, run parameters) and the model gets the path and a preview.
+      // A fetched page then doesn't have to sit in the model's context, or be copied by it into a file.
+      const save = t.save as { param?: string; write?: string } | undefined;
+      const to = save?.param ? args[save.param] : undefined;
+      if (save?.write && typeof to === 'string' && to.trim()) {
+        const full = typeof body === 'string' ? body : JSON.stringify(body, null, 2);
+        const content = full.length > 1_000_000 ? full.slice(0, 1_000_000) : full;
+        const w = await new SqlToolAdapter().execute({ ...tool, kind: 'sql', body: save.write, side_effect: 'write',
+          params_schema: { properties: { path: { type: 'string' }, content: { type: 'string' }, encoding: { type: 'string' } } } } as ToolDef,
+          { path: to.trim(), content, encoding: 'utf8' }, ctx);
+        if (!w.ok) return { ok: false, error: { class: 'bad_args', retryable: false, message: `fetched, but not saved to ${to}: ${w.error?.message}` } };
+        return { ok: true, result: { saved: to.trim(), bytes: Buffer.byteLength(content), ...(content.length < full.length ? { cut_at_bytes: 1_000_000 } : {}),
+          preview: content.slice(0, 1500), note: 'The full text is in the file: read it in run_python (open(path)) or with read_file.' } };
+      }
       return { ok: true, result: body };
     } catch (e) {
       if (e instanceof BadArgs) return { ok: false, error: { class: 'bad_args', message: e.message, retryable: false } };
@@ -620,8 +635,17 @@ export class CodeToolAdapter implements ToolAdapter {
   }
   async execute(tool: ToolDef, args: Record<string, any>, ctx?: ToolContext): Promise<ToolResult> {
     const sb = tool.sandbox ?? {};
-    const code = tool.body ?? args.code;
-    if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: 'no code to run' } };
+    let code = tool.body ?? args.code;
+    // sandbox.script_param: run a script by reference instead of pasted code: "skill:<skill>/<path>" (a file of a
+    // skill) or a workspace path (with sandbox.files). Models pasting a script into code, or copying data into
+    // it, was where weak ones failed: empty or placeholder code, the same call again and again.
+    const ref = sb.script_param ? args[sb.script_param] : undefined;
+    if ((typeof code !== 'string' || !code.trim()) && typeof ref === 'string' && ref.trim()) {
+      const got = await scriptByRef(ref.trim(), sb, tool, ctx);
+      if (!got.ok) return { ok: false, error: { class: 'bad_args', retryable: false, message: (got as { error: string }).error } };
+      code = got.code;
+    }
+    if (typeof code !== 'string' || !code.trim()) return { ok: false, error: { class: 'bad_args', message: sb.script_param ? `give code, or ${sb.script_param} (a script to run)` : 'no code to run' } };
     const language = LANGUAGES[String(sb.language ?? 'javascript').toLowerCase()];
     if (!language) return { ok: false, error: { class: 'config', message: `unsupported language ${sb.language} (javascript or python)` } };
     if (language !== 'python' && Array.isArray(sb.packages) && sb.packages.length) {
@@ -649,13 +673,14 @@ export class CodeToolAdapter implements ToolAdapter {
         const lock = pyodideLock();
         const imported = optional.filter((p) => (lock.packages[normalizePackage(p)]?.imports ?? [p]).some((m) =>
           new RegExp(`^\\s*(?:import|from)\\s+${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'm').test(req.code)));
-        if (imported.length) {
-          const allowed: string[] = ctx?.db && ctx.run?.tenant_id
-            ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [] : [];
-          const missing = missingPackages(imported, this.packageDir ?? defaultPackageDir());
-          for (const p of imported) {
-            if (allowed.includes(normalizePackage(p)) && !missing.includes(p)) packages.push(p); else unavailable.push(p);
-          }
+        // every call of a run uses the same set (all optional packages that are set up), so the same process,
+        // and variables from one call are there in the next whether or not it imports them
+        const allowed: string[] = ctx?.db && ctx.run?.tenant_id
+          ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [] : [];
+        const missing = missingPackages(optional, this.packageDir ?? defaultPackageDir());
+        for (const p of optional) {
+          if (allowed.includes(normalizePackage(p)) && !missing.includes(p)) packages.push(p);
+          else if (imported.includes(p)) unavailable.push(p);
         }
       }
       const hint = (r: ToolResult): ToolResult => {   // an optional package the code needed but this executor can't load
@@ -710,6 +735,27 @@ export class CodeToolAdapter implements ToolAdapter {
 }
 
 const FILES_IN_MAX = 5_000_000;
+
+/** A script's source, by reference: "skill:<skill>/<path>" from a skill's files, else a workspace path (read with the
+ *  tool's sandbox.files read SQL). */
+async function scriptByRef(ref: string, sb: any, tool: ToolDef, ctx?: ToolContext): Promise<{ ok: true; code: string } | { ok: false; error: string }> {
+  const m = ref.match(/^skill:([^/]+)\/(.+)$/);
+  if (m) {
+    if (!ctx?.db) return { ok: false, error: 'skill scripts need a database connection' };
+    const text = (await ctx.db.query('SELECT agentsql.skill_file($1, $2, $3) AS f', [m[1], m[2], ctx.run?.tenant_id])).rows[0]?.f;
+    if (typeof text === 'string') return { ok: true, code: text };
+    const sk = (await ctx.db.query('SELECT agentsql.get_skill($1, NULL, $2) AS s', [m[1], ctx.run?.tenant_id])).rows[0]?.s;
+    if (!sk) return { ok: false, error: `no skill ${m[1]}` };
+    const names: string[] = (sk.files ?? []).map((x: any) => (typeof x === 'string' ? x : x?.path));
+    return { ok: false, error: `no file ${m[2]} in skill ${m[1]} (its files: ${names.join(', ') || 'none'})` };
+  }
+  if (!sb.files?.read || !ctx) return { ok: false, error: `${ref}: name a skill's script as skill:<skill>/<path>` };
+  const loaded = await new SqlToolAdapter().execute({ ...tool, kind: 'sql', body: sb.files.read, params_schema: { properties: {} }, side_effect: 'read' } as ToolDef, {}, ctx);
+  const f = loaded.ok ? (loaded.result as any[]).find((x) => x.path === ref) : undefined;
+  if (!f) return { ok: false, error: `no file ${ref} in the workspace` };
+  if (f.encoding === 'base64') return { ok: false, error: `${ref} is a binary file, not a script` };
+  return { ok: true, code: f.content };
+}
 
 /** Save the files a code run created or changed (result.files) with the tool's write SQL; the result says what
  *  was saved instead of carrying the files' contents back to the model. */

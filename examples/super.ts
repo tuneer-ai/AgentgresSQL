@@ -114,8 +114,13 @@ DECLARE others text;
 BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
   -- a binary file's bytes mean nothing to a model: say what it is and where to work with it
+  -- a large text file comes back as its start: the whole of it would fill the model's context, and copying it
+  -- on is what the model would do with it. Work on large files in run_python.
   RETURN QUERY SELECT f.path, CASE WHEN f.encoding = 'base64'
-      THEN format('(a binary file, %s bytes: open it in run_python, e.g. open(%L, ''rb''))', workspace.size(f), f.path) ELSE f.content END,
+      THEN format('(a binary file, %s bytes: open it in run_python, e.g. open(%L, ''rb''))', workspace.size(f), f.path)
+      WHEN length(f.content) > 20000
+      THEN left(f.content, 20000) || format(E'\n…\n(the first 20,000 of %s characters: work on the whole file in run_python, e.g. open(%L))', length(f.content), f.path)
+      ELSE f.content END,
     workspace.size(f) FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
   IF NOT FOUND THEN
     SELECT string_agg(f.path, ', ' ORDER BY f.path) INTO others FROM workspace.files f WHERE f.root_run_id = p_root;
@@ -348,9 +353,11 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       + 'of returning them. PDF and Excel: import filekit; filekit.save_pdf(\'report.pdf\', markdown_text, title=...) (headings, lists, tables, '
       + '![caption](chart.png) images) and filekit.save_xlsx(\'data.xlsx\', {\'Sheet\': rows}). Charts: matplotlib, when set up here '
       + '(plt.savefig(\'chart.png\', dpi=150)); if it isn\'t, make the chart as an SVG or HTML file. The value of the last expression is '
-      + 'returned; print() output comes back as logs.',
-    params: [{ name: 'code', type: 'string' }, { name: 'input', type: 'string', required: false, description: 'Optional text or JSON, available as the variable input' }],
-    sandbox: { timeout_ms: 60000, memory_mb: 512, files: {
+      + 'returned; print() output comes back as logs. Variables you define stay for later run_python calls in the same task.',
+    params: [{ name: 'code', type: 'string', required: false, description: 'Python to run. Or leave it out and give script.' },
+      { name: 'script', type: 'string', required: false, description: 'Run a script by reference instead of pasting it: skill:<skill>/<path> (a skill\'s script) or a workspace path' },
+      { name: 'input', type: 'string', required: false, description: 'Optional: a value for the code, available as the variable input (e.g. a file path for a skill script). Never paste file contents here; open the file in the code.' }],
+    sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', files: {
       read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
       write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
       // charts: loaded when the code imports them, if an ADMIN approved them and they're fetched (run_server.sh does)
@@ -358,10 +365,14 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   // the web: plain HTTP tools; the URL rule is a policy
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
-    description: 'Fetch a public web page or file over https. HTML pages come back as their readable text (title, headings, paragraphs, lists); JSON and plain text as they are.',
-    params: [{ name: 'url', type: 'string', description: 'An https:// URL' }],
-    // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens
-    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' }, as_text: true },
+    description: 'Fetch a public web page or file over https. HTML pages come back as their readable text (title, headings, paragraphs, lists); JSON and plain text as they are. '
+      + 'Give save_as to put it in a workspace file instead (data you will compute with, a long page): you get the path and a preview, and run_python can open it.',
+    params: [{ name: 'url', type: 'string', description: 'An https:// URL' },
+      { name: 'save_as', type: 'string', required: false, description: 'A workspace path to save the response to (e.g. data/prices.csv)' }],
+    // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens.
+    // save: with save_as, the response goes to the workspace, not into the model's context
+    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' }, as_text: true,
+      save: { param: 'save_as', write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' } },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 30000 });
   // web search through SearXNG, a free open-source metasearch engine you run yourself (see docs/guides/web-search.md);
   // its address is fixed when the tool is created: SEARXNG_URL, else a local instance

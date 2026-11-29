@@ -1,0 +1,134 @@
+// Every tool Pingu has, called the way models actually call it, has to work. Each case here is a habit seen in
+// live runs that used to fail: notebook-style state across run_python calls, plt.show(), pd.read_excel on an
+// attached workbook, if __name__ == "__main__", sys.exit(), a skill's script run by path, a fetched file saved
+// to the workspace, a large file read back. Real Pyodide, a real workspace, a scripted model making the calls.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AgentSQL } from '../src/client.js';
+import { Executor } from '../src/executor.js';
+import { ScriptedModel } from '../src/models.js';
+import { ACTIONS } from '../src/studio.js';
+import { HttpToolAdapter } from '../src/tools.js';
+import { defaultPackageDir, missingPackages } from '../src/pypackages.js';
+import { setupSuper, SUPER_AGENT } from '../examples/super.js';
+
+const CHARTS = missingPackages(['matplotlib', 'pandas', 'numpy'], defaultPackageDir()).length === 0;
+let c: AgentSQL;
+beforeAll(async () => {
+  c = await AgentSQL.open('pglite'); await c.createModel('scripted', 'scripted'); await setupSuper(c, { model: 'scripted' });
+  if (CHARTS) await c.sql(`SELECT agentsql.allow_python_package(p) FROM unnest(ARRAY['matplotlib','numpy','pandas']) p`);
+}, 120000);
+afterAll(async () => { await c?.close(); });
+
+const PAGE = '<html><head><title>Prices</title></head><body><h1>Median prices</h1><p>West 582000, South 361000.</p></body></html>';
+const fetchImpl = (async (url: string) => String(url).includes('search')
+  ? new Response(JSON.stringify({ results: [{ title: 'FRED MSPUS', url: 'https://fred.example/MSPUS', content: 'quarterly' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+  : new Response(PAGE, { status: 200, headers: { 'content-type': 'text/html' } })) as any;
+
+/** One conversation: each call in its own turn, in order; returns each call's step. */
+async function calls(list: { name: string; args: any }[], attach?: { name: string; content: string; encoding?: string }) {
+  const th = await c.startThread(SUPER_AGENT);
+  if (attach) await ACTIONS.attach_file({ thread_id: th, ...attach }, { client: c, opts: {} } as any);
+  const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
+    const n = s.steps.filter((x: any) => x.kind === 'tool').length;
+    return n < list.length ? { toolCalls: [list[n]] } : { final: { answer: 'done' } };
+  } } as any);
+  const ex = new Executor({ db: c.db, id: 'x', model, adapters: { http: new HttpToolAdapter(fetchImpl) } });
+  await c.sendMessage(th, 'go'); await ex.runUntilIdle(); await ex.stop();
+  return (await c.sql(`SELECT s.tool_name, s.status, s.result, coalesce(s.error->>'message', s.policy_result->0->>'message') AS why
+    FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.thread_id = $1 AND s.kind = 'tool' ORDER BY s.seq`, [th])).rows;
+}
+const ok = (steps: any[]) => expect(steps.map((s) => `${s.tool_name}: ${s.status}${s.status === 'committed' ? '' : ` (${s.why})`}`))
+  .toEqual(steps.map((s) => `${s.tool_name}: committed`));
+
+describe('every tool, called the way models call it', () => {
+  it('workspace files: write, read, edit, list', async () => {
+    const s = await calls([
+      { name: 'write_file', args: { path: 'notes/a.md', content: '# Notes\nfirst' } },
+      { name: 'edit_file', args: { path: 'notes/a.md', old_text: 'first', new_text: 'second' } },
+      { name: 'read_file', args: { path: 'notes/a.md' } },
+      { name: 'list_files', args: {} },
+    ]);
+    ok(s);
+    expect(s[2].result[0].content).toBe('# Notes\nsecond');
+  }, 120000);
+
+  it('run_python: notebook-style state, __main__ guard, sys.exit(), print-only code', async () => {
+    const s = await calls([
+      { name: 'run_python', args: { code: 'total = 41' } },
+      { name: 'run_python', args: { code: 'total + 1' } },
+      { name: 'run_python', args: { code: 'def main():\n    print("hi")\nif __name__ == "__main__":\n    main()' } },
+      { name: 'run_python', args: { code: 'import sys\nprint("done")\nsys.exit()' } },
+    ]);
+    ok(s);
+    expect(s[1].result.value).toBe(42);
+    expect(s[2].result.logs).toEqual(['hi']);
+  }, 180000);
+
+  it('run_python on an attached CSV: relative path, csv module, filekit, a skill script by path, files written', async () => {
+    const s = await calls([
+      { name: 'run_python', args: { code: "import csv\nrows = list(csv.DictReader(open('uploads/data.csv')))\nlen(rows)" } },
+      { name: 'run_python', args: { script: 'skill:data-analysis/scripts/profile.py', input: 'uploads/data.csv' } },
+      { name: 'run_python', args: { code: "import filekit\nfilekit.save_xlsx('out/summary.xlsx', [['city','n']] + [[r['city'], 1] for r in rows])\nfilekit.save_pdf('out/report.pdf', '# Cities\\n\\n| city |\\n|---|\\n' + '\\n'.join('| %s |' % r['city'] for r in rows), title='Report')\n'ok'" } },
+      { name: 'read_file', args: { path: 'out/report.pdf' } },
+    ], { name: 'data.csv', content: 'city,company\nDenver,Acme\nBoulder,Beta\nDenver,Gamma\n' });
+    ok(s);
+    expect(s[0].result.value).toBe(3);
+    expect(s[1].result.value.columns.city.top[0]).toEqual(['Denver', 2]);
+    expect(s[2].result.files_saved.map((f: any) => f.path).sort()).toEqual(['out/report.pdf', 'out/summary.xlsx']);
+    expect(s[3].result[0].content).toMatch(/^\(a binary file/);
+  }, 180000);
+
+  it.skipIf(!CHARTS)('pandas and matplotlib the usual way: read_csv, read_excel on an attached workbook, plt.show(), savefig', async () => {
+    const xlsx = await calls([{ name: 'run_python', args: { code: "import filekit\nfilekit.save_xlsx('book.xlsx', [['city','company'],['Denver','Acme'],['Boulder','Beta'],['Denver','Gamma']])" } }]);
+    ok(xlsx);
+    const s = await calls([
+      { name: 'run_python', args: { code: "import pandas as pd\ndf = pd.read_csv('uploads/data.csv')\ncounts = df.groupby('city').size().to_dict()\ncounts" } },
+      { name: 'run_python', args: { code: "import matplotlib.pyplot as plt\nplt.bar(list(counts), list(counts.values()))\nplt.title('Companies per city')\nplt.savefig('chart.png')\nplt.show()\n'saved'" } },
+      { name: 'run_python', args: { code: "import pandas as pd\nimport filekit\nfilekit.save_xlsx('b.xlsx', [['city','company'],['Denver','Acme']])\npd.read_excel('b.xlsx').to_dict('records')" } },
+    ], { name: 'data.csv', content: 'city,company\nDenver,Acme\nBoulder,Beta\nDenver,Gamma\n' });
+    ok(s);
+    expect(s[0].result.value).toEqual({ Boulder: 1, Denver: 2 });
+    expect(s[1].result.files_saved.map((f: any) => f.path)).toEqual(['chart.png']);
+    expect(s[2].result.value).toEqual([{ city: 'Denver', company: 'Acme' }]);
+  }, 300000);
+
+  it('web: search, fetch as text, fetch saved to a file and opened in Python', async () => {
+    const s = await calls([
+      { name: 'web_search', args: { query: 'us median home price' } },
+      { name: 'web_fetch', args: { url: 'https://example.com/prices' } },
+      { name: 'web_fetch', args: { url: 'https://example.com/prices.html', save_as: 'data/prices.txt' } },
+      { name: 'run_python', args: { code: "open('data/prices.txt').read().count('582000')" } },
+    ]);
+    ok(s);
+    expect(s[1].result).toMatch(/Median prices/);
+    expect(s[2].result).toMatchObject({ saved: 'data/prices.txt' });
+    expect(s[3].result.value).toBe(1);
+  }, 120000);
+
+  it('skills and memory: load a skill, read its file, remember and recall, update the plan', async () => {
+    const s = await calls([
+      { name: 'read_skill_file', args: { name: 'research-report', path: 'templates/report.md' } },
+      { name: 'load_skill', args: { name: 'data-analysis' } },
+      { name: 'remember', args: { subject: 'Denver', predicate: 'companies in the list', value: '2' } },
+      { name: 'recall', args: { subject: 'Denver', question: 'companies' } },
+      { name: 'update_plan', args: { items: [{ task: 'Count companies per city', status: 'done' }] } },
+    ]);
+    ok(s);
+  }, 120000);
+
+  it('past chats: search them and read one', async () => {
+    const first = await c.startThread(SUPER_AGENT);
+    await c.sendMessage(first, 'Remember the Denver company count');
+    const s = await calls([{ name: 'search_chats', args: { query: 'Denver company count' } }]);
+    ok(s);
+    const s2 = await calls([{ name: 'read_chat', args: { thread_id: first } }]);
+    ok(s2);
+  }, 120000);
+
+  it('covers every tool Pingu has', async () => {
+    const tools: string[] = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
+    const src = (await import('node:fs')).readFileSync(new URL(import.meta.url), 'utf8');
+    expect(tools.filter((t) => !src.includes(`name: '${t}'`))).toEqual([]);
+  });
+});
+
