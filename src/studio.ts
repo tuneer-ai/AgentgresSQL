@@ -275,10 +275,13 @@ export const QUERIES: Record<string, Handler> = {
       try {
         // a conversation's files are shared by its messages: each message's run shows the ones it wrote last
         // binary files (base64) come whole, up to the workspace's 10 MB: a cut PDF or image is useless
-        const bin = `coalesce(to_jsonb(f)->>'encoding', 'utf8') = 'base64'`;
-        const f = await rows(c, `SELECT path, CASE WHEN ${bin} THEN content ELSE left(content, 400000) END AS content,
-            CASE WHEN ${bin} THEN octet_length(decode(content, 'base64')) ELSE octet_length(content) END AS bytes,
-            NOT ${bin} AND length(content) > 400000 AS truncated, coalesce(to_jsonb(f)->>'encoding', 'utf8') AS encoding, updated_at
+        // a large file in the file store (blob_key) comes as its preview, marked stored: Studio downloads it whole
+        // from /api/file when it's opened
+        const bin = `coalesce(to_jsonb(f)->>'encoding', 'utf8') = 'base64'`, stored = `to_jsonb(f)->>'blob_key' IS NOT NULL`;
+        const f = await rows(c, `SELECT path, CASE WHEN ${stored} THEN content WHEN ${bin} THEN content ELSE left(content, 400000) END AS content,
+            CASE WHEN ${stored} THEN (to_jsonb(f)->>'blob_bytes')::bigint WHEN ${bin} THEN octet_length(decode(content, 'base64')) ELSE octet_length(content) END AS bytes,
+            ${stored} OR (NOT ${bin} AND length(content) > 400000) AS truncated, ${stored} AS stored, f.root_run_id AS workspace,
+            coalesce(to_jsonb(f)->>'encoding', 'utf8') AS encoding, updated_at
           FROM workspace.files f WHERE f.${T} AND (f.root_run_id = $2 OR (f.root_run_id = $1 AND EXISTS (
             SELECT 1 FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE s.step_id = f.step_id AND r.root_run_id = $2)))
           ORDER BY path`, [run.ws, run.root]);
@@ -378,6 +381,49 @@ export const QUERIES: Record<string, Handler> = {
 };
 
 /** Named actions. Arguments come from the JSON body. */
+/**
+ * A file the person attaches in a chat: saved to the conversation's workspace (Pingu's workspace.files, keyed by
+ * the thread) under uploads/, where the agent's file tools and run_python find it. One over 1 MB keeps its bytes in
+ * the file store (AGENTSQL_FILE_STORE) when there is one. A PDF, Word or PowerPoint file also gets its text beside it:
+ * reading the text is the quickest way in for a model (run_python opens the original, for tables or changes).
+ */
+async function attachFile(c: Ctx, threadId: string, name: string, data: Buffer, binary: boolean) {
+  const th = (await rows(c, `SELECT thread_id FROM agentsql.threads WHERE ${T} AND thread_id = $1`, [threadId]))[0];
+  if (!th) throw new HttpError(404, 'conversation not found');
+  if (!(await rows(c, `SELECT to_regclass('workspace.files') IS NOT NULL AS ok`))[0].ok) throw new HttpError(400, 'this database has no workspace for files');
+  const base = name.split(/[\\/]/).pop()!.normalize('NFKD').replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[._-]+/, '').slice(0, 120) || 'file';
+  let path = `uploads/${base}`;
+  for (let i = 2; (await rows(c, `SELECT 1 FROM workspace.files WHERE root_run_id = $1 AND path = $2`, [th.thread_id, path])).length; i++) {
+    const dot = base.lastIndexOf('.');
+    path = `uploads/${dot > 0 ? `${base.slice(0, dot)}-${i}${base.slice(dot)}` : `${base}-${i}`}`;
+  }
+  // text that isn't valid UTF-8 is kept as bytes
+  const encoding: 'utf8' | 'base64' = binary || data.toString('utf8').includes('\uFFFD') ? 'base64' : 'utf8';
+  const { fileStore, fileKey, INLINE_MAX, previewOf } = await import('./filestore.js');
+  const store = data.length > INLINE_MAX ? fileStore() : null;
+  let r: { path: string; bytes: number };
+  if (store) {
+    const tenant = (await rows(c, `SELECT agentsql.tenant() AS t`))[0].t;
+    const { key, sha256 } = fileKey(tenant, th.thread_id, data);
+    await store.put(key, data);
+    r = (await rows(c, `SELECT * FROM workspace.write_ref(agentsql.tenant(), $1, NULL, $2, $3, $4, $5, $6, $7)`,
+      [th.thread_id, path, key, data.length, sha256, encoding, previewOf(data, encoding)]))[0];
+  } else {
+    r = (await rows(c, `SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, $2, $3, $4)`,
+      [th.thread_id, path, encoding === 'base64' ? data.toString('base64') : data.toString('utf8'), encoding]))[0];
+  }
+  if (encoding === 'base64') {
+    const { documentText } = await import('./extract.js');
+    const text = await documentText(path, data);
+    if (text) {
+      const tp = `${path}.txt`;
+      await rows(c, `SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, $2, $3, 'utf8')`, [th.thread_id, tp, text.slice(0, 1_000_000)]);
+      return { path: r.path, bytes: Number(r.bytes), text_path: tp };
+    }
+  }
+  return { path: r.path, bytes: Number(r.bytes) };
+}
+
 export const ACTIONS: Record<string, Handler> = {
   create_model: async (a, c) => { await c.client.createModel(req(a, 'name'), req(a, 'provider'), a.options ?? {}, a.secret_ref || undefined); return { ok: true }; },
   delete_model: async (a, c) => {
@@ -429,31 +475,8 @@ export const ACTIONS: Record<string, Handler> = {
   send_message: async (a, c) => c.client.sendMessage(req(a, 'thread_id'), req(a, 'text')),
   // A file the person attaches in a chat: saved to the conversation's workspace (Pingu's workspace.files,
   // keyed by the thread) under uploads/, where the agent's file tools and run_python find it.
-  attach_file: async (a, c) => {
-    const th = (await rows(c, `SELECT thread_id FROM agentsql.threads WHERE ${T} AND thread_id = $1`, [req(a, 'thread_id')]))[0];
-    if (!th) throw new HttpError(404, 'conversation not found');
-    if (!(await rows(c, `SELECT to_regclass('workspace.files') IS NOT NULL AS ok`))[0].ok) throw new HttpError(400, 'this database has no workspace for files');
-    const encoding = a.encoding === 'base64' ? 'base64' : 'utf8';
-    const base = String(req(a, 'name')).split(/[\\/]/).pop()!.normalize('NFKD').replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[._-]+/, '').slice(0, 120) || 'file';
-    let path = `uploads/${base}`;
-    for (let i = 2; (await rows(c, `SELECT 1 FROM workspace.files WHERE root_run_id = $1 AND path = $2`, [th.thread_id, path])).length; i++) {
-      const dot = base.lastIndexOf('.');
-      path = `uploads/${dot > 0 ? `${base.slice(0, dot)}-${i}${base.slice(dot)}` : `${base}-${i}`}`;
-    }
-    const r = (await rows(c, `SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, $2, $3, $4)`, [th.thread_id, path, String(a.content ?? ''), encoding]))[0];
-    // a PDF, Word or PowerPoint file also gets its text beside it: reading the text is the quickest way in for a model
-    // (the sandbox's Python opens the original with pypdf, python-docx or python-pptx, for tables or changes)
-    if (encoding === 'base64') {
-      const { documentText } = await import('./extract.js');
-      const text = await documentText(path, Buffer.from(String(a.content ?? ''), 'base64'));
-      if (text) {
-        const tp = `${path}.txt`;
-        await rows(c, `SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, $2, $3, 'utf8')`, [th.thread_id, tp, text]);
-        return { path: r.path, bytes: r.bytes, text_path: tp };
-      }
-    }
-    return { path: r.path, bytes: r.bytes };
-  },
+  attach_file: async (a, c) => attachFile(c, req(a, 'thread_id'), String(req(a, 'name')),
+    a.encoding === 'base64' ? Buffer.from(String(a.content ?? ''), 'base64') : Buffer.from(String(a.content ?? ''), 'utf8'), a.encoding === 'base64'),
 
   queue_extraction: async (a, c) => ({ queued: (await rows(c, 'SELECT memory.queue_extraction($1) AS n', [req(a, 'scope')]))[0].n }),
   create_scope: async (a, c) => { await c.client.createMemoryScope(req(a, 'name'), a.options ?? {}); return { ok: true }; },
@@ -565,6 +588,49 @@ export function studioDir(): string | undefined {
   return undefined;
 }
 
+/** Workspace files shown inline (media and PDF): never HTML, SVG or anything else a browser would run. */
+const FILE_INLINE: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.ogv': 'video/ogg',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.pdf': 'application/pdf' };
+
+async function serveFile(c: Ctx, url: URL, rq: http.IncomingMessage, res: http.ServerResponse) {
+  const ws = url.searchParams.get('workspace') ?? '', fp = url.searchParams.get('path') ?? '';
+  const f = (await rows(c, `SELECT content, coalesce(to_jsonb(f)->>'encoding', 'utf8') AS encoding, to_jsonb(f)->>'blob_key' AS blob_key,
+      workspace.size(f) AS bytes FROM workspace.files f WHERE f.${T} AND f.root_run_id::text = $1 AND f.path = $2`, [ws, fp]))[0];
+  if (!f) throw new HttpError(404, 'no such file');
+  const size = Number(f.bytes);
+  // An agent wrote this file: it must never run as a page on Studio's origin (its scripts could read the token). Only
+  // media and PDF are shown inline, and never as HTML or SVG; everything else downloads. nosniff and a sandboxing CSP
+  // keep a browser from treating it as anything else.
+  const inlineType = FILE_INLINE[path.extname(fp).toLowerCase()];
+  const head = { 'content-type': inlineType ?? 'application/octet-stream', 'accept-ranges': 'bytes', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox; default-src \'none\'',
+    'content-disposition': `${inlineType ? 'inline' : 'attachment'}; filename="${path.basename(fp).replace(/[^A-Za-z0-9_.-]/g, '_')}"` };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));
+  let range: { start: number; end: number } | undefined;
+  if (m && (m[1] || m[2])) {
+    const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
+    range = { start, end };
+  }
+  const status = range ? 206 : 200;
+  const len = range ? range.end - range.start + 1 : size;
+  const extra = range ? { 'content-range': `bytes ${range.start}-${range.end}/${size}` } : {};
+  if (f.blob_key) {
+    const { fileStore } = await import('./filestore.js');
+    const store = fileStore();
+    if (!store) throw new HttpError(503, 'this file is in a file store this server is not set up for (AGENTSQL_FILE_STORE)');
+    const body = await store.open(f.blob_key, range);
+    res.writeHead(status, { ...head, ...extra, 'content-length': len });
+    body.pipe(res);
+    return;
+  }
+  const data = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
+  res.writeHead(status, { ...head, ...extra, 'content-length': len });
+  res.end(range ? data.subarray(range.start, range.end + 1) : data);
+}
+
 export function createStudio(o: StudioOptions): http.Server {
   const ctx: Ctx = { client: o.client, opts: o };
   const gateway = gatewayHandler({ client: o.client, token: o.token, heartbeatMs: o.heartbeatMs });
@@ -602,6 +668,16 @@ export function createStudio(o: StudioOptions): http.Server {
           return send(res, 200, await h(await readBody(rq), ctx));
         }
         if (rq.method === 'GET' && p === '/api/live') return await live(url.searchParams.get('surface') ?? '', rq, res, ctx);
+        // a workspace file's bytes, whole or a byte range (videos), from the database or the file store
+        if (rq.method === 'GET' && p === '/api/file') return await serveFile(ctx, url, rq, res);
+        // an attachment as its raw bytes (no base64 in JSON, no 15 MB request limit): ?thread_id=&name=
+        if (rq.method === 'POST' && p === '/api/upload') {
+          const chunks: Buffer[] = []; let n = 0;
+          for await (const ch of rq) { n += ch.length; if (n > 1_000_000_000) throw new HttpError(413, 'files are limited to 1 GB'); chunks.push(ch as Buffer); }
+          const name = url.searchParams.get('name') ?? 'file';
+          const binary = !/^(text\/|application\/(json|csv|xml))/.test(String(rq.headers['content-type'] ?? ''));
+          return send(res, 200, await attachFile(ctx, url.searchParams.get('thread_id') ?? '', name, Buffer.concat(chunks), binary));
+        }
         if (rq.method === 'POST' && p === '/api/sql') {
           const b = await readBody(rq);
           if (typeof b.sql !== 'string' || !b.sql.trim()) throw new HttpError(400, 'sql is required');

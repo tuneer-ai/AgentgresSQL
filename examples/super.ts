@@ -57,9 +57,16 @@ CREATE TABLE IF NOT EXISTS workspace.files (
 ALTER TABLE workspace.files DROP CONSTRAINT IF EXISTS files_root_run_id_fkey;
 -- binary files (a PDF, a chart, a workbook) are kept as base64 text with encoding 'base64'
 ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS encoding text NOT NULL DEFAULT 'utf8';
+-- Large files keep their bytes in the executor's file store (a folder, or S3: AGENTSQL_FILE_STORE), not here: the
+-- row has the path, size, checksum and blob_key (where the bytes are), and content holds only a preview (the start
+-- of a text file). The executor and Studio read and write the store; SQL never does.
+ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS blob_key text;
+ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS blob_bytes bigint;
+ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS sha256 text;
 -- the size of a file as the person downloads it
 CREATE OR REPLACE FUNCTION workspace.size(f workspace.files) RETURNS int LANGUAGE sql IMMUTABLE AS $$
-  SELECT CASE WHEN f.encoding = 'base64' THEN octet_length(decode(f.content, 'base64')) ELSE octet_length(f.content) END
+  SELECT CASE WHEN f.blob_key IS NOT NULL THEN f.blob_bytes::int
+              WHEN f.encoding = 'base64' THEN octet_length(decode(f.content, 'base64')) ELSE octet_length(f.content) END
 $$;
 
 -- SQL tools get the calling run's IDs from the executor (AgentSQL after Nov 23, 2026). An older
@@ -103,8 +110,30 @@ BEGIN
   INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding)
   VALUES (p_tenant, p_root, p_path, coalesce(p_content, ''), p_step, enc)
   ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, encoding = EXCLUDED.encoding,
-    updated_at = clock_timestamp();
+    blob_key = NULL, blob_bytes = NULL, sha256 = NULL, updated_at = clock_timestamp();
   RETURN QUERY SELECT p_path, n;
+END $$;
+
+-- A large file whose bytes the executor (or Studio) has put in the file store: recorded here with where they are.
+-- Up to 1 GB a file and 10 GB a workspace.
+CREATE OR REPLACE FUNCTION workspace.write_ref(p_tenant text, p_root uuid, p_step uuid, p_path text, p_blob_key text, p_bytes bigint,
+                                               p_sha256 text, p_encoding text, p_preview text)
+RETURNS TABLE (path text, bytes bigint) LANGUAGE plpgsql AS $$
+#variable_conflict use_column
+DECLARE total bigint; enc text := coalesce(p_encoding, 'utf8');
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_root::text, 'root_run_id');
+  PERFORM workspace.check_path(p_path);
+  IF enc NOT IN ('utf8', 'base64') THEN RAISE EXCEPTION 'encoding must be utf8 or base64, not %', enc; END IF;
+  IF coalesce(p_blob_key, '') = '' OR p_bytes IS NULL OR p_bytes < 0 THEN RAISE EXCEPTION 'a stored file needs its key and size'; END IF;
+  IF p_bytes > 1000000000 THEN RAISE EXCEPTION 'file too large: % bytes (the limit is 1 GB)', p_bytes; END IF;
+  SELECT coalesce(sum(workspace.size(f)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> p_path;
+  IF total + p_bytes > 10000000000 THEN RAISE EXCEPTION 'workspace full: this conversation''s files would exceed 10 GB'; END IF;
+  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding, blob_key, blob_bytes, sha256)
+  VALUES (p_tenant, p_root, p_path, left(coalesce(p_preview, ''), 20000), p_step, enc, p_blob_key, p_bytes, p_sha256)
+  ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, encoding = EXCLUDED.encoding,
+    blob_key = EXCLUDED.blob_key, blob_bytes = EXCLUDED.blob_bytes, sha256 = EXCLUDED.sha256, updated_at = clock_timestamp();
+  RETURN QUERY SELECT p_path, p_bytes;
 END $$;
 
 CREATE OR REPLACE FUNCTION workspace.read(p_root uuid, p_path text)
@@ -118,6 +147,8 @@ BEGIN
   -- on is what the model would do with it. Work on large files in run_python.
   RETURN QUERY SELECT f.path, CASE WHEN f.encoding = 'base64'
       THEN format('(a binary file, %s bytes: open it in run_python, e.g. open(%L, ''rb''))', workspace.size(f), f.path)
+      WHEN f.blob_key IS NOT NULL
+      THEN f.content || format(E'\n…\n(the start of a %s-byte file: work on the whole file in run_python, e.g. open(%L))', workspace.size(f), f.path)
       WHEN length(f.content) > 20000
       THEN left(f.content, 20000) || format(E'\n…\n(the first 20,000 of %s characters: work on the whole file in run_python, e.g. open(%L))', length(f.content), f.path)
       ELSE f.content END,
@@ -141,6 +172,9 @@ BEGIN
   END IF;
   IF (SELECT f.encoding FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path) = 'base64' THEN
     RAISE EXCEPTION '% is a binary file: change it with run_python (or write it again)', p_path;
+  END IF;
+  IF (SELECT f.blob_key FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path) IS NOT NULL THEN
+    RAISE EXCEPTION '% is a large file (over 1 MB): change it with run_python', p_path;
   END IF;
   IF coalesce(p_old, '') = '' THEN RAISE EXCEPTION 'old_text is empty: give the exact text to replace'; END IF;
   n := (length(cur) - length(replace(cur, p_old, ''))) / length(p_old);
@@ -374,8 +408,10 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
         description: 'Extra packages from PyPI, e.g. ["humanize"] or ["tabulate==0.9.0"]. Common libraries your code imports are installed without this. '
           + 'Installed once for the task; every later call runs with them. The result\'s environment lists what was installed and what couldn\'t be, and why.' }],
     sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', requirements_param: 'requirements', files: {
-      read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
-      write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
+      read: 'SELECT path, content, encoding, blob_key, workspace.size(f) AS bytes FROM workspace.files f WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
+      write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)',
+      // a file over 1 MB: its bytes go to the file store, and this records where
+      write_ref: 'SELECT * FROM workspace.write_ref(:tenant_id, :workspace_id, :step_id, :path, :blob_key, :bytes, :sha256, :encoding, :preview)' },
       // loaded when the code imports them. The file libraries are allowed by default and fetched the first time
       // they're needed; charts and data frames need an ADMIN's approval (run_server.sh fetches them)
       optional_packages: ['openpyxl', 'xlsxwriter', 'python-docx', 'python-pptx', 'pypdf', 'pillow', 'matplotlib', 'numpy', 'pandas'] } });
@@ -384,13 +420,15 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createTool({ name: 'web_fetch', kind: 'http', side_effect: 'read', idempotency: 'natural',
     description: 'Read a public web page or file (https only). A page comes back as its readable text; JSON and plain text as they are. '
       + 'Results over about 30 KB are cut short. With save_as, the whole response goes to a workspace file instead and you get its path and a '
-      + 'preview: use it for data you will compute with and for long pages, then open the file in run_python.',
+      + 'preview: use it for data you will compute with, long pages, and downloads (a PDF, a dataset, a video: saved as the file itself), '
+      + 'then open the file in run_python.',
     params: [{ name: 'url', type: 'string', description: 'An https:// URL' },
       { name: 'save_as', type: 'string', required: false, description: 'A workspace path to save the response to (e.g. data/prices.csv)' }],
     // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens.
     // save: with save_as, the response goes to the workspace, not into the model's context
     target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' }, as_text: true,
-      save: { param: 'save_as', write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' } },
+      save: { param: 'save_as', write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)',
+        write_ref: 'SELECT * FROM workspace.write_ref(:tenant_id, :workspace_id, :step_id, :path, :blob_key, :bytes, :sha256, :encoding, :preview)' } },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 30000 });
   // web search through SearXNG, a free open-source metasearch engine you run yourself (see docs/guides/web-search.md);
   // its address is fixed when the tool is created: SEARXNG_URL, else a local instance
