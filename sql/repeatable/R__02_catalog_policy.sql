@@ -325,6 +325,17 @@ BEGIN
 END $$;
 
 -- (plpgsql, so it can be created before the synthetic column exists: V0007 adds it)
+-- Whether an agent uses the shared feed (search_feed, and the tools, skills and agents other agents made).
+-- Off unless it says so (agent option feed: true) or it contributes to the feed itself (build_tools,
+-- write_skills or create_agents): what weaker models made was often junk, and an agent that never asked for
+-- it shouldn't be handed it. feed: false turns it off even for a contributor.
+CREATE OR REPLACE FUNCTION agentsql.uses_feed(a agentsql.agents) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN a.options ? 'feed' THEN coalesce(a.options->>'feed' = 'true', false)
+              ELSE coalesce(a.options->>'build_tools' IN ('true', 'always'), false)
+                OR coalesce(a.options->>'write_skills' IN ('true', 'always'), false)
+                OR coalesce(a.options->>'create_agents' IN ('true', 'always'), false) END
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.step_count(tool text) RETURNS int LANGUAGE plpgsql STABLE AS $$
 DECLARE n int;
 BEGIN

@@ -12,7 +12,7 @@ describe('built tools with a bad record', () => {
     const c = await AgentSQL.open('pglite');
     await c.createModel('scripted', 'scripted');
     await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'x', tools: [], build_tools: true } as any);
-    await c.createAgent({ name: 'user', model: 'scripted', instructions: 'x', tools: [] } as any);
+    await c.createAgent({ name: 'user', model: 'scripted', instructions: 'x', tools: [], feed: true } as any);
     let offered: string[] = [];
     const inner = new ScriptedModel({
       maker: (s: any) => s.last('build_tool') ? { final: { answer: s.last('build_tool').status } }
@@ -32,11 +32,12 @@ describe('built tools with a bad record', () => {
     await c.close();
   }, 120000);
 
-  it('an agent with feed: false gets none of what other agents made', async () => {
+  for (const [label, opts] of [['feed: false', { feed: false }], ['no feed option (the default)', {}]] as const)
+  it(`an agent with ${label} gets none of what other agents made`, async () => {
     const c = await AgentSQL.open('pglite');
     await c.createModel('scripted', 'scripted');
     await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'x', tools: [], build_tools: true } as any);
-    await c.createAgent({ name: 'lean', model: 'scripted', instructions: 'x', tools: [], feed: false } as any);
+    await c.createAgent({ name: 'lean', model: 'scripted', instructions: 'x', tools: [], ...opts } as any);
     let offered: string[] = [];
     const inner = new ScriptedModel({
       maker: (s: any) => s.last('build_tool') ? { final: { answer: s.last('build_tool').status } }
