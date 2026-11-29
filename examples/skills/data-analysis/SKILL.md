@@ -13,8 +13,8 @@ metadata:
     - task: Check the numbers another way (totals add up, row counts match)
       check: the two ways agree, or you know why not
     - task: Make what was asked in Python (a chart, a PDF, an Excel file, or a short write-up)
-      output: reports/analysis.md
       inputs: [results/result.csv]
+      check: the file asked for is in the workspace
     - task: Answer with the key numbers, the caveats and the file paths
       output: answer
 ---
@@ -31,14 +31,16 @@ to move it. Python (`run_python`) opens workspace files directly and saves every
    `run_python(script="skill:data-analysis/scripts/profile.py", input="uploads/sales.csv")`. It reads CSV, TSV and
    Excel and returns the row count and, per column, the type, blanks, distinct values, and numeric stats or the most
    common values. Look for blanks, odd types and duplicates; say what you found.
-3. **Calculate.** Write Python for the specific question that opens the file itself:
+3. **Calculate.** Write Python for the specific question, opening the file itself:
    `rows = filekit.read_table('uploads/sales.csv')` (a list of dicts; Excel too), then `csv`, `statistics`,
-   `collections`, `datetime` (pandas when it's set up; openpyxl for Excel formatting, sheets and formulas; pypdf for tables in a PDF's text). Make the last expression the result, e.g. a dict of totals.
+   `collections` and `datetime`. For pandas, list it in `requirements` on your first `run_python` call. Make the last
+   expression the result, e.g. a dict of totals, and save tables you will use again to `results/`.
 4. **Check the numbers another way.** For example, totals per group add up to the overall total, or the row count
    matches the profile. If they don't agree, find out why before going on.
 5. **Deliver what was asked, from Python, straight to files:**
    - a chart: `filekit.save_chart('results/chart.svg', 'bar', labels, {'2025': values}, title=...)` (bar, line, pie,
-     donut), or matplotlib if it's set up (`plt.savefig('results/chart.png', dpi=150)`; a PDF needs a PNG);
+     donut). For a chart inside a PDF you need a PNG: add matplotlib to `requirements` and use
+     `plt.savefig('results/chart.png', dpi=150)`;
    - a dashboard: `filekit.save_dashboard('reports/dashboard.html', title, cards=[{'label', 'value', 'note'}],
      charts=[{'type', 'title', 'labels', 'series'}], tables=[{'title', 'rows'}])`;
    - slides: `filekit.save_pptx('reports/analysis.pptx', [{'title': ..., 'bullets': [...], 'chart': {...}}], title=...)`;

@@ -430,8 +430,8 @@ export const ACTIONS: Record<string, Handler> = {
       path = `uploads/${dot > 0 ? `${base.slice(0, dot)}-${i}${base.slice(dot)}` : `${base}-${i}`}`;
     }
     const r = (await rows(c, `SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, $2, $3, $4)`, [th.thread_id, path, String(a.content ?? ''), encoding]))[0];
-    // a PDF, Word or PowerPoint file also gets its text beside it: the sandbox's Python can't read these, and the
-    // model reads the text instead of flailing with modules that aren't there
+    // a PDF, Word or PowerPoint file also gets its text beside it: reading the text is the quickest way in for a model
+    // (the sandbox's Python opens the original with pypdf, python-docx or python-pptx, for tables or changes)
     if (encoding === 'base64') {
       const { documentText } = await import('./extract.js');
       const text = await documentText(path, Buffer.from(String(a.content ?? ''), 'base64'));
