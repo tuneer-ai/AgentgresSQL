@@ -639,8 +639,10 @@ button.ai-head:hover { background: var(--hover); }
 .msg.agent details[open] > summary { margin-bottom: 6px; }
 
 /* ---------------------------------------------------------------- the chat's mascot */
-.mascot { position: relative; display: inline-block; flex: none; background: #000; isolation: isolate; }
-.mascot > video, .mascot > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+/* the art has a transparent background: a soft tile from the theme behind it, the whole penguin inside it */
+.mascot { position: relative; display: inline-block; flex: none; isolation: isolate;
+  background: radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--accent) 16%, var(--panel-2)), var(--panel-2) 72%); }
+.mascot > img { position: absolute; inset: 4%; width: 92%; height: 92%; object-fit: contain; display: block; }
 .mascot::after { content: ''; position: absolute; inset: -3px; border-radius: inherit; pointer-events: none; z-index: -1; }
 .mascot.thinking::after { background: var(--accent); opacity: .55; animation: mascot-pulse 1.6s ease-in-out infinite; }
 .mascot.working::after { inset: -2.5px; background: conic-gradient(from var(--wa, 0deg), transparent 0 55%, var(--accent) 80%, #5b8def 100%); animation: mascot-spin 1.1s linear infinite; }
