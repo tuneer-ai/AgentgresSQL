@@ -19,9 +19,12 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { FILEKIT_PY } from './filekit.js';
 
-/** files: with files passed in, those the code created or changed (text), and binary ones it skipped. */
-export interface PythonResult { value: unknown; logs: string[]; files?: { changed: Record<string, string>; skipped: string[] } }
+/** A file passed in or out: text, or {base64} for a binary file (a PDF, an image, a workbook). */
+export type SandboxFile = string | { base64: string };
+/** files: with files passed in, those the code created or changed, and ones too large to bring back. */
+export interface PythonResult { value: unknown; logs: string[]; files?: { changed: Record<string, SandboxFile>; skipped: string[] } }
 export class PythonError extends Error {
   constructor(message: string, readonly kind: 'timeout' | 'code_error' | 'sandbox_error') { super(message); }
 }
@@ -77,8 +80,12 @@ if (packages.length) {
   const missing = packages.filter((p) => !(py.loadedPackages && py.loadedPackages[p]));
   if (missing.length) { send({ fatal: 'could not load ' + missing.join(', ') + (errors.length ? ': ' + errors.join('; ') : '') }); process.exit(3); }
 }
+// filekit (PDF and Excel with the standard library), importable by the code
+py.FS.mkdirTree('/agentsql_lib');
+py.FS.writeFile('/agentsql_lib/filekit.py', ` + JSON.stringify(FILEKIT_PY) + String.raw`);
 py.runPython(String.raw` + '`' + String.raw`
 import sys, json, importlib.abc
+sys.path.insert(0, '/agentsql_lib')
 _BLOCKED = ('js', 'pyodide', '_pyodide', 'pyodide_js', 'micropip', 'pyodide_http')
 def _blocked(name):
     top = name.split('.')[0]
@@ -95,31 +102,34 @@ class _Block(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, _Block())
 def __agentsql_json(v):
     return json.dumps(v, default=str)
-import os as _os, shutil as _shutil
+import os as _os, shutil as _shutil, base64 as _b64
+_MAX_OUT = 20 * 1024 * 1024
 def __agentsql_files_in(files):
-    # the task's files, in a folder of their own that the code runs in
+    # the task's files, in a folder of their own that the code runs in: text, or {"base64": ...} for binary
     _shutil.rmtree('/work', ignore_errors=True)
     _os.makedirs('/work')
     for p, c in json.loads(files).items():
         full = _os.path.join('/work', p)
         _os.makedirs(_os.path.dirname(full), exist_ok=True)
-        with open(full, 'w', encoding='utf-8') as f:
-            f.write(c)
+        with open(full, 'wb') as f:
+            f.write(_b64.b64decode(c['base64']) if isinstance(c, dict) else c.encode('utf-8'))
     _os.chdir('/work')
 def __agentsql_files_out(files):
-    # files the code created or changed (text only), then the folder is cleared for the next call
+    # files the code created or changed (binary ones as base64), then the folder is cleared for the next call
     before = json.loads(files); changed = {}; skipped = []
     for root, _, names in _os.walk('/work'):
         for n in names:
             full = _os.path.join(root, n); rel = _os.path.relpath(full, '/work')
             with open(full, 'rb') as f:
                 data = f.read()
-            try:
-                text = data.decode('utf-8')
-            except UnicodeDecodeError:
+            if len(data) > _MAX_OUT:
                 skipped.append(rel); continue
-            if before.get(rel) != text:
-                changed[rel] = text
+            try:
+                v = data.decode('utf-8')
+            except UnicodeDecodeError:
+                v = {'base64': _b64.b64encode(data).decode('ascii')}
+            if before.get(rel) != v:
+                changed[rel] = v
     _os.chdir('/')
     _shutil.rmtree('/work', ignore_errors=True)
     return json.dumps({'changed': changed, 'skipped': skipped})
@@ -151,7 +161,10 @@ for await (const line of rl) {
     const msg = String(e && e.message || e).trim().split('\n').filter(Boolean);
     // files written before the error are kept too: a long script that fails at the end shouldn't lose them
     if (files && !out) { try { out = JSON.parse(filesOut(files)); } catch {} }
-    send({ id: req.id, ok: false, error: msg[msg.length - 1] ?? 'error', detail: msg.slice(-6).join('\n'), logs, ...(out ? { files: out } : {}) });
+    // the error's own line: Pyodide adds advice after some ("See https://pyodide.org/...", how to install a
+    // package) that doesn't apply in the sandbox and would send a model the wrong way
+    const errLine = [...msg].reverse().find((l) => /^\w*(Error|Exception)\b/.test(l)) ?? msg[msg.length - 1] ?? 'error';
+    send({ id: req.id, ok: false, error: errLine, detail: msg.slice(-6).join('\n'), logs, ...(out ? { files: out } : {}) });
   } finally {
     g.destroy();
   }
@@ -230,13 +243,13 @@ export class PythonSandbox {
 
   /** Run code with `input` (and its alias `args`) set; the value of the last expression is returned. With files,
    *  the code runs in a folder holding them, and the files it creates or changes come back. */
-  run(code: string, input: unknown, timeoutMs = 5000, files?: Record<string, string>): Promise<PythonResult> {
+  run(code: string, input: unknown, timeoutMs = 5000, files?: Record<string, SandboxFile>): Promise<PythonResult> {
     const job = this.queue.then(() => this.runNow(code, input, timeoutMs, files));
     this.queue = job.catch(() => undefined);
     return job;
   }
 
-  private async runNow(code: string, input: unknown, timeoutMs: number, files?: Record<string, string>): Promise<PythonResult> {
+  private async runNow(code: string, input: unknown, timeoutMs: number, files?: Record<string, SandboxFile>): Promise<PythonResult> {
     if (!this.proc) this.start();
     await this.ready;
     const proc = this.proc!;

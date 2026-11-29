@@ -263,7 +263,11 @@ export const QUERIES: Record<string, Handler> = {
     if (ws) {
       try {
         // a conversation's files are shared by its messages: each message's run shows the ones it wrote last
-        const f = await rows(c, `SELECT path, left(content, 400000) AS content, octet_length(content) AS bytes, length(content) > 400000 AS truncated, updated_at
+        // binary files (base64) come whole, up to the workspace's 10 MB: a cut PDF or image is useless
+        const bin = `coalesce(to_jsonb(f)->>'encoding', 'utf8') = 'base64'`;
+        const f = await rows(c, `SELECT path, CASE WHEN ${bin} THEN content ELSE left(content, 400000) END AS content,
+            CASE WHEN ${bin} THEN octet_length(decode(content, 'base64')) ELSE octet_length(content) END AS bytes,
+            NOT ${bin} AND length(content) > 400000 AS truncated, coalesce(to_jsonb(f)->>'encoding', 'utf8') AS encoding, updated_at
           FROM workspace.files f WHERE f.${T} AND (f.root_run_id = $2 OR (f.root_run_id = $1 AND EXISTS (
             SELECT 1 FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE s.step_id = f.step_id AND r.root_run_id = $2)))
           ORDER BY path`, [run.ws, run.root]);

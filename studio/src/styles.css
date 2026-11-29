@@ -213,7 +213,7 @@ h3 { font-size: 13.5px; font-weight: 600; margin: 0 0 8px; color: var(--text-2);
 .chat { display: flex; flex-direction: column; height: calc(100% - 72px); }
 .chat-scroll { flex: 1; overflow-y: auto; }
 .chat-inner { max-width: 768px; margin: 0 auto; padding: 4px 24px 28px; }
-.chat-foot { padding: 8px 24px 20px; max-width: 816px; margin: 0 auto; width: 100%; display: flex; justify-content: center; }
+.chat-foot { padding: 8px 24px 20px; max-width: 816px; margin: 0 auto; width: 100%; display: flex; flex-direction: column; align-items: center; }
 .chat-title { display: flex; align-items: baseline; gap: 12px; margin: 0 0 18px; font-size: 14px; color: var(--muted); }
 .chat-title > a { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 .msg { margin: 22px 0; }
@@ -666,7 +666,8 @@ button.ai-head:hover { background: var(--hover); }
 .fc-icon.html { --k: #38bdf8; } .fc-icon.svg, .fc-icon.image { --k: #ec4899; } .fc-icon.csv, .fc-icon.tsv { --k: #22c55e; }
 .fc-icon.json, .fc-icon.jsonl { --k: #f59e0b; } .fc-icon.mermaid { --k: #14b8a6; } .fc-icon.code { --k: #a78bfa; } .fc-icon.text { --k: var(--muted); }
 /* a page fills the pane: no padding, the frame takes all the height (a note, if any, goes underneath) */
-.fp-body.previewing.kind-html { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.fp-body.previewing.kind-html, .fp-body.previewing.kind-pdf { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.fp-body.previewing.kind-pdf > .fv-pdf { flex: 1; height: auto; min-height: 0; border: 0; }
 .fv-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; display: block; }
 .fp-body.previewing.kind-html > .fp-cut { padding: 8px 14px; border-top: 1px solid var(--border); background: var(--panel); }
 .fp-cut { margin-top: 14px; }
@@ -707,4 +708,9 @@ button.ai-head:hover { background: var(--hover); }
 .sub-steps .ai { padding-bottom: 4px; }
 .sub-wait { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--faint); padding: 2px 0 4px; }
 
-.composer-note { max-width: 760px; margin: 0 auto 8px; padding: 8px 12px; border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-2); border-radius: 10px; font-size: 12.5px; line-height: 1.45; }
+.composer-note { width: 100%; max-width: 760px; margin: 0 0 8px; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-2); border-radius: 10px; font-size: 12.5px; line-height: 1.45; }
+.fv-pdf { background: #525659; }
+.fv-binary { display: flex; gap: 14px; align-items: center; padding: 28px; margin: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2); color: var(--text-2); }
+.fv-sheets { display: flex; gap: 4px; padding: 10px 14px 0; flex-wrap: wrap; }
+.fv-sheets button { border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.fv-sheets button.on { color: var(--text); border-color: var(--accent-ring); background: var(--accent-bg); }

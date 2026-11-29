@@ -87,7 +87,8 @@ describe('placeholder arguments', () => {
     await c.createAgent({ name: 'boss', model: 'scripted', instructions: 'x', tools: ['helper', 'echo'] } as any);
     const ex = new Executor({ db: c.db, id: 'x', model: new ScriptedModel({ boss: (s: any) => s.last('echo')
       ? { final: { answer: [s.last('helper').message, s.last('echo').message, s.last('echo').status] } }
-      : { toolCalls: [{ name: 'helper', args: { task: 'string' } }, { name: 'echo', args: { q: '{{query}}' } }] } } as any) });
+      // with a real call in the same turn (a turn of only such calls runs nothing: see schema-echo.test.ts)
+      : { toolCalls: [{ name: 'echo', args: { q: 'hello' } }, { name: 'helper', args: { task: 'string' } }, { name: 'echo', args: { q: '{{query}}' } }] } } as any) });
     const id = await c.run('boss', 'go'); await ex.runUntilIdle();
     expect((await c.getRun(id)).output).toEqual({ answer: [
       'placeholder_args: task is "string", the parameter\'s type or a placeholder, not a value: call helper again with the real task',

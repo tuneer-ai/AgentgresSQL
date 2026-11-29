@@ -1,3 +1,4 @@
+import type { SandboxFile } from './python.js';
 import { EgressError, toolFetch } from './egress.js';
 import type { Db } from './db.js';
 import { pgArray } from './embeddings.js';
@@ -511,7 +512,7 @@ export interface CodeSandboxProvider {
   run(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number; key?: string;
              /** Python packages to load (from packageDir, fetched beforehand) */ packages?: string[]; packageDir?: string;
              /** Python: files to run among (path → text); those the code creates or changes come back in result.files */
-             files?: Record<string, string> }): Promise<ToolResult>;
+             files?: Record<string, SandboxFile> }): Promise<ToolResult>;
 }
 
 /**
@@ -573,7 +574,7 @@ export class PyodideSandbox implements CodeSandboxProvider {
   private procs = new Map<string, import('./python.js').PythonSandbox>();
   private busy = new Map<string, number>();
   constructor(private max = 4) {}
-  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; packageDir?: string; files?: Record<string, string> }): Promise<ToolResult> {
+  async run(req: { language: string; code: string; input: unknown; timeoutMs: number; key?: string; packages?: string[]; packageDir?: string; files?: Record<string, SandboxFile> }): Promise<ToolResult> {
     const { PythonSandbox } = await import('./python.js');
     // packages are loaded when a process starts, so each set of them has its own process
     const pkgs = [...(req.packages ?? [])].sort();
@@ -639,6 +640,29 @@ export class CodeToolAdapter implements ToolAdapter {
           message: 'Python code tools are off in an enforced tenant (set AGENTSQL_PYTHON_IN_ENFORCED=1 on the executor to allow them); use JavaScript or a function tool' } };
       }
       const packages: string[] = Array.isArray(sb.packages) ? sb.packages.map(String) : [];
+      // sandbox.optional_packages: loaded only when the code imports them and they're approved and fetched here;
+      // otherwise the code runs without them (a tool that only sometimes draws a chart still works everywhere)
+      const optional: string[] = Array.isArray(sb.optional_packages) ? sb.optional_packages.map(String) : [];
+      const unavailable: string[] = [];
+      if (optional.length) {
+        const { defaultPackageDir, missingPackages, normalizePackage, pyodideLock } = await import('./pypackages.js');
+        const lock = pyodideLock();
+        const imported = optional.filter((p) => (lock.packages[normalizePackage(p)]?.imports ?? [p]).some((m) =>
+          new RegExp(`^\\s*(?:import|from)\\s+${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'm').test(req.code)));
+        if (imported.length) {
+          const allowed: string[] = ctx?.db && ctx.run?.tenant_id
+            ? (await ctx.db.query('SELECT agentsql.python_packages_allowed($1) AS p', [ctx.run.tenant_id])).rows[0]?.p ?? [] : [];
+          const missing = missingPackages(imported, this.packageDir ?? defaultPackageDir());
+          for (const p of imported) {
+            if (allowed.includes(normalizePackage(p)) && !missing.includes(p)) packages.push(p); else unavailable.push(p);
+          }
+        }
+      }
+      const hint = (r: ToolResult): ToolResult => {   // an optional package the code needed but this executor can't load
+        if (r.ok || !unavailable.length || !/No module named/.test(`${r.error?.message} ${(r.error as any)?.detail ?? ''}`)) return r;
+        return { ...r, error: { ...r.error!, message: `No module named '${unavailable[0]}': ${unavailable.join(', ')} ${unavailable.length > 1 ? 'aren\'t' : 'isn\'t'} set up for this sandbox `
+          + `(an ADMIN approves it with agentsql python-packages allow, and it's fetched with agentsql python-packages fetch). Do without it.` } };
+      };
       // sandbox.files {read, write}: SQL that lists the task's files ({path, content} rows) and saves one
       // (:path, :content, and the run's :tenant_id, :root_run_id, :step_id). The code runs in a folder holding
       // the files, and the ones it creates or changes are saved, so a page or data set the code makes never
@@ -648,23 +672,23 @@ export class CodeToolAdapter implements ToolAdapter {
       if (fileSql?.read && fileSql.write) {
         const loaded = await new SqlToolAdapter().execute({ ...tool, body: fileSql.read, params_schema: { properties: {} }, side_effect: 'read' } as ToolDef, {}, ctx!);
         if (!loaded.ok) return { ok: false, error: { class: 'config', retryable: false, message: `could not load the task's files: ${loaded.error?.message}` } };
-        const files: Record<string, string> = {}; let total = 0;
-        for (const f of loaded.result as { path: string; content: string }[]) {
+        const files: Record<string, SandboxFile> = {}; let total = 0;
+        for (const f of loaded.result as { path: string; content: string; encoding?: string }[]) {
           total += f.content?.length ?? 0;
           if (total > FILES_IN_MAX) break;   // a very large workspace: the rest aren't loaded
-          files[f.path] = f.content ?? '';
+          files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
         }
         const run = packages.length ? await this.runPythonPackages(req, packages, ctx, files) : await this.python.run({ ...req, key: ctx?.run?.run_id, files });
-        return saveFiles(run, fileSql.write, tool, ctx!);
+        return hint(await saveFiles(run, fileSql.write, tool, ctx!));
       }
-      if (!packages.length) return this.python.run({ ...req, key: ctx?.run?.run_id });
-      return this.runPythonPackages(req, packages, ctx);
+      if (!packages.length) return hint(await this.python.run({ ...req, key: ctx?.run?.run_id }));
+      return hint(await this.runPythonPackages(req, packages, ctx));
     }
     return this.sandbox.run(req);
   }
 
   private async runPythonPackages(req: { language: string; code: string; input: unknown; timeoutMs: number; memoryMb: number }, packages: string[],
-                                  ctx: ToolContext | undefined, files?: Record<string, string>): Promise<ToolResult> {
+                                  ctx: ToolContext | undefined, files?: Record<string, SandboxFile>): Promise<ToolResult> {
     {
       const { defaultPackageDir, missingPackages, normalizePackage, resolvePackages } = await import('./pypackages.js');
       // the tenant's list, checked at every call: a package taken off it stops the tools that use it
@@ -690,16 +714,24 @@ const FILES_IN_MAX = 5_000_000;
 /** Save the files a code run created or changed (result.files) with the tool's write SQL; the result says what
  *  was saved instead of carrying the files' contents back to the model. */
 async function saveFiles(res: ToolResult, writeSql: string, tool: ToolDef, ctx: ToolContext): Promise<ToolResult> {
-  const out = res.result as { files?: { changed: Record<string, string>; skipped: string[] } } | undefined;
+  const out = res.result as { files?: { changed: Record<string, SandboxFile>; skipped: string[] } } | undefined;
   if (!out?.files) return res;
   const saved: { path: string; bytes: number }[] = []; const notSaved: { path: string; error: string }[] = [];
-  for (const [path, content] of Object.entries(out.files.changed)) {
+  // binary files (a PDF, a chart, a workbook) go as base64 with :encoding = 'base64'; a write SQL that doesn't
+  // take :encoding can only keep text
+  const takesEncoding = /:encoding\b/.test(writeSql);
+  for (const [path, v] of Object.entries(out.files.changed)) {
+    const binary = typeof v !== 'string';
+    if (binary && !takesEncoding) { notSaved.push({ path, error: 'a binary file, and this workspace keeps text only' }); continue; }
+    const content = binary ? v.base64 : v;
     const w = await new SqlToolAdapter().execute({ ...tool, body: writeSql, side_effect: 'write',
-      params_schema: { properties: { path: { type: 'string' }, content: { type: 'string' } } } } as ToolDef, { path, content }, ctx);
-    if (w.ok) saved.push({ path, bytes: Buffer.byteLength(content) }); else notSaved.push({ path, error: w.error?.message ?? 'not saved' });
+      params_schema: { properties: { path: { type: 'string' }, content: { type: 'string' }, encoding: { type: 'string' } } } } as ToolDef,
+      { path, content, encoding: binary ? 'base64' : 'utf8' }, ctx);
+    if (w.ok) saved.push({ path, bytes: binary ? Buffer.from(content, 'base64').length : Buffer.byteLength(content) });
+    else notSaved.push({ path, error: w.error?.message ?? 'not saved' });
   }
   const { files: _files, ...rest } = out as any;
   const result = { ...rest, ...(saved.length ? { files_saved: saved } : {}), ...(notSaved.length ? { files_not_saved: notSaved } : {}),
-                   ...(out.files.skipped.length ? { files_skipped: out.files.skipped.map((p) => `${p} (not text)`) } : {}) };
+                   ...(out.files.skipped.length ? { files_skipped: out.files.skipped.map((p) => `${p} (over 20 MB)`) } : {}) };
   return { ...res, result };
 }

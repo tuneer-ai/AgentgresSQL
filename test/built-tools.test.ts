@@ -254,7 +254,8 @@ describe('agents building their own tools', () => {
   }, 60000);
 
   it('refuses a build whose fields are placeholders, like a model copying the parameter types ("string")', async () => {
-    const r = await run('maker', { build: { name: 'string', description: 'string', code: 'string' } });
+    // (a build whose every field is a type name runs nothing at all: see schema-echo.test.ts)
+    const r = await run('maker', { build: { name: 'string', description: 'Count things', code: 'string' } });
     expect(r.answer).toEqual({ build: 'blocked', message: 'structural: name is "string", which is a placeholder, not a value: write the real name' });
     expect(await tool('string')).toBeUndefined();
     const code = await run('maker', { build: { name: 'count_things', description: 'Count things', code: '<code>' } });

@@ -4,7 +4,7 @@ import { api } from '../api';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 import { RunActivity } from './Activity';
-import { FileIcon, FilePreview, MIME, Source, fileKind, hasPreview } from './FileView';
+import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind } from './FileView';
 import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 
 const LAST = 'agentsql.studio.agent';
@@ -295,7 +295,7 @@ export function Thread({ id }: { id: string }) {
 }
 
 /** truncated: the server sent only the start of the file (it cuts at 400,000 characters; bytes is the whole file's size). */
-type RunFile = { path: string; content: string; bytes: number; truncated?: boolean };
+type RunFile = { path: string; content: string; bytes: number; truncated?: boolean; encoding?: string };
 
 function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
   if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.content}</div></div>;
@@ -333,32 +333,28 @@ function RunFiles({ runId, onOpen, open }: { runId: string; onOpen: (f: RunFile)
   return <div className="file-cards">{files.map((f) => {
     const ext = f.path.split('.').pop()?.toUpperCase() ?? '';
     return <button key={f.path} className={`file-card ${open?.path === f.path && open.content === f.content ? 'on' : ''}`} onClick={() => onOpen(f)}>
-      <span className={`fc-icon ${fileKind(f.path, f.content.slice(0, 40))}`}><FileIcon kind={fileKind(f.path, f.content.slice(0, 40))} /></span>
+      <span className={`fc-icon ${fileKind(f.path, f.content.slice(0, 40), f.encoding)}`}><FileIcon kind={fileKind(f.path, f.content.slice(0, 40), f.encoding)} /></span>
       <span className="fc-text"><span className="fc-name ellipsis">{f.path.split('/').pop()}</span><span className="fc-meta ellipsis">{[f.path.includes('.') ? ext : '', f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '', fmtBytes(f.bytes)].filter(Boolean).join(' · ')}</span></span>
     </button>;
   })}</div>;
 }
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
-const FILE_KIND_LABEL: Record<string, string> = { markdown: 'Markdown', html: 'HTML page', svg: 'SVG image', image: 'Image', csv: 'CSV table', tsv: 'TSV table',
+const FILE_KIND_LABEL: Record<string, string> = { markdown: 'Markdown', html: 'HTML page', svg: 'SVG image', image: 'Image', pdf: 'PDF', binary: 'File', csv: 'CSV table', tsv: 'TSV table',
   json: 'JSON', jsonl: 'JSON lines', mermaid: 'Mermaid diagram', code: 'Code', text: 'Text' };
 
 /** A file the agent wrote, beside the conversation, shown by type: pages, images, tables, JSON, diagrams and Markdown
  *  have a preview (and their source); code and text are highlighted. */
 function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
-  const kind = fileKind(file.path, file.content.slice(0, 40));
+  const kind = fileKind(file.path, file.content.slice(0, 40), file.encoding);
   const preview = hasPreview(kind);
+  const binary = isBinaryKind(kind, file.encoding);
   const [view, setView] = useState<'preview' | 'source'>('preview');
   const [copied, setCopied] = useState(false);
   useEffect(() => { setView('preview'); }, [file.path]);
   useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
   const download = () => {
-    const t = file.content.trim();
-    const b64 = kind === 'image' && !t.startsWith('data:') && /^[A-Za-z0-9+/=\s]+$/.test(t.slice(0, 2000));
-    const data = kind === 'image' && t.startsWith('data:') ? t.slice(t.indexOf(',') + 1) : b64 ? t : null;
-    const blob = data ? new Blob([Uint8Array.from(atob(data.replace(/\s+/g, '')), (ch) => ch.charCodeAt(0))], { type: t.startsWith('data:') ? t.slice(5, t.indexOf(';')) : 'image/' + (file.path.split('.').pop() ?? 'png') })
-      : new Blob([file.content], { type: `${MIME[kind]};charset=utf-8` });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(fileBlob(file.path, file.content, file.encoding, kind));
     const a = document.createElement('a'); a.href = url; a.download = file.path.split('/').pop() || 'file'; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -366,14 +362,15 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
     <div className="fp-head">
       <span className={`fc-icon sm ${kind}`}><FileIcon kind={kind} size={15} /></span>
       <div className="fp-title"><span className="fp-name ellipsis" title={file.path}>{file.path.split('/').pop()}</span>
-        <span className="fp-sub ellipsis">{[FILE_KIND_LABEL[kind], file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '', fmtBytes(file.bytes)].filter(Boolean).join(' · ')}</span></div>
-      {preview && <Seg value={view} onChange={setView} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />}
-      <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(file.content); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
+        <span className="fp-sub ellipsis">{[kind === 'binary' ? BIN_LABEL[file.path.split('.').pop()?.toLowerCase() ?? ''] ?? FILE_KIND_LABEL[kind] : FILE_KIND_LABEL[kind], file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '', fmtBytes(file.bytes)].filter(Boolean).join(' · ')}</span></div>
+      {preview && !binary && <Seg value={view} onChange={setView} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />}
+      {!binary && <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(file.content); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>}
       <button className="icon-btn" title="Download" onClick={download}><Download size={16} /></button>
       <button className="icon-btn" title="Close" onClick={onClose}><X size={17} /></button>
     </div>
-    <div className={`fp-body kind-${kind} ${preview && view === 'preview' ? 'previewing' : ''}`}>
-      {preview && view === 'preview' ? <FilePreview path={file.path} content={file.content} /> : <Source path={file.path} content={file.content} />}
+    <div className={`fp-body kind-${kind} ${binary || (preview && view === 'preview') ? 'previewing' : ''}`}>
+      {binary || (preview && view === 'preview') ? <FilePreview path={file.path} content={file.content} encoding={file.encoding} bytes={file.bytes} />
+        : <Source path={file.path} content={file.content} />}
       {file.truncated && <div className="fp-cut muted small">Showing the start of the file: the first 400,000 characters of {fmtBytes(file.bytes)}. Download it for the rest.</div>}
     </div>
   </aside>;
