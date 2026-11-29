@@ -605,6 +605,10 @@ export class Executor {
       ctx.turnsLeft = ctx.agent.max_steps - turns;
       // the last allowed turn is kept for an answer, so a run that ran out of turns still says what it found
       if (ctx.agent.max_steps > 1 && turns >= ctx.agent.max_steps - 1) ctx.finalOnly = true;
+      // two turns in a row of tools called with their types instead of values: the model has nothing left to
+      // do but doesn't say so; its next turn is the answer
+      const echoes = ctx.steps.slice(-2);
+      if (echoes.length === 2 && echoes.every((x) => x.kind === 'note' && (x.args as any)?.reason === 'schema_echo')) ctx.finalOnly = true;
       if (await this.overBudget(ctx)) {
         await this.finish(runId, 'budget_exceeded', `run budget of $${ctx.run.budget_usd} reached`);
         return;
@@ -665,8 +669,16 @@ export class Executor {
         continue;
       }
 
+      // A turn of calls whose arguments are only their parameters' types ({"path": "string"}, "string (optional)"):
+      // a model required to call a tool, with no real next step, fills in the schemas. Each would be refused, and
+      // a model refused call by call just sends the same batch again. Nothing runs; it gets one note instead.
+      const calls = distinctCalls(t.toolCalls ?? []);
+      if (calls.length && calls.every((c) => isSchemaEcho(c.args))) {
+        await this.note(ctx, 'note', SCHEMA_ECHO_NOTE, { source: 'system', reason: 'schema_echo', tools: calls.map((c) => c.name) });
+        continue;
+      }
       const decided = (await this.db.query('SELECT agentsql.exec_propose_steps($1, $2, $3, $4) AS s',
-        [runId, this.id, JSON.stringify(distinctCalls(t.toolCalls ?? []).map((c) => ({ tool: c.name, args: c.args }))), t.thought ?? null])).rows[0].s as StepRow[];
+        [runId, this.id, JSON.stringify(calls.map((c) => ({ tool: c.name, args: c.args }))), t.thought ?? null])).rows[0].s as StepRow[];
       for (const s of decided) {
         if (s.status === 'blocked') this.emit('blocked', runId, { tool: s.tool_name, policy_result: s.policy_result });
         if (s.status === 'awaiting_approval') this.emit('approval_requested', runId, { tool: s.tool_name, step_id: s.step_id });
@@ -1198,3 +1210,13 @@ export function turnsUsed(steps: StepRow[]): number {
   }
   return seqs.size;
 }
+
+const PLACEHOLDER = /^\s*(string|str|number|integer|int|float|boolean|bool|object|array|any|null)\s*(\((optional|required)\))?\s*$|^<[^<>]{1,40}>$|^\{\{[^{}]{1,40}\}\}$/i;
+/** Arguments that only name their parameters' types or template slots, not values (at least one text argument). */
+export function isSchemaEcho(args: unknown): boolean {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+  const texts = Object.values(args as Record<string, unknown>).filter((v) => typeof v === 'string') as string[];
+  return texts.length > 0 && texts.every((v) => PLACEHOLDER.test(v));
+}
+export const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
+  + 'If you have what you need, give your answer with final_answer now. Otherwise make the one next call you need, with real values.';

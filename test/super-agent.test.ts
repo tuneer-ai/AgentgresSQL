@@ -195,9 +195,9 @@ describe('workspace and Python', () => {
     await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'e.txt', 'abc')`, [id]);
     await expect(c.sql(`SELECT * FROM workspace.edit($1, NULL, 'e.txt', '', 'b')`, [id])).rejects.toThrow(/old_text is empty/);
     await expect(c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'big.txt', repeat('x', 1000001))`, [id])).rejects.toThrow(/file too large: 1000001 bytes/);
-    // a task's files are capped at 20 MB in total
+    // a conversation's (or task's) files are capped at 40 MB in total
     const other = await c.run(SUPER_AGENT, 'hi', { memory: 'off' });
-    for (let i = 0; i < 20; i++) await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, $2, repeat('x', 1000000))`, [other, `part${i}.txt`]);
+    for (let i = 0; i < 40; i++) await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, $2, repeat('x', 1000000))`, [other, `part${i}.txt`]);
     await expect(c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'one-more.txt', 'x')`, [other])).rejects.toThrow(/workspace full/);
     // replacing a file counts its new size, not both
     await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'part0.txt', 'small')`, [other]);

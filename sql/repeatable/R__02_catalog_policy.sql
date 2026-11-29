@@ -715,7 +715,7 @@ BEGIN
     FROM jsonb_each_text(CASE WHEN jsonb_typeof(NEW.args) = 'object' THEN NEW.args ELSE '{}' END) AS e(k, v0),
          LATERAL (SELECT btrim(v0) AS v) x
     WHERE jsonb_typeof(NEW.args->k) = 'string'
-      AND (lower(v) IN ('string', 'str', 'number', 'integer', 'int', 'float', 'boolean', 'bool', 'object', 'array', 'any', 'null')
+      AND (lower(regexp_replace(v, '\s*\((optional|required)\)$', '', 'i')) IN ('string', 'str', 'number', 'integer', 'int', 'float', 'boolean', 'bool', 'object', 'array', 'any', 'null')
            OR v ~ '^<[^<>]{1,40}>$' OR v ~ '^\{\{[^{}]{1,40}\}\}$')
     LIMIT 1;
     IF err IS NOT NULL THEN
@@ -800,11 +800,14 @@ BEGIN
         -- a skill an agent wrote is in the feed for every agent
         WHEN NEW.tool_name = 'load_skill' AND agentsql.agent_written_skill(r.tenant_id, NEW.args->>'name') THEN NULL
         WHEN NEW.tool_name = 'read_skill_file' AND NEW.args->>'name' = ANY (agentsql.loaded_skills(r.run_id)) THEN NULL
+        -- a file of a skill the agent has: reading it needs no load first (refusing that only cost a turn)
+        WHEN NEW.tool_name = 'read_skill_file' AND NEW.args->>'name' = ANY (a.skills) THEN NULL
+        WHEN NEW.tool_name = 'read_skill_file' AND agentsql.agent_written_skill(r.tenant_id, NEW.args->>'name') THEN NULL
         WHEN cardinality(a.skills) = 0 THEN format('agent %s has no skills', a.name)
         WHEN NEW.tool_name = 'load_skill' AND NOT (NEW.args->>'name' = ANY (a.skills))
           THEN format('skill "%s" is not attached to agent %s (attached: %s)', NEW.args->>'name', a.name, array_to_string(a.skills, ', '))
-        WHEN NEW.tool_name = 'read_skill_file' AND NOT (NEW.args->>'name' = ANY (agentsql.loaded_skills(r.run_id)))
-          THEN format('load skill "%s" before reading its files', NEW.args->>'name')
+        WHEN NEW.tool_name = 'read_skill_file'
+          THEN format('skill "%s" is not attached to agent %s (attached: %s)', NEW.args->>'name', a.name, array_to_string(a.skills, ', '))
         END;
     ELSIF NOT (NEW.tool_name = ANY (a.tools))
           AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))))
