@@ -1,3 +1,4 @@
+import { readDocx, readPptx, readXlsx, type DocBlock, type Slide } from '../office';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Braces, ChevronDown, ChevronRight, FileArchive, FileCode2, FileText, Globe, Image as ImageIcon, Table2, Workflow } from 'lucide-react';
 import { CodeBlock, Markdown, langOfPath } from '../rich';
@@ -54,7 +55,10 @@ export function FilePreview({ path, content, encoding, bytes }: { path: string; 
   const kind = fileKind(path, content, encoding);
   switch (kind) {
     case 'pdf': return <PdfPreview blob={fileBlob(path, content, encoding, kind)} />;
-    case 'binary': return /\.xlsx$/i.test(path) ? <XlsxPreview blob={fileBlob(path, content, encoding, kind)} path={path} bytes={bytes} /> : <BinaryCard path={path} bytes={bytes} />;
+    case 'binary': {
+      const Office = /\.xlsx$/i.test(path) ? XlsxPreview : /\.docx$/i.test(path) ? DocxPreview : /\.pptx$/i.test(path) ? PptxPreview : null;
+      return Office ? <Office blob={fileBlob(path, content, encoding, kind)} path={path} bytes={bytes} /> : <BinaryCard path={path} bytes={bytes} />;
+    }
     case 'markdown': return <Markdown className="answer" text={content} />;
     case 'html': return <HtmlPreview html={content} />;
     case 'svg': return <ImagePreview src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(content)}`} />;
@@ -85,47 +89,29 @@ function PdfPreview({ blob }: { blob: Blob }) {
 }
 /** An Excel workbook's sheets as tables, read in the browser: the zip's entries inflated with DecompressionStream,
  *  the sheets' XML read with DOMParser. Values only (no formatting); anything unexpected falls back to the card. */
-async function readXlsx(blob: Blob): Promise<{ name: string; rows: string[][] }[]> {
-  const buf = new Uint8Array(await blob.arrayBuffer()); const dv = new DataView(buf.buffer);
-  let eocd = buf.length - 22; while (eocd >= 0 && dv.getUint32(eocd, true) !== 0x06054b50) eocd--;
-  if (eocd < 0) throw new Error('not a zip');
-  const entries = new Map<string, { method: number; size: number; at: number }>();
-  let p = dv.getUint32(eocd + 16, true);
-  for (let n = dv.getUint16(eocd + 10, true); n > 0; n--) {
-    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true), nameLen = dv.getUint16(p + 28, true);
-    const extra = dv.getUint16(p + 30, true), comment = dv.getUint16(p + 32, true), local = dv.getUint32(p + 42, true);
-    entries.set(new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nameLen)), { method, size, at: local });
-    p += 46 + nameLen + extra + comment;
-  }
-  const read = async (name: string) => {
-    const e = entries.get(name); if (!e) return null;
-    const start = e.at + 30 + dv.getUint16(e.at + 26, true) + dv.getUint16(e.at + 28, true);
-    const raw = buf.subarray(start, start + e.size);
-    if (e.method === 0) return new TextDecoder().decode(raw);
-    return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
-  };
-  const xml = async (name: string) => { const t = await read(name); return t ? new DOMParser().parseFromString(t, 'application/xml') : null; };
-  const shared = [...(await xml('xl/sharedStrings.xml'))?.getElementsByTagName('si') ?? []].map((si) => [...si.getElementsByTagName('t')].map((t) => t.textContent ?? '').join(''));
-  const wb = await xml('xl/workbook.xml'); const rels = await xml('xl/_rels/workbook.xml.rels');
-  const target = (id: string) => [...rels?.getElementsByTagName('Relationship') ?? []].find((r) => r.getAttribute('Id') === id)?.getAttribute('Target') ?? '';
-  const out: { name: string; rows: string[][] }[] = [];
-  for (const sh of [...wb?.getElementsByTagName('sheet') ?? []].slice(0, 10)) {
-    const t = target(sh.getAttribute('r:id') ?? '');
-    const doc = await xml('xl/' + t.replace(/^\/?xl\//, '')); if (!doc) continue;
-    const rows: string[][] = [];
-    for (const r of [...doc.getElementsByTagName('row')].slice(0, 500)) {
-      const row: string[] = [];
-      for (const c of r.getElementsByTagName('c')) {
-        const ref = c.getAttribute('r') ?? ''; const col = ref.replace(/\d+/g, '').split('').reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
-        const v = c.getElementsByTagName('v')[0]?.textContent ?? [...c.getElementsByTagName('t')].map((x) => x.textContent).join('');
-        row[col >= 0 ? col : row.length] = c.getAttribute('t') === 's' ? shared[Number(v)] ?? '' : c.getAttribute('t') === 'b' ? (v === '1' ? 'TRUE' : 'FALSE') : v ?? '';
-      }
-      rows.push(Array.from(row, (x) => x ?? ''));
-    }
-    out.push({ name: sh.getAttribute('name') ?? `Sheet ${out.length + 1}`, rows });
-  }
-  return out;
+function DocxPreview({ blob, path, bytes }: { blob: Blob; path: string; bytes?: number }) {
+  const [blocks, setBlocks] = useState<DocBlock[] | null | undefined>();
+  useEffect(() => { readDocx(blob).then(setBlocks, () => setBlocks(null)); }, [blob]);
+  if (blocks === undefined) return <Note>Reading the document…</Note>;
+  if (!blocks?.length) return <BinaryCard path={path} bytes={bytes} />;
+  return <div className="fv-md fv-office">{blocks.map((b, i) => b.kind === 'h' ? (b.level <= 1 ? <h1 key={i}>{b.text}</h1> : b.level === 2 ? <h2 key={i}>{b.text}</h2> : <h3 key={i}>{b.text}</h3>)
+    : b.kind === 'li' ? <ul key={i}><li>{b.text}</li></ul> : b.kind === 'p' ? <p key={i}>{b.text}</p> : b.kind === 'table' ? <TablePreview key={i} rows={b.rows} /> : null)}</div>;
 }
+
+function PptxPreview({ blob, path, bytes }: { blob: Blob; path: string; bytes?: number }) {
+  const [slides, setSlides] = useState<Slide[] | null | undefined>();
+  useEffect(() => { readPptx(blob).then(setSlides, () => setSlides(null)); }, [blob]);
+  if (slides === undefined) return <Note>Reading the deck…</Note>;
+  if (!slides?.length) return <BinaryCard path={path} bytes={bytes} />;
+  return <div className="fv-slides">{slides.map((sl, i) => <section key={i} className="fv-slide">
+    <div className="fv-slide-n">{i + 1}</div>
+    <h3>{sl.title || <span className="muted">(no title)</span>}</h3>
+    {sl.lines.length > 0 && <ul>{sl.lines.map((l, k) => <li key={k}>{l.replace(/^[\u2022\u2013]\s*/, '')}</li>)}</ul>}
+    {(sl.chart || sl.picture || sl.table) && <div className="muted">{[sl.chart && 'chart', sl.picture && 'picture', sl.table && 'table'].filter(Boolean).join(' · ')}</div>}
+    {sl.notes && <div className="fv-slide-notes">Notes: {sl.notes}</div>}
+  </section>)}</div>;
+}
+
 function XlsxPreview({ blob, path, bytes }: { blob: Blob; path: string; bytes?: number }) {
   const [sheets, setSheets] = useState<{ name: string; rows: string[][] }[] | null | undefined>();
   const [at, setAt] = useState(0);

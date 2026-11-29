@@ -9,7 +9,7 @@
  */
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-export interface ParamLike { name: string; type?: string; required?: boolean; description?: string; enum?: unknown[] }
+export interface ParamLike { name: string; type?: string; required?: boolean; description?: string; enum?: unknown[]; items?: { type?: string } & Record<string, unknown> }
 
 const lit = (s: string) => `'${String(s).replace(/'/g, "''")}'`;
 const jsonLit = (v: unknown) => `JSON ${lit(JSON.stringify(v))}`;
@@ -41,8 +41,12 @@ function withOpts(o: Record<string, unknown>): string {
 
 const SQL_TYPE: Record<string, string> = { string: 'text', number: 'numeric', integer: 'int', boolean: 'boolean', object: 'jsonb', array: 'array' };
 
+/** An array of a plain type is written as that type with [] (text[]); other item schemas can't be written natively. */
+const ELEM_SQL: Record<string, string> = { string: 'text', number: 'numeric', integer: 'int', boolean: 'boolean', object: 'jsonb' };
+const nativeItems = (p: ParamLike) => !p.items || (p.type === 'array' && Object.keys(p.items).length === 1 && !!ELEM_SQL[p.items.type ?? '']);
+
 function field(p: ParamLike, required: boolean) {
-  let s = `${ident(p.name)} ${SQL_TYPE[p.type ?? 'string'] ?? 'text'}`;
+  let s = `${ident(p.name)} ${p.type === 'array' && p.items?.type && ELEM_SQL[p.items.type] ? ELEM_SQL[p.items.type] + '[]' : SQL_TYPE[p.type ?? 'string'] ?? 'text'}`;
   if (!required) s += ' OPTIONAL';
   if (p.description) s += ` DESCRIPTION ${lit(p.description)}`;
   if (p.enum?.length) s += ` CHECK IN (${p.enum.map((e) => lit(String(e))).join(', ')})`;
@@ -198,9 +202,9 @@ function outputFields(schema: any): string[] | null | undefined {
   if (keys.length) return null;
   const out: string[] = [];
   for (const [k, p] of Object.entries<any>(schema.properties)) {
-    const extra = Object.keys(p).filter((x) => !['type', 'description', 'enum'].includes(x));
-    if (extra.length || !SQL_TYPE[p.type]) return null;
-    out.push(field({ name: k, type: p.type, description: p.description, enum: p.enum }, required.has(k)));
+    const extra = Object.keys(p).filter((x) => !['type', 'description', 'enum', 'items'].includes(x));
+    if (extra.length || !SQL_TYPE[p.type] || !nativeItems(p)) return null;
+    out.push(field({ name: k, type: p.type, description: p.description, enum: p.enum, items: p.items }, required.has(k)));
   }
   return out;
 }

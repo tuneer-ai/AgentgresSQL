@@ -27,6 +27,8 @@ BEGIN
     prop := jsonb_build_object('type', coalesce(p->>'type', 'string'));
     IF p ? 'description' THEN prop := prop || jsonb_build_object('description', p->'description'); END IF;
     IF p ? 'enum' THEN prop := prop || jsonb_build_object('enum', p->'enum'); END IF;
+    -- arrays say what they hold (some model APIs refuse an array schema without items)
+    IF prop->>'type' = 'array' THEN prop := prop || jsonb_build_object('items', coalesce(p->'items', '{"type": "string"}')); END IF;
     props := props || jsonb_build_object(p->>'name', prop);
     IF coalesce((p->>'required')::boolean, true) THEN req := req || to_jsonb(p->>'name'); END IF;
   END LOOP;

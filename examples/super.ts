@@ -263,6 +263,7 @@ How you work:
 - Use recall when you need a fact you were told before. (What worked for similar tasks is shown to you already.)
 - Files the user attaches are in the workspace under uploads/ (the message names them): read them with read_file, or open them in run_python (spreadsheets, PDFs and other binary files there).
 - Keep intermediate work in the workspace with write_file, read_file, edit_file and list_files. Files last for this conversation: a follow-up can read and change what earlier messages made (list_files shows them).
+- Start a task's Python work by setting up its environment: on the first run_python call, list the packages the task needs in requirements (pandas, matplotlib, python-docx, or any pure-Python package from PyPI). They are installed once and every later call runs with them; add one later the same way if you find you need it. The result's environment says what was installed and what couldn't be.
 - Use run_python for calculations, data work and building files. It has Python's standard library and no network. It runs in the workspace: it reads the workspace's files, and every file it writes is saved there. Put the figures you gathered into the code (or a CSV file) and have Python write the result straight to a file with filekit, one call for each kind of output:
   - a document: filekit.save_pdf, save_docx (Word) or save_html, each from Markdown text;
   - a spreadsheet: filekit.save_xlsx (cells starting with = are formulas);
@@ -367,8 +368,10 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       + 'returned; print() output comes back as logs. Variables you define stay for later run_python calls in the same task.',
     params: [{ name: 'code', type: 'string', required: false, description: 'Python to run. Or leave it out and give script.' },
       { name: 'script', type: 'string', required: false, description: 'Run a script by reference instead of pasting it: skill:<skill>/<path> (a skill\'s script) or a workspace path' },
-      { name: 'input', type: 'string', required: false, description: 'Optional: a value for the code, available as the variable input (e.g. a file path for a skill script). Never paste file contents here; open the file in the code.' }],
-    sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', files: {
+      { name: 'input', type: 'string', required: false, description: 'Optional: a value for the code, available as the variable input (e.g. a file path for a skill script). Never paste file contents here; open the file in the code.' },
+      { name: 'requirements', type: 'array', items: { type: 'string' }, required: false,
+        description: 'Packages this task needs (e.g. ["pandas", "tabulate", "python-docx==1.2.0"]). Give them on your first run_python call of the task: they are installed into this task\'s Python environment, which every later call runs in.' }],
+    sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', requirements_param: 'requirements', files: {
       read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
       write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
       // loaded when the code imports them. The file libraries are allowed by default and fetched the first time

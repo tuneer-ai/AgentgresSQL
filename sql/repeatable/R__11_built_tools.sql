@@ -71,6 +71,20 @@ BEGIN
      WHERE NOT EXISTS (SELECT 1 FROM agentsql.python_packages p WHERE p.tenant_id = t AND p.name = d AND NOT p.allowed)) x);
 END $$;
 
+-- The packages an ADMIN disallowed (those that would otherwise be allowed: a file library, or any under '*').
+CREATE OR REPLACE FUNCTION agentsql.python_packages_denied(p_tenant text DEFAULT NULL) RETURNS text[] LANGUAGE plpgsql STABLE AS $$
+DECLARE t text := coalesce(p_tenant, agentsql.tenant());
+BEGIN
+  IF t IS DISTINCT FROM agentsql.tenant() AND NOT agentsql.trusted() THEN RETURN '{}'; END IF;
+  RETURN (SELECT coalesce(array_agg(name ORDER BY name), '{}') FROM agentsql.python_packages WHERE tenant_id = t AND NOT allowed);
+END $$;
+
+-- Whether a tenant's tools may use a package: on its list, or any ('*' allowed) unless disallowed.
+CREATE OR REPLACE FUNCTION agentsql.python_package_ok(p_tenant text, p_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT n = ANY (al) OR ('*' = ANY (al) AND NOT n = ANY (agentsql.python_packages_denied(p_tenant)))
+  FROM (SELECT agentsql.normalize_python_package(p_name) AS n, agentsql.python_packages_allowed(p_tenant) AS al) x
+$$;
+
 -- Which packages tools may use is the tenant's decision: an ADMIN's (anyone's in an open tenant).
 CREATE OR REPLACE FUNCTION agentsql.require_package_admin(p_what text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -79,8 +93,10 @@ BEGIN
   END IF;
 END $$;
 
+-- '*' allows any package (Pyodide's, and pure-Python ones from PyPI, which the executor resolves, pins and fetches):
+-- a task's tools then install what the task needs, and an ADMIN disallows the ones they don't want.
 CREATE OR REPLACE FUNCTION agentsql.allow_python_package(p_name text) RETURNS text LANGUAGE plpgsql AS $$
-DECLARE n text := agentsql.normalize_python_package(p_name);
+DECLARE n text := CASE WHEN btrim(p_name) = '*' THEN '*' ELSE agentsql.normalize_python_package(p_name) END;
 BEGIN
   IF n IS NULL THEN PERFORM agentsql.raise('AS100', format('%L is not a package name', p_name)); END IF;
   PERFORM agentsql.require_package_admin('decide which Python packages tools may use');
@@ -92,11 +108,12 @@ END $$;
 -- Taking a package off the list stops tools that use it at their next call (the executor checks the list
 -- before each one).
 CREATE OR REPLACE FUNCTION agentsql.disallow_python_package(p_name text) RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE n text := agentsql.normalize_python_package(p_name); k int;
+DECLARE n text := CASE WHEN btrim(p_name) = '*' THEN '*' ELSE agentsql.normalize_python_package(p_name) END; k int;
 BEGIN
   PERFORM agentsql.require_package_admin('decide which Python packages tools may use');
-  IF n = ANY (agentsql.python_file_libraries()) THEN
-    -- allowed by default: kept as disallowed
+  IF n = ANY (agentsql.python_file_libraries())
+     OR EXISTS (SELECT 1 FROM agentsql.python_packages WHERE tenant_id = agentsql.tenant() AND name = '*' AND allowed) THEN
+    -- allowed without a row of its own (a file library, or under '*'): kept as disallowed
     INSERT INTO agentsql.python_packages (tenant_id, name, allowed_by, allowed) VALUES (agentsql.tenant(), n, agentsql.principal(), false)
     ON CONFLICT (tenant_id, name) DO UPDATE SET allowed = false, allowed_by = EXCLUDED.allowed_by WHERE agentsql.python_packages.allowed;
   ELSE
@@ -192,7 +209,7 @@ BEGIN
     RETURN format('another agent has a tool named %s waiting to be deployed; choose another name', nm);
   END IF;
   -- drafts need a person: a few at a time per agent
-  IF EXISTS (SELECT 1 FROM unnest(agentsql.build_tool_packages(args)) n WHERE n <> ALL (agentsql.python_packages_allowed(r.tenant_id)))
+  IF EXISTS (SELECT 1 FROM unnest(agentsql.build_tool_packages(args)) n WHERE NOT agentsql.python_package_ok(r.tenant_id, n))
      AND (SELECT count(*) FROM agentsql.tool_drafts d WHERE d.tenant_id = r.tenant_id AND d.agent_name = a.name AND d.status = 'pending' AND d.name <> nm) >= 5 THEN
     RETURN format('agent %s has 5 tools waiting for approval; wait for a decision on those first', a.name);
   END IF;
@@ -218,7 +235,7 @@ BEGIN
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
   -- Packages not on the tenant's list make a draft for a person to approve and deploy.
   pk := agentsql.build_tool_packages(p_args);
-  missing := ARRAY(SELECT n FROM unnest(pk) n WHERE n <> ALL (agentsql.python_packages_allowed(r.tenant_id)) ORDER BY n);
+  missing := ARRAY(SELECT n FROM unnest(pk) n WHERE NOT agentsql.python_package_ok(r.tenant_id, n) ORDER BY n);
   IF cardinality(missing) > 0 THEN RETURN agentsql.draft_tool(r, a, p_args, pk, missing); END IF;
   -- created in the run's tenant, owned by the agent and marked as built by it (the catalog guard takes
   -- these settings only here: on the executor's connection, with no principal asserted)

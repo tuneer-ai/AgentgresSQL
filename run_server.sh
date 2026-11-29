@@ -5,6 +5,7 @@
 #   DB=postgres://…          the database (default: local Postgres on 5432)
 #   WEB_SEARCH=off           skip SearXNG; web_search then fails with "connection refused", everything else works
 #   CHARTS=off               don't fetch or approve matplotlib for the Python sandbox (charts then come out as SVG/HTML)
+#   PACKAGES=listed          run_python installs only packages allowed by name (default: any, with allow '*')
 #   SEARXNG_URL=http://…     use a SearXNG you already run (with format json on) instead of starting one
 set -e
 DB=${DB:-postgres://postgres:postgres@127.0.0.1:5432/postgres}
@@ -67,6 +68,9 @@ fi
 # openpyxl, python-docx, python-pptx, pypdf, xlsxwriter (pinned PyPI wheels) and Pillow/lxml: allowed by default and
 # fetched the first time code imports one; fetched here once so the first .docx or .pptx doesn't wait for them.
 FILE_PACKAGES=(openpyxl xlsxwriter python-docx python-pptx pypdf)
+# a task's run_python installs the packages it needs (requirements): any of Pyodide's or any pure-Python one from
+# PyPI. PACKAGES=listed keeps to the ones allowed by name.
+if [[ "${PACKAGES:-any}" != "listed" ]]; then node dist/src/cli.js python-packages allow '*' --db "$DB" >/dev/null 2>&1 || true; fi
 if ! node dist/src/cli.js python-packages list 2>/dev/null | grep -qi '^python-pptx'; then
   echo "files: fetching ${FILE_PACKAGES[*]} for the Python sandbox (once)…"
   node dist/src/cli.js python-packages fetch "${FILE_PACKAGES[@]}" >/dev/null 2>&1 \

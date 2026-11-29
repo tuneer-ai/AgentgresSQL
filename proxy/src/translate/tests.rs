@@ -56,7 +56,7 @@ fn create_mcp_agent_and_code_tools() {
     assert!(s.contains(r#"{"name":"input","required":false,"type":"object"}"#), "{s}");
     assert!(s.contains(r#"'{"sandbox":{"memory_mb":16,"timeout_ms":500},"timeout_ms":500}'::jsonb"#), "{s}");
     let s = tr("CREATE TOOL weather KIND http PARAMS (city text, days integer[]) TARGET HTTP get 'https://api.example.com/w/{{city}}'");
-    assert!(s.contains(r#"{"name":"days","type":"array"}"#), "{s}");
+    assert!(s.contains(r#"{"items":{"type":"integer"},"name":"days","type":"array"}"#), "{s}");
     assert!(s.contains(r#"'{"method":"GET","url":"https://api.example.com/w/{{city}}"}'::jsonb"#), "{s}");
 }
 

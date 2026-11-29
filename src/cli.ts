@@ -20,7 +20,7 @@ import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js'
 import { exportSkill, importSkill } from './skills.js';
 import type { McpServerConfig } from './tools.js';
 import { deployLambda, draftSpec, installedVersions, loadTool, packageLambda, placement, registration, runToolTests, scaffold, type Placement, type ToolDraft } from './toolkit.js';
-import { defaultPackageDir, fetchPackages, installedPackages, missingPackages } from './pypackages.js';
+import { defaultPackageDir, fetchPackages, installedPackages, missingPackages, parseRequirement, resolveFromPyPI, resolvePackages } from './pypackages.js';
 
 const HELP = `agentsql — build, run, govern and improve agents with SQL
 
@@ -452,7 +452,14 @@ async function packagesCommand(pos: string[], flags: Record<string, string>) {
   const dir = flags.dir ?? defaultPackageDir();
   if (sub === 'fetch') {
     if (!names.length) throw new Error('usage: agentsql python-packages fetch <name>... [--dir <d>] [--from <source>]');
-    const r = await fetchPackages(names, { dir, from: flags.from, log: (s) => console.log(`  fetched ${s}`) });
+    // names that aren't Pyodide's or the pinned file libraries: resolved from PyPI (pure-Python wheels) first
+    const unknown = names.filter((n) => resolvePackages([parseRequirement(n)?.name ?? n], dir).unknown.length);
+    if (unknown.length) {
+      const got = await resolveFromPyPI(unknown, dir);
+      for (const [n, why] of Object.entries(got.failed)) console.log(`  ${n}: ${why}`);
+      if (Object.keys(got.failed).length) throw new Error('some packages could not be resolved');
+    }
+    const r = await fetchPackages(names.map((n) => parseRequirement(n)?.name ?? n), { dir, from: flags.from, log: (s) => console.log(`  fetched ${s}`) });
     console.log(`${dir}: ${r.fetched.length} fetched, ${r.present.length} already there`);
     console.log(`the executor finds them there${flags.dir ? ' when started with AGENTSQL_PYTHON_PACKAGES=' + dir : ''}; tools may use a package once an ADMIN allows it (agentsql python-packages allow <name>)`);
     return;
@@ -465,12 +472,15 @@ async function packagesCommand(pos: string[], flags: Record<string, string>) {
   try {
     if (sub === 'allowed') {
       const allowed: string[] = (await c.sql('SELECT agentsql.python_packages_allowed() AS p')).rows[0].p;
-      for (const p of allowed) console.log(`${p}${missingPackages([p], dir).length ? '   (not fetched on this machine)' : ''}`);
+      const denied: string[] = (await c.sql('SELECT agentsql.python_packages_denied() AS d')).rows[0].d;
+      for (const p of allowed) console.log(p === '*' ? '*   (any package; tools install what a task needs)' : `${p}${missingPackages([p], dir).length ? '   (not fetched on this machine)' : ''}`);
+      for (const p of denied) console.log(`${p}   (disallowed)`);
     } else if (sub === 'allow' || sub === 'disallow') {
       if (!names.length) throw new Error(`usage: agentsql python-packages ${sub} <name>... --db <spec>`);
       for (const n of names) {
         const r = (await c.sql(`SELECT agentsql.${sub}_python_package($1) AS r`, [n])).rows[0].r;
-        console.log(sub === 'allow' ? `allowed ${r}${missingPackages([n], dir).length ? ' (fetch it on each executor: agentsql python-packages fetch ' + n + ')' : ''}` : `${r ? 'disallowed' : 'was not allowed:'} ${n}`);
+        console.log(sub === 'allow' ? (r === '*' ? 'allowed any package (tools install what a task needs)' : `allowed ${r}${missingPackages([n], dir).length ? ' (fetched the first time a tool needs it, or now: agentsql python-packages fetch ' + n + ')' : ''}`)
+          : `${r ? 'disallowed' : 'was not allowed:'} ${n}`);
       }
     } else {
       console.log(HELP);

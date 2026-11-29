@@ -414,11 +414,7 @@ impl<'a> P<'a> {
                 self.p.next_token();
             }
         }
-        if self.eat_tok(Token::LBracket) {
-            self.expect_tok(Token::RBracket, "]")?;
-            return Ok("array".into());
-        }
-        Ok(match w.as_str() {
+        let elem = match w.as_str() {
             "text" | "string" | "varchar" | "character" | "char" | "uuid" | "date" | "timestamp" | "timestamptz" => "string",
             "int" | "integer" | "int4" | "int8" | "bigint" | "smallint" => "integer",
             "numeric" | "number" | "decimal" | "float" | "float8" | "real" | "double" => "number",
@@ -426,8 +422,13 @@ impl<'a> P<'a> {
             "json" | "jsonb" | "object" => "object",
             "array" => "array",
             other => return Err(format!("AgentSQL: unknown type \"{other}\" (use text, integer, numeric, boolean, jsonb or a type with [])")),
+        };
+        // text[] and the like: an array of that type ("array:string"; fields() splits it into type and items)
+        if self.eat_tok(Token::LBracket) {
+            self.expect_tok(Token::RBracket, "]")?;
+            return Ok(if elem == "array" { "array".into() } else { format!("array:{elem}") });
         }
-        .to_string())
+        Ok(elem.to_string())
     }
 
     /// name type [OPTIONAL|REQUIRED] [DESCRIPTION 'd'] [[CHECK] IN ('a','b')], …
@@ -437,7 +438,16 @@ impl<'a> P<'a> {
         loop {
             let mut f = Map::new();
             f.insert("name".into(), json!(self.ident("a field name")?));
-            f.insert("type".into(), json!(self.type_name()?));
+            let t = self.type_name()?;
+            match t.split_once(':') {
+                Some((arr, elem)) => {
+                    f.insert("type".into(), json!(arr));
+                    f.insert("items".into(), json!({ "type": elem }));
+                }
+                None => {
+                    f.insert("type".into(), json!(t));
+                }
+            }
             loop {
                 if self.eat("OPTIONAL") || self.eat("NULL") {
                     f.insert("required".into(), json!(false));

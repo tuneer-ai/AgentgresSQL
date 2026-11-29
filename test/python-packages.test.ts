@@ -104,14 +104,15 @@ describe('the tenant\'s list', () => {
     await expect(c.sql(`SELECT agentsql.allow_python_package('numpy')`)).rejects.toThrow(/only an ADMIN/);
     await as(null);
     expect((await c.sql(`SELECT agentsql.allow_python_package('NumPy') AS n`)).rows[0].n).toBe('numpy');
-    expect((await c.sql(`SELECT agentsql.python_packages_allowed() AS p`)).rows[0].p).toEqual(['numpy']);
+    // numpy, and the file libraries every tenant has unless an ADMIN disallows them
+    expect((await c.sql(`SELECT agentsql.python_packages_allowed() AS p`)).rows[0].p).toEqual(['et-xmlfile', 'lxml', 'numpy', 'openpyxl', 'pillow', 'pypdf', 'python-docx', 'python-pptx', 'typing-extensions', 'xlsxwriter']);
     await expect(c.sql(`SELECT agentsql.allow_python_package('../etc')`)).rejects.toThrow(/not a package name/);
     await c.sql(`SELECT agentsql.set_security_mode('open')`);
   });
 
   it('build_tool shows the agent which packages are approved', async () => {
     await run('maker', {});
-    expect(rec.described).toMatch(/approved for the sandbox: numpy/);
+    expect(rec.described).toMatch(/approved for the sandbox: .*\bnumpy\b/);
   });
 });
 

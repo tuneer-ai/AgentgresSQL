@@ -81,12 +81,21 @@ export const IMPLIED_IMPORTS: Record<string, RegExp> = {
 };
 
 let catalogCache: Record<string, LockPackage> | undefined;
-/** Every package the sandbox can run: Pyodide's, and the pinned PyPI wheels. */
-export function packageCatalog(): Record<string, LockPackage> {
-  if (catalogCache) return catalogCache;
-  catalogCache = { ...pyodideLock().packages };
-  for (const w of PYPI_WHEELS) catalogCache[normalizePackage(w.name)] ??= w;
-  return catalogCache;
+/** Every package the sandbox can run: Pyodide's, the pinned PyPI wheels, and (with a folder) the PyPI packages
+ *  resolved into it before (resolved.json: pinned on first use, like a lockfile). */
+export function packageCatalog(dir?: string): Record<string, LockPackage> {
+  if (!catalogCache) {
+    catalogCache = { ...pyodideLock().packages };
+    for (const w of PYPI_WHEELS) catalogCache[normalizePackage(w.name)] ??= w;
+  }
+  if (!dir) return catalogCache;
+  const resolved = readResolved(dir);
+  return Object.keys(resolved).length ? { ...resolved, ...catalogCache } : catalogCache;
+}
+
+const RESOLVED = 'resolved.json';
+function readResolved(dir: string): Record<string, LockPackage> {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, RESOLVED), 'utf8')); } catch { return {}; }
 }
 
 /** The top-level modules code imports (import a, b.c as d; from e.f import g), statement by statement. */
@@ -116,8 +125,8 @@ export function defaultPackageDir(): string {
 export const inPyodide = (name: string) => !!packageCatalog()[normalizePackage(name)];
 
 /** The packages and everything they depend on, in the lockfile's own names; unknown names in `unknown`. */
-export function resolvePackages(names: string[]): { packages: LockPackage[]; unknown: string[] } {
-  const lock = { packages: packageCatalog() };
+export function resolvePackages(names: string[], dir?: string): { packages: LockPackage[]; unknown: string[] } {
+  const lock = { packages: packageCatalog(dir) };
   const out = new Map<string, LockPackage>();
   const unknown: string[] = [];
   const visit = (n: string) => {
@@ -137,7 +146,7 @@ const sha256 = (file: string) => crypto.createHash('sha256').update(fs.readFileS
 
 /** The wheels for these packages (and their dependencies) that aren't in the folder, or whose contents don't match. */
 export function missingPackages(names: string[], dir = defaultPackageDir(), { verify = false } = {}): string[] {
-  const { packages, unknown } = resolvePackages(names);
+  const { packages, unknown } = resolvePackages(names, dir);
   return [...unknown, ...packages.filter((p) => {
     const f = path.join(dir, p.file_name);
     return !fs.existsSync(f) || (verify && sha256(f) !== p.sha256);
@@ -157,7 +166,7 @@ export interface FetchOptions {
 
 /** Fetch packages and their dependencies into the folder, keeping a wheel only if its SHA-256 matches the lockfile. */
 export async function fetchPackages(names: string[], o: FetchOptions = {}): Promise<{ fetched: string[]; present: string[] }> {
-  const { packages, unknown } = resolvePackages(names);
+  const { packages, unknown } = resolvePackages(names, o.dir ?? defaultPackageDir());
   if (unknown.length) throw new Error(`not a Pyodide package: ${unknown.join(', ')} (only Pyodide's prebuilt packages and the file libraries ${PYPI_WHEELS.map((w) => w.name).join(', ')} run in the sandbox; others need a function tool)`);
   const dir = o.dir ?? defaultPackageDir();
   const log = o.log ?? (() => {});
@@ -215,7 +224,7 @@ export async function fetchPackages(names: string[], o: FetchOptions = {}): Prom
 export function installedPackages(dir = defaultPackageDir()): LockPackage[] {
   if (!fs.existsSync(dir)) return [];
   const files = new Set(fs.readdirSync(dir));
-  return Object.values(packageCatalog()).filter((p) => files.has(p.file_name));
+  return Object.values(packageCatalog(dir)).filter((p) => files.has(p.file_name));
 }
 
 const inFlight = new Map<string, Promise<unknown>>();
@@ -238,7 +247,127 @@ export async function fetchOnDemand(names: string[], dir = defaultPackageDir()):
         .finally(() => inFlight.delete(key));
       inFlight.set(key, job);
     }
-    try { await job; ok.push(n); } catch (e: any) { failed[n] = String(e?.message ?? e); }
+    try { await job; ok.push(n); } catch (e: any) {
+      const why = String(e?.cause?.code ?? e?.cause?.message ?? e?.message ?? e);
+      failed[n] = /SHA-256|not a Pyodide package|is not in/.test(why) ? why : `couldn't download it (${why})`;
+    }
   }));
   return { ok, failed };
+}
+
+// ---------------------------------------------------------------- any pure-Python package from PyPI
+
+/** The environment Python runs in, for evaluating dependency markers (PEP 508). */
+const ENV: Record<string, string> = { python_version: '3.14', python_full_version: '3.14.2', sys_platform: 'emscripten', platform_system: 'Emscripten',
+  os_name: 'posix', implementation_name: 'cpython', platform_python_implementation: 'CPython', platform_machine: 'wasm32', extra: '' };
+
+const vcmp = (a: string, b: string) => {
+  const pa = a.split(/[.+-]/).map((x) => parseInt(x, 10) || 0), pb = b.split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] ?? 0) - (pb[i] ?? 0); if (d) return Math.sign(d); }
+  return 0;
+};
+
+/** Whether a dependency marker holds here (python_version >= "3.8" and sys_platform != "win32", extra == "x", ...). */
+export function markerHolds(marker: string): boolean {
+  const toks = marker.match(/\(|\)|"[^"]*"|'[^']*'|not in|===|==|!=|~=|<=|>=|<|>|\bin\b|\band\b|\bor\b|[A-Za-z_][\w.]*/g) ?? [];
+  let i = 0;
+  const val = (t: string) => /^["']/.test(t) ? t.slice(1, -1) : (ENV[t] ?? t);
+  const isVer = (t: string) => /version/.test(t);
+  const cmp = (): boolean => {
+    if (toks[i] === '(') { i++; const v = or(); i++; return v; }
+    const l = toks[i++], op = toks[i++], r = toks[i++];
+    const a = val(l), b = val(r), ver = isVer(l) || isVer(r);
+    switch (op) {
+      case '==': case '===': return ver ? vcmp(a, b.replace(/\.\*$/, '')) === 0 || (b.endsWith('.*') && a.startsWith(b.slice(0, -1))) : a === b;
+      case '!=': return ver ? vcmp(a, b) !== 0 : a !== b;
+      case '<': return vcmp(a, b) < 0; case '<=': return vcmp(a, b) <= 0;
+      case '>': return vcmp(a, b) > 0; case '>=': return vcmp(a, b) >= 0;
+      case '~=': return vcmp(a, b) >= 0;
+      case 'in': return b.includes(a); case 'not in': return !b.includes(a);
+      default: return false;
+    }
+  };
+  const and = (): boolean => { let v = cmp(); while (toks[i] === 'and') { i++; const w = cmp(); v = v && w; } return v; };
+  const or = (): boolean => { let v = and(); while (toks[i] === 'or') { i++; const w = and(); v = v || w; } return v; };
+  try { return or(); } catch { return true; }
+}
+
+/** A requirement as written ("pandas", "Jinja2==3.1.4", "requests>=2; python_version>'3'"): its name, an exact
+ *  version if pinned, and whether its marker holds here. */
+export function parseRequirement(req: string): { name: string; version?: string; applies: boolean } | undefined {
+  const [spec, marker] = req.split(';');
+  const m = spec.trim().match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?\s*(?:===?\s*([\w.]+))?/);
+  if (!m) return undefined;
+  return { name: m[1], ...(m[2] ? { version: m[2] } : {}), applies: marker ? markerHolds(marker) : true };
+}
+
+/**
+ * Resolve packages that aren't Pyodide's or pinned here from PyPI: the pure-Python wheel (py3-none-any) of the
+ * latest version (or the one pinned with ==), its SHA-256 as PyPI publishes it, and its dependencies (by their
+ * markers, for this Python), recursively. Each resolution is kept in the folder (resolved.json), so a package
+ * stays at the version first resolved, as in a lockfile. A package with no pure-Python wheel can't run in the
+ * sandbox (compiled code needs a Pyodide build) and is reported.
+ */
+export async function resolveFromPyPI(names: string[], dir = defaultPackageDir(), o: { fetch?: typeof fetch; index?: string } = {}): Promise<{ resolved: string[]; failed: Record<string, string> }> {
+  const index = (o.index ?? process.env.AGENTSQL_PYPI_INDEX ?? 'https://pypi.org/pypi').replace(/\/$/, '');
+  const get = o.fetch ?? fetch;
+  const resolved = readResolved(dir); const base = packageCatalog();
+  const failed: Record<string, string> = {}; const done: string[] = [];
+  const visit = async (req: string, root: string): Promise<boolean> => {
+    const r = parseRequirement(req);
+    if (!r || !r.applies) return true;
+    const key = normalizePackage(r.name);
+    if (base[key] || resolved[key]) return true;
+    const res = await get(`${index}/${encodeURIComponent(r.name)}${r.version ? '/' + encodeURIComponent(r.version) : ''}/json`);
+    if (res.status === 404) { failed[root] = `${r.name} isn't on PyPI`; return false; }
+    if (!res.ok) { failed[root] = `PyPI: HTTP ${res.status} for ${r.name}`; return false; }
+    let meta: any = await res.json();
+    const pure = (files: any[]) => files.find((f) => /-py3-none-any\.whl$/.test(f.filename)) ?? files.find((f) => /-py2\.py3-none-any\.whl$/.test(f.filename));
+    let whl = pure(meta.urls ?? []);
+    if (!whl && !r.version && meta.releases) {
+      // the latest release has no pure-Python wheel: the newest that does
+      const v = Object.keys(meta.releases).filter((x) => /^[\d.]+$/.test(x) && pure(meta.releases[x])).sort(vcmp).pop();
+      if (v) {
+        const again = await get(`${index}/${encodeURIComponent(r.name)}/${encodeURIComponent(v)}/json`);
+        if (again.ok) { meta = await again.json(); whl = pure(meta.urls ?? []); }
+      }
+    }
+    if (!whl) {
+      const sdistOnly = (meta.urls ?? []).length && (meta.urls ?? []).every((f: any) => !f.filename.endsWith('.whl'));
+      failed[root] = sdistOnly ? `${r.name} ${meta.info?.version ?? ''} is published only as source, with no wheel the sandbox can install`
+        : `${r.name} ${meta.info?.version ?? ''} has no pure-Python wheel: it needs compiled code, which the sandbox can only run for Pyodide's own packages`;
+      return false;
+    }
+    const deps = ((meta.info?.requires_dist ?? []) as string[]).map(parseRequirement).filter((d): d is NonNullable<typeof d> => !!d && d.applies);
+    resolved[key] = { name: meta.info?.name ?? r.name, version: meta.info?.version, file_name: whl.filename, sha256: whl.digests.sha256, url: whl.url,
+      depends: deps.map((d) => normalizePackage(d.name)), imports: [] };
+    for (const d of deps) if (!(await visit(d.name + (d.version ? '==' + d.version : ''), root))) { delete resolved[key]; return false; }
+    return true;
+  };
+  for (const n of names) {
+    const root = parseRequirement(n)?.name ?? n;
+    try { if (await visit(n, root)) done.push(root); } catch (e: any) { failed[root] = `PyPI: ${e?.message ?? e}`; }
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `${RESOLVED}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
+  fs.writeFileSync(tmp, JSON.stringify({ ...readResolved(dir), ...resolved }, null, 1)); fs.renameSync(tmp, path.join(dir, RESOLVED));
+  return { resolved: done, failed };
+}
+
+/**
+ * Set up a task's Python environment: resolve each requirement (Pyodide's packages, the pinned file libraries,
+ * else PyPI) and fetch what isn't on this machine. Like creating a virtual environment and installing into it,
+ * except that it happens on the executor and the code later runs in the sandbox, offline.
+ */
+export async function installRequirements(reqs: string[], dir = defaultPackageDir()): Promise<{ ready: string[]; failed: Record<string, string> }> {
+  const names = reqs.map((r) => parseRequirement(r)?.name ?? r);
+  const unknown = names.filter((n) => resolvePackages([n], dir).unknown.length);
+  const failed: Record<string, string> = {};
+  if (unknown.length) {
+    if (process.env.AGENTSQL_PYTHON_FETCH === '0') for (const n of unknown) failed[n] = 'not one of the sandbox\'s packages, and this executor doesn\'t fetch others (AGENTSQL_PYTHON_FETCH=0)';
+    else Object.assign(failed, (await resolveFromPyPI(reqs.filter((r, k) => unknown.includes(names[k])), dir)).failed);
+  }
+  const toFetch = names.filter((n) => !failed[n] && missingPackages([n], dir).length);
+  if (toFetch.length) Object.assign(failed, (await fetchOnDemand(toFetch, dir)).failed);
+  return { ready: names.filter((n) => !failed[n] && !missingPackages([n], dir).length), failed };
 }
