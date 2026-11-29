@@ -10,11 +10,27 @@ import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel } from '../src/models.js';
 import { setupSuper, SUPER_AGENT } from '../examples/super.js';
-import { markerHolds, parseRequirement, resolveFromPyPI, resolvePackages } from '../src/pypackages.js';
+import { knownPackage, markerHolds, packagesForCode, packagesForUseCase, parseRequirement, resolveFromPyPI, resolvePackages } from '../src/pypackages.js';
 
 let c: AgentSQL;
 beforeAll(async () => { c = await AgentSQL.open('pglite'); await c.createModel('scripted', 'scripted'); await setupSuper(c, { model: 'scripted' }); }, 120000);
 afterAll(async () => { await c?.close(); });
+
+describe('the environment a use case needs', () => {
+  it('comes from the task\'s files and the libraries its request names', () => {
+    expect(packagesForUseCase('Summarize it, and use pandas for the pivot', ['uploads/q3.xlsx', 'uploads/brief.docx', 'notes/a.md']).sort())
+      .toEqual(['openpyxl', 'pandas', 'python-docx']);
+    expect(packagesForUseCase('what is the capital of France?', [])).toEqual([]);
+  });
+
+  it('and from the code: its imports, beyond the standard library, the sandbox\'s own modules and the workspace\'s', () => {
+    const got = packagesForCode('import os, json, filekit, js\nimport seaborn as sns\nfrom sklearn.linear_model import LinearRegression\n'
+      + 'from PIL import Image\nimport docx\nimport helpers\nimport pandsa', undefined, ['helpers.py', 'uploads/x.csv']);
+    expect([...got].sort()).toEqual(['pillow', 'python-docx', 'scikit-learn', 'seaborn']);
+    expect(got.unknown).toEqual(['pandsa']);   // not known: only installed if listed in requirements
+    expect(knownPackage('openpyxl') && knownPackage('numpy') && !knownPackage('pandsa')).toBe(true);
+  });
+});
 
 describe('requirements', () => {
   it('are parsed as pip writes them, with markers evaluated for the sandbox\'s Python', () => {
@@ -84,10 +100,36 @@ describe.skipIf(!online)('a task\'s environment', () => {
     const ex = new Executor({ db: c.db, id: 'x', model });
     const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'tables'); await ex.runUntilIdle(300000); await ex.stop();
     const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
-    expect(out[0].environment).toEqual({ packages: ['tabulate', 'markdown'], not_installed: { psycopg2: expect.stringMatching(/no pure-Python wheel/) } });
+    expect(out[0].environment).toEqual({ packages: ['tabulate', 'markdown'], installed: { requested: ['tabulate', 'markdown'] },
+      not_installed: { psycopg2: expect.stringMatching(/no pure-Python wheel/) } });
     expect(out[1].value).toBe('| Region   |   Sales |\n|----------|---------|\n| West     |      12 |');
     expect(out[2].value).toBe('<p><strong>hi</strong></p>');
-    expect(out[3].error).toMatch(/No module named 'psycopg2': psycopg2 couldn't be installed: .*no pure-Python wheel/);
-    expect(out[4].error).toMatch(/No module named 'humanize': add the package it comes from to requirements, and it's installed for this task/);
+    expect(out[3].error).toMatch(/No module named 'psycopg2': psycopg2 can't be installed here: .*no pure-Python wheel/);
+    expect(out[4].error).toMatch(/No module named 'humanize': humanize can't be installed here: it isn't one of the sandbox's known packages, .*list it in requirements/);
+  }, 400000);
+
+  it('is built from the use case before the code runs: the task\'s files and request, then the code\'s imports', async () => {
+    const th = await c.startThread(SUPER_AGENT);
+    // an attached PDF (as Studio stores one), and a helper module of the user's
+    const pdf = Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64');
+    await c.sql(`SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, 'uploads/brief.pdf', $2, 'base64')`, [th, pdf]);
+    await c.sql(`SELECT * FROM workspace.write(agentsql.tenant(), $1, NULL, 'helpers.py', 'def double(x):\n    return 2 * x\n', 'utf8')`, [th]);
+    const calls = [
+      { code: "import pypdf, tabulate\n[pypdf.__name__, tabulate.__name__]" },          // the use case set these up first
+      { code: "import openpyxl, helpers\n[openpyxl.__name__, helpers.double(21)]" },     // a known import: installed before it runs
+      { code: 'import pandsa' },                                                          // a typo: never installed by import alone
+    ];
+    const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
+      const done = s.steps.filter((x: any) => x.tool === 'run_python');
+      return done.length < calls.length ? { toolCalls: [{ name: 'run_python', args: calls[done.length] }] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+    } } as any);
+    const ex = new Executor({ db: c.db, id: 'x', model });
+    await c.sendMessage(th, 'Summarize the attached brief as a table (use tabulate)'); await ex.runUntilIdle(300000); await ex.stop();
+    const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
+    expect(out[0].value).toEqual(['pypdf', 'tabulate']);
+    expect(out[0].environment.installed).toEqual({ 'use case': expect.arrayContaining(['pypdf', 'tabulate']) });
+    expect(out[1].value).toEqual(['openpyxl', 42]);
+    expect(out[1].environment.installed).toEqual({ 'imported by the code': ['openpyxl'] });
+    expect(out[2].error).toMatch(/No module named 'pandsa': pandsa can't be installed here: it isn't one of the sandbox's known packages/);
   }, 400000);
 });

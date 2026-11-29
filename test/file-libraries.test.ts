@@ -55,7 +55,7 @@ describe('the file libraries', () => {
       const ex = new Executor({ db: c.db, id: 'x', model });
       const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'read a pdf'); await ex.runUntilIdle(120000); await ex.stop();
       const step = (await c.sql(`SELECT s.error FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.thread_id = $1 AND s.tool_name = 'run_python'`, [th])).rows[0];
-      expect(JSON.stringify(step.error)).toMatch(/No module named 'pypdf': pypdf can't be loaded here: it isn't approved for this tenant/);
+      expect(JSON.stringify(step.error)).toMatch(/No module named 'pypdf': pypdf can't be installed here: it isn't approved for this tenant/);
     } finally { await c.sql(`SELECT agentsql.allow_python_package('pypdf')`); }
   }, 180000);
 });
@@ -96,12 +96,12 @@ describe.skipIf(!online)('Pingu works with Word, PowerPoint, Excel and PDF files
     const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'make files'); await ex.runUntilIdle(540000); await ex.stop();
     const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
     expect(out[0].value).toEqual(['Plan', 'Ship in May.']);
-    expect(out[0].installed).toMatch(/^python-docx installed for this run\. Python restarted/);
+    expect(out[0].environment.installed).toEqual({ 'imported by the code': ['python-docx'] });   // installed before the code ran
     expect(out[1].value).toEqual(['Q3', 'Up 4%']);
     expect(out[2].value).toEqual([['Region', 'Sales'], ['West', 12], [null, '=SUM(B2:B2)']]);
-    expect(out[3]).toMatchObject({ value: 'pypdf', installed: expect.stringMatching(/^pypdf installed/) });
+    expect(out[3]).toMatchObject({ value: 'pypdf', environment: { installed: { 'imported by the code': ['pypdf'] } } });
     expect(out[4].value).toMatch(/Revenue rose 4%/);
-    expect(out[4].installed).toBeUndefined();
+    expect(out[4].environment).toBeUndefined();   // nothing new to install
     const files = (await c.sql(`SELECT path FROM workspace.files WHERE root_run_id = $1 ORDER BY path`, [th])).rows.map((r: any) => r.path);
     expect(files).toEqual(['out/plan.docx', 'out/q3.pptx', 'out/r.pdf', 'out/sales.xlsx']);
     expect(fs.readdirSync(process.env.AGENTSQL_PYTHON_PACKAGES!).filter((f) => f.endsWith('.whl')).length).toBeGreaterThanOrEqual(8);

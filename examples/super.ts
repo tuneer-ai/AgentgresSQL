@@ -261,7 +261,7 @@ How you work:
 - Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
 - Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
 - Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. Keep intermediate work there with write_file, read_file and edit_file.
-- Python: use run_python for calculations, data work and building files. On the task's first call, list the packages it needs in requirements (e.g. pandas, matplotlib). The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
+- Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Memory: use recall for facts stored earlier. Store a fact with remember only if it will still be true and useful next time; never personal data or secrets.
@@ -356,8 +356,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       + '- Files: open(\'uploads/sales.csv\') reads a workspace file; every file the code writes (text or binary) is saved to the workspace. '
       + 'Write results to files instead of returning them.\n'
       + '- Result: the value of the last expression; print() output comes back as logs. Variables stay for later calls in the same task.\n'
-      + '- Packages: the standard library and those in requirements. The file libraries load when imported: openpyxl (Excel), '
-      + 'docx (python-docx: Word), pptx (python-pptx: PowerPoint), pypdf (reading PDFs), xlsxwriter, PIL.\n'
+      + '- Packages: installed before the code runs, from what it imports (pandas, numpy, matplotlib, openpyxl, docx for Word, pptx for PowerPoint, '
+      + 'pypdf, PIL and other common libraries) and from the task\'s files; anything else, list in requirements. Then the sandbox locks down.\n'
       + '- Output in one call, with import filekit (help(filekit.save_pptx) shows the arguments):\n'
       + '  documents: save_pdf, save_docx or save_html(path, markdown, title=...);\n'
       + '  spreadsheets: save_xlsx(path, {\'Sheet\': rows}), where cells starting with = are formulas;\n'
@@ -370,8 +370,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'script', type: 'string', required: false, description: 'A script to run instead of code: skill:<skill>/<path> for a skill\'s script, or a workspace path' },
       { name: 'input', type: 'string', required: false, description: 'A value the code reads as the variable input, e.g. a file path for a script. Never file contents: the code opens files itself.' },
       { name: 'requirements', type: 'array', items: { type: 'string' }, required: false,
-        description: 'Packages the task needs, e.g. ["pandas", "matplotlib"] or ["tabulate==0.9.0"]. Give them on the first call of the task: '
-          + 'they are installed once, and every later call runs with them. The result\'s environment lists what was installed and what couldn\'t be, and why.' }],
+        description: 'Extra packages from PyPI, e.g. ["humanize"] or ["tabulate==0.9.0"]. Common libraries your code imports are installed without this. '
+          + 'Installed once for the task; every later call runs with them. The result\'s environment lists what was installed and what couldn\'t be, and why.' }],
     sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', requirements_param: 'requirements', files: {
       read: 'SELECT path, content, encoding FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
       write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)' },
