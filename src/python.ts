@@ -208,7 +208,14 @@ for await (const line of rl) {
     if (files) filesIn(files);
     const input = py.toPy(req.input ?? null);
     g.set('input', input); g.set('args', input);
-    const r = py.runPython(req.code, { globals: g });
+    let r;
+    try { r = py.runPython(req.code, { globals: g }); }
+    catch (e) {
+      // a script body ending in "return result" (models write them as if inside a function): run it as one
+      if (!/'return' outside function/.test(String(e && e.message))) throw e;
+      const body = req.code.split('\n').map((l) => '    ' + l).join('\n');
+      r = py.runPython('def __agentsql_main():\n' + body + '\n__agentsql_main()', { globals: g });
+    }
     const json = toJson(r);
     if (r && typeof r.destroy === 'function') r.destroy();
     if (files) out = JSON.parse(filesOut(files));
