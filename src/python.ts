@@ -157,34 +157,47 @@ def __agentsql_json(v):
     return json.dumps(v, default=str)
 import os as _os, shutil as _shutil, base64 as _b64
 _MAX_OUT = 20 * 1024 * 1024
+_files_state = {}
 def __agentsql_files_in(files):
-    # the task's files, in a folder of their own that the code runs in: text, or {"base64": ...} for binary
+    # the task's files, in a folder of their own that the code runs in: text, or {"base64": ...} for binary. Each
+    # file's size, modification time and kind are noted, so afterwards only the files the code created or changed
+    # are read back (a workspace with a large PDF isn't re-encoded on every call)
     _shutil.rmtree('/work', ignore_errors=True)
     _os.makedirs('/work')
+    _files_state.clear()
     for p, c in json.loads(files).items():
         full = _os.path.join('/work', p)
         _os.makedirs(_os.path.dirname(full), exist_ok=True)
+        binary = isinstance(c, dict)
         with open(full, 'wb') as f:
-            f.write(_b64.b64decode(c['base64']) if isinstance(c, dict) else c.encode('utf-8'))
+            f.write(_b64.b64decode(c['base64']) if binary else c.encode('utf-8'))
+        st = _os.stat(full)
+        _files_state[p] = (st.st_size, st.st_mtime_ns, binary)
     _os.chdir('/work')
-def __agentsql_files_out(files):
-    # files the code created or changed (binary ones as base64), then the folder is cleared for the next call
-    before = json.loads(files); changed = {}; skipped = []
+def __agentsql_files_out():
+    # files the code created or changed (binary ones as base64; a file that came in as binary stays binary),
+    # then the folder is cleared for the next call
+    changed = {}; skipped = []
     for root, _, names in _os.walk('/work'):
         for n in names:
             full = _os.path.join(root, n); rel = _os.path.relpath(full, '/work')
+            st = _os.stat(full); was = _files_state.get(rel)
+            if was and was[0] == st.st_size and was[1] == st.st_mtime_ns:
+                continue
+            if st.st_size > _MAX_OUT:
+                skipped.append(rel); continue
             with open(full, 'rb') as f:
                 data = f.read()
-            if len(data) > _MAX_OUT:
-                skipped.append(rel); continue
-            try:
-                v = data.decode('utf-8')
-            except UnicodeDecodeError:
-                v = {'base64': _b64.b64encode(data).decode('ascii')}
-            if before.get(rel) != v:
-                changed[rel] = v
+            v = None
+            if not (was and was[2]):
+                try:
+                    v = data.decode('utf-8')
+                except UnicodeDecodeError:
+                    pass
+            changed[rel] = v if v is not None else {'base64': _b64.b64encode(data).decode('ascii')}
     _os.chdir('/')
     _shutil.rmtree('/work', ignore_errors=True)
+    _files_state.clear()
     return json.dumps({'changed': changed, 'skipped': skipped})
 ` + '`' + String.raw`);
 const toJson = py.globals.get('__agentsql_json');
@@ -218,18 +231,18 @@ for await (const line of rl) {
     }
     const json = toJson(r);
     if (r && typeof r.destroy === 'function') r.destroy();
-    if (files) out = JSON.parse(filesOut(files));
+    if (files) out = JSON.parse(filesOut());
     send({ id: req.id, ok: true, value: JSON.parse(json), logs, ...(out ? { files: out } : {}) });
   } catch (e) {
     const msg = String(e && e.message || e).trim().split('\n').filter(Boolean);
     // sys.exit() / exit() with no code or 0: the script finished
     if (msg.some((l) => /^SystemExit(: (0|None))?$/.test(l.trim()))) {
-      if (files && !out) { try { out = JSON.parse(filesOut(files)); } catch {} }
+      if (files && !out) { try { out = JSON.parse(filesOut()); } catch {} }
       send({ id: req.id, ok: true, value: null, logs, ...(out ? { files: out } : {}) });
       continue;
     }
     // files written before the error are kept too: a long script that fails at the end shouldn't lose them
-    if (files && !out) { try { out = JSON.parse(filesOut(files)); } catch {} }
+    if (files && !out) { try { out = JSON.parse(filesOut()); } catch {} }
     // the error's own line: Pyodide adds advice after some ("See https://pyodide.org/...", how to install a
     // package) that doesn't apply in the sandbox and would send a model the wrong way
     const errLine = [...msg].reverse().find((l) => /^\w*(Error|Exception)\b/.test(l)) ?? msg[msg.length - 1] ?? 'error';
