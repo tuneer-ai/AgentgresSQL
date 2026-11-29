@@ -116,6 +116,33 @@ describe('every tool, called the way models call it', () => {
     ok(s);
   }, 120000);
 
+  it('attached PDF and Word files come with their text; "null" for an optional argument is dropped; a body ending in return runs', async () => {
+    // a PDF made by filekit, and a minimal .docx
+    const made = await calls([{ name: 'run_python', args: { code: [
+      'import filekit, zipfile',
+      "filekit.save_pdf('paper.pdf', '# Findings\\n\\nHuman development rose in **Kenya**.', title='Paper')",
+      "z = zipfile.ZipFile('memo.docx', 'w'); z.writestr('[Content_Types].xml', '<Types/>')",
+      "z.writestr('word/document.xml', '<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>Budget &amp; plan</w:t></w:r></w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:body></w:document>'); z.close()",
+      "'ok'"].join('\n') } }]);
+    ok(made);
+    const [pdf, docx] = (await c.sql(`SELECT content FROM workspace.files WHERE path IN ('paper.pdf', 'memo.docx') ORDER BY path DESC`)).rows.map((r: any) => r.content);
+    const th = await c.startThread(SUPER_AGENT);
+    const ctx = { client: c, opts: {} } as any;
+    expect(await ACTIONS.attach_file({ thread_id: th, name: 'paper.pdf', content: pdf, encoding: 'base64' }, ctx))
+      .toMatchObject({ path: 'uploads/paper.pdf', text_path: 'uploads/paper.pdf.txt' });
+    expect(await ACTIONS.attach_file({ thread_id: th, name: 'memo.docx', content: docx, encoding: 'base64' }, ctx))
+      .toMatchObject({ text_path: 'uploads/memo.docx.txt' });
+    const text = async (p: string) => (await c.sql(`SELECT content FROM workspace.files WHERE root_run_id = $1 AND path = $2`, [th, p])).rows[0].content;
+    expect(await text('uploads/paper.pdf.txt')).toMatch(/Findings[\s\S]*Human development rose in Kenya/);
+    expect(await text('uploads/memo.docx.txt')).toBe('Budget & plan\nSecond line');
+    const s = await calls([
+      { name: 'run_python', args: { code: 'print(1)', input: 'null' } },
+      { name: 'run_python', args: { code: 'rows = [1, 2, 3]\nresult = sum(rows)\nreturn result' } },
+    ]);
+    ok(s);
+    expect(s[1].result.value).toBe(6);
+  }, 180000);
+
   it('past chats: search them and read one', async () => {
     const first = await c.startThread(SUPER_AGENT);
     await c.sendMessage(first, 'Remember the Denver company count');
