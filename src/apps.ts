@@ -115,7 +115,7 @@ export function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, un
   }
   if (op === 'delete') return { sql: `DELETE FROM ${table} WHERE ${keyWhere()} RETURNING *`, params, op };
   if (op === 'get') return { sql: `SELECT * FROM ${table} WHERE ${keyWhere()} LIMIT 1`, params, op };
-  if (op === 'list') {
+  if (op === 'list' || op === 'claim') {
     // an omitted (or null) parameter doesn't filter
     const where = Object.entries(t.filter ?? {}).map(([c, v]) => [c, valueOf(v)] as const)
       .filter(([, v]) => v !== undefined && v !== null).map(([c, v]) => eq(c, v));
@@ -136,6 +136,18 @@ export function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, un
       if (within !== undefined && within !== null) where.push(`${dist} <= $${push(Number(within))}::float8`);
     }
     const order = t.order_by ? ` ORDER BY ${ident(t.order_by)}${t.descending ? ' DESC' : ''}` : dist ? ` ORDER BY ${dist}` : '';
+    if (op === 'claim') {
+      // the row: the first that matches, skipping rows another call is taking at this moment; then change it
+      where.push(...Object.entries(t.when ?? {}).map(([c, v]) => eq(c, valueOf(v))));
+      const sets = [...setPairs().map(([c, v]) => `${ident(c)} = ${bind(c, v)}`),
+        ...Object.entries<string>(t.compute ?? {}).map(([c, e]) => `${ident(c)} = (${expr(e)})::${cols.get(c)?.type ?? 'text'}`)];
+      const key = (def.columns.filter((c) => c.primary_key).map((c) => c.name));
+      if (!key.length) throw new EntityError('definition', `${tool.name}: entity ${def.name} has no key to claim rows by`);
+      // the picked row's columns get names of their own, so compute expressions can't mistake them for the row's
+      const on = key.map((k, i) => `x.${ident(k)} = pick._pick_${i}`).join(' AND ');
+      return { sql: `WITH pick AS (SELECT ${key.map((k, i) => `${ident(k)} AS _pick_${i}`).join(', ')}${dist ? `, ${dist} AS _pick_d` : ''} FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order} LIMIT 1 FOR UPDATE SKIP LOCKED)
+        UPDATE ${table} x SET ${sets.join(', ')} FROM pick WHERE ${on} RETURNING x.*${dist ? ', round(pick._pick_d::numeric, 2) AS distance_km' : ''}`, params, op };
+    }
     const limit = Math.min(Math.max(Number(t.limit) || 100, 1), 1000);
     const select = dist ? `*, round(${dist}::numeric, 2) AS distance_km` : '*';
     return { sql: `SELECT ${select} FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order} LIMIT ${limit}`, params, op };
@@ -151,6 +163,10 @@ export class EntityToolAdapter {
     try {
       const { sql, params, op } = entitySql(tool, def, args ?? {});
       const rows = await asApp(ctx.db, ctx.run, tool.side_effect !== 'write', async (q) => (await q(sql, params)).rows);
+      if (op === 'claim') {
+        if (!rows.length) return { ok: false, error: { class: 'not_found', retryable: false, message: `${tool.name}: no ${def.name} to take right now (none matches, or you may not change those that do)` } };
+        return { ok: true, result: rows[0] };
+      }
       if (op === 'get' || op === 'update' || op === 'delete') {
         if (!rows.length) {
           return { ok: false, error: { class: 'not_found', retryable: false,
@@ -173,6 +189,10 @@ export function entityError(e: unknown): { class: string; message: string; retry
     return { class: 'config', retryable: false,
       message: 'entity tools run as the agentsql_app role, and this connection\'s role may not switch to it: GRANT agentsql_app TO <the executor\'s role>' };
   }
+  // a column's allowed values or bounds
+  const chk = /violates check constraint "([^"]+)"/i.exec(msg);
+  if (chk) return { class: 'invalid_args', message: `not allowed: a value would be outside what its column allows (${chk[1].replace(/_check\d*$/, '')}: its allowed values, min or max)`, retryable: false };
+  if (/violates not-null constraint/i.test(msg)) return { class: 'invalid_args', message: `missing a value: ${/column "([^"]+)"/.exec(msg)?.[1] ?? ''} is required`, retryable: false };
   // what row-level security refused, said plainly
   if (/row-level security/i.test(msg)) return { class: 'not_allowed', message: `not allowed: ${msg}`, retryable: false };
   return { class: 'sql', message: msg, retryable: false };

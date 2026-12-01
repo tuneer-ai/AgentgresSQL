@@ -91,7 +91,7 @@ describe('values, guards and computed values', () => {
     expect(await bad({ op: 'update', compute: { paid: `set_config('role', 'postgres', false)::numeric` } })).toMatch(/AS112: .*calls set_config/);
     expect(await bad({ op: 'update', compute: { paid: 'hours * :nope' } })).toMatch(/:nope is not one of its parameters/);
     expect(await bad({ op: 'update', set: { total: 5 } })).toMatch(/total is computed from other columns/);
-    expect(await bad({ op: 'list', when: { status: 'open' } }, [])).toMatch(/when = \{column: value\} is for update, delete and get/);
+    expect(await bad({ op: 'list', when: { status: 'open' } }, [])).toMatch(/when = \{column: value\} is for update, delete, get and claim/);
     expect(await bad({ op: 'list', near: { lat: 1, lng: 2, lat_column: 'nope', lng_column: 'lng' } }, [])).toMatch(/lat_column and lng_column are columns/);
     expect(await err(`SELECT agentsql.create_entity('x', '[{"name":"a","type":"numeric","computed":"now()"}]', 'd', 'work', 'true')`))
       .toMatch(/a computed value uses only the row's own columns/);

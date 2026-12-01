@@ -155,15 +155,15 @@ describe('entity tools and actions', () => {
     const r = await call('mallory', [{ tool: 'open_for', args: { title: 'x', owner: 'alice' } }, { tool: 'open_ticket', args: { title: 'mine', priority: 'urgent' } }], 'other');
     expect(r.out[0]).toMatchObject({ status: 'failed', error: 'not_allowed' });
     expect(r.out[0].message).toMatch(/row-level security/);
-    expect(r.out[1]).toMatchObject({ status: 'failed', error: 'sql' });
-    expect(r.out[1].message).toMatch(/check constraint/);
+    expect(r.out[1]).toMatchObject({ status: 'failed', error: 'invalid_args' });
+    expect(r.out[1].message).toMatch(/outside what its column allows \(ticket_priority: its allowed values, min or max\)/);
     expect((await call('alice', [{ tool: 'my_tickets' }])).out[0].result.map((x: any) => x.title)).toEqual(['Export slow', 'Login broken']);
   });
 
   it('refuses entity tools that don\'t make sense', async () => {
     const mk = (target: unknown, params: unknown = [{ name: 'id', type: 'string' }]) =>
       err(`SELECT agentsql.create_action('bad', 'ticket', 'entity', $1::jsonb, 'bad', NULL, $2::jsonb)`, [JSON.stringify(params), JSON.stringify(target)]);
-    expect(await mk({ op: 'drop' })).toMatch(/AS103: entity tool bad: op is insert, update, delete, get or list/);
+    expect(await mk({ op: 'drop' })).toMatch(/AS103: entity tool bad: op is insert, update, delete, get, list or claim/);
     expect(await mk({ op: 'update', set: { nope: 1 } })).toMatch(/AS103: entity tool bad: entity ticket has no column nope/);
     expect(await mk({ op: 'update', set: { id: ':id' } })).toMatch(/the key \(id\) can't be changed/);
     expect(await mk({ op: 'update', set: { title: ':missing' } })).toMatch(/:missing is not one of its parameters/);

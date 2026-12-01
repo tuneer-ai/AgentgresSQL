@@ -150,6 +150,14 @@ BEGIN
     dsql := dsql || format(' CHECK (%I IN (%s))', n, chk);
     out := out || jsonb_build_object('check_in', c->'check_in');
   END IF;
+  -- min / max: bounds a number may not cross (stock never below 0, a rating from 1 to 5)
+  IF c ? 'min' OR c ? 'max' THEN
+    IF t !~ '^(integer|bigint|smallint|real|double precision|numeric.*)$' OR (c ? 'min' AND jsonb_typeof(c->'min') <> 'number') OR (c ? 'max' AND jsonb_typeof(c->'max') <> 'number') THEN
+      PERFORM agentsql.raise('AS110', format('entity %s: column %s: min and max are numbers, for a number column', p_entity, n));
+    END IF;
+    IF c ? 'min' THEN dsql := dsql || format(' CHECK (%I >= %s)', n, (c->>'min')::numeric); out := out || jsonb_build_object('min', c->'min'); END IF;
+    IF c ? 'max' THEN dsql := dsql || format(' CHECK (%I <= %s)', n, (c->>'max')::numeric); out := out || jsonb_build_object('max', c->'max'); END IF;
+  END IF;
   -- a computed column: a value from the row's other columns, kept up to date by Postgres
   IF c->>'computed' IS NOT NULL THEN
     PERFORM agentsql.check_app_expr(c->>'computed', format('entity %s: column %s: the computed value', p_entity, n));
@@ -369,10 +377,12 @@ BEGIN
 
   -- entity tools
   op := lower(coalesce(p_target->>'op', ''));
-  IF op NOT IN ('insert', 'update', 'delete', 'get', 'list') THEN
-    PERFORM agentsql.raise('AS103', format('entity tool %s: op is insert, update, delete, get or list', p_name));
+  -- claim: take the first matching row (by order_by, or the nearest with near) that nobody else is taking,
+  -- and change it in the same statement: dispatch, queues, booking a slot, picking stock
+  IF op NOT IN ('insert', 'update', 'delete', 'get', 'list', 'claim') THEN
+    PERFORM agentsql.raise('AS103', format('entity tool %s: op is insert, update, delete, get, list or claim', p_name));
   END IF;
-  IF (op IN ('insert', 'update', 'delete')) <> (p_side_effect = 'write') THEN
+  IF (op IN ('insert', 'update', 'delete', 'claim')) <> (p_side_effect = 'write') THEN
     PERFORM agentsql.raise('AS103', format('entity tool %s: %s is side_effect = %s', p_name, op, CASE WHEN op IN ('get', 'list') THEN 'read' ELSE 'write' END));
   END IF;
   SELECT array_agg(c->>'name') INTO cols FROM jsonb_array_elements(e->'columns') c;
@@ -380,21 +390,21 @@ BEGIN
   SELECT coalesce(array_agg(p->>'name'), '{}') INTO pnames FROM jsonb_array_elements(coalesce(p_params, '[]')) p;
   tgt := jsonb_build_object('op', op);
   -- set: column → ":param", a value, "$viewer" (whoever calls) or "$now"
-  IF op IN ('insert', 'update') THEN
+  IF op IN ('insert', 'update', 'claim') THEN
     IF (jsonb_typeof(p_target->'set') IS DISTINCT FROM 'object' OR p_target->'set' = '{}')
        AND (op = 'insert' OR jsonb_typeof(p_target->'compute') IS DISTINCT FROM 'object' OR p_target->'compute' = '{}') THEN
       PERFORM agentsql.raise('AS103', format('entity tool %s: %s needs set = {column: ":param", a value, "$viewer" or "$now"}', p_name, op));
     END IF;
     FOR k, v IN SELECT * FROM jsonb_each(coalesce(p_target->'set', '{}')) LOOP
       PERFORM agentsql.entity_tool_value(p_name, p_entity, e, cols, pnames, k, v, 'set');
-      IF op = 'update' AND k = ANY (pk) THEN PERFORM agentsql.raise('AS103', format('entity tool %s: the key (%s) can''t be changed', p_name, k)); END IF;
+      IF op IN ('update', 'claim') AND k = ANY (pk) THEN PERFORM agentsql.raise('AS103', format('entity tool %s: the key (%s) can''t be changed', p_name, k)); END IF;
     END LOOP;
     IF p_target ? 'set' THEN tgt := tgt || jsonb_build_object('set', p_target->'set'); END IF;
   END IF;
   -- compute (update): column → an expression over the row's columns and parameters
   IF p_target ? 'compute' THEN
-    IF op <> 'update' OR jsonb_typeof(p_target->'compute') <> 'object' THEN
-      PERFORM agentsql.raise('AS103', format('entity tool %s: compute = {column: expression} is for update', p_name));
+    IF op NOT IN ('update', 'claim') OR jsonb_typeof(p_target->'compute') <> 'object' THEN
+      PERFORM agentsql.raise('AS103', format('entity tool %s: compute = {column: expression} is for update and claim', p_name));
     END IF;
     FOR k, v IN SELECT * FROM jsonb_each(p_target->'compute') LOOP
       PERFORM agentsql.entity_tool_value(p_name, p_entity, e, cols, pnames, k, '"x"', 'compute');
@@ -416,8 +426,8 @@ BEGIN
   END IF;
   -- when (update, delete, get): only if the row is in this state, checked in the same statement
   IF p_target ? 'when' THEN
-    IF op NOT IN ('update', 'delete', 'get') OR jsonb_typeof(p_target->'when') <> 'object' THEN
-      PERFORM agentsql.raise('AS103', format('entity tool %s: when = {column: value} is for update, delete and get', p_name));
+    IF op NOT IN ('update', 'delete', 'get', 'claim') OR jsonb_typeof(p_target->'when') <> 'object' THEN
+      PERFORM agentsql.raise('AS103', format('entity tool %s: when = {column: value} is for update, delete, get and claim', p_name));
     END IF;
     FOR k, v IN SELECT * FROM jsonb_each(p_target->'when') LOOP
       PERFORM agentsql.entity_tool_value(p_name, p_entity, e, cols, pnames, k, v, 'when');
@@ -425,7 +435,7 @@ BEGIN
     tgt := tgt || jsonb_build_object('when', p_target->'when');
   END IF;
   -- list: equality filters (an omitted optional parameter doesn't filter), text search, distance
-  IF op = 'list' THEN
+  IF op IN ('list', 'claim') THEN
     IF p_target ? 'filter' THEN
       IF jsonb_typeof(p_target->'filter') <> 'object' THEN PERFORM agentsql.raise('AS103', format('entity tool %s: filter = {column: ":param" or a value}', p_name)); END IF;
       FOR k, v IN SELECT * FROM jsonb_each(p_target->'filter') LOOP
@@ -458,7 +468,9 @@ BEGIN
       IF NOT (p_target->>'order_by') = ANY (cols) THEN PERFORM agentsql.raise('AS103', format('entity tool %s: order_by is a column of %s', p_name, p_entity)); END IF;
       tgt := tgt || jsonb_build_object('order_by', p_target->>'order_by', 'descending', coalesce((p_target->>'descending')::boolean, false));
     END IF;
-    tgt := tgt || jsonb_build_object('limit', least(greatest(coalesce((p_target->>'limit')::int, 100), 1), 1000));
+    IF op = 'list' THEN tgt := tgt || jsonb_build_object('limit', least(greatest(coalesce((p_target->>'limit')::int, 100), 1), 1000));
+    ELSIF p_target ? 'search' OR p_target ? 'limit' THEN PERFORM agentsql.raise('AS103', format('entity tool %s: claim takes one row: no search or limit', p_name));
+    END IF;
   END IF;
   SELECT string_agg(k2, ', ') INTO k FROM jsonb_object_keys(p_target) k2
     WHERE k2 NOT IN ('op', 'set', 'compute', 'when', 'filter', 'search', 'near', 'order_by', 'descending', 'limit', 'key');
@@ -526,8 +538,11 @@ BEGIN
     IF jsonb_typeof(args->'columns') IS DISTINCT FROM 'array' OR jsonb_array_length(args->'columns') = 0 THEN
       RETURN 'columns: a list of {name, type}';
     END IF;
-    IF args ? 'access' AND args->>'access' NOT IN ('owner', 'shared', 'read_only') THEN
-      RETURN 'access: owner (each person sees and changes their own rows), shared (everyone sees and changes every row) or read_only (everyone sees, nobody changes)';
+    IF args ? 'access' AND args->>'access' NOT IN ('owner', 'shared', 'read_only', 'custom') THEN
+      RETURN 'access: owner (each person sees and changes their own rows), shared (everyone sees and changes every row), read_only (everyone sees, nobody changes) or custom (who_can_see, who_can_change)';
+    END IF;
+    IF (args ? 'who_can_see' OR args ? 'who_can_change') AND args->>'access' IS DISTINCT FROM 'custom' THEN
+      RETURN 'who_can_see and who_can_change go with access custom';
     END IF;
     SELECT x.owner INTO other_owner FROM agentsql.entities x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.version DESC LIMIT 1;
     IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name THEN
@@ -539,8 +554,8 @@ BEGIN
   ELSE
     e := agentsql.entity_def(r.tenant_id, args->>'entity');
     IF e IS NULL THEN RETURN format('entity: no entity "%s" (define it first with define_entity)', coalesce(args->>'entity', '')); END IF;
-    IF lower(coalesce(args->>'op', '')) NOT IN ('insert', 'update', 'delete', 'get', 'list') THEN
-      RETURN 'op: insert, update, delete, get or list';
+    IF lower(coalesce(args->>'op', '')) NOT IN ('insert', 'update', 'delete', 'get', 'list', 'claim') THEN
+      RETURN 'op: insert, update, delete, get, list or claim';
     END IF;
     IF EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.built_by_agent IS DISTINCT FROM a.name) THEN
       RETURN format('a tool named %s already exists and isn''t one you defined; choose another name', nm);
@@ -573,7 +588,7 @@ BEGIN
     cols := cols || jsonb_strip_nulls(jsonb_build_object('name', c->>'name', 'type', c->>'type',
               'not_null', CASE WHEN coalesce((c->>'required')::boolean, false) THEN true END,
               'primary_key', CASE WHEN coalesce((c->>'primary_key')::boolean, false) THEN true END,
-              'default', c->'default', 'check_in', coalesce(c->'allowed', c->'check_in'), 'description', c->>'description'));
+              'default', c->'default', 'check_in', coalesce(c->'allowed', c->'check_in'), 'computed', c->>'computed', 'min', c->'min', 'max', c->'max', 'description', c->>'description'));
   END LOOP;
   IF access = 'owner' THEN
     -- each row belongs to whoever made it
@@ -582,7 +597,13 @@ BEGIN
     END IF;
     rd := 'owner = agentsql_app.viewer()'; wr := rd;
   ELSIF access = 'shared' THEN rd := 'true'; wr := 'true';
-  ELSE rd := 'true'; wr := NULL;
+  ELSIF access = 'read_only' THEN rd := 'true'; wr := NULL;
+  ELSE
+    -- custom: conditions over the row and agentsql_app.viewer() (checked like any app condition), e.g.
+    -- rider = agentsql_app.viewer() OR driver = agentsql_app.viewer() OR status = 'requested'
+    rd := nullif(btrim(coalesce(p_args->>'who_can_see', '')), '');
+    wr := nullif(btrim(coalesce(p_args->>'who_can_change', '')), '');
+    IF rd IS NULL THEN PERFORM agentsql.raise('AS103', 'access custom needs who_can_see (and who_can_change, unless nobody changes rows)'); END IF;
   END IF;
   -- a redefinition keeps what an earlier version added (the owner column) unless the model lists it
   SELECT * INTO e FROM agentsql.entities x WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.is_current;
@@ -627,9 +648,11 @@ BEGIN
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
   e := agentsql.entity_def(r.tenant_id, p_args->>'entity');
   IF jsonb_typeof(params) <> 'array' THEN PERFORM agentsql.raise('AS103', 'params: a list of {name, type}'); END IF;
-  target := jsonb_strip_nulls(jsonb_build_object('op', op, 'set', p_args->'set', 'compute', p_args->'compute', 'when', p_args->'when',
+  -- (only the top level loses its nulls: set {"claimed_by": null} clears a column)
+  SELECT coalesce(jsonb_object_agg(k2, v2), '{}') INTO target FROM jsonb_each(jsonb_build_object('op', op, 'set', p_args->'set', 'compute', p_args->'compute', 'when', p_args->'when',
                                                  'filter', p_args->'filter', 'search', p_args->'search', 'near', p_args->'near',
-                                                 'order_by', p_args->'order_by', 'descending', p_args->'descending', 'limit', p_args->'limit'));
+                                                 'order_by', p_args->'order_by', 'descending', p_args->'descending', 'limit', p_args->'limit')) x(k2, v2)
+  WHERE v2 IS NOT NULL AND jsonb_typeof(v2) <> 'null';
   -- the key, for the operations that find one row
   IF op IN ('update', 'delete', 'get') THEN
     FOR col IN SELECT x FROM jsonb_array_elements(e->'columns') x WHERE (x->>'primary_key')::boolean LOOP

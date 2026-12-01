@@ -216,31 +216,47 @@ export const DEFINE_CONNECTOR_TOOL: ToolDef = {
 /** Built-in (agent option build_apps): define an entity, a table with rows only their makers (or everyone) see. */
 export const DEFINE_ENTITY_TOOL: ToolDef = {
   name: 'define_entity', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define an entity: a kind of record an app keeps (tickets, orders, visits…), stored as a table in the database. '
-    + 'Each row gets an id; with access "owner" (the default) each person sees and changes only the rows they made. Use it when '
-    + 'the work needs records that last beyond this run. Defining one with the name of an entity you defined before adds the new '
-    + 'columns. Then define actions on it (define_action) to make, change and look up its rows.',
+  description: 'Define an entity: a kind of record an app keeps (tickets, orders, rides, bookings, products…), stored as a table in the database. '
+    + 'Each row gets an id. access says who sees and changes which rows, enforced by the database for every screen, action and automation: '
+    + 'owner (default: each person their own rows; an owner column is added), shared, read_only, or custom with who_can_see and who_can_change, '
+    + 'conditions over the row\'s columns and agentsql_app.viewer() (the person using the app), e.g. '
+    + '"rider = agentsql_app.viewer() OR driver = agentsql_app.viewer() OR status = \'requested\'". '
+    + 'Defining one with the name of an entity you defined before adds the new columns. Then define actions on it (define_action).',
   params_schema: { type: 'object', required: ['name', 'description', 'columns'], properties: {
     name: { type: 'string', description: 'snake_case, singular, e.g. ticket' },
     description: { type: 'string', description: 'What one row is' },
     columns: { type: 'array', description: 'Its fields (an id is added)', items: { type: 'object', required: ['name', 'type'], properties: {
       name: { type: 'string' },
-      type: { type: 'string', enum: ['text', 'integer', 'numeric', 'boolean', 'date', 'timestamptz', 'uuid', 'jsonb', 'text[]'] },
-      required: { type: 'boolean' }, default: { description: 'A value, or now() / current_date' },
-      allowed: { type: 'array', description: 'The only values it may take' }, description: { type: 'string' } } } },
-    access: { type: 'string', enum: ['owner', 'shared', 'read_only'],
-      description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes' } } },
+      type: { type: 'string', enum: ['text', 'integer', 'numeric', 'double precision', 'boolean', 'date', 'timestamptz', 'uuid', 'jsonb', 'text[]'],
+        description: 'double precision for coordinates (lat, lng)' },
+      required: { type: 'boolean' }, default: { description: 'A value, or now() / current_date / agentsql_app.viewer() (who made the row)' },
+      allowed: { type: 'array', description: 'The only values it may take (a status, a category)' },
+      computed: { type: 'string', description: 'Instead of stored: an expression over other columns, e.g. "price * quantity"' },
+      min: { type: 'number', description: 'The lowest value allowed (stock: 0)' }, max: { type: 'number', description: 'The highest value allowed' },
+      description: { type: 'string' } } } },
+    access: { type: 'string', enum: ['owner', 'shared', 'read_only', 'custom'],
+      description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes; custom: who_can_see / who_can_change' },
+    who_can_see: { type: 'string', description: 'custom: the condition a row meets for the viewer to see it' },
+    who_can_change: { type: 'string', description: 'custom: the condition for the viewer to change it (and for new rows); omit: nobody changes rows' } } },
 };
 
 /** Built-in (agent option build_apps): define a surface, a screen over actions, shown in Studio. */
 export const DEFINE_SURFACE_TOOL: ToolDef = {
   name: 'define_surface', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define a surface: a screen people use in Studio, built from components over actions you or others defined. '
-    + 'spec = {title, data, root}. data names read actions (get or list) as sources: {"tickets": {"action": "list_tickets", "args": {}}}. '
-    + 'root is a component: column/row/card {children, title?}; heading/text/badge {text}; table {rows: source, columns: [{field, label}], row_actions?}; '
-    + 'list {rows, title: field, subtitle?: field, badge?: field, row_actions?}; stat {label, rows, agg?: count|sum|avg|min|max, field?}; '
-    + 'form {action, fields?: [{name, label?, input?: text|textarea|number|checkbox|date|select, options?}], submit?, refresh?: [sources]}; '
-    + 'button {label, action, args?, refresh?, confirm?}. A row action is {label, action, args: {"id": "$row.id"}, refresh?, confirm?}. '
+  description: 'Define a surface: a screen people use in Studio (and full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
+    + 'spec = {title, data, root}. data names read actions (get or list, or read connectors) as sources: {"rides": {"action": "my_rides", "args": {}}}; '
+    + 'screens update live when rows of those entities change; add "every": seconds to reload a connector source on a timer. '
+    + 'root is a component: column/row/card {children, title?}; heading/text/badge {text}; '
+    + 'table {rows: source, columns: [{field, label}], row_actions?}; list {rows, title: field, subtitle?, badge?, row_actions?}; '
+    + 'cards {rows, title: field, subtitle?, badge?, fields?: [{field, label}], steps?: {field, steps: [values in order]}, row_actions?} (best on phones); '
+    + 'steps {rows, field, steps: [values in order]} (a status stepper for the first row); '
+    + 'map {rows, lat?: field, lng?: field, label?: field, color?: field, also?: [{rows, lat?, lng?, label?, color?}], row_actions?, height?}; '
+    + 'stat {label, rows, agg?: count|sum|avg|min|max, field?}; '
+    + 'form {action, fields?: [{name, label?, input?: text|textarea|number|checkbox|date|select, options?}], args?, submit?, refresh?}; '
+    + 'button {label, action, args?, refresh?, confirm?, kind?: danger}. '
+    + 'A row action is {label, action, args: {"id": "$row.id"}, refresh?, confirm?, then?}; parameters the action requires that args don\'t give are asked for inline. '
+    + 'Arg values: a value, "$row.<field>", or "$here.lat" / "$here.lng" (where the person is, from their device). '
+    + 'then: {action, args} called with the first call\'s result ("$result.<path>"), e.g. a connector, then save what it returned. '
     + 'Text is shown as plain text. Everything runs as the person using the screen, on the rows they may see. '
     + 'A surface someone pinned isn\'t replaced: your new version waits for them to accept it.',
   params_schema: { type: 'object', required: ['name', 'description', 'spec'], properties: {
@@ -252,18 +268,28 @@ export const DEFINE_SURFACE_TOOL: ToolDef = {
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
 export const DEFINE_ACTION_TOOL: ToolDef = {
   name: 'define_action', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define an action on an entity: a tool that makes (insert), changes (update), deletes (delete), fetches (get) or lists '
-    + '(list) its rows. It runs for whoever calls it, on the rows they may see. In set and filter, ":name" is a parameter of the '
-    + 'action (added for you, typed from the column) and anything else is a fixed value. update, delete and get find the row by '
-    + 'its id. You can call the action from your next turn.',
+  description: 'Define an action on an entity: a tool that makes (insert), changes (update), deletes (delete), fetches (get), lists (list) '
+    + 'or claims (claim) its rows. It runs for whoever calls it, on the rows they may see and change. In set, when and filter, ":name" is a '
+    + 'parameter of the action (added for you, typed from the column), "$viewer" is the person calling, "$now" the time, anything else a fixed value. '
+    + 'update, delete and get find the row by its id. when = {column: value}: only if the row is in that state (a state machine: '
+    + 'accept only a requested ride, ship only a paid order), checked in the same statement, so two people can\'t both do it. '
+    + 'compute = {column: expression} for update and claim, over the row and :params ("stock - :quantity", "price * 1.1"). '
+    + 'list: filter, search {columns, query: ":q"}, near {lat: ":lat", lng: ":lng", lat_column, lng_column, within_km?} (nearest first, adds distance_km), order_by, limit. '
+    + 'claim: take the first row matching filter/when (or the nearest, with near; or by order_by) that no one else is taking at that moment, '
+    + 'and change it with set/compute: dispatch the nearest available driver, take the next ticket in a queue, book a free slot, pick stock. '
+    + 'You can call the action from your next turn.',
   params_schema: { type: 'object', required: ['name', 'description', 'entity', 'op'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. close_ticket' },
     description: { type: 'string', description: 'What it does, for whoever calls it' },
     entity: { type: 'string' },
-    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list'] },
-    set: { type: 'object', description: 'insert, update: {column: ":param" or a value}' },
-    filter: { type: 'object', description: 'list: {column: ":param" or a value}; an omitted parameter doesn\'t filter' },
-    order_by: { type: 'string', description: 'list: a column' }, descending: { type: 'boolean' },
+    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list', 'claim'] },
+    set: { type: 'object', description: 'insert, update, claim: {column: ":param", "$viewer", "$now" or a value}' },
+    compute: { type: 'object', description: 'update, claim: {column: expression}' },
+    when: { type: 'object', description: 'update, delete, get, claim: {column: value or ":param"}: the state the row must be in' },
+    filter: { type: 'object', description: 'list, claim: {column: ":param", "$viewer" or a value}; an omitted parameter doesn\'t filter' },
+    search: { type: 'object', description: 'list: {columns: [text columns], query: ":q"}' },
+    near: { type: 'object', description: 'list, claim: {lat: ":lat", lng: ":lng", lat_column, lng_column, within_km?: number or ":param"}' },
+    order_by: { type: 'string', description: 'list, claim: a column' }, descending: { type: 'boolean' },
     limit: { type: 'integer', description: 'list: at most this many rows (default 100)' },
     params: { type: 'array', description: 'Optional: parameters with descriptions (others are added for you)', items: { type: 'object',
       required: ['name'], properties: { name: { type: 'string' }, type: { type: 'string' }, required: { type: 'boolean' }, description: { type: 'string' } } } } } },
