@@ -162,7 +162,7 @@ BEGIN
               AND s.tool_name IS DISTINCT FROM 'search_feed'
               AND s.tool_name IS DISTINCT FROM 'build_tool'       -- nor building one (it exists next time)
               AND s.tool_name IS DISTINCT FROM 'write_skill' AND s.tool_name IS DISTINCT FROM 'create_agent'
-              AND s.tool_name IS DISTINCT FROM 'define_entity' AND s.tool_name IS DISTINCT FROM 'define_action' AND s.tool_name IS DISTINCT FROM 'define_surface'
+              AND s.tool_name IS DISTINCT FROM 'define_entity' AND s.tool_name IS DISTINCT FROM 'define_action' AND s.tool_name IS DISTINCT FROM 'define_surface' AND s.tool_name IS DISTINCT FROM 'define_automation' AND s.tool_name IS DISTINCT FROM 'define_connector'
             ORDER BY s.seq, s.group_seq LOOP
     IF st.seq <> last_seq THEN
       g := g + 1; last_seq := st.seq;

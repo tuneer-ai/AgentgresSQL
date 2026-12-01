@@ -9,7 +9,7 @@ import { RefreshCw } from 'lucide-react';
 import { api } from './api';
 import { Badge, Btn, ErrorBox, Spinner, useToast } from './ui';
 
-type Call = { action: string; label?: string; args?: Record<string, unknown>; refresh?: string[]; confirm?: string };
+type Call = { action: string; label?: string; args?: Record<string, unknown>; refresh?: string[]; confirm?: string; then?: { action: string; args?: Record<string, unknown> } };
 type Comp = { type: string; [k: string]: any };
 type Source = { state: string; ok?: boolean; result?: any; error?: string; message?: string };
 type Surface = { name: string; version: number; title: string; description: string; spec: { title?: string; data?: Record<string, { action: string; args?: any }>; root: Comp };
@@ -52,12 +52,13 @@ export function SurfaceView({ name, version, compact }: { name: string; version?
   }, [s]);
   useEffect(() => { void load(); }, [load]);
 
-  const call = useCallback(async (c: Call, args: Record<string, unknown>) => {
+  const call = useCallback(async (c: Call, args: Record<string, unknown>, row?: Record<string, unknown>) => {
     if (!s) return false;
     if (c.confirm && !confirm(c.confirm)) return false;
     setBusy(c.action);
     try {
-      const r = await api.a<Source & { run_id: string }>('surface_call', { name: s.name, version: s.version, action: c.action, args });
+      const r = await api.a<Source & { run_id: string }>('surface_call', { name: s.name, version: s.version, action: c.action, args,
+        then: c.then ? { action: c.then.action, args: resolveArgs(c.then.args, row) } : undefined });
       if (r.state === 'waiting') toast(`${c.label ?? c.action}: waiting for an approval`);
       else if (r.state === 'pending') toast(`${c.label ?? c.action}: started; no executor has finished it yet`);
       else if (!r.ok) { toast(`${c.label ?? c.action}: ${r.message ?? r.error ?? 'failed'}`, 'bad'); return false; }
@@ -85,7 +86,7 @@ export function SurfaceView({ name, version, compact }: { name: string; version?
   </div>;
 }
 
-type Ctx = { data: Record<string, Source>; loading: Set<string>; busy: string | null; call: (c: Call, args: Record<string, unknown>) => Promise<boolean>; params: Record<string, any> };
+type Ctx = { data: Record<string, Source>; loading: Set<string>; busy: string | null; call: (c: Call, args: Record<string, unknown>, row?: Record<string, unknown>) => Promise<boolean>; params: Record<string, any> };
 
 function Render({ c, ctx }: { c: Comp; ctx: Ctx }): ReactNode {
   const kids = (c.children ?? []) as Comp[];
@@ -116,7 +117,7 @@ function SourceState({ src, ctx }: { src: string; ctx: Ctx }) {
 function RowActions({ actions, row, ctx }: { actions?: Call[]; row: any; ctx: Ctx }) {
   if (!actions?.length) return null;
   return <div className="sf-actions">{actions.map((a, i) =>
-    <Btn key={i} sm disabled={ctx.busy === a.action} onClick={() => void ctx.call(a, resolveArgs(a.args, row))}>{a.label ?? a.action}</Btn>)}</div>;
+    <Btn key={i} sm disabled={ctx.busy === a.action} onClick={() => void ctx.call(a, resolveArgs(a.args, row), row)}>{a.label ?? a.action}</Btn>)}</div>;
 }
 
 function Table({ c, ctx }: { c: Comp; ctx: Ctx }) {

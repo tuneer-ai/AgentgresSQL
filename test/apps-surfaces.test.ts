@@ -113,7 +113,7 @@ describe('using a surface', () => {
     expect(model.calls).toBe(before);   // the model was never called
     // the runs are the surface's agent's, tagged with the surface
     const runs = (await c.sql(`SELECT agent_name, tags->>'surface' AS surface, invoker FROM agentsql.runs ORDER BY created_at DESC LIMIT 1`)).rows[0];
-    expect(runs).toEqual({ agent_name: 'surface', surface: 'triage_queue', invoker: 'alice' });
+    expect(runs).toEqual({ agent_name: 'apps', surface: 'triage_queue', invoker: 'alice' });
   });
 
   it('calls only what the surface names, and still waits for approvals', async () => {
@@ -134,7 +134,7 @@ describe('using a surface', () => {
     try {
       expect(await as('carol', () => err(`SELECT agentsql.get_surface('triage_queue')`))).toMatch(/AS450: permission denied: carol needs VIEW on surface triage_queue/);
       await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW'], 'surface', 'triage_queue', 'carol')`);
-      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'surface', 'carol')`);
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'apps', 'carol')`);
       expect(await press('carol', 'triage_queue', 'list_tickets')).toMatchObject({ state: 'done', ok: false, error: 'blocked' });
       await c.sql(`SELECT agentsql.grant_privilege(ARRAY['EXECUTE'], 'tool', 'list_tickets', 'carol')`);
       expect(await press('carol', 'triage_queue', 'list_tickets')).toMatchObject({ state: 'done', ok: true, result: [] });

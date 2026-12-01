@@ -239,7 +239,7 @@ export function systemPrompt(ctx: RunContext): string {
   }
   const o = ctx.agent.options ?? {};
   const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent',
-    o.build_apps && 'define_entity, define_action, define_surface'].filter(Boolean) as string[];
+    o.build_apps && 'define_entity, define_action, define_surface, define_automation, define_connector'].filter(Boolean) as string[];
   if (can.length) {
     s += `\n\nYou may keep what you make for next time (${can.join(', ')}), unasked, when the request will clearly recur (it says so, `
       + 'or you followed a remembered plan) or you are about to repeat the same code or procedure. Keep it general; skip one-offs '

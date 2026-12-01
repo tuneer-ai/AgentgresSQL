@@ -80,7 +80,7 @@ BEGIN
   problem := NULL;
   SELECT * INTO tl FROM agentsql.tools x WHERE x.tenant_id = agentsql.tenant() AND x.name = a AND x.is_current;
   IF tl.name IS NULL THEN problem := format('no action %s', coalesce(quote_literal(a), '(none given)')); RETURN; END IF;
-  IF tl.entity IS NULL THEN problem := format('%s is not an action (a tool bound to an entity)', a); RETURN; END IF;
+  IF tl.entity IS NULL AND NOT tl.app THEN problem := format('%s is not an action (a tool bound to an entity) or a connector (a tool marked app)', a); RETURN; END IF;
   IF c ? 'args' THEN
     IF jsonb_typeof(c->'args') <> 'object' THEN problem := format('%s: args is an object', a); RETURN; END IF;
     FOR k, v IN SELECT * FROM jsonb_each(c->'args') LOOP
@@ -93,6 +93,11 @@ BEGIN
     problem := format('%s: refresh lists data sources (%s)', a, array_to_string(p_sources, ', ')); RETURN;
   END IF;
   IF NOT a = ANY (p_actions) THEN p_actions := p_actions || a; END IF;
+  -- then: what to call with the result ("$result.<path>" args)
+  IF c ? 'then' THEN
+    IF jsonb_typeof(c->'then') <> 'object' THEN problem := format('%s: then is {action, args}', a); RETURN; END IF;
+    SELECT x.p_actions, x.problem INTO p_actions, problem FROM agentsql.surface_problem_call((c->'then') - 'label' - 'refresh' - 'confirm' - 'then', p_sources, p_actions) x;
+  END IF;
 END $$;
 
 -- Check a spec. Returns {problem} or {actions, title}.
@@ -111,8 +116,8 @@ BEGIN
     IF src !~ '^[a-z_][a-z0-9_]{0,62}$' THEN RETURN jsonb_build_object('problem', format('data source name %s: lower-case letters, digits and _', quote_literal(src))); END IF;
     SELECT * INTO tl FROM agentsql.tools x WHERE x.tenant_id = agentsql.tenant() AND x.name = d->>'action' AND x.is_current;
     IF tl.name IS NULL THEN RETURN jsonb_build_object('problem', format('data source %s: no action %s', src, coalesce(quote_literal(d->>'action'), '(none given)'))); END IF;
-    IF tl.entity IS NULL OR tl.side_effect <> 'read' THEN
-      RETURN jsonb_build_object('problem', format('data source %s: %s must be a read action (a get or list action, or a read tool bound to an entity)', src, tl.name));
+    IF (tl.entity IS NULL AND NOT tl.app) OR tl.side_effect <> 'read' THEN
+      RETURN jsonb_build_object('problem', format('data source %s: %s must be a read action (a get or list action, a read tool bound to an entity, or a read connector)', src, tl.name));
     END IF;
     IF d ? 'args' AND (jsonb_typeof(d->'args') <> 'object'
          OR EXISTS (SELECT 1 FROM jsonb_each(d->'args') e WHERE NOT (tl.params_schema->'properties') ? e.key OR jsonb_typeof(e.value) NOT IN ('string', 'number', 'boolean', 'null'))) THEN
@@ -205,7 +210,7 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------- calling actions with no model
--- A surface's actions are called through runs of the tenant's "surface" agent, which has agent option
+-- A surface's actions are called through runs of the tenant's "apps" agent, which has agent option
 -- direct: its executor runs the one tool its input names ({"call": {"tool", "args"}}) and answers with
 -- the result, with no model. The gate lets a direct agent call any tool bound to an entity, and only
 -- with its caller's rights: the caller needs EXECUTE on the tool when grants are enforced, as if they
@@ -217,23 +222,29 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.models m WHERE m.tenant_id = agentsql.tenant() AND m.name = 'direct') THEN
     PERFORM agentsql.create_model('direct', 'direct', '{"note": "no model: runs of direct agents call one tool"}');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = 'surface') THEN
-    PERFORM agentsql.create_agent('surface', 'direct', 'Calls the action a surface asks for. No model.', '{}', NULL,
-                                  '{"direct": true, "max_steps": 3, "memory_mode": "off", "review_for_reuse": false}');
+  IF NOT EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = 'apps') THEN
+    PERFORM agentsql.create_agent('apps', 'direct', 'Calls the actions screens and automations ask for. No model.', '{}', NULL,
+                                  '{"direct": true, "max_steps": 4, "memory_mode": "off", "review_for_reuse": false}');
   END IF;
-  RETURN 'surface';
+  RETURN 'apps';
 END $$;
 
 -- Start a direct call of one action from a surface. The action must be one the surface names (data
 -- source, button, form or row action). Returns the run id; an executor runs it.
-CREATE OR REPLACE FUNCTION agentsql.call_surface_action(p_surface text, p_action text, p_args jsonb DEFAULT '{}', p_version int DEFAULT NULL)
+DROP FUNCTION IF EXISTS agentsql.call_surface_action(text, text, jsonb, int);
+CREATE OR REPLACE FUNCTION agentsql.call_surface_action(p_surface text, p_action text, p_args jsonb DEFAULT '{}', p_version int DEFAULT NULL, p_then jsonb DEFAULT NULL)
 RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE s jsonb := agentsql.get_surface(p_surface, p_version);
 BEGIN
   IF NOT (s->'actions') ? p_action THEN
     PERFORM agentsql.raise('AS117', format('surface %s doesn''t call %s', p_surface, p_action));
   END IF;
-  RETURN agentsql.run_agent(agentsql.surface_agent(), jsonb_build_object('call', jsonb_build_object('tool', p_action, 'args', coalesce(p_args, '{}'))),
+  -- what to call with the result: also one of the surface's own actions, so it adds no rights
+  IF p_then IS NOT NULL THEN
+    PERFORM agentsql.check_then(format('surface %s', p_surface), p_then);
+    IF NOT (s->'actions') ? (p_then->>'action') THEN PERFORM agentsql.raise('AS117', format('surface %s doesn''t call %s', p_surface, p_then->>'action')); END IF;
+  END IF;
+  RETURN agentsql.run_agent(agentsql.surface_agent(), jsonb_build_object('call', jsonb_strip_nulls(jsonb_build_object('tool', p_action, 'args', coalesce(p_args, '{}'), 'then', p_then))),
                             jsonb_build_object('memory', 'off', 'tags', jsonb_build_object('surface', p_surface, 'surface_version', s->'version')));
 END $$;
 

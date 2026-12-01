@@ -14,6 +14,8 @@ export interface ExecutorOptions {
   db: Db;
   /** One provider for every model, or a function choosing one per run. */
   model: ModelProvider | ((ctx: RunContext) => ModelProvider);
+  /** Start due automation jobs (AgentSQL Apps). Default true. */
+  automations?: boolean;
   id?: string;
   /** Model errors in a row (overloaded, rate limited, network) before a run fails. Default 6. */
   modelErrorLimit?: number;
@@ -150,10 +152,66 @@ export function directTurn(ctx: RunContext): ModelTurn {
   const done = ctx.steps.filter((x) => x.kind === 'tool' || x.kind === 'subagent');
   if (!done.length) return { usage, toolCalls: [{ name: call.tool, args: call.args ?? {} }] };
   const s = done[done.length - 1];
-  if (s.status === 'committed') return { usage, final: { ok: true, result: s.result ?? null } };
+  // then: a second call, with values from the first one's result ("$result.<path>")
+  if (s.status === 'committed' && done.length === 1 && call.then?.action) {
+    return { usage, toolCalls: [{ name: call.then.action, args: resolveResultArgs(call.then.args ?? {}, s.result) }] };
+  }
+  if (s.status === 'committed') return { usage, final: { ok: true, result: s.result ?? null, ...(done.length > 1 ? { first: done[0].result ?? null } : {}) } };
   const why = s.status === 'blocked' ? (s.policy_result ?? []).map((p: any) => p.message).filter(Boolean).join('; ') : s.error?.message;
   return { usage, final: { ok: false, status: s.status, error: s.error?.class ?? s.status, message: why || s.status } };
 }
+
+/** "$result" and "$result.<path>" (dots; numbers index arrays) → values from a call's result. */
+export function resolveResultArgs(args: Record<string, unknown>, result: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (typeof v === 'string' && (v === '$result' || v.startsWith('$result.'))) {
+      let cur: any = result;
+      for (const part of v === '$result' ? [] : v.slice(8).split('.')) {
+        if (cur == null) break;
+        cur = Array.isArray(cur) && !/^\d+$/.test(part) ? cur[0]?.[part] : cur[part];
+      }
+      out[k] = cur ?? null;
+    } else out[k] = v;
+  }
+  return out;
+}
+
+/** Built-in (agent option build_apps): an automation, run when a row enters a state. */
+export const DEFINE_AUTOMATION_TOOL: ToolDef = {
+  name: 'define_automation', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define an automation: when a row of an entity enters a state (match), now or after_seconds, call an action or connector with '
+    + 'values from the row ("$row.<column>"). Optionally then call another with the first call\'s result ("$result.<path>"). It acts as the '
+    + 'person whose change started it, so it can only do what they could. Use for follow-ups: compute or notify when something is done, '
+    + 'expire or escalate what nobody picked up, fill in data from an API after a row is saved.',
+  params_schema: { type: 'object', required: ['name', 'description', 'entity', 'action'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. expire_unclaimed' },
+    description: { type: 'string' },
+    entity: { type: 'string', description: 'Whose rows it watches' },
+    event: { type: 'string', enum: ['insert', 'update', 'change'], description: 'Default change (either)' },
+    match: { type: 'object', description: '{column: value}: the state a row enters, e.g. {"status": "done"}; empty: every change' },
+    after_seconds: { type: 'integer', description: 'Wait this long first (0 to 604800). Guard the action with when so it does nothing if the row moved on' },
+    action: { type: 'string', description: 'An action or connector' },
+    args: { type: 'object', description: '{param: "$row.<column>" or a value}' },
+    then: { type: 'object', description: 'Optional {action, args}: args may use "$result.<path>" and "$row.<column>"' } } },
+};
+
+/** Built-in (agent option build_apps): an HTTP connector to an external API an administrator allowed. */
+export const DEFINE_CONNECTOR_TOOL: ToolDef = {
+  name: 'define_connector', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define a connector: a call to an external HTTP API (geocoding, payments, messages, a CRM…) that screens and automations can use. '
+    + 'Only hosts an administrator allowed, and only the secrets allowed for them ({{env:VAR}}); if a host isn\'t allowed, say which one is needed. '
+    + 'url is https://host/path with {{param}} for parameters (after the host); headers and body may use {{param}} and {{env:VAR}}. '
+    + 'select keeps only the fields you need from the response. GET is read; anything else writes (sent with an idempotency key).',
+  params_schema: { type: 'object', required: ['name', 'description', 'url'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. geocode_address' },
+    description: { type: 'string', description: 'What it does and returns' },
+    method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
+    url: { type: 'string' },
+    params: { type: 'array', items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, type: { type: 'string' }, required: { type: 'boolean' }, description: { type: 'string' } } } },
+    headers: { type: 'object' }, body: { description: 'JSON body template' },
+    select: { type: 'array', items: { type: 'string' }, description: 'Fields to keep, e.g. ["results.0.geometry.location"]' } } },
+};
 
 /** Built-in (agent option build_apps): define an entity, a table with rows only their makers (or everyone) see. */
 export const DEFINE_ENTITY_TOOL: ToolDef = {
@@ -333,7 +391,7 @@ export class Executor {
       while (!this.stopped) {
         try {
           if (n++ % 10 === 0) await this.reap();
-          const did = await this.tick();
+          const did = (await this.startAutomations()) + await this.tick();
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
           const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
@@ -363,6 +421,17 @@ export class Executor {
     return r.rows[0].r;
   }
 
+  /** Start the automation jobs that are due (AgentSQL Apps): each becomes a run this or another executor processes. */
+  async startAutomations(): Promise<number> {
+    if (this.opts.automations === false) return 0;
+    try {
+      return (await this.db.query('SELECT agentsql.exec_start_automation_jobs($1) AS n', [this.id])).rows[0]?.n ?? 0;
+    } catch (e: any) {
+      if (/function agentsql\.exec_start_automation_jobs.* does not exist/.test(String(e?.message))) return 0;   // a database not yet migrated
+      throw e;
+    }
+  }
+
   /** Claim and process one batch. Returns the number of runs processed. */
   async tick(): Promise<number> {
     const claimed = await this.db.query<RunRow>('SELECT * FROM agentsql.exec_claim_runs($1, $2, $3)',
@@ -376,7 +445,7 @@ export class Executor {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await this.reap();
-      const did = await this.tick();
+      const did = (await this.startAutomations()) + await this.tick();
       if (did) continue;
       if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
       if (this.embeddings && await this.embeddings.drain(5)) continue;
@@ -419,7 +488,7 @@ export class Executor {
     }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
-    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL);
+    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
@@ -458,7 +527,7 @@ export class Executor {
       if (st.tool_name) shown.add(st.tool_name);                                    // used in this run: keep it
       if (st.status !== 'committed') continue;
       if (st.tool_name === 'search_tools') for (const l of st.result?.loaded ?? []) shown.add(l.name);
-      if ((st.tool_name === 'build_tool' || st.tool_name === 'create_agent' || st.tool_name === 'define_action') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
+      if (['build_tool', 'create_agent', 'define_action', 'define_connector'].includes(st.tool_name ?? '') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
       if (st.tool_name === 'load_skill') for (const n of st.result?.unlocks_tools ?? []) shown.add(n);
     }
     // a remembered plan's tools: the model is about to follow it
@@ -496,10 +565,12 @@ export class Executor {
   }
 
   /** define_entity / define_action (agent option build_apps): the database checks and makes them (R__14). */
-  private async defineApp(what: 'define_entity' | 'define_action' | 'define_surface', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+  private async defineApp(what: 'define_entity' | 'define_action' | 'define_surface' | 'define_automation' | 'define_connector', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
     try {
       const r = (await this.db.query(`SELECT agentsql.exec_${what}($1, $2, $3) AS r`, [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
       const note = what === 'define_entity' ? `Defined ${r.table}. Define actions on it with define_action.`
+        : what === 'define_automation' ? `Defined. It runs when a ${r.entity} row enters its state, as the person who made the change.`
+        : what === 'define_connector' ? `Defined. Screens and automations can call ${r.name}; call it from your next turn to test it.`
         : what === 'define_surface' ? (r.status === 'draft'
           ? `Saved as draft version ${r.version}: the surface is pinned, so the person using it decides whether to switch to it.`
           : `Saved. It is shown in Studio under Surfaces as ${r.name}.`)
@@ -1199,7 +1270,7 @@ export class Executor {
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
-        : tool.name === 'define_entity' || tool.name === 'define_action' || tool.name === 'define_surface' ? await this.defineApp(tool.name, ctx, s.args ?? {})
+        : ['define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector'].includes(tool.name) ? await this.defineApp(tool.name as any, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
       // follows a tried plan better than it makes one
