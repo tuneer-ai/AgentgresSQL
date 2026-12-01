@@ -100,7 +100,7 @@ AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery,
 |---|---|---|
 | Typed operations with side-effect classes | `CREATE TOOL … WITH (side_effect, idempotency, …)` | Binding a tool to an entity; `ensures` checks on tools |
 | Preconditions and approvals | `CREATE POLICY … BEFORE CALL CHECK … ELSE REQUIRE APPROVAL FROM …` | Nothing; actions use it as is |
-| Compensation | `compensate_tool` and saga rollback (05 §9) | Nothing; actions use it as is |
+| Compensation | Designed in 05 §9 (`compensate_tool`, saga rollback); not built yet | `COMPENSATE WITH` once 05 §9 is built |
 | Idempotency, crash-safe retries, uncertain outcomes | Leases, idempotency keys, reaper (status: Phase 2) | Nothing |
 | Principals and grants | `CREATE PRINCIPAL`, `GRANT … ON AGENT/TOOL/…`, `RUN AS OWNER/CALLER` (16) | Privileges on entities and surfaces; a `public` principal kind (§18.6) |
 | Versions and promotion | Every `CREATE` is a new version; candidates, eval gates, environments (13 §5, 14) | Promoting a related set of versions together (§11.3) |
@@ -185,15 +185,15 @@ CREATE ENTITY ticket (
 DESCRIPTION 'A customer support issue that needs triage and resolution'
 IN SCHEMA support
 WITH POLICY (
-  READ  USING (team = ANY (agentsql.principal_groups())),
-  WRITE USING (assignee = agentsql.principal() OR agentsql.in_group('support_leads'))
+  READ  USING (agentsql_app.in_group(team)),
+  WRITE USING (assignee = agentsql_app.viewer() OR agentsql_app.in_group('support_leads'))
 );
 
 CREATE ENTITY jira_issue FROM FOREIGN TABLE jira.issues
   DESCRIPTION 'Jira issues in the SUPPORT project'
   WITH (sync = mirror);
 ```
-→ `agentsql.create_entity(name, columns, source, description, schema, policy, options)`: creates (or attaches) the table, enables row-level security and generates the RLS policies, then records the definition and a new version. `agentsql.principal_groups()` and `agentsql.in_group()` are proposed helpers over 16's tables.
+→ `agentsql.create_entity(name, columns, source, description, schema, policy, options)`: creates (or attaches) the table, enables row-level security and generates the RLS policies, then records the definition and a new version. Conditions may call only `agentsql_app.viewer()`, `agentsql_app.in_group(g)`, `agentsql_app.tenant()` and common functions (as built in phase A: no `set_config`, nothing in AgentSQL's schemas).
 
 ### 7.2 Actions
 ```sql
@@ -217,14 +217,14 @@ CREATE ACTION escalate ON ticket
 CREATE ACTION notify_customer ON ticket KIND mcp
   PARAMS (ticket_id uuid, message text)
   TARGET MCP email.send
-  APPROVAL FROM support_leads WITHIN '4 hours' WHEN (NOT agentsql.in_group('support_leads'))
+  APPROVAL FROM support_leads WITHIN '4 hours'
   WITH (side_effect = write, idempotency = key, idempotency_arg = idempotency_key);
 ```
 Translation, all with existing functions except where noted:
 - the tool → `agentsql.create_tool(name, kind, params, description, body, target, options || {entity, ensures})` (the `ensures` and `entity` options are new);
 - `REQUIRES` → `agentsql.create_policy('<action>_requires', 'tool:<action>', 'before_call', cond, 'deny', …)`;
 - `APPROVAL FROM …` → a policy with `ELSE REQUIRE APPROVAL FROM role WITHIN …`;
-- `COMPENSATE WITH` → the tool's `compensate_tool` (05 §9).
+- `COMPENSATE WITH` → the tool's `compensate_tool` (05 §9), once that is built.
 
 ### 7.3 Surfaces
 ```sql
@@ -502,7 +502,7 @@ An app moves `mirror → write_back → native` as bundle upgrades, not rewrites
 - Both checks are in the database (grants, RLS, the policy gate), never in a prompt.
 
 ### 13.2 Recovery
-Existing machinery: transactions for `sql` tools; idempotency keys, retries and uncertain-outcome handling for external tools; `compensate_tool` and saga rollback (05 §9; `docs/recovery.md`). New: `ensures` checks, and rolling back a change set by pointing `is_current` back (as 13 §5 does for agents).
+Existing machinery: transactions for `sql` tools; idempotency keys, retries and uncertain-outcome handling for external tools; `compensate_tool` and saga rollback once 05 §9 is built (`docs/recovery.md`). New: `ensures` checks, and rolling back a change set by pointing `is_current` back (as 13 §5 does for agents).
 
 ### 13.3 Inspecting
 - `SHOW SURFACE s AS VIEWER 'p'`: the resolved bindings and which rows p would see.
@@ -655,7 +655,7 @@ CREATE ENTITY driver_location (
   driver_id uuid, ts timestamptz, geom geography(Point), h3_cell h3index, heading real, speed real
 )
 DESCRIPTION 'Latest driver GPS positions'
-WITH POLICY ( READ USING (agentsql.in_group('dispatchers') OR driver_id::text = agentsql.principal()) )
+WITH POLICY ( READ USING (agentsql_app.in_group('dispatchers') OR driver_id::text = agentsql_app.viewer()) )
 WITH (storage = ingest, retention = '24 hours', keep_latest_by = driver_id, partition_by = 'ts 1 hour');
 ```
 - `storage = ingest` tables keep provenance per batch, not per row, and are written through a batched, append-only gateway route rather than as one tool call per row.
@@ -728,7 +728,7 @@ Durations are rough and assume the current team.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; proxy grammar; built-in `define_entity` / `define_action` tools for AgentSQL's own builder agents; entity and action routes in the gateway | An AgentSQL agent, asked in Studio chat, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
+| **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; proxy grammar; built-in `define_entity` / `define_action` tools for AgentSQL's own builder agents (entity and action routes in the gateway moved to B) | An AgentSQL agent, asked in Studio chat, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
 | **B. Surfaces in Studio** (3–4 weeks) | `agentsql.surfaces`; A2UI storage and bindings resolved as the viewer; React component kit and renderer in Studio; surface pages and inline surfaces in Studio chat; surface builder from intent with feed search; draft, pin | A "triage queue" made from a request in Studio chat, pinned, and used in Studio with working actions, showing only the viewer's rows |
 | **B2. Deploying apps** (2–3 weeks) | Renderer extracted to `@agentsql/surfaces`; `agentsql.apps` and `PUBLISH APP` / `ROLLBACK APP`; `/apps/:name` shell in `agentsql serve`; OIDC sign-in through `IdentityVerifier`, with the gateway acting for each user; `<agentsql-surface>` embed; static shell build | The triage queue published as `support_desk`, signed into with OIDC by two users from different teams, each seeing only their team's tickets; the same surface embedded in a test portal; a rollback taking effect without a redeploy |
 | **C. Building safely** (3 weeks) | Change sets; promotion rules as policies; required feed search; reuse reviews that can make apps; approval inbox for app changes | An agent builds a support-desk app end to end, a person approves it, and it's promoted as one change set |
@@ -804,6 +804,17 @@ As of Dec 2026. Extends 10.
 7. A branded shell app or only a white-label SDK?
 8. Is `fleet_dispatch` the right stress test, or is delivery or field service closer to the first customers?
 9. Should `CREATE ACTION` stay shorthand for tool + policies, or become a first-class object kind in the catalog and grants?
+
+## Phase A as built
+
+Phase A is implemented (`docs/apps.md`). Where it differs from the proposal above:
+
+- **Two kinds of action.** Agents (and anyone without ADMIN) make *operation* actions, tools of a new kind `entity` whose SQL AgentSQL writes from a short target (`insert`, `update`, `delete`, `get`, `list`; values are parameters or literals). Hand-written SQL actions are `sql` tools bound to an entity and, like any SQL tool that writes, need ADMIN. One Postgres session can't confine arbitrary SQL from a non-admin (a role switch can be undone), so agent-authored SQL isn't offered.
+- **Identity for row-level security** comes from `agentsql_app.viewer()` and `agentsql_app.tenant()`, set per transaction by the executor, which runs every entity tool as the `agentsql_app` role. The role can reach entity tables and nothing in AgentSQL's schemas. Conditions in entities and `ensures` may call only a fixed list of functions.
+- **Every entity's policies include its tenant**, so a tool of another tenant sees none of its rows.
+- **Row-level security isn't forced on the table's owner**, so admin tools and the SQL console still see every row.
+- **Agent option `build_apps`** offers `define_entity` (with `access`: `owner`, `shared`, `read_only`) and `define_action`.
+- **Not in phase A:** HTTP routes (phase B), foreign-table entities, column migrations, `COMPENSATE WITH` (05 §9 isn't built), entities in the feed.
 
 ## 24. References
 
