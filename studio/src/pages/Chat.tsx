@@ -3,7 +3,7 @@ import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, 
 import { api } from '../api';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
-import { RunActivity } from './Activity';
+import { RunActivity, RunSurfaces } from './Activity';
 import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind } from './FileView';
 import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 
@@ -309,7 +309,7 @@ export function Thread({ id }: { id: string }) {
         {messages.map((m, i) => <div key={m.seq}>
           {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead agent={agentName} state="done" animate={seenLive.current.has(m.run_id)} />}
           {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && !childRuns.has(m.run_id)
-            && !live.includes(m.run_id) && <RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} />}
+            && !live.includes(m.run_id) && <><RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} /><RunSurfaces runId={m.run_id} /></>}
           {!(question && m.role !== 'user' && m.run_id === question.run_id && m.content?.trim() === question.question?.trim())
             && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
         </div>)}

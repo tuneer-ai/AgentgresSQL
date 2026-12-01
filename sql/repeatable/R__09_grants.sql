@@ -71,6 +71,7 @@ CREATE OR REPLACE FUNCTION agentsql.object_owner(p_tenant text, p_kind text, p_n
     WHEN 'dataset'      THEN (SELECT x.owner FROM agentsql.eval_datasets x WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'scorer'       THEN (SELECT x.owner FROM agentsql.scorers x       WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'entity'       THEN (SELECT x.owner FROM agentsql.entities x WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
+    WHEN 'surface'      THEN (SELECT x.owner FROM agentsql.surfaces x WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
   END) END
 $$;
 
@@ -87,6 +88,7 @@ CREATE OR REPLACE FUNCTION agentsql.object_exists(p_tenant text, p_kind text, p_
     WHEN 'dataset'      THEN EXISTS (SELECT 1 FROM agentsql.eval_datasets x WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'scorer'       THEN EXISTS (SELECT 1 FROM agentsql.scorers x       WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'entity'       THEN EXISTS (SELECT 1 FROM agentsql.entities x WHERE x.tenant_id = p_tenant AND x.name = p_name)
+    WHEN 'surface'      THEN EXISTS (SELECT 1 FROM agentsql.surfaces x WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'tenant'       THEN p_name = '*'
     ELSE false
   END) END
@@ -96,7 +98,7 @@ CREATE OR REPLACE FUNCTION agentsql.valid_privileges(p_kind text) RETURNS text[]
   SELECT CASE p_kind
     WHEN 'tenant'       THEN ARRAY['ADMIN', 'CREATE AGENT', 'CREATE TOOL', 'CREATE TOOL:sql', 'CREATE TOOL:code',
                                'CREATE TOOL:function', 'CREATE TOOL:http', 'CREATE TOOL:mcp', 'CREATE TOOL:agent', 'CREATE TOOL:entity', 'CREATE SKILL',
-                               'CREATE POLICY', 'CREATE MODEL', 'CREATE MEMORY SCOPE', 'CREATE EVAL', 'CREATE ENTITY']
+                               'CREATE POLICY', 'CREATE MODEL', 'CREATE MEMORY SCOPE', 'CREATE EVAL', 'CREATE ENTITY', 'CREATE SURFACE']
     WHEN 'agent'        THEN ARRAY['INVOKE', 'VIEW SUMMARY', 'VIEW TRACE', 'OPERATE', 'ALTER', 'DROP', 'MANAGE', 'APPROVE PLAN', 'RUN AS OWNER']
     WHEN 'tool'         THEN ARRAY['EXECUTE', 'ALTER', 'DROP', 'MANAGE']
     WHEN 'skill'        THEN ARRAY['USE', 'ALTER', 'DROP', 'MANAGE']
@@ -107,6 +109,7 @@ CREATE OR REPLACE FUNCTION agentsql.valid_privileges(p_kind text) RETURNS text[]
     WHEN 'dataset'      THEN ARRAY['VIEW', 'ALTER', 'DROP', 'MANAGE']
     WHEN 'scorer'       THEN ARRAY['VIEW', 'ALTER', 'DROP', 'MANAGE']
     WHEN 'entity'       THEN ARRAY['READ', 'WRITE', 'ALTER', 'DROP', 'MANAGE']
+    WHEN 'surface'      THEN ARRAY['VIEW', 'ALTER', 'DROP', 'MANAGE']
   END
 $$;
 
@@ -589,7 +592,7 @@ CREATE OR REPLACE FUNCTION agentsql.create_privilege(p_kind text, p_row jsonb) R
   SELECT CASE p_kind
     WHEN 'agent' THEN 'CREATE AGENT' WHEN 'tool' THEN 'CREATE TOOL:' || (p_row->>'kind') WHEN 'skill' THEN 'CREATE SKILL'
     WHEN 'policy' THEN 'CREATE POLICY' WHEN 'model' THEN 'CREATE MODEL' WHEN 'memory_scope' THEN 'CREATE MEMORY SCOPE'
-    WHEN 'entity' THEN 'CREATE ENTITY' ELSE 'CREATE EVAL' END
+    WHEN 'entity' THEN 'CREATE ENTITY' WHEN 'surface' THEN 'CREATE SURFACE' ELSE 'CREATE EVAL' END
 $$;
 
 -- What a definition may contain, checked for every version and every change (p_prev: the version or
@@ -691,14 +694,15 @@ BEGIN
   END IF;
   -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
   -- by the gate (no grant checks) while the executor ran the tool
-  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'final_answer') THEN
+  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'final_answer') THEN
     PERFORM agentsql.raise('AS103', format('"%s" is the name of a built-in tool', nm));
   END IF;
   -- An entity an agent defined (define_entity, R__14) is the agent's; only on the executor's connection.
-  IF kind = 'entity' AND coalesce(current_setting('agentsql.building_tool_for', true), '') <> '' AND agentsql.trusted()
+  IF kind IN ('entity', 'surface') AND coalesce(current_setting('agentsql.building_tool_for', true), '') <> '' AND agentsql.trusted()
      AND coalesce(current_setting('agentsql.principal', true), '') = '' THEN
-    NEW.owner := coalesce((SELECT x.owner FROM agentsql.entities x WHERE x.tenant_id = NEW.tenant_id AND x.name = NEW.name
-                           ORDER BY x.version DESC LIMIT 1), 'agent:' || current_setting('agentsql.building_tool_for', true));
+    EXECUTE format('SELECT x.owner FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2 ORDER BY x.version DESC LIMIT 1', TG_TABLE_SCHEMA, TG_TABLE_NAME)
+      INTO prev_owner USING NEW.tenant_id, NEW.name;
+    NEW.owner := coalesce(prev_owner, 'agent:' || current_setting('agentsql.building_tool_for', true));
     RETURN NEW;
   END IF;
   -- Which agent made a tool, skill or agent puts it in the feed for every agent, so only the executor's
@@ -736,7 +740,7 @@ BEGIN
     PERFORM agentsql.require(kind, nm, 'ALTER', NULL, t);
     -- what a new version may be is checked as for the first: compare with the current version
     EXECUTE format('SELECT to_jsonb(x) FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2 ORDER BY %s LIMIT 1', TG_TABLE_SCHEMA, TG_TABLE_NAME,
-                   CASE WHEN kind IN ('agent', 'tool', 'skill', 'policy', 'entity') THEN 'x.is_current DESC, x.version DESC' ELSE '1' END)
+                   CASE WHEN kind IN ('agent', 'tool', 'skill', 'policy', 'entity', 'surface') THEN 'x.is_current DESC, x.version DESC' ELSE '1' END)
       INTO prev USING t, nm;
     PERFORM agentsql.check_definition(kind, r, prev);
   ELSE
@@ -753,7 +757,7 @@ BEGIN
   FOR x IN SELECT * FROM (VALUES ('agentsql', 'agents', 'agent'), ('agentsql', 'tools', 'tool'), ('agentsql', 'skills', 'skill'),
                                  ('agentsql', 'policies', 'policy'), ('agentsql', 'models', 'model'), ('memory', 'scopes', 'memory_scope'),
                                  ('agentsql', 'evals', 'eval'), ('agentsql', 'eval_datasets', 'dataset'), ('agentsql', 'scorers', 'scorer'),
-                                 ('agentsql', 'entities', 'entity')) v(s, tb, k) LOOP
+                                 ('agentsql', 'entities', 'entity'), ('agentsql', 'surfaces', 'surface')) v(s, tb, k) LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS guard_catalog ON %I.%I', x.s, x.tb);
     EXECUTE format('CREATE TRIGGER guard_catalog BEFORE INSERT OR UPDATE OR DELETE ON %I.%I FOR EACH ROW EXECUTE FUNCTION agentsql.guard_catalog(%L)', x.s, x.tb, x.k);
   END LOOP;
@@ -837,7 +841,7 @@ BEGIN
   FOR x IN SELECT * FROM (VALUES ('agentsql', 'agents', 'agent'), ('agentsql', 'tools', 'tool'), ('agentsql', 'skills', 'skill'),
                                  ('agentsql', 'policies', 'policy'), ('agentsql', 'models', 'model'), ('memory', 'scopes', 'memory_scope'),
                                  ('agentsql', 'evals', 'eval'), ('agentsql', 'eval_datasets', 'dataset'), ('agentsql', 'scorers', 'scorer'),
-                                 ('agentsql', 'entities', 'entity')) v(s, tb, k) LOOP
+                                 ('agentsql', 'entities', 'entity'), ('agentsql', 'surfaces', 'surface')) v(s, tb, k) LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS catalog_after_delete ON %I.%I', x.s, x.tb);
     EXECUTE format('CREATE TRIGGER catalog_after_delete AFTER DELETE ON %I.%I FOR EACH ROW EXECUTE FUNCTION agentsql.catalog_after_delete(%L)', x.s, x.tb, x.k);
   END LOOP;
@@ -1198,8 +1202,8 @@ BEGIN
     END IF;
     RETURN NULL;
   END IF;
-  IF s.tool_name IN ('define_entity', 'define_action') THEN   -- parts of an app: as for build_tool
-    target := CASE s.tool_name WHEN 'define_entity' THEN 'CREATE ENTITY' ELSE 'CREATE TOOL:entity' END;
+  IF s.tool_name IN ('define_entity', 'define_action', 'define_surface') THEN   -- parts of an app: as for build_tool
+    target := CASE s.tool_name WHEN 'define_entity' THEN 'CREATE ENTITY' WHEN 'define_surface' THEN 'CREATE SURFACE' ELSE 'CREATE TOOL:entity' END;
     IF NOT agentsql.has_privilege(t, ag, 'tenant', '*', target) THEN
       RETURN format('agent %s lacks %s, which %s needs', r.agent_name, target, s.tool_name);
     END IF;
@@ -1222,6 +1226,16 @@ BEGIN
     END IF;
     IF r.rights = 'caller' AND NOT agentsql.has_privilege(t, caller, 'skill', skill, 'USE') THEN
       RETURN format('%s, who started this run, lacks USE on skill %s (runs act with the caller''s rights)', caller, skill);
+    END IF;
+    RETURN NULL;
+  END IF;
+  -- a direct agent (surfaces, R__15) holds nothing of its own: the call is its caller's, who needs EXECUTE
+  -- on the tool as if they had called it themselves; never with owner rights
+  IF EXISTS (SELECT 1 FROM agentsql.agents x WHERE x.tenant_id = t AND x.name = r.agent_name AND x.version = r.agent_version
+             AND coalesce((x.options->>'direct')::boolean, false)) THEN
+    IF r.rights <> 'caller' THEN RETURN format('agent %s is direct: it runs only with its caller''s rights', r.agent_name); END IF;
+    IF NOT agentsql.has_privilege(t, caller, 'tool', s.tool_name, 'EXECUTE') THEN
+      RETURN format('%s lacks EXECUTE on tool %s', caller, s.tool_name);
     END IF;
     RETURN NULL;
   END IF;
@@ -1260,7 +1274,7 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
-  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action') THEN
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface') THEN
     SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
     IF cur IS DISTINCT FROM s.tool_version THEN
       RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));

@@ -131,7 +131,10 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Actions: operations AgentSQL writes the SQL for (insert, update, delete, get, list), `REQUIRES` and `APPROVAL` as policies | ✅ |
 | Native SQL: `CREATE ENTITY`, `CREATE ACTION`, grants on entities | ✅ |
 | Agents defining apps (`build_apps`: `define_entity`, `define_action`) | ✅ |
-| HTTP routes for entities and actions; surfaces in Studio | ❌ phase B |
+| Surfaces: specs over actions, checked on save; versions, pinning, drafts; `define_surface` for agents | ✅ phase B |
+| Direct agents: actions called from a surface with no model, through the gate, as the viewer | ✅ phase B |
+| Studio: Apps page (surfaces, entities), React renderer, surfaces inline in chat; native `CREATE/PIN/UNPIN/ACCEPT SURFACE` | ✅ phase B |
+| Apps outside Studio (app shell, end-user sign-in, embeds) | ❌ phase B2 |
 | Entities over existing tables, column migrations, `COMPENSATE WITH`, entities in the feed | ❌ later |
 
 ## Known limitations (alpha)

@@ -251,7 +251,9 @@ BEGIN
     INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
       AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))
            OR t.name = ANY (agentsql.agent_built_tools(r.tenant_id, a))   -- and code tools agents built (the feed's)
-           OR t.name = ANY (agentsql.defined_actions(r.tenant_id, a.name)));   -- and the actions it defined (define_action)
+           OR t.name = ANY (agentsql.defined_actions(r.tenant_id, a.name))   -- and the actions it defined (define_action)
+           -- a direct agent (surfaces, R__15) may call any tool bound to an entity
+           OR (coalesce((a.options->>'direct')::boolean, false) AND t.entity IS NOT NULL));
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
   IF r.plan_id IS NOT NULL THEN
     -- the goal's merged graph comes along for identical matches with more than one remembered path

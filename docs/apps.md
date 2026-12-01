@@ -1,6 +1,6 @@
 # Apps: entities and actions
 
-AgentSQL Apps (design: [design/18-apps.md](design/18-apps.md)) lets you, or an agent, define the records an app keeps and the operations on them, in the same catalog as agents and tools. This page covers phase A: **entities** and **actions**. Screens (surfaces) come in phase B.
+AgentSQL Apps (design: [design/18-apps.md](design/18-apps.md)) lets you, or an agent, define the records an app keeps, the operations on them and the screens people use, in the same catalog as agents and tools: **entities**, **actions** and **surfaces**.
 
 - An **entity** is a table that AgentSQL makes from a definition, with row-level security that says which rows each person can read and write.
 - An **action** is a tool bound to an entity. It runs for whoever calls it, on the rows they may see, so an agent working for Alice can't read or change Bob's rows whatever the model is told.
@@ -99,6 +99,36 @@ What the agent defines is owned by it (`agent:builder`) and recorded with the ru
 
 With grants enforced, `define_entity` needs `CREATE ENTITY` and `define_action` needs `CREATE TOOL:entity` (covered by `CREATE TOOL`), for the agent and for the caller when the run acts with the caller's rights. Making an action also needs `READ` (for `get` and `list`) or `WRITE` on the entity.
 
+## Surfaces
+
+A surface is a screen, stored as a spec over actions, and shown in Studio (Apps, and inline in the chat where an agent made it).
+
+```sql
+CREATE SURFACE triage_queue DESCRIPTION 'Open tickets to triage' AS $${
+  "title": "Ticket triage",
+  "data": { "open": { "action": "list_tickets", "args": { "status": "open" } } },
+  "root": { "type": "column", "children": [
+    { "type": "stat", "label": "Open", "rows": "open" },
+    { "type": "table", "rows": "open", "columns": [{ "field": "title" }, { "field": "priority" }],
+      "row_actions": [{ "label": "Escalate", "action": "escalate", "args": { "id": "$row.id" }, "refresh": ["open"] }] },
+    { "type": "form", "title": "New ticket", "action": "open_ticket", "submit": "Open ticket" }
+  ] }
+}$$;
+PIN SURFACE triage_queue;
+```
+
+→ `agentsql.create_surface(name, spec, description, options)`, `pin_surface(name, version)`, `unpin_surface(name)`, `accept_surface(name, version)`, `get_surface(name, version)`.
+
+- **data**: named sources, each a read action (`get` or `list`, or a read tool bound to an entity) with fixed arguments.
+- **Components**: `column`, `row`, `card` (layout, with `children`); `heading`, `text`, `badge` (`text`); `table` (`rows`, `columns: [{field, label}]`, `row_actions`); `list` (`rows`, `title`, `subtitle`, `badge`, `row_actions`); `stat` (`label`, `rows`, `agg`: count, sum, avg, min or max, `field`); `form` (`action`, `fields` or the action's parameters, `submit`, `refresh`); `button` (`label`, `action`, `args`, `refresh`, `confirm`).
+- **Calls** (buttons, forms, row actions): `{action, label, args, refresh, confirm}`; an argument may be `"$row.<field>"`.
+- Everything a spec names is checked when it is saved: component types, sources, and that every action is a tool bound to an entity with those parameters. Text is shown as text: no markup, links or scripts.
+- **Versions**: each save is a new version and becomes current, unless the surface is pinned (or saved with `WITH (draft)`): then it waits as a draft until someone accepts it. Any earlier version can be made current again.
+
+**How a surface runs.** Loading its data and pressing its buttons call its actions as the person using it, through the tenant's `surface` agent: a *direct* agent (agent option `direct`) whose runs call the one tool their input names, with no model. So every call passes the gate (policies, approvals, grants), runs under the entity's row-level security for that person, and is recorded as a run tagged with the surface. A surface can call only the actions it names, and adds no rights: with grants enforced, its viewer needs `VIEW` on the surface and `EXECUTE` on each action. Studio runs these calls on its own executor (`--executor`), or waits for another one.
+
+**Agents** with `build_apps` also get `define_surface {name, description, spec}`. A surface someone pinned isn't replaced: the agent's new version waits as a draft.
+
 ## Grants
 
 ```sql
@@ -106,10 +136,11 @@ GRANT CREATE ENTITY TO bob;
 GRANT READ, WRITE ON ENTITY ticket TO GROUP support;
 ```
 
-Entity privileges are `READ`, `WRITE`, `ALTER`, `DROP` and `MANAGE`. `READ` and `WRITE` decide who may bind tools to an entity; which rows each caller sees is still up to the entity's own conditions.
+Entity privileges are `READ`, `WRITE`, `ALTER`, `DROP` and `MANAGE`; surface privileges are `VIEW`, `ALTER`, `DROP` and `MANAGE`, and making one needs `CREATE SURFACE`. `READ` and `WRITE` decide who may bind tools to an entity; which rows each caller sees is still up to the entity's own conditions.
 
 ## Not yet
 
-- HTTP routes for entities and actions, and screens (surfaces) in Studio: phase B.
+- Apps outside Studio (a published app shell, sign-in for end users, embeds): phase B2.
+- Live updates in surfaces; surfaces in the feed and the registry.
 - Entities over existing tables (foreign tables, connectors), column migrations, `COMPENSATE WITH`.
 - Posting entities and actions to the feed.

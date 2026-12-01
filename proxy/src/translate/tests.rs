@@ -392,3 +392,18 @@ fn grants_on_entities() {
     assert_eq!(tr("GRANT CREATE ENTITY TO bob"), "SELECT agentsql.grant_privilege(ARRAY['CREATE ENTITY']::text[], 'tenant', '*', 'bob', false, false) AS granted");
     assert_eq!(tr("GRANT READ, WRITE ON ENTITY ticket TO alice"), "SELECT agentsql.grant_privilege(ARRAY['READ', 'WRITE']::text[], 'entity', 'ticket', 'alice', false, false) AS granted");
 }
+
+#[test]
+fn surfaces() {
+    assert_eq!(
+        tr(r#"CREATE SURFACE triage_queue DESCRIPTION 'Open tickets' AS $${"title": "Triage", "data": {"t": {"action": "list_tickets"}}, "root": {"type": "table", "rows": "t", "columns": [{"field": "title"}]}}$$ WITH (draft)"#),
+        r#"SELECT agentsql.create_surface('triage_queue', '{"data":{"t":{"action":"list_tickets"}},"root":{"columns":[{"field":"title"}],"rows":"t","type":"table"},"title":"Triage"}'::jsonb, 'Open tickets', '{"draft":true}'::jsonb) AS surface"#
+    );
+    assert_eq!(tr("PIN SURFACE triage_queue"), "SELECT agentsql.pin_surface('triage_queue', NULL) AS version");
+    assert_eq!(tr("PIN SURFACE triage_queue VERSION 2"), "SELECT agentsql.pin_surface('triage_queue', 2) AS version");
+    assert_eq!(tr("UNPIN SURFACE triage_queue"), "SELECT agentsql.unpin_surface('triage_queue')");
+    assert_eq!(tr("ACCEPT SURFACE triage_queue VERSION 3"), "SELECT agentsql.accept_surface('triage_queue', 3)");
+    assert!(translate("ACCEPT SURFACE triage_queue").unwrap_err().contains("needs VERSION"));
+    assert!(translate("CREATE SURFACE s AS 'not json'").unwrap_err().contains("not valid JSON"));
+    assert_eq!(tr("GRANT VIEW ON SURFACE triage_queue TO alice"), "SELECT agentsql.grant_privilege(ARRAY['VIEW']::text[], 'surface', 'triage_queue', 'alice', false, false) AS granted");
+}

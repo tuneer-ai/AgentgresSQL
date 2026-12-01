@@ -149,3 +149,37 @@ export function entityError(e: unknown): { class: string; message: string; retry
   if (/row-level security/i.test(msg)) return { class: 'not_allowed', message: `not allowed: ${msg}`, retryable: false };
   return { class: 'sql', message: msg, retryable: false };
 }
+
+// ---------------------------------------------------------------- surfaces (phase B)
+
+/** What a surface's action call came to. */
+export interface SurfaceCallResult {
+  run_id: string;
+  /** done: it ran (ok tells how); waiting: it needs an approval first; pending: no executor finished it in time */
+  state: 'done' | 'waiting' | 'pending';
+  ok?: boolean;
+  result?: unknown;
+  error?: string;
+  message?: string;
+}
+
+/**
+ * Call one of a surface's actions as the connection's principal: a direct run (no model) that passes the
+ * gate like any tool call. With an executor in this process the run is executed right away; otherwise
+ * this waits for another executor, up to timeoutMs.
+ */
+export async function callSurfaceAction(client: { sql: (q: string, p?: unknown[]) => Promise<{ rows: any[] }>; waitFor: (id: string, o: any) => Promise<any>; getRun: (id: string) => Promise<any> },
+                                        surface: string, action: string, args: Record<string, unknown>,
+                                        opts: { executor?: { runOne(id: string, o?: any): Promise<unknown> }; version?: number; timeoutMs?: number } = {}): Promise<SurfaceCallResult> {
+  const id = (await client.sql('SELECT agentsql.call_surface_action($1, $2, $3, $4) AS id',
+    [surface, action, JSON.stringify(args ?? {}), opts.version ?? null])).rows[0].id as string;
+  if (opts.executor) await opts.executor.runOne(id, { claimRetries: 20, retryDelayMs: 25 });
+  const r = opts.executor ? await client.getRun(id) : await client.waitFor(id, { timeoutMs: opts.timeoutMs ?? 15000, stopOnWaiting: true });
+  if (r.status === 'waiting') return { run_id: id, state: 'waiting', message: 'waiting for an approval' };
+  if (r.status === 'succeeded') {
+    const o = r.output ?? {};
+    return { run_id: id, state: 'done', ok: o.ok === true, result: o.result, error: o.error, message: o.message };
+  }
+  if (['failed', 'cancelled', 'budget_exceeded', 'timed_out'].includes(r.status)) return { run_id: id, state: 'done', ok: false, error: r.status, message: r.error ?? r.status };
+  return { run_id: id, state: 'pending' };
+}
