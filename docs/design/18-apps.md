@@ -816,6 +816,17 @@ Phase A is implemented (`docs/apps.md`). Where it differs from the proposal abov
 - **Agent option `build_apps`** offers `define_entity` (with `access`: `owner`, `shared`, `read_only`) and `define_action`.
 - **Not in phase A:** HTTP routes (phase B), foreign-table entities, column migrations, `COMPENSATE WITH` (05 §9 isn't built), entities in the feed.
 
+## Phase B as built
+
+Phase B is implemented (`docs/apps.md`, "Surfaces"). Where it differs from §10:
+
+- **Data comes from read actions, not entity filters.** A surface's sources are `get`/`list` actions (or read tools bound to an entity) with fixed arguments, so there is no binding language to secure: row-level security, policies, approvals, grants and audit all come from phase A. A screen adds no rights.
+- **The spec is AgentSQL's own, A2UI-style** (a tree of components from a fixed kit, checked on save), not A2UI documents. Studio renders it with its own React components. Converting to and from A2UI can come with other renderers.
+- **Calls from a screen are runs of a direct agent**, the tenant's `surface` agent (agent option `direct`): its executor calls the one tool its input names with no model. The gate lets a direct agent call any tool bound to an entity, only with its caller's rights (the caller needs `EXECUTE` when grants are enforced, and never with owner rights).
+- **Pinning**: a pinned surface's new versions are saved as drafts; `ACCEPT SURFACE … VERSION n` switches, and any older version can be made current again.
+- **Agents**: `define_surface` (with `build_apps`). Reuse search before making a surface, and surfaces in the feed, are not in phase B.
+- **Not in phase B:** HTTP routes outside Studio (B2), live bindings (§18), surfaces in the registry.
+
 ## 24. References
 
 - Satya Nadella on business applications collapsing into the AI tier (B2G podcast, Dec 2024): https://www.cxtoday.com/customer-analytics-intelligence/microsoft-ceo-ai-agents-will-transform-saas-as-we-know-it/
