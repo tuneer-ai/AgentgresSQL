@@ -29,6 +29,7 @@
 | 15 | `15-skills.md` | Skills in the Agent Skills format: on-demand loading, skill-unlocked tools, skill-scoped policies, learned skills from memory |
 | 16 | `16-grants.md` | GRANT and REVOKE: principals and identity, privileges per object, owner vs invoker rights, enforcement points, signed step authorizations and a tool broker for tools outside Postgres, grammar, phased plan (proposal) |
 | 17 | `17-builtin-tools-gap-analysis.md` | Built-in tools and skills compared with a general-purpose assistant's: what exists, what's missing, recommended order |
+| 18 | `18-apps.md` | AgentSQL Apps (proposal): a meta API and meta UI. Entities, actions (tools bound to entities) and A2UI surfaces that agents build, share through the feed and a registry, with HA, real-time and consumer-app extensions |
 
 `AgentSQL-design-packet-combined.md` contains all documents in one file.
 
