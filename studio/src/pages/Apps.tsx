@@ -54,6 +54,7 @@ export function AppDetail({ name, version }: { name: string; version?: string })
           ? <Btn sm disabled={busy} onClick={() => run(() => api.a('unpin_surface', { name }), 'Unpinned').then(reload)}>Unpin</Btn>
           : <Btn sm kind="primary" disabled={busy} onClick={() => run(() => api.a('pin_surface', { name }), 'Pinned: new versions wait for you').then(reload)}>Pin this version</Btn>)
         : <Btn sm kind="primary" disabled={busy} onClick={() => run(() => api.a('accept_surface', { name, version: s.data.version }), `Version ${s.data.version} is now current`).then(() => go(`apps/${name}`))}>Use this version</Btn>)}
+      <a className="btn sm" href={`#/app/${name}`} title="Just the app, full screen (for a phone)">Open full screen</a>
       <Btn sm onClick={() => setSpec(!spec)}>{spec ? 'Hide spec' : 'Spec'}</Btn>
     </div>
     {s.data?.drafts?.length > 0 && s.data.status === 'current' && <div className="card mb" style={{ padding: 12 }}>

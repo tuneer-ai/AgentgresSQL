@@ -188,3 +188,44 @@ describe('agents defining connectors and automations', () => {
       .toEqual({ owner: 'agent:builder', made_by_agent: 'builder', after_seconds: 3600 });
   });
 });
+
+describe('live screens and richer components', () => {
+  it('the studio streams which of a screen\'s sources changed, only for its own tenant\'s entities', async () => {
+    const { createStudio } = await import('../src/studio.js');
+    const server = createStudio({ client: c, executor: ex, heartbeatMs: 60000 });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/live?surface=shop`;
+    const got: string[] = [];
+    const ac = new AbortController();
+    const res = await fetch(url, { signal: ac.signal });
+    expect(res.headers.get('content-type')).toBe('text/event-stream');
+    const reader = res.body!.getReader();
+    const pump = (async () => { const td = new TextDecoder(); try { for (;;) { const { value, done } = await reader.read(); if (done) break; got.push(td.decode(value)); } } catch { /* aborted */ } })();
+    const until = async (re: RegExp) => { for (let i = 0; i < 40 && !re.test(got.join('')); i++) await new Promise((r) => setTimeout(r, 50)); return got.join(''); };
+    expect(await until(/event: ready/)).toMatch(/"entities":\["order"\]/);
+    await press('ed', 'place_order', { item: 'Rug' });
+    expect(await until(/"sources"/)).toMatch(/data: \{"sources":\["orders"\]\}/);
+    // another tenant's change to an entity of the same name: nothing
+    const before = got.join('').match(/"sources"/g)?.length ?? 0;
+    await c.sql(`SELECT pg_notify('agentsql_apps', 'other-tenant:order')`);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(got.join('').match(/"sources"/g)?.length ?? 0).toBe(before);
+    ac.abort(); await pump; server.close();
+  });
+
+  it('cards, steps, maps and polled sources are checked like the rest', async () => {
+    const ok = (spec: unknown) => c.sql(`SELECT agentsql.create_surface('rich', $1::jsonb, 'Rich')`, [JSON.stringify(spec)]);
+    const data = { orders: { action: 'my_orders', every: 5 } };
+    await ok({ data, root: { type: 'column', children: [
+      { type: 'map', rows: 'orders', label: 'item', color: 'status', row_actions: [{ label: 'Pay', action: 'pay_order', args: { id: '$row.id' } }] },
+      { type: 'cards', rows: 'orders', title: 'item', badge: 'status', fields: [{ field: 'address' }], steps: { field: 'status', steps: ['placed', 'paid'] },
+        row_actions: [{ label: 'Move', action: 'set_location', args: { id: '$row.id', lat: '$here.lat', lng: '$here.lng' } }] },
+      { type: 'steps', rows: 'orders', field: 'status', steps: ['placed', 'paid', 'expired'] }] } });
+    const bad = async (root: unknown, d: unknown = data) => err(`SELECT agentsql.create_surface('rich', $1::jsonb, 'Rich')`, [JSON.stringify({ data: d, root })]);
+    expect(await bad({ type: 'cards', rows: 'orders' })).toMatch(/cards needs title/);
+    expect(await bad({ type: 'steps', rows: 'orders', field: 'status', steps: ['only'] })).toMatch(/steps is \{field, steps: \[2 to 12 values in order\]\}/);
+    expect(await bad({ type: 'map', rows: 'orders', also: [{ rows: 'nope' }] })).toMatch(/map also: more layers/);
+    expect(await bad({ type: 'map', rows: 'nope' })).toMatch(/map shows rows from a data source/);
+    expect(await bad({ type: 'text', text: 'x' }, { orders: { action: 'my_orders', every: 0.5 } })).toMatch(/every is how often to reload it, in seconds \(2 or more\)/);
+  });
+});

@@ -20,6 +20,7 @@ import { SqlConsole } from './pages/Sql';
 import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
 import { AppDetail, Apps } from './pages/Apps';
+import { SurfaceView } from './surface';
 
 // pages laid out as a conversation (the default route is the home page)
 const KNOWN = new Set(['inbox', 'feed', 'apps', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'evals', 'policies', 'sql', 'usage', 'settings']);
@@ -34,7 +35,14 @@ export function App() {
   if (needToken) return <Login onDone={load} />;
   if (error) return <div className="login"><ErrorBox error={`Can't reach agentsql studio: ${error}`} /></div>;
   if (!info) return null;
-  return <ToastProvider><InfoContext.Provider value={info}><Shell /></InfoContext.Provider></ToastProvider>;
+  return <ToastProvider><InfoContext.Provider value={info}><Root /></InfoContext.Provider></ToastProvider>;
+}
+
+/** #/app/<name>: one app, full screen, without the studio around it (for phones and for sharing a screen). */
+function Root() {
+  const route = useRoute();
+  if (route[0] === 'app' && route[1]) return <div className="app-full"><SurfaceView name={route[1]} fullScreen /></div>;
+  return <Shell />;
 }
 
 function Login({ onDone }: { onDone: () => void }) {

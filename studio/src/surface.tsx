@@ -4,29 +4,43 @@
  * signed-in principal with no model (each is a run that passes the gate). Everything in a spec is shown as
  * text: no markup, no links, no scripts.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { RefreshCw } from 'lucide-react';
-import { api } from './api';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Radio, RefreshCw } from 'lucide-react';
+import { api, auth } from './api';
 import { Badge, Btn, ErrorBox, Spinner, useToast } from './ui';
 
-type Call = { action: string; label?: string; args?: Record<string, unknown>; refresh?: string[]; confirm?: string; then?: { action: string; args?: Record<string, unknown> } };
-type Comp = { type: string; [k: string]: any };
-type Source = { state: string; ok?: boolean; result?: any; error?: string; message?: string };
-type Surface = { name: string; version: number; title: string; description: string; spec: { title?: string; data?: Record<string, { action: string; args?: any }>; root: Comp };
+export type Call = { action: string; label?: string; kind?: string; args?: Record<string, unknown>; refresh?: string[]; confirm?: string; then?: { action: string; args?: Record<string, unknown> } };
+export type Comp = { type: string; [k: string]: any };
+export type Source = { state: string; ok?: boolean; result?: any; error?: string; message?: string };
+type Surface = { name: string; version: number; title: string; description: string; spec: { title?: string; data?: Record<string, { action: string; args?: any; every?: number }>; root: Comp };
   params: Record<string, any>; pinned: boolean; status: string; drafts: number[] };
 
-const rowsOf = (s?: Source): any[] => (!s?.ok ? [] : Array.isArray(s.result) ? s.result : s.result == null ? [] : [s.result]);
-const cell = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-const label = (field: string) => field.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+export const rowsOf = (s?: Source): any[] => (!s?.ok ? [] : Array.isArray(s.result) ? s.result : s.result == null ? [] : [s.result]);
+export const cell = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+export const label = (field: string) => field.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
-/** "$row.id" → the row's id; anything else as given. */
+/** "$row.id" → the row's id; anything else as given ("$here.…" is filled in when the call is made). */
 function resolveArgs(args: Record<string, unknown> | undefined, row?: Record<string, unknown>) {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args ?? {})) out[k] = typeof v === 'string' && v.startsWith('$row.') ? row?.[v.slice(5)] : v;
   return out;
 }
+const wantsHere = (args: Record<string, unknown>) => Object.values(args).some((v) => v === '$here.lat' || v === '$here.lng');
+/** "$here.lat" / "$here.lng" → where the viewer is (the browser asks them first). */
+function here(): Promise<{ lat: number; lng: number }> {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error('this browser cannot tell where you are'));
+    navigator.geolocation.getCurrentPosition((p) => ok({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      (e) => no(new Error(`could not tell where you are: ${e.message}`)), { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+  });
+}
+async function fillHere(args: Record<string, unknown>) {
+  if (!wantsHere(args)) return args;
+  const h = await here();
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, v === '$here.lat' ? h.lat : v === '$here.lng' ? h.lng : v]));
+}
 
-export function SurfaceView({ name, version, compact }: { name: string; version?: number; compact?: boolean }) {
+export function SurfaceView({ name, version, compact, fullScreen }: { name: string; version?: number; compact?: boolean; fullScreen?: boolean }) {
   const toast = useToast();
   const [s, setS] = useState<Surface>();
   const [error, setError] = useState<string>();
@@ -52,13 +66,33 @@ export function SurfaceView({ name, version, compact }: { name: string; version?
   }, [s]);
   useEffect(() => { void load(); }, [load]);
 
+  // live: the studio says which sources read an entity that just changed; reload just those
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (!s || !Object.keys(s.spec.data ?? {}).length) return;
+    const t = auth.get();
+    const es = new EventSource(`/api/live?surface=${encodeURIComponent(s.name)}${t ? `&token=${encodeURIComponent(t)}` : ''}`);
+    es.addEventListener('ready', () => setLive(true));
+    es.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.sources?.length) void load(m.sources); } catch { /* ignore */ } };
+    es.onerror = () => setLive(false);
+    return () => { es.close(); setLive(false); };
+  }, [s, load]);
+  // sources with "every": reload on a timer (connectors, whose data lives elsewhere)
+  useEffect(() => {
+    if (!s) return;
+    const timers = Object.entries(s.spec.data ?? {}).filter(([, d]) => Number(d.every) >= 2)
+      .map(([k, d]) => setInterval(() => { if (!document.hidden) void load([k]); }, Number(d.every) * 1000));
+    return () => timers.forEach(clearInterval);
+  }, [s, load]);
+
   const call = useCallback(async (c: Call, args: Record<string, unknown>, row?: Record<string, unknown>) => {
     if (!s) return false;
     if (c.confirm && !confirm(c.confirm)) return false;
     setBusy(c.action);
     try {
+      args = await fillHere(args);
       const r = await api.a<Source & { run_id: string }>('surface_call', { name: s.name, version: s.version, action: c.action, args,
-        then: c.then ? { action: c.then.action, args: resolveArgs(c.then.args, row) } : undefined });
+        then: c.then ? { action: c.then.action, args: await fillHere(resolveArgs(c.then.args, row)) } : undefined });
       if (r.state === 'waiting') toast(`${c.label ?? c.action}: waiting for an approval`);
       else if (r.state === 'pending') toast(`${c.label ?? c.action}: started; no executor has finished it yet`);
       else if (!r.ok) { toast(`${c.label ?? c.action}: ${r.message ?? r.error ?? 'failed'}`, 'bad'); return false; }
@@ -72,13 +106,15 @@ export function SurfaceView({ name, version, compact }: { name: string; version?
   if (error) return <ErrorBox error={error} />;
   if (!s) return <Spinner />;
   const ctx: Ctx = { data, loading, busy, call, params: s.params ?? {} };
-  return <div className={`surface ${compact ? 'compact' : ''}`}>
+  const full = !compact && !!fullScreen;
+  return <div className={`surface ${compact ? 'compact' : ''} ${full ? 'full' : ''}`}>
     <div className="sf-head">
       <div className="grow">
         <div className="sf-title">{s.spec.title || s.title}</div>
         {!compact && <div className="muted small">{s.description}</div>}
       </div>
-      {s.pinned && <Badge>pinned</Badge>}
+      {live && <span className="sf-live" title="Updates as the data changes"><Radio size={13} /> live</span>}
+      {s.pinned && !full && <Badge>pinned</Badge>}
       {s.status === 'draft' && <Badge kind="warn">draft v{s.version}</Badge>}
       <button className="icon-btn" title="Reload" onClick={() => void load()}><RefreshCw size={15} className={loading.size ? 'spin' : ''} /></button>
     </div>
@@ -86,7 +122,7 @@ export function SurfaceView({ name, version, compact }: { name: string; version?
   </div>;
 }
 
-type Ctx = { data: Record<string, Source>; loading: Set<string>; busy: string | null; call: (c: Call, args: Record<string, unknown>, row?: Record<string, unknown>) => Promise<boolean>; params: Record<string, any> };
+export type Ctx = { data: Record<string, Source>; loading: Set<string>; busy: string | null; call: (c: Call, args: Record<string, unknown>, row?: Record<string, unknown>) => Promise<boolean>; params: Record<string, any> };
 
 function Render({ c, ctx }: { c: Comp; ctx: Ctx }): ReactNode {
   const kids = (c.children ?? []) as Comp[];
@@ -100,6 +136,9 @@ function Render({ c, ctx }: { c: Comp; ctx: Ctx }): ReactNode {
     case 'stat': return <Stat c={c} ctx={ctx} />;
     case 'table': return <Table c={c} ctx={ctx} />;
     case 'list': return <List c={c} ctx={ctx} />;
+    case 'cards': return <Cards c={c} ctx={ctx} />;
+    case 'steps': { const r = rowsOf(ctx.data[c.rows])[0]; return <div><SourceState src={c.rows} ctx={ctx} />{r && <Steps steps={c.steps} value={r[c.field]} />}</div>; }
+    case 'map': return <div><SourceState src={c.rows} ctx={ctx} /><Suspense fallback={<div className="sf-map" />}><MapView c={c} ctx={ctx} /></Suspense></div>;
     case 'form': return <Form c={c} ctx={ctx} />;
     case 'button': return <span><Btn sm kind={c.kind === 'danger' ? 'danger' : 'primary'} disabled={ctx.busy === c.action} onClick={() => void ctx.call(c as unknown as Call, resolveArgs(c.args))}>{cell(c.label)}</Btn></span>;
     default: return <div className="err small">Unknown component {cell(c.type)}</div>;
@@ -114,11 +153,65 @@ function SourceState({ src, ctx }: { src: string; ctx: Ctx }) {
   return null;
 }
 
-function RowActions({ actions, row, ctx }: { actions?: Call[]; row: any; ctx: Ctx }) {
+/** A row's buttons. One whose action needs parameters the spec doesn't give asks for them first, inline. */
+export function RowActions({ actions, row, ctx }: { actions?: Call[]; row: any; ctx: Ctx }) {
+  const [asking, setAsking] = useState<number | null>(null);
   if (!actions?.length) return null;
-  return <div className="sf-actions">{actions.map((a, i) =>
-    <Btn key={i} sm disabled={ctx.busy === a.action} onClick={() => void ctx.call(a, resolveArgs(a.args, row), row)}>{a.label ?? a.action}</Btn>)}</div>;
+  const missing = (a: Call) => {
+    const p = ctx.params[a.action] ?? {};
+    return ((p.required ?? []) as string[]).filter((k) => !(a.args && k in a.args)).map((k) => ({ name: k, ...(p.properties?.[k] ?? {}) }));
+  };
+  const a = asking === null ? undefined : actions[asking];
+  return <div className="sf-actions">
+    {a ? <Ask a={a} fields={missing(a)} ctx={ctx} onCancel={() => setAsking(null)}
+      onSubmit={async (extra) => { if (await ctx.call(a, { ...resolveArgs(a.args, row), ...extra }, row)) setAsking(null); }} />
+      : actions.map((x, i) => <Btn key={i} sm kind={x.kind === 'danger' ? 'danger' : undefined} disabled={ctx.busy === x.action}
+          onClick={() => missing(x).length ? setAsking(i) : void ctx.call(x, resolveArgs(x.args, row), row)}>{x.label ?? x.action}</Btn>)}
+  </div>;
 }
+
+function Ask({ a, fields, ctx, onSubmit, onCancel }: { a: Call; fields: any[]; ctx: Ctx; onSubmit: (v: Record<string, unknown>) => void; onCancel: () => void }) {
+  const [v, setV] = useState<Record<string, any>>({});
+  const num = (f: any) => f.type === 'number' || f.type === 'integer';
+  return <form className="sf-ask" onSubmit={(e) => { e.preventDefault();
+    onSubmit(Object.fromEntries(fields.filter((f) => v[f.name] !== undefined && v[f.name] !== '').map((f) => [f.name, f.type === 'boolean' ? !!v[f.name] : num(f) ? Number(v[f.name]) : v[f.name]]))); }}>
+    {fields.map((f, i) => f.enum
+      ? <select key={f.name} className="input sm" autoFocus={i === 0} value={v[f.name] ?? ''} onChange={(e) => setV({ ...v, [f.name]: e.target.value })}>
+          <option value="">{label(f.name)}…</option>{f.enum.map((o: unknown) => <option key={cell(o)} value={cell(o)}>{cell(o)}</option>)}</select>
+      : f.type === 'boolean' ? <label key={f.name} className="small"><input type="checkbox" checked={!!v[f.name]} onChange={(e) => setV({ ...v, [f.name]: e.target.checked })} /> {label(f.name)}</label>
+      : <input key={f.name} className="input sm" autoFocus={i === 0} type={num(f) ? 'number' : 'text'} step="any" placeholder={f.description ?? label(f.name)}
+          value={v[f.name] ?? ''} onChange={(e) => setV({ ...v, [f.name]: e.target.value })} />)}
+    <Btn sm kind="primary" type="submit" disabled={ctx.busy === a.action}>{a.label ?? a.action}</Btn>
+    <Btn sm kind="ghost" type="button" onClick={onCancel}>Cancel</Btn>
+  </form>;
+}
+
+/** A status stepper: the steps in order, those before the value done, the value current. */
+export function Steps({ steps, value }: { steps: unknown[]; value: unknown }) {
+  const at = steps.findIndex((x) => cell(x) === cell(value));
+  return <div className={`sf-steps ${at < 0 ? 'off' : ''}`}>{steps.map((x, i) =>
+    <div key={i} className={`sf-step ${at >= 0 && i < at ? 'done' : i === at ? 'now' : ''}`}><span className="dot" /><span className="small">{label(cell(x))}</span></div>)}
+    {at < 0 && value != null && <Badge>{cell(value)}</Badge>}
+  </div>;
+}
+
+function Cards({ c, ctx }: { c: Comp; ctx: Ctx }) {
+  const rows = rowsOf(ctx.data[c.rows]);
+  const fields = (c.fields ?? []) as { field: string; label?: string }[];
+  return <div>
+    <SourceState src={c.rows} ctx={ctx} />
+    {ctx.data[c.rows]?.ok && (rows.length ? <div className="sf-cards">{rows.map((r, i) => <div key={r.id ?? i} className="card sf-c">
+      <div className="sf-c-head"><div className="grow sf-c-title">{cell(r[c.title])}</div>{c.badge && r[c.badge] != null && <Badge>{label(cell(r[c.badge]))}</Badge>}</div>
+      {c.subtitle && <div className="muted small">{cell(r[c.subtitle])}</div>}
+      {c.steps && <Steps steps={c.steps.steps} value={r[c.steps.field]} />}
+      {fields.length > 0 && <dl className="sf-kv">{fields.map((f) => r[f.field] == null || r[f.field] === '' ? null
+        : <div key={f.field}><dt className="muted small">{f.label ?? label(f.field)}</dt><dd>{cell(r[f.field])}</dd></div>)}</dl>}
+      <RowActions actions={c.row_actions} row={r} ctx={ctx} />
+    </div>)}</div> : <div className="muted small sf-empty">{cell(c.empty ?? 'Nothing here.')}</div>)}
+  </div>;
+}
+
+const MapView = lazy(() => import('./surface-map'));
 
 function Table({ c, ctx }: { c: Comp; ctx: Ctx }) {
   const rows = rowsOf(ctx.data[c.rows]);

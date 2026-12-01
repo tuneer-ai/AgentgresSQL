@@ -522,6 +522,36 @@ export const ACTIONS: Record<string, Handler> = {
   },
 };
 
+/**
+ * Live screens: a server-sent event stream for one surface. Every entity table notifies channel
+ * agentsql_apps with "<tenant>:<entity>" when a row changes (no row data). This sends, at most every
+ * 250 ms, {"sources": [...]}: the surface's data sources that read a changed entity, which the screen
+ * then reloads through its read actions, as the viewer, so it only ever sees rows it may read.
+ */
+async function live(name: string, rq: http.IncomingMessage, res: http.ServerResponse, c: Ctx) {
+  if (!c.client.db.listen) throw new HttpError(501, 'this database connection cannot listen for changes');
+  const s = (await rows(c, 'SELECT agentsql.get_surface($1) AS s', [name]))[0].s;
+  const tenant = (await rows(c, 'SELECT agentsql.tenant() AS t', []))[0].t as string;
+  const data = Object.entries<any>(s.spec?.data ?? {});
+  const ent = new Map((await rows(c, `SELECT name, entity FROM agentsql.tools WHERE tenant_id = agentsql.tenant() AND is_current AND entity IS NOT NULL AND name = ANY ($1)`,
+    [data.map(([, d]) => d.action)])).map((r: any) => [r.name as string, r.entity as string]));
+  const byEntity = new Map<string, string[]>();
+  for (const [src, d] of data) { const e = ent.get(d.action); if (e) byEntity.set(e, [...(byEntity.get(e) ?? []), src]); }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  res.write(`event: ready\ndata: ${JSON.stringify({ entities: [...byEntity.keys()] })}\n\n`);
+  let pending = new Set<string>(); let timer: NodeJS.Timeout | undefined;
+  const flush = () => { timer = undefined; if (pending.size) res.write(`data: ${JSON.stringify({ sources: [...pending] })}\n\n`); pending = new Set(); };
+  const off = await c.client.db.listen('agentsql_apps', (payload) => {
+    const i = payload.indexOf(':');
+    if (payload.slice(0, i) !== tenant) return;
+    for (const src of byEntity.get(payload.slice(i + 1)) ?? []) pending.add(src);
+    if (pending.size && !timer) timer = setTimeout(flush, 250);
+  });
+  const beat = setInterval(() => res.write(': ping\n\n'), 20000);
+  const close = () => { clearInterval(beat); if (timer) clearTimeout(timer); void off().catch(() => {}); };
+  rq.on('close', close);
+}
+
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon',
   '.webp': 'image/webp', '.mp4': 'video/mp4', '.woff2': 'font/woff2' };
 
@@ -571,6 +601,7 @@ export function createStudio(o: StudioOptions): http.Server {
           if (!h) throw new HttpError(404, `no action ${m[1]}`);
           return send(res, 200, await h(await readBody(rq), ctx));
         }
+        if (rq.method === 'GET' && p === '/api/live') return await live(url.searchParams.get('surface') ?? '', rq, res, ctx);
         if (rq.method === 'POST' && p === '/api/sql') {
           const b = await readBody(rq);
           if (typeof b.sql !== 'string' || !b.sql.trim()) throw new HttpError(400, 'sql is required');

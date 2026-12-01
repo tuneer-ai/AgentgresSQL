@@ -18,7 +18,7 @@
 CREATE OR REPLACE FUNCTION agentsql.surface_problem_component(c jsonb, p_sources text[], p_depth int, INOUT p_actions text[], INOUT p_count int, OUT problem text)
 LANGUAGE plpgsql AS $$
 DECLARE t text := c->>'type'; x jsonb; sub record; kids jsonb; src text;
-  known constant text[] := ARRAY['column', 'row', 'card', 'heading', 'text', 'badge', 'table', 'list', 'stat', 'form', 'button'];
+  known constant text[] := ARRAY['column', 'row', 'card', 'heading', 'text', 'badge', 'table', 'list', 'cards', 'map', 'steps', 'stat', 'form', 'button'];
 BEGIN
   problem := NULL;
   p_count := p_count + 1;
@@ -32,7 +32,7 @@ BEGIN
   IF t IN ('heading', 'text', 'badge') AND jsonb_typeof(c->'text') IS DISTINCT FROM 'string' THEN
     problem := format('%s needs text', t); RETURN;
   END IF;
-  IF t IN ('table', 'list', 'stat') THEN
+  IF t IN ('table', 'list', 'cards', 'map', 'steps', 'stat') THEN
     src := c->>'rows';
     IF src IS NULL OR NOT src = ANY (p_sources) THEN
       problem := format('%s shows rows from a data source: rows = one of %s, not %s', t, coalesce(nullif(array_to_string(p_sources, ', '), ''), '(no data sources)'), coalesce(quote_literal(src), 'null')); RETURN;
@@ -42,6 +42,25 @@ BEGIN
       problem := 'table needs columns: [{field, label?}]'; RETURN;
     END IF;
     IF t = 'list' AND jsonb_typeof(c->'title') IS DISTINCT FROM 'string' THEN problem := 'list needs title (the field to show)'; RETURN; END IF;
+    IF t = 'cards' AND jsonb_typeof(c->'title') IS DISTINCT FROM 'string' THEN problem := 'cards needs title (the field to show)'; RETURN; END IF;
+    IF t = 'cards' AND c ? 'fields' AND (jsonb_typeof(c->'fields') <> 'array'
+         OR EXISTS (SELECT 1 FROM jsonb_array_elements(c->'fields') k WHERE jsonb_typeof(k->'field') IS DISTINCT FROM 'string')) THEN
+      problem := 'cards fields: [{field, label?}]'; RETURN;
+    END IF;
+    -- a status stepper: the row's field moves through the listed values (alone, or on each card)
+    IF (t = 'steps' OR (t = 'cards' AND c ? 'steps')) AND (
+         jsonb_typeof(CASE WHEN t = 'steps' THEN c ELSE c->'steps' END->'field') IS DISTINCT FROM 'string'
+         OR jsonb_typeof(CASE WHEN t = 'steps' THEN c ELSE c->'steps' END->'steps') IS DISTINCT FROM 'array'
+         OR jsonb_array_length(CASE WHEN t = 'steps' THEN c ELSE c->'steps' END->'steps') NOT BETWEEN 2 AND 12) THEN
+      problem := format('%s: steps is {field, steps: [2 to 12 values in order]}', t); RETURN;
+    END IF;
+    IF t = 'map' AND EXISTS (SELECT 1 FROM unnest(ARRAY['lat', 'lng', 'label', 'color']) f WHERE c ? f AND jsonb_typeof(c->f) <> 'string') THEN
+      problem := 'map: lat, lng, label and color name fields of the rows (lat and lng by default)'; RETURN;
+    END IF;
+    IF t = 'map' AND c ? 'also' AND (jsonb_typeof(c->'also') <> 'array'
+         OR EXISTS (SELECT 1 FROM jsonb_array_elements(c->'also') k WHERE NOT (k->>'rows') = ANY (p_sources))) THEN
+      problem := format('map also: more layers [{rows, lat?, lng?, label?, color?}] from data sources (%s)', array_to_string(p_sources, ', ')); RETURN;
+    END IF;
     IF t = 'stat' AND coalesce(c->>'agg', 'count') NOT IN ('count', 'sum', 'avg', 'min', 'max') THEN problem := 'stat agg is count, sum, avg, min or max'; RETURN; END IF;
     IF t = 'stat' AND coalesce(c->>'agg', 'count') <> 'count' AND c->>'field' IS NULL THEN problem := format('stat %s needs field', c->>'agg'); RETURN; END IF;
     FOR x IN SELECT * FROM jsonb_array_elements(coalesce(c->'row_actions', '[]')) LOOP
@@ -85,7 +104,7 @@ BEGIN
     IF jsonb_typeof(c->'args') <> 'object' THEN problem := format('%s: args is an object', a); RETURN; END IF;
     FOR k, v IN SELECT * FROM jsonb_each(c->'args') LOOP
       IF NOT (tl.params_schema->'properties') ? k THEN problem := format('%s has no parameter %s', a, k); RETURN; END IF;
-      IF jsonb_typeof(v) NOT IN ('string', 'number', 'boolean', 'null') THEN problem := format('%s: %s is a value or "$row.<field>"', a, k); RETURN; END IF;
+      IF jsonb_typeof(v) NOT IN ('string', 'number', 'boolean', 'null') THEN problem := format('%s: %s is a value, "$row.<field>", or "$here.lat" / "$here.lng" (where the viewer is)', a, k); RETURN; END IF;
     END LOOP;
   END IF;
   IF c ? 'refresh' AND (jsonb_typeof(c->'refresh') <> 'array'
@@ -122,6 +141,9 @@ BEGIN
     IF d ? 'args' AND (jsonb_typeof(d->'args') <> 'object'
          OR EXISTS (SELECT 1 FROM jsonb_each(d->'args') e WHERE NOT (tl.params_schema->'properties') ? e.key OR jsonb_typeof(e.value) NOT IN ('string', 'number', 'boolean', 'null'))) THEN
       RETURN jsonb_build_object('problem', format('data source %s: args are values for %s''s parameters', src, tl.name));
+    END IF;
+    IF d ? 'every' AND (jsonb_typeof(d->'every') <> 'number' OR (d->>'every')::numeric < 2) THEN
+      RETURN jsonb_build_object('problem', format('data source %s: every is how often to reload it, in seconds (2 or more)', src));
     END IF;
     sources := sources || src;
     IF NOT tl.name = ANY (acts) THEN acts := acts || tl.name; END IF;
