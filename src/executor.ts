@@ -138,6 +138,23 @@ export function buildToolFor(allowed: string[]): ToolDef {
 }
 
 /** Built-in: the agent writes a skill (agent option write_skills), posted to the feed. */
+/**
+ * A direct agent's turn (agent option direct, used by surfaces): no model. The run's input names one tool
+ * ({"call": {"tool", "args"}}); the first turn calls it, the next answers with how it went. The call goes
+ * through the gate like any other, with the caller's rights.
+ */
+export function directTurn(ctx: RunContext): ModelTurn {
+  const usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
+  const call = (ctx.run.input as any)?.call;
+  if (!call || typeof call.tool !== 'string') return { usage, final: { ok: false, error: 'invalid_input', message: 'a direct run needs input {"call": {"tool", "args"}}' } };
+  const done = ctx.steps.filter((x) => x.kind === 'tool' || x.kind === 'subagent');
+  if (!done.length) return { usage, toolCalls: [{ name: call.tool, args: call.args ?? {} }] };
+  const s = done[done.length - 1];
+  if (s.status === 'committed') return { usage, final: { ok: true, result: s.result ?? null } };
+  const why = s.status === 'blocked' ? (s.policy_result ?? []).map((p: any) => p.message).filter(Boolean).join('; ') : s.error?.message;
+  return { usage, final: { ok: false, status: s.status, error: s.error?.class ?? s.status, message: why || s.status } };
+}
+
 /** Built-in (agent option build_apps): define an entity, a table with rows only their makers (or everyone) see. */
 export const DEFINE_ENTITY_TOOL: ToolDef = {
   name: 'define_entity', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
@@ -155,6 +172,23 @@ export const DEFINE_ENTITY_TOOL: ToolDef = {
       allowed: { type: 'array', description: 'The only values it may take' }, description: { type: 'string' } } } },
     access: { type: 'string', enum: ['owner', 'shared', 'read_only'],
       description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes' } } },
+};
+
+/** Built-in (agent option build_apps): define a surface, a screen over actions, shown in Studio. */
+export const DEFINE_SURFACE_TOOL: ToolDef = {
+  name: 'define_surface', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define a surface: a screen people use in Studio, built from components over actions you or others defined. '
+    + 'spec = {title, data, root}. data names read actions (get or list) as sources: {"tickets": {"action": "list_tickets", "args": {}}}. '
+    + 'root is a component: column/row/card {children, title?}; heading/text/badge {text}; table {rows: source, columns: [{field, label}], row_actions?}; '
+    + 'list {rows, title: field, subtitle?: field, badge?: field, row_actions?}; stat {label, rows, agg?: count|sum|avg|min|max, field?}; '
+    + 'form {action, fields?: [{name, label?, input?: text|textarea|number|checkbox|date|select, options?}], submit?, refresh?: [sources]}; '
+    + 'button {label, action, args?, refresh?, confirm?}. A row action is {label, action, args: {"id": "$row.id"}, refresh?, confirm?}. '
+    + 'Text is shown as plain text. Everything runs as the person using the screen, on the rows they may see. '
+    + 'A surface someone pinned isn\'t replaced: your new version waits for them to accept it.',
+  params_schema: { type: 'object', required: ['name', 'description', 'spec'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. triage_queue' },
+    description: { type: 'string', description: 'What it is for' },
+    spec: { type: 'object', description: '{title, data, root}' } } },
 };
 
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
@@ -385,7 +419,7 @@ export class Executor {
     }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
-    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL);
+    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
@@ -462,11 +496,13 @@ export class Executor {
   }
 
   /** define_entity / define_action (agent option build_apps): the database checks and makes them (R__14). */
-  private async defineApp(what: 'define_entity' | 'define_action', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+  private async defineApp(what: 'define_entity' | 'define_action' | 'define_surface', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
     try {
       const r = (await this.db.query(`SELECT agentsql.exec_${what}($1, $2, $3) AS r`, [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
-      const note = what === 'define_entity'
-        ? `Defined ${r.table}. Define actions on it with define_action.`
+      const note = what === 'define_entity' ? `Defined ${r.table}. Define actions on it with define_action.`
+        : what === 'define_surface' ? (r.status === 'draft'
+          ? `Saved as draft version ${r.version}: the surface is pinned, so the person using it decides whether to switch to it.`
+          : `Saved. It is shown in Studio under Surfaces as ${r.name}.`)
         : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
@@ -790,6 +826,7 @@ export class Executor {
 
   /** One model turn; on a conversation thread the text is streamed to the thread as it is written. */
   private async callModel(ctx: RunContext) {
+    if (ctx.agent.options?.direct) return directTurn(ctx);
     const m = this.model(ctx);
     const thread = ctx.run.thread_id;
     if (!thread || this.opts.streaming === false) return m.call(ctx);
@@ -1162,7 +1199,7 @@ export class Executor {
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
-        : tool.name === 'define_entity' || tool.name === 'define_action' ? await this.defineApp(tool.name, ctx, s.args ?? {})
+        : tool.name === 'define_entity' || tool.name === 'define_action' || tool.name === 'define_surface' ? await this.defineApp(tool.name, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
       // follows a tried plan better than it makes one

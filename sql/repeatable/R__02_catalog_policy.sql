@@ -691,7 +691,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -779,6 +779,14 @@ BEGIN
       END IF;
     ELSIF NEW.tool_name IN ('define_entity', 'define_action') THEN   -- parts of an app (agent option build_apps, R__14)
       err := agentsql.define_app_error(r, a, NEW.tool_name, NEW.args);
+    ELSIF NEW.tool_name = 'define_surface' THEN   -- a screen (agent option build_apps, R__15); its spec is checked when it is saved
+      IF coalesce((a.options->>'build_apps')::boolean, false) IS NOT TRUE THEN
+        err := format('agent %s can''t define apps (agent option build_apps is off)', a.name);
+      ELSIF coalesce(NEW.args->>'name', '') !~ '^[a-z][a-z0-9_]{1,62}$' THEN
+        err := 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
+      ELSIF coalesce(btrim(NEW.args->>'description'), '') = '' OR jsonb_typeof(NEW.args->'spec') IS DISTINCT FROM 'object' THEN
+        err := 'define_surface needs a description and a spec {title, data, root}';
+      END IF;
     ELSIF NEW.tool_name = 'write_skill' THEN    -- a skill of its own, posted to the feed (agent option write_skills)
       err := agentsql.write_skill_error(r, a, NEW.args);
     ELSIF NEW.tool_name = 'create_agent' THEN   -- an agent, posted to the feed (agent option create_agents)
@@ -819,7 +827,10 @@ BEGIN
     ELSIF NOT (NEW.tool_name = ANY (a.tools))
           AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))))
           AND NOT (NEW.tool_name = ANY (agentsql.agent_built_tools(r.tenant_id, a)))
-          AND NOT (NEW.tool_name = ANY (agentsql.defined_actions(r.tenant_id, a.name))) THEN   -- actions it defined (R__14)
+          AND NOT (NEW.tool_name = ANY (agentsql.defined_actions(r.tenant_id, a.name)))   -- actions it defined (R__14)
+          -- a direct agent (surfaces, R__15) calls any tool bound to an entity, with its caller's rights only
+          AND NOT (coalesce((a.options->>'direct')::boolean, false)
+                   AND EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current AND x.entity IS NOT NULL)) THEN
       SELECT format('tool "%s" is unlocked by skill %s; load it first with load_skill', NEW.tool_name, string_agg(s.name, ' or '))
         INTO err FROM agentsql.skills s
         WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools)
@@ -900,7 +911,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN

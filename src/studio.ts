@@ -25,6 +25,7 @@ import { parseSkillMd } from './skills.js';
 import { runEval } from './evals.js';
 import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
+import { callSurfaceAction } from './apps.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -65,6 +66,16 @@ const rows = async (c: Ctx, sql: string, params: unknown[] = []) => (await c.cli
 
 /** Named reads. Arguments come from the query string. */
 export const QUERIES: Record<string, Handler> = {
+  // AgentSQL Apps: screens over actions (docs/apps.md)
+  surfaces: (_a, c) => rows(c, `SELECT s.name, s.version, s.title, s.description, s.pinned, s.actions, s.made_by_agent, s.owner, s.created_at,
+      (SELECT count(*) FROM agentsql.surfaces d WHERE d.tenant_id = s.tenant_id AND d.name = s.name AND d.status = 'draft')::int AS drafts
+    FROM agentsql.surfaces s WHERE s.${T} AND s.is_current ORDER BY s.name`),
+  surface: async (a, c) => (await rows(c, 'SELECT agentsql.get_surface($1, $2) AS s', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].s,
+  surface_versions: (a, c) => rows(c, `SELECT version, title, status, pinned, made_by_agent, created_at FROM agentsql.surfaces
+    WHERE ${T} AND name = $1 ORDER BY version DESC`, [req(a, 'name')]),
+  entities: (_a, c) => rows(c, `SELECT e.name, e.version, e.schema_name, e.table_name, e.description, e.columns, e.read_using, e.write_using, e.owner, e.made_by_agent,
+      (SELECT coalesce(jsonb_agg(t.name ORDER BY t.name), '[]') FROM agentsql.tools t WHERE t.tenant_id = e.tenant_id AND t.is_current AND t.entity = e.name) AS actions
+    FROM agentsql.entities e WHERE e.${T} AND e.is_current ORDER BY e.name`),
   // Whether an agent's web_search can reach its search server: when it can't (SearXNG not running), every
   // search fails, and the chat says so up front instead of the agent finding out call by call.
   web_search_status: async (a, c) => {
@@ -201,7 +212,7 @@ export const QUERIES: Record<string, Handler> = {
       CROSS JOIN LATERAL (SELECT round(sum(t.cost_usd), 4)::float8 AS tree_cost_usd, (count(*) - 1)::int AS subagents
         FROM agentsql.runs t WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id)) tree
       CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(DISTINCT s.tool_name) FILTER (WHERE s.kind IN ('tool', 'subagent') AND s.status = 'committed'
-          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action')), '[]') AS tools,
+          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface')), '[]') AS tools,
           count(*) FILTER (WHERE s.status = 'blocked')::int AS blocked
         FROM agentsql.steps s WHERE s.run_id = r.run_id) act
       CROSS JOIN LATERAL (SELECT count(*)::int AS approvals FROM agentsql.approvals ap JOIN agentsql.runs t USING (run_id)
@@ -484,6 +495,25 @@ export const ACTIONS: Record<string, Handler> = {
     try { return await importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false, model: a.model || undefined }); }
     catch (e: any) { throw new HttpError(400, e.message); }   // a bad bundle or a definition the database refused
   },
+  // AgentSQL Apps: a surface's data (its read actions, as the viewer) and its actions, run with no model
+  surface_data: async (a, c) => {
+    const s = (await rows(c, 'SELECT agentsql.get_surface($1, $2) AS s', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].s;
+    const wanted: string[] | undefined = Array.isArray(a.sources) ? a.sources : undefined;
+    const sources = Object.entries<any>(s.spec?.data ?? {}).filter(([k]) => !wanted || wanted.includes(k));
+    const out: Record<string, unknown> = {};
+    for (const [k, d] of sources) {
+      out[k] = await callSurfaceAction(c.client, s.name, d.action, d.args ?? {}, { executor: c.opts.executor, version: s.version });
+    }
+    return { version: s.version, data: out };
+  },
+  surface_call: async (a, c) => callSurfaceAction(c.client, req(a, 'name'), req(a, 'action'), a.args ?? {},
+    { executor: c.opts.executor, version: a.version ? Number(a.version) : undefined }),
+  create_surface: async (a, c) => (await rows(c, 'SELECT agentsql.create_surface($1, $2, $3, $4) AS r',
+    [req(a, 'name'), j(req(a, 'spec')), req(a, 'description'), j(a.draft ? { draft: true } : {})]))[0].r,
+  accept_surface: async (a, c) => { await c.client.sql('SELECT agentsql.accept_surface($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
+  pin_surface: async (a, c) => ({ version: (await rows(c, 'SELECT agentsql.pin_surface($1, $2) AS v', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].v }),
+  unpin_surface: async (a, c) => { await c.client.sql('SELECT agentsql.unpin_surface($1)', [req(a, 'name')]); return { ok: true }; },
+
   run_eval: async (a, c) => {
     const ex = c.opts.executor ?? c.opts.makeExecutor?.();
     if (!ex) throw new HttpError(409, 'no executor: start studio with --executor to run evals here, or use agentsql eval');

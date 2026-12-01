@@ -728,3 +728,27 @@ button.ai-head:hover { background: var(--hover); }
 .attach-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px; border: 1px solid var(--border-2); border-radius: 999px; font-size: 12px; background: var(--panel-2); color: var(--text-2); }
 .attach-chip button { display: inline-flex; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px; border-radius: 50%; }
 .attach-chip button:hover { color: var(--text); background: var(--hover-2); }
+
+/* ---------------------------------------------------------------- surfaces (AgentSQL Apps) */
+.surface { display: flex; flex-direction: column; gap: 14px; }
+.surface.compact { border: 1px solid var(--border); border-radius: var(--r); padding: 14px; background: var(--panel); margin: 8px 0; }
+.sf-head { display: flex; align-items: center; gap: 10px; }
+.sf-title { font-size: 17px; font-weight: 600; }
+.surface.compact .sf-title { font-size: 15px; }
+.sf-col { display: flex; flex-direction: column; gap: 12px; }
+.sf-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+.sf-row > * { flex: 1 1 200px; min-width: 0; }
+.sf-card { padding: 14px; }
+.sf-card-title { font-weight: 600; margin-bottom: 8px; }
+.sf-heading { margin: 4px 0 0; }
+.sf-text { margin: 0; white-space: pre-wrap; }
+.sf-stat { padding: 12px 14px; }
+.sf-stat-v { font-size: 26px; font-weight: 650; margin-top: 2px; }
+.sf-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; background: var(--panel); }
+.sf-item { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.sf-item:last-child { border-bottom: none; }
+.sf-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.sf-form { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.sf-field { display: flex; flex-direction: column; gap: 4px; }
+.sf-empty { padding: 10px 2px; }
+.sf-row > .card + .card, .sf-col > .card + .card { margin-top: 0; }

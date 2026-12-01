@@ -10,14 +10,14 @@ use datafusion_sql::sqlparser::tokenizer::Token;
 /// AgentSQL object keywords after ON, with the kind each maps to. `MEMORY SCOPE` is two words.
 const KINDS: &[(&str, &str)] = &[
     ("AGENT", "agent"), ("TOOL", "tool"), ("SKILL", "skill"), ("POLICY", "policy"), ("MODEL", "model"),
-    ("EVAL", "eval"), ("DATASET", "dataset"), ("SCORER", "scorer"), ("ENTITY", "entity"), ("TENANT", "tenant"),
+    ("EVAL", "eval"), ("DATASET", "dataset"), ("SCORER", "scorer"), ("ENTITY", "entity"), ("SURFACE", "surface"), ("TENANT", "tenant"),
 ];
 const PLURALS: &[(&str, &str)] = &[
     ("AGENTS", "agent"), ("TOOLS", "tool"), ("SKILLS", "skill"), ("POLICIES", "policy"), ("MODELS", "model"),
-    ("EVALS", "eval"), ("DATASETS", "dataset"), ("SCORERS", "scorer"), ("ENTITIES", "entity"),
+    ("EVALS", "eval"), ("DATASETS", "dataset"), ("SCORERS", "scorer"), ("ENTITIES", "entity"), ("SURFACES", "surface"),
 ];
 /// What can follow `CREATE` in a tenant-level privilege (`GRANT CREATE AGENT TO …`).
-const CREATABLE: &[&str] = &["AGENT", "TOOL", "SKILL", "POLICY", "MODEL", "MEMORY", "EVAL", "ENTITY"];
+const CREATABLE: &[&str] = &["AGENT", "TOOL", "SKILL", "POLICY", "MODEL", "MEMORY", "EVAL", "ENTITY", "SURFACE"];
 
 /// Is this GRANT / REVOKE / ALTER / CREATE / SET / SHOW one of ours? `w` is the statement's first words, upper-cased.
 pub(super) fn is_access(w: &[String]) -> bool {
@@ -104,7 +104,7 @@ impl<'a> P<'a> {
             "CREATE" => {
                 let what = self.peek_word().unwrap_or_default();
                 if !CREATABLE.contains(&what.as_str()) {
-                    return self.err("AGENT, TOOL, SKILL, POLICY, MODEL, MEMORY SCOPE, EVAL or ENTITY after CREATE");
+                    return self.err("AGENT, TOOL, SKILL, POLICY, MODEL, MEMORY SCOPE, EVAL, ENTITY or SURFACE after CREATE");
                 }
                 self.p.next_token();
                 if what == "MEMORY" {
@@ -188,7 +188,7 @@ impl<'a> P<'a> {
                 let name = self.ident(&format!("a {kind} name"))?;
                 Ok((kind.to_string(), name))
             }
-            None => self.err("AGENT, TOOL, SKILL, POLICY, MODEL, MEMORY SCOPE, EVAL, ENTITY or TENANT"),
+            None => self.err("AGENT, TOOL, SKILL, POLICY, MODEL, MEMORY SCOPE, EVAL, ENTITY, SURFACE or TENANT"),
         }
     }
 

@@ -92,7 +92,7 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
             match s(i) {
                 "MODEL" | "TOOL" | "AGENT" | "SKILL" => true,
                 // AgentSQL Apps (docs/design/18-apps.md); Postgres has neither statement
-                "ENTITY" | "ACTION" => true,
+                "ENTITY" | "ACTION" | "SURFACE" => true,
                 "MEMORY" => s(i + 1) == "SCOPE",
                 // AgentSQL: CREATE POLICY p ON TOOL t …   Postgres RLS: CREATE POLICY p ON table [AS|FOR|TO|USING|WITH …]
                 "POLICY" => match s(i + 3) {
@@ -111,6 +111,7 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
         "SHOW" => matches!(s(1), "RUNS" | "RUN" | "APPROVALS" | "AGENTS" | "TOOLS" | "POLICIES" | "MODELS" | "SKILLS"),
         "ATTACH" | "DETACH" => s(1) == "SKILL",
         "TEST" => matches!(s(1), "POLICY" | "POLICIES"),
+        "PIN" | "UNPIN" | "ACCEPT" => s(1) == "SURFACE",
         "ADD" => s(1) == "TEST" && s(2) == "TO" && s(3) == "POLICY",
         _ => false,
     }
@@ -504,7 +505,8 @@ impl<'a> P<'a> {
                     Some("MEMORY") => self.create_memory_scope()?,
                     Some("ENTITY") => self.create_entity()?,
                     Some("ACTION") => self.create_action()?,
-                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL, MEMORY SCOPE, ENTITY or ACTION"),
+                    Some("SURFACE") => self.create_surface()?,
+                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL, MEMORY SCOPE, ENTITY, ACTION or SURFACE"),
                 }
             }
             "GRANT" | "REVOKE" => self.grant_or_revoke()?,
@@ -545,6 +547,19 @@ impl<'a> P<'a> {
                     self.expect("POLICY")?;
                     let name = self.ident("a policy name")?;
                     format!("SELECT agentsql.test_policies({}) AS result", lit(&name))
+                }
+            }
+            "PIN" | "UNPIN" | "ACCEPT" => {
+                // PIN SURFACE s [VERSION n] | UNPIN SURFACE s | ACCEPT SURFACE s VERSION n
+                self.p.next_token();
+                self.expect("SURFACE")?;
+                let name = self.ident("a surface name")?;
+                let version = if self.eat("VERSION") { Some(self.number("a version")?) } else { None };
+                match first.as_str() {
+                    "PIN" => format!("SELECT agentsql.pin_surface({}, {}) AS version", lit(&name), version.map(|v| v.to_string()).unwrap_or_else(|| "NULL".into())),
+                    "UNPIN" => format!("SELECT agentsql.unpin_surface({})", lit(&name)),
+                    _ => format!("SELECT agentsql.accept_surface({}, {})", lit(&name),
+                                 version.ok_or("AgentSQL: ACCEPT SURFACE needs VERSION n")?),
                 }
             }
             "ADD" => {
@@ -918,6 +933,36 @@ impl<'a> P<'a> {
             schema.map(|s| lit(&s)).unwrap_or_else(|| "'apps'".into()),
             lit(&read),
             write.map(|w| lit(&w)).unwrap_or_else(|| "NULL".into()),
+            jsonb(&Value::Object(opts))
+        ))
+    }
+
+    /// CREATE SURFACE name [DESCRIPTION 'd'] AS [JSON] 'spec' [WITH (draft)]
+    fn create_surface(&mut self) -> R<String> {
+        self.expect("SURFACE")?;
+        let name = self.ident("a surface name")?;
+        let (mut desc, mut spec, mut opts) = (None, None, Map::new());
+        while !self.at_end() {
+            if self.eat("DESCRIPTION") || self.eat("COMMENT") {
+                desc = Some(self.text("a description")?);
+            } else if self.eat("AS") {
+                self.eat("JSON");
+                self.eat("A2UI");
+                let s = self.literal("the surface's spec as a JSON string or $$…$$")?;
+                let v: Value = serde_json::from_str(&s).map_err(|e| format!("AgentSQL: the surface's spec is not valid JSON: {e}"))?;
+                spec = Some(v);
+            } else if self.eat("WITH") {
+                opts.extend(self.options()?);
+            } else {
+                return self.err("DESCRIPTION, AS or WITH");
+            }
+        }
+        let spec = spec.ok_or("AgentSQL: CREATE SURFACE needs AS '{…}' (its spec)")?;
+        Ok(format!(
+            "SELECT agentsql.create_surface({}, {}, {}, {}) AS surface",
+            lit(&name),
+            jsonb(&spec),
+            desc.map(|d| d.sql()).unwrap_or_else(|| lit(&name)),
             jsonb(&Value::Object(opts))
         ))
     }

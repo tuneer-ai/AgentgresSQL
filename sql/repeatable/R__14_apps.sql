@@ -468,7 +468,7 @@ BEGIN
     END IF;
   END IF;
   IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill',
-            'create_agent', 'define_entity', 'define_action', 'final_answer') THEN
+            'create_agent', 'define_entity', 'define_action', 'define_surface', 'final_answer') THEN
     RETURN format('"%s" is the name of a built-in tool', nm);
   END IF;
   RETURN NULL;
