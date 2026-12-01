@@ -14,6 +14,12 @@ export interface Db {
    * functions can refuse callers acting as a principal. Custom Db implementations may leave it out.
    */
   querySystem?<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  /**
+   * Run several statements in one transaction on one connection: committed when `fn` returns, rolled
+   * back when it throws (or always, with readOnly). Entity tools use it to switch to the agentsql_app
+   * role for their statements only. Custom Db implementations may leave it out.
+   */
+  transaction?<T>(fn: (q: TxQuery) => Promise<T>, opts?: { readOnly?: boolean }): Promise<T>;
   close(): Promise<void>;
   /**
    * LISTEN on a channel; the callback gets each NOTIFY payload. Returns an unsubscribe function.
@@ -21,6 +27,9 @@ export interface Db {
    */
   listen?(channel: string, onPayload: (payload: string) => void): Promise<() => Promise<void>>;
 }
+
+/** A query inside Db.transaction. */
+export type TxQuery = <T = any>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>;
 
 const ident = (c: string) => `"${c.replace(/"/g, '""')}"`;
 
@@ -76,6 +85,12 @@ export async function openPGlite(dataDir?: string, settings: SessionSettings = {
       await tx.query(`SELECT set_config('agentsql.principal', '', true)`);
       const r = await tx.query(sql, safeParams(params) as any[]);
       return { rows: r.rows as any[] };
+    }),
+    transaction: async (fn, opts = {}) => pg.transaction(async (tx) => {
+      if (opts.readOnly) await tx.exec('SET TRANSACTION READ ONLY');
+      const out = await fn(async (sql, params) => ({ rows: (await tx.query(sql, safeParams(params) as any[])).rows as any[] }));
+      if (opts.readOnly) await tx.rollback();
+      return out;
     }),
     exec: async (sql) => {
       // A script with its own BEGIN that fails leaves the session in an aborted transaction: roll back
@@ -189,6 +204,24 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
         const r = await c.query(sql, safeParams(params) as any[]);
         await c.query('COMMIT');
         return { rows: lastRows(r) };
+      } catch (e) {
+        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
+        if (connectionLost(e)) gone = e;
+        throw e;
+      } finally {
+        c.release(gone as any);
+      }
+    },
+    transaction: async (fn, opts = {}) => {
+      const c = await pool.connect();
+      let gone: unknown;
+      try {
+        await c.query(opts.readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
+        // the extended protocol: one statement per query, so no statement can end the transaction early
+        const out = await fn(async (sql, params) =>
+          ({ rows: (await c.query({ text: sql, values: (safeParams(params) ?? []) as any[], queryMode: 'extended' } as any)).rows }));
+        await c.query(opts.readOnly ? 'ROLLBACK' : 'COMMIT');
+        return out;
       } catch (e) {
         await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
         if (connectionLost(e)) gone = e;

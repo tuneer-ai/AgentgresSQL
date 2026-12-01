@@ -201,7 +201,7 @@ export const QUERIES: Record<string, Handler> = {
       CROSS JOIN LATERAL (SELECT round(sum(t.cost_usd), 4)::float8 AS tree_cost_usd, (count(*) - 1)::int AS subagents
         FROM agentsql.runs t WHERE t.root_run_id = r.root_run_id AND (t.run_id = r.run_id OR t.root_run_id = r.run_id)) tree
       CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(DISTINCT s.tool_name) FILTER (WHERE s.kind IN ('tool', 'subagent') AND s.status = 'committed'
-          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent')), '[]') AS tools,
+          AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action')), '[]') AS tools,
           count(*) FILTER (WHERE s.status = 'blocked')::int AS blocked
         FROM agentsql.steps s WHERE s.run_id = r.run_id) act
       CROSS JOIN LATERAL (SELECT count(*)::int AS approvals FROM agentsql.approvals ap JOIN agentsql.runs t USING (run_id)

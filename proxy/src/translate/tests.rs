@@ -325,3 +325,70 @@ fn code_tool_keeps_its_own_sandbox_timeout() {
     let one = tr("CREATE TOOL t KIND code PARAMS (x text) AS 'x' WITH (timeout_ms = 5000)");
     assert!(one.contains("\"sandbox\":{\"timeout_ms\":5000}"), "{one}");
 }
+
+// ---------------------------------------------------------------- AgentSQL Apps: entities and actions
+
+#[test]
+fn create_entity() {
+    assert_eq!(
+        tr("CREATE ENTITY ticket (
+              title text NOT NULL DESCRIPTION 'Short summary',
+              priority text DEFAULT 'p2' CHECK IN ('p0', 'p1', 'p2'),
+              amount numeric(10,2),
+              tags text[],
+              owner text NOT NULL DEFAULT agentsql_app.viewer(),
+              opened_at timestamptz DEFAULT now()
+            )
+            DESCRIPTION 'A customer support issue'
+            IN SCHEMA support
+            WITH POLICY (READ USING (owner = agentsql_app.viewer() OR agentsql_app.in_group('leads')), WRITE USING (owner = agentsql_app.viewer()))"),
+        r#"SELECT agentsql.create_entity('ticket', '[{"description":"Short summary","name":"title","not_null":true,"type":"text"},{"check_in":["p0","p1","p2"],"default":"p2","name":"priority","type":"text"},{"name":"amount","type":"numeric(10,2)"},{"name":"tags","type":"text[]"},{"default":"agentsql_app.viewer()","name":"owner","not_null":true,"type":"text"},{"default":"now()","name":"opened_at","type":"timestamptz"}]'::jsonb, 'A customer support issue', 'support', 'owner = agentsql_app.viewer() OR agentsql_app.in_group(''leads'')', 'owner = agentsql_app.viewer()', '{}'::jsonb) AS version"#
+    );
+}
+
+#[test]
+fn create_entity_defaults_and_errors() {
+    assert_eq!(
+        tr("CREATE ENTITY note (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), body text, done boolean DEFAULT false, score double precision) WITH POLICY (READ USING (true)) WITH (table = notes)"),
+        r#"SELECT agentsql.create_entity('note', '[{"default":"gen_random_uuid()","name":"id","primary_key":true,"type":"uuid"},{"name":"body","type":"text"},{"default":false,"name":"done","type":"boolean"},{"name":"score","type":"double precision"}]'::jsonb, 'note', 'apps', 'true', NULL, '{"table":"notes"}'::jsonb) AS version"#
+    );
+    assert!(translate("CREATE ENTITY note (body text)").unwrap_err().contains("needs WITH POLICY (READ USING"));
+    assert!(translate("CREATE ENTITY note (body text) WITH POLICY (DELETE USING (true))").unwrap_err().contains("READ USING (…) or WRITE USING (…)"));
+}
+
+#[test]
+fn create_action_operations() {
+    assert_eq!(
+        tr("CREATE ACTION escalate ON ticket PARAMS (id uuid, reason text OPTIONAL) DESCRIPTION 'Raise to P0'
+            UPDATE SET (priority = 'p0', status = 'escalated', note = :reason)"),
+        r#"SELECT agentsql.create_action('escalate', 'ticket', 'entity', '[{"name":"id","type":"string"},{"name":"reason","required":false,"type":"string"}]'::jsonb, 'Raise to P0', NULL, '{"op":"update","set":{"note":":reason","priority":"p0","status":"escalated"}}'::jsonb, NULL, NULL, NULL, '{}'::jsonb) AS version"#
+    );
+    assert_eq!(
+        tr("CREATE ACTION my_tickets ON ticket PARAMS (status text OPTIONAL) LIST WHERE (status = :status) ORDER BY opened_at DESC LIMIT 50"),
+        r#"SELECT agentsql.create_action('my_tickets', 'ticket', 'entity', '[{"name":"status","required":false,"type":"string"}]'::jsonb, 'my_tickets', NULL, '{"descending":true,"filter":{"status":":status"},"limit":50,"op":"list","order_by":"opened_at"}'::jsonb, NULL, NULL, NULL, '{}'::jsonb) AS version"#
+    );
+    assert_eq!(
+        tr("CREATE ACTION purge ON ticket PARAMS (id uuid) DELETE APPROVAL FROM support_leads WITHIN '4 hours' WHEN (true)"),
+        r#"SELECT agentsql.create_action('purge', 'ticket', 'entity', '[{"name":"id","type":"string"}]'::jsonb, 'purge', NULL, '{"op":"delete"}'::jsonb, NULL, NULL, '{"from":"support_leads","when":"true","within":"4 hours"}'::jsonb, '{}'::jsonb) AS version"#
+    );
+}
+
+#[test]
+fn create_action_with_sql() {
+    assert_eq!(
+        tr("CREATE ACTION reopen ON ticket PARAMS (id uuid)
+            REQUIRES (:id IS NOT NULL)
+            AS $$UPDATE support.ticket SET status = 'open' WHERE id = :id RETURNING id, status$$
+            ENSURES ((:result->0->>'status') = 'open')
+            WITH (side_effect = write)"),
+        r#"SELECT agentsql.create_action('reopen', 'ticket', 'sql', '[{"name":"id","type":"string"}]'::jsonb, 'reopen', 'UPDATE support.ticket SET status = ''open'' WHERE id = :id RETURNING id, status', NULL, ':id IS NOT NULL', '(:result->0->>''status'') = ''open''', NULL, '{"side_effect":"write"}'::jsonb) AS version"#
+    );
+    assert!(translate("CREATE ACTION a ON t AS 'SELECT 1' DELETE").unwrap_err().contains("either AS"));
+    assert!(translate("CREATE ACTION a ON t").unwrap_err().contains("needs AS"));
+}
+
+#[test]
+fn grants_on_entities() {
+    assert_eq!(tr("GRANT CREATE ENTITY TO bob"), "SELECT agentsql.grant_privilege(ARRAY['CREATE ENTITY']::text[], 'tenant', '*', 'bob', false, false) AS granted");
+    assert_eq!(tr("GRANT READ, WRITE ON ENTITY ticket TO alice"), "SELECT agentsql.grant_privilege(ARRAY['READ', 'WRITE']::text[], 'entity', 'ticket', 'alice', false, false) AS granted");
+}

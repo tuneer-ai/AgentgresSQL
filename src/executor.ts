@@ -8,6 +8,7 @@ import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
+import { EntityToolAdapter } from './apps.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -23,7 +24,7 @@ export interface ExecutorOptions {
   leaseSeconds?: number;
   pollMs?: number;
   mcpServers?: Record<string, McpServerConfig>;
-  adapters?: Partial<Record<'sql' | 'http' | 'mcp' | 'code' | 'function', ToolAdapter>>;
+  adapters?: Partial<Record<'sql' | 'http' | 'mcp' | 'code' | 'function' | 'entity', ToolAdapter>>;
   /** Function tools: Lambda client and region, HTTP fetch, and whether local commands may run (development). */
   functions?: FunctionAdapterOptions;
   /** Sandbox for 'code' tools; defaults to QuickJS (WebAssembly). */
@@ -137,6 +138,45 @@ export function buildToolFor(allowed: string[]): ToolDef {
 }
 
 /** Built-in: the agent writes a skill (agent option write_skills), posted to the feed. */
+/** Built-in (agent option build_apps): define an entity, a table with rows only their makers (or everyone) see. */
+export const DEFINE_ENTITY_TOOL: ToolDef = {
+  name: 'define_entity', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define an entity: a kind of record an app keeps (tickets, orders, visits…), stored as a table in the database. '
+    + 'Each row gets an id; with access "owner" (the default) each person sees and changes only the rows they made. Use it when '
+    + 'the work needs records that last beyond this run. Defining one with the name of an entity you defined before adds the new '
+    + 'columns. Then define actions on it (define_action) to make, change and look up its rows.',
+  params_schema: { type: 'object', required: ['name', 'description', 'columns'], properties: {
+    name: { type: 'string', description: 'snake_case, singular, e.g. ticket' },
+    description: { type: 'string', description: 'What one row is' },
+    columns: { type: 'array', description: 'Its fields (an id is added)', items: { type: 'object', required: ['name', 'type'], properties: {
+      name: { type: 'string' },
+      type: { type: 'string', enum: ['text', 'integer', 'numeric', 'boolean', 'date', 'timestamptz', 'uuid', 'jsonb', 'text[]'] },
+      required: { type: 'boolean' }, default: { description: 'A value, or now() / current_date' },
+      allowed: { type: 'array', description: 'The only values it may take' }, description: { type: 'string' } } } },
+    access: { type: 'string', enum: ['owner', 'shared', 'read_only'],
+      description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes' } } },
+};
+
+/** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
+export const DEFINE_ACTION_TOOL: ToolDef = {
+  name: 'define_action', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define an action on an entity: a tool that makes (insert), changes (update), deletes (delete), fetches (get) or lists '
+    + '(list) its rows. It runs for whoever calls it, on the rows they may see. In set and filter, ":name" is a parameter of the '
+    + 'action (added for you, typed from the column) and anything else is a fixed value. update, delete and get find the row by '
+    + 'its id. You can call the action from your next turn.',
+  params_schema: { type: 'object', required: ['name', 'description', 'entity', 'op'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. close_ticket' },
+    description: { type: 'string', description: 'What it does, for whoever calls it' },
+    entity: { type: 'string' },
+    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list'] },
+    set: { type: 'object', description: 'insert, update: {column: ":param" or a value}' },
+    filter: { type: 'object', description: 'list: {column: ":param" or a value}; an omitted parameter doesn\'t filter' },
+    order_by: { type: 'string', description: 'list: a column' }, descending: { type: 'boolean' },
+    limit: { type: 'integer', description: 'list: at most this many rows (default 100)' },
+    params: { type: 'array', description: 'Optional: parameters with descriptions (others are added for you)', items: { type: 'object',
+      required: ['name'], properties: { name: { type: 'string' }, type: { type: 'string' }, required: { type: 'boolean' }, description: { type: 'string' } } } } } },
+};
+
 export const WRITE_SKILL_TOOL: ToolDef = {
   name: 'write_skill', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Write down a procedure for a kind of task that will recur: Markdown instructions, posted to the feed, loaded with load_skill. '
@@ -219,6 +259,7 @@ export class Executor {
       mcp: opts.adapters?.mcp ?? this.mcp ?? { execute: async () => ({ ok: false, error: { class: 'config', message: 'no MCP servers configured' } }) },
       code: opts.adapters?.code ?? new CodeToolAdapter(opts.codeSandbox),
       function: opts.adapters?.function ?? new FunctionToolAdapter(opts.functions),
+      entity: opts.adapters?.entity ?? new EntityToolAdapter(),
     };
     this.memory = new MemoryWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
@@ -344,6 +385,7 @@ export class Executor {
     }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
+    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
@@ -382,7 +424,7 @@ export class Executor {
       if (st.tool_name) shown.add(st.tool_name);                                    // used in this run: keep it
       if (st.status !== 'committed') continue;
       if (st.tool_name === 'search_tools') for (const l of st.result?.loaded ?? []) shown.add(l.name);
-      if ((st.tool_name === 'build_tool' || st.tool_name === 'create_agent') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
+      if ((st.tool_name === 'build_tool' || st.tool_name === 'create_agent' || st.tool_name === 'define_action') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
       if (st.tool_name === 'load_skill') for (const n of st.result?.unlocks_tools ?? []) shown.add(n);
     }
     // a remembered plan's tools: the model is about to follow it
@@ -413,6 +455,19 @@ export class Executor {
       const note = what === 'write_skill'
         ? `Written, registered in the skills catalog and posted to the feed, where other runs and agents find it. Load it with load_skill when you need it.`
         : `Created, registered in the agents catalog and posted to the feed. Call ${r.name} with {task} from your next turn; other runs and agents find it in the feed.`;
+      return { ok: true, result: { ...r, note } };
+    } catch (e: any) {
+      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+    }
+  }
+
+  /** define_entity / define_action (agent option build_apps): the database checks and makes them (R__14). */
+  private async defineApp(what: 'define_entity' | 'define_action', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    try {
+      const r = (await this.db.query(`SELECT agentsql.exec_${what}($1, $2, $3) AS r`, [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
+      const note = what === 'define_entity'
+        ? `Defined ${r.table}. Define actions on it with define_action.`
+        : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
       return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
@@ -1107,6 +1162,7 @@ export class Executor {
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
+        : tool.name === 'define_entity' || tool.name === 'define_action' ? await this.defineApp(tool.name, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
       // follows a tried plan better than it makes one
@@ -1130,7 +1186,7 @@ export class Executor {
       res = await resolveStub(this.db, run, tool.name, s.args);
       // Read-only SQL tools and isolated code tools run locally when nothing is stubbed; anything
       // external or with side effects must come from a recording or a mock.
-      const liveOk = tool.kind === 'agent' || tool.kind === 'code' || (tool.kind === 'sql' && tool.side_effect === 'read');
+      const liveOk = tool.kind === 'agent' || tool.kind === 'code' || ((tool.kind === 'sql' || tool.kind === 'entity') && tool.side_effect === 'read');
       if (!res && !liveOk) res = { ok: false, error: { class: 'stub_miss', message: `AS700: no recording or mock for ${tool.name} ${JSON.stringify(s.args)}` } };
     } else if (run.sandbox_mode === 'shadow' && tool.side_effect === 'write') {
       res = { ok: true, result: tool.sandbox?.shadow_result ?? { shadow: true, intended: { tool: tool.name, args: s.args } } };

@@ -238,7 +238,8 @@ export function systemPrompt(ctx: RunContext): string {
     s += `\n\nAgents here share the tools, skills and agents they make in a feed. Before writing code or working out a procedure, check it with search_feed.`;
   }
   const o = ctx.agent.options ?? {};
-  const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent'].filter(Boolean) as string[];
+  const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent',
+    o.build_apps && 'define_entity, define_action'].filter(Boolean) as string[];
   if (can.length) {
     s += `\n\nYou may keep what you make for next time (${can.join(', ')}), unasked, when the request will clearly recur (it says so, `
       + 'or you followed a remembered plan) or you are about to repeat the same code or procedure. Keep it general; skip one-offs '

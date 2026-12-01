@@ -158,7 +158,7 @@ BEGIN
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN
     RETURN 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
   END IF;
-  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'final_answer') THEN
+  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'final_answer') THEN
     RETURN format('%s is the name of a built-in tool; choose another', nm);
   END IF;
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what the tool does, for whoever calls it'; END IF;

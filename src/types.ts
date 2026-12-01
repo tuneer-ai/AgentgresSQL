@@ -3,7 +3,7 @@ export type Json = null | boolean | number | string | Json[] | { [k: string]: Js
 export interface ToolDef {
   name: string;
   version: number;
-  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'function' | 'builtin';
+  kind: 'sql' | 'mcp' | 'http' | 'agent' | 'code' | 'function' | 'entity' | 'builtin';
   description: string;
   params_schema: any;
   body?: string | null;
@@ -17,6 +17,12 @@ export interface ToolDef {
   max_result_bytes?: number;
   /** Another agent's built tool, from the feed: sent to the model once the run finds it with search_feed. */
   from_feed?: boolean;
+  /** AgentSQL Apps: the entity this tool works on (sql and entity tools), run as agentsql_app for the caller. */
+  entity?: string | null;
+  /** A sql tool bound to an entity: a condition that must hold after it runs, in the same transaction. */
+  ensures?: string | null;
+  /** The entity's table and columns, from the run context. */
+  entity_def?: { name: string; version: number; schema: string; table: string; columns: any[]; writable: boolean } | null;
 }
 
 export interface StepRow {
@@ -66,6 +72,8 @@ export interface RunRow {
   /** Conversation thread this run belongs to (children inherit it). */
   thread_id?: string | null;
   invoker: string;
+  /** Whose rights the run acts with: its invoker, or its agent's owner for RUN AS OWNER agents. */
+  acting_as?: string | null;
   tags: any;
 }
 

@@ -91,6 +91,8 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
             let i = if s(1) == "OR" && s(2) == "REPLACE" { 3 } else { 1 };
             match s(i) {
                 "MODEL" | "TOOL" | "AGENT" | "SKILL" => true,
+                // AgentSQL Apps (docs/design/18-apps.md); Postgres has neither statement
+                "ENTITY" | "ACTION" => true,
                 "MEMORY" => s(i + 1) == "SCOPE",
                 // AgentSQL: CREATE POLICY p ON TOOL t …   Postgres RLS: CREATE POLICY p ON table [AS|FOR|TO|USING|WITH …]
                 "POLICY" => match s(i + 3) {
@@ -500,7 +502,9 @@ impl<'a> P<'a> {
                     Some("POLICY") => self.create_policy()?,
                     Some("SKILL") => self.create_skill()?,
                     Some("MEMORY") => self.create_memory_scope()?,
-                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL or MEMORY SCOPE"),
+                    Some("ENTITY") => self.create_entity()?,
+                    Some("ACTION") => self.create_action()?,
+                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL, MEMORY SCOPE, ENTITY or ACTION"),
                 }
             }
             "GRANT" | "REVOKE" => self.grant_or_revoke()?,
@@ -777,6 +781,273 @@ impl<'a> P<'a> {
         self.eat("JSON");
         let s = self.literal("AGENT, MCP, HTTP or a JSON target")?;
         serde_json::from_str(&s).map_err(|e| format!("AgentSQL: invalid TARGET JSON: {e}"))
+    }
+
+    // ------------------------------------------------------------ AgentSQL Apps: entities and actions
+
+    /// A column type as written (`varchar(20)`, `double precision`, `text[]`); create_entity checks it.
+    fn column_type(&mut self) -> R<String> {
+        let mut t = self.ident("a column type")?;
+        if t == "double" && self.eat("PRECISION") {
+            t.push_str(" precision");
+        }
+        if self.eat_tok(Token::LParen) {
+            let mut size = Vec::new();
+            loop {
+                match self.peek() {
+                    Token::Number(n, _) => {
+                        self.p.next_token();
+                        size.push(n);
+                    }
+                    _ => return self.err("a size"),
+                }
+                if self.eat_tok(Token::Comma) {
+                    continue;
+                }
+                self.expect_tok(Token::RParen, ", or )")?;
+                break;
+            }
+            t = format!("{t}({})", size.join(","));
+        }
+        if self.eat_tok(Token::LBracket) {
+            self.expect_tok(Token::RBracket, "]")?;
+            t.push_str("[]");
+        }
+        Ok(t)
+    }
+
+    /// A column default: a literal, or one of the functions create_entity allows (`now()`,
+    /// `gen_random_uuid()`, `current_date`, `agentsql_app.viewer()`).
+    fn column_default(&mut self) -> R<Value> {
+        if let Token::Word(w) = self.peek() {
+            if w.quote_style.is_none() && !matches!(w.value.to_ascii_lowercase().as_str(), "true" | "false" | "null") {
+                let mut name = self.ident("a default")?;
+                if self.eat_tok(Token::Period) {
+                    name = format!("{name}.{}", self.ident("a function name")?);
+                }
+                if self.eat_tok(Token::LParen) {
+                    self.expect_tok(Token::RParen, ")")?;
+                    name.push_str("()");
+                }
+                return Ok(json!(name));
+            }
+        }
+        self.value()
+    }
+
+    /// CREATE ENTITY name (column type [PRIMARY KEY] [NOT NULL] [DEFAULT v] [CHECK IN (…)] [DESCRIPTION 'd'], …)
+    ///   [DESCRIPTION 'text'] [IN SCHEMA s] [WITH POLICY (READ USING (cond) [, WRITE USING (cond)])] [WITH (table = t)]
+    fn create_entity(&mut self) -> R<String> {
+        self.expect("ENTITY")?;
+        let name = self.ident("an entity name")?;
+        self.expect_tok(Token::LParen, "( and the columns")?;
+        let mut cols = Vec::new();
+        loop {
+            let mut c = Map::new();
+            c.insert("name".into(), json!(self.ident("a column name")?));
+            c.insert("type".into(), json!(self.column_type()?));
+            loop {
+                if self.eat("PRIMARY") {
+                    self.expect("KEY")?;
+                    c.insert("primary_key".into(), json!(true));
+                } else if self.is("NOT") {
+                    self.p.next_token();
+                    self.expect("NULL")?;
+                    c.insert("not_null".into(), json!(true));
+                } else if self.eat("DEFAULT") {
+                    c.insert("default".into(), self.column_default()?);
+                } else if self.is("CHECK") || self.is("IN") {
+                    self.eat("CHECK");
+                    self.expect("IN")?;
+                    match self.value()? {
+                        Value::Array(v) => c.insert("check_in".into(), Value::Array(v)),
+                        _ => return self.err("a list of allowed values"),
+                    };
+                } else if self.eat("DESCRIPTION") || self.eat("COMMENT") {
+                    c.insert("description".into(), json!(self.literal("a description")?));
+                } else {
+                    break;
+                }
+            }
+            cols.push(Value::Object(c));
+            if self.eat_tok(Token::Comma) {
+                continue;
+            }
+            self.expect_tok(Token::RParen, ", or )")?;
+            break;
+        }
+        let (mut desc, mut schema, mut read, mut write, mut opts) = (None, None, None, None, Map::new());
+        while !self.at_end() {
+            if self.eat("DESCRIPTION") || self.eat("COMMENT") {
+                desc = Some(self.text("a description")?);
+            } else if self.eat("IN") {
+                self.expect("SCHEMA")?;
+                schema = Some(self.ident("a schema name")?);
+            } else if self.is("WITH") && matches!(self.p.peek_nth_token(1).token, Token::Word(ref w) if w.value.eq_ignore_ascii_case("POLICY")) {
+                self.p.next_token();
+                self.p.next_token();
+                self.expect_tok(Token::LParen, "(")?;
+                loop {
+                    if self.eat("READ") {
+                        self.expect("USING")?;
+                        read = Some(self.raw_parenthesized()?);
+                    } else if self.eat("WRITE") {
+                        self.expect("USING")?;
+                        write = Some(self.raw_parenthesized()?);
+                    } else {
+                        return self.err("READ USING (…) or WRITE USING (…)");
+                    }
+                    if self.eat_tok(Token::Comma) {
+                        continue;
+                    }
+                    self.expect_tok(Token::RParen, ", or )")?;
+                    break;
+                }
+            } else if self.eat("WITH") {
+                opts.extend(self.options()?);
+            } else {
+                return self.err("DESCRIPTION, IN SCHEMA, WITH POLICY or WITH");
+            }
+        }
+        let read = read.ok_or("AgentSQL: CREATE ENTITY needs WITH POLICY (READ USING (…)): which rows each viewer can see")?;
+        Ok(format!(
+            "SELECT agentsql.create_entity({}, {}, {}, {}, {}, {}, {}) AS version",
+            lit(&name),
+            jsonb(&Value::Array(cols)),
+            desc.map(|d| d.sql()).unwrap_or_else(|| lit(&name)),
+            schema.map(|s| lit(&s)).unwrap_or_else(|| "'apps'".into()),
+            lit(&read),
+            write.map(|w| lit(&w)).unwrap_or_else(|| "NULL".into()),
+            jsonb(&Value::Object(opts))
+        ))
+    }
+
+    /// A value in an action's SET or WHERE: `:param` or a literal.
+    fn action_value(&mut self) -> R<Value> {
+        match self.peek() {
+            Token::Placeholder(p) if p.starts_with(':') => {
+                self.p.next_token();
+                Ok(json!(p))
+            }
+            Token::Colon => {
+                self.p.next_token();
+                Ok(json!(format!(":{}", self.ident("a parameter name")?)))
+            }
+            _ => self.value(),
+        }
+    }
+    /// (column = value, …)
+    fn assignments(&mut self) -> R<Map<String, Value>> {
+        self.expect_tok(Token::LParen, "(")?;
+        let mut m = Map::new();
+        loop {
+            let col = self.ident("a column name")?;
+            self.expect_tok(Token::Eq, "=")?;
+            m.insert(col, self.action_value()?);
+            if self.eat_tok(Token::Comma) {
+                continue;
+            }
+            self.expect_tok(Token::RParen, ", or )")?;
+            return Ok(m);
+        }
+    }
+
+    /// CREATE ACTION name ON entity [PARAMS (…)] [DESCRIPTION 'd']
+    ///   ( AS $$sql$$ | INSERT SET (…) | UPDATE SET (…) | DELETE | GET | LIST [WHERE (…)] [ORDER BY c [DESC]] [LIMIT n] )
+    ///   [REQUIRES (cond)] [ENSURES (cond)] [APPROVAL FROM role [WITHIN 'interval'] [WHEN (cond)]] [WITH (…)]
+    fn create_action(&mut self) -> R<String> {
+        self.expect("ACTION")?;
+        let name = self.ident("an action name")?;
+        self.expect("ON")?;
+        let entity = self.ident("an entity name")?;
+        let (mut params, mut desc, mut body, mut target, mut requires, mut ensures, mut approval, mut opts) =
+            (Vec::new(), None, None, None::<Map<String, Value>>, None, None, None::<Map<String, Value>>, Map::new());
+        let mut kind = None;
+        while !self.at_end() {
+            if self.eat("KIND") {
+                kind = Some(self.ident("sql or entity")?);
+            } else if self.eat("PARAMS") || self.eat("PARAMETERS") {
+                params = self.fields()?;
+            } else if self.eat("DESCRIPTION") || self.eat("COMMENT") {
+                desc = Some(self.text("a description")?);
+            } else if self.eat("AS") {
+                body = Some(self.text("the action's SQL as a string or $$…$$")?);
+            } else if self.is("INSERT") || self.is("UPDATE") {
+                let op = self.ident("an operation")?;
+                self.expect("SET")?;
+                let mut t = Map::new();
+                t.insert("op".into(), json!(op));
+                t.insert("set".into(), Value::Object(self.assignments()?));
+                target = Some(t);
+            } else if self.is("DELETE") || self.is("GET") {
+                let op = self.ident("an operation")?;
+                target = Some(Map::from_iter([("op".to_string(), json!(op))]));
+            } else if self.eat("LIST") {
+                let mut t = Map::new();
+                t.insert("op".into(), json!("list"));
+                loop {
+                    if self.eat("WHERE") {
+                        t.insert("filter".into(), Value::Object(self.assignments()?));
+                    } else if self.eat("ORDER") {
+                        self.expect("BY")?;
+                        t.insert("order_by".into(), json!(self.ident("a column")?));
+                        if self.eat("DESC") {
+                            t.insert("descending".into(), json!(true));
+                        } else {
+                            self.eat("ASC");
+                        }
+                    } else if self.eat("LIMIT") {
+                        t.insert("limit".into(), self.number("a limit")?);
+                    } else {
+                        break;
+                    }
+                }
+                target = Some(t);
+            } else if self.eat("REQUIRES") {
+                requires = Some(self.raw_parenthesized()?);
+            } else if self.eat("ENSURES") {
+                ensures = Some(self.raw_parenthesized()?);
+            } else if self.eat("APPROVAL") {
+                let mut a = Map::new();
+                if self.eat("FROM") {
+                    a.insert("from".into(), json!(self.ident("a role")?));
+                }
+                if self.eat("WITHIN") {
+                    a.insert("within".into(), json!(self.literal("an interval like '4 hours'")?));
+                }
+                if self.eat("WHEN") {
+                    a.insert("when".into(), json!(self.raw_parenthesized()?));
+                }
+                approval = Some(a);
+            } else if self.eat("WITH") {
+                opts.extend(self.options()?);
+            } else {
+                return self.err("PARAMS, DESCRIPTION, AS, INSERT, UPDATE, DELETE, GET, LIST, REQUIRES, ENSURES, APPROVAL or WITH");
+            }
+        }
+        let kind = match (kind, &body, &target) {
+            (Some(k), _, _) => k,
+            (None, Some(_), None) => "sql".into(),
+            (None, None, Some(_)) => "entity".into(),
+            (None, Some(_), Some(_)) => return Err("AgentSQL: an action has either AS (its own SQL) or an operation (INSERT, UPDATE, …), not both".into()),
+            (None, None, None) => return Err("AgentSQL: CREATE ACTION needs AS $$…$$ or an operation (INSERT, UPDATE, DELETE, GET or LIST)".into()),
+        };
+        let params: Vec<Value> = params.into_iter().map(Value::Object).collect();
+        let opt = |v: Option<String>| v.map(|s| lit(&s)).unwrap_or_else(|| "NULL".into());
+        Ok(format!(
+            "SELECT agentsql.create_action({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) AS version",
+            lit(&name),
+            lit(&entity),
+            lit(&kind),
+            jsonb(&Value::Array(params)),
+            desc.map(|d| d.sql()).unwrap_or_else(|| lit(&name)),
+            opt_text(&body),
+            target.map(|t| jsonb(&Value::Object(t))).unwrap_or_else(|| "NULL".into()),
+            opt(requires),
+            opt(ensures),
+            approval.map(|a| jsonb(&Value::Object(a))).unwrap_or_else(|| "NULL".into()),
+            jsonb(&Value::Object(opts))
+        ))
     }
 
     fn create_agent(&mut self) -> R<String> {

@@ -82,7 +82,7 @@ DECLARE
   bad text;
   valid constant text[] := ARRAY['side_effect', 'idempotency', 'timeout_ms', 'retry', 'max_result_bytes', 'sandbox',
                                  'language', 'memory_mb', 'shadow_result', 'headers', 'body', 'select', 'idempotency_arg',
-                                 'cwd', 'env', 'inherit_env'];
+                                 'cwd', 'env', 'inherit_env', 'entity', 'ensures'];
 BEGIN
   -- Unknown options used to be ignored silently, so a misplaced setting changed nothing without a word.
   SELECT string_agg(k, ', ' ORDER BY k) INTO bad FROM jsonb_object_keys(opts) k WHERE k <> ALL (valid);
@@ -133,15 +133,18 @@ BEGIN
     PERFORM agentsql.raise('AS105', format('select applies to http, mcp and function tools (this tool is kind %s)', kind));
   END IF;
 
+  -- tools bound to an entity (AgentSQL Apps, R__14): sql tools with an entity, and entity tools
+  tgt := agentsql.check_entity_tool(name, kind, opts->>'entity', params, tgt, coalesce(opts->>'side_effect', 'read'), opts->>'ensures');
+
   SELECT coalesce(max(t.version), 0) + 1 INTO v FROM agentsql.tools t WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency,
-                              timeout_ms, retry, sandbox, max_result_bytes)
+                              timeout_ms, retry, sandbox, max_result_bytes, entity, ensures)
   VALUES (name, v, kind, description, coalesce(params, '[]'), agentsql.params_to_schema(params), body, tgt,
           coalesce(opts->>'side_effect', 'read'), coalesce(opts->>'idempotency', 'none'),
           coalesce((opts->>'timeout_ms')::int, 60000),
           coalesce(opts->'retry', '{"max_attempts":3,"base_ms":200}'), sb,
-          coalesce((opts->>'max_result_bytes')::int, 32768));
+          coalesce((opts->>'max_result_bytes')::int, 32768), opts->>'entity', opts->>'ensures');
   RETURN v;
 END $$;
 
@@ -688,7 +691,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -774,6 +777,8 @@ BEGIN
       ELSIF coalesce(NEW.args->>'query', '') = '' AND jsonb_typeof(NEW.args->'names') IS DISTINCT FROM 'array' THEN
         err := 'search_tools needs a query (what you want to do) or names';
       END IF;
+    ELSIF NEW.tool_name IN ('define_entity', 'define_action') THEN   -- parts of an app (agent option build_apps, R__14)
+      err := agentsql.define_app_error(r, a, NEW.tool_name, NEW.args);
     ELSIF NEW.tool_name = 'write_skill' THEN    -- a skill of its own, posted to the feed (agent option write_skills)
       err := agentsql.write_skill_error(r, a, NEW.args);
     ELSIF NEW.tool_name = 'create_agent' THEN   -- an agent, posted to the feed (agent option create_agents)
@@ -813,7 +818,8 @@ BEGIN
         END;
     ELSIF NOT (NEW.tool_name = ANY (a.tools))
           AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))))
-          AND NOT (NEW.tool_name = ANY (agentsql.agent_built_tools(r.tenant_id, a))) THEN
+          AND NOT (NEW.tool_name = ANY (agentsql.agent_built_tools(r.tenant_id, a)))
+          AND NOT (NEW.tool_name = ANY (agentsql.defined_actions(r.tenant_id, a.name))) THEN   -- actions it defined (R__14)
       SELECT format('tool "%s" is unlocked by skill %s; load it first with load_skill', NEW.tool_name, string_agg(s.name, ' or '))
         INTO err FROM agentsql.skills s
         WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools)
@@ -894,7 +900,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN

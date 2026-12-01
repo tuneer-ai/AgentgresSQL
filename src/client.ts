@@ -61,6 +61,8 @@ export class AgentSQL {
                            tool_search?: 'auto' | 'always' | 'off'; tool_search_threshold?: number; tool_search_core?: string[];
                            /** The agent may write sandboxed code tools (build_tool), posted to the feed for every agent. Limits: max_built_tools (20), max_built_tool_bytes (20000). */
                            build_tools?: boolean; max_built_tools?: number; max_built_tool_bytes?: number;
+                           /** The agent may define entities and actions on them (define_entity, define_action): AgentSQL Apps. Limit: max_defined (50 of each). */
+                           build_apps?: boolean; max_defined?: number;
                            /** The agent may write skills (write_skill), posted to the feed. Limits: max_written_skills (20), max_written_skill_bytes (20000). */
                            write_skills?: boolean; max_written_skills?: number; max_written_skill_bytes?: number;
                            /** use the shared feed (search_feed, and what other agents made). Default: only if the agent builds tools, writes skills or creates agents */ feed?: boolean;
