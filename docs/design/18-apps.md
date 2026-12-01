@@ -65,12 +65,12 @@ AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery,
 12-B judged "SQL apps" weak as a standalone startup (prior art: SQLPage, Oracle APEX, PostgREST/Supabase, Evidence, Streamlit in Snowflake; AI app builders a bigger threat). Three things have changed:
 1. **Agents are the builders, not analysts.** The feed and reuse reviews already let agents make tools, skills and agents for themselves. Apps are the next kind of thing they make.
 2. **Reuse is the product.** The feed turns every app built into a cheaper next app. SQLPage and APEX have nothing like it.
-3. **Generative UI has a standard.** A2UI 1.0 (Google, Nov 2026) and MCP Apps give a declarative, safe UI format with native renderers, and a way to show it inside Claude, ChatGPT and other assistants. Screens no longer need to be hand-written.
+3. **Generative UI has a standard.** A2UI 1.0 (Google, Nov 2026) gives a declarative, safe UI format that agents can generate and Studio can render. Screens no longer need to be hand-written.
 
 ## 3. Goals and non-goals
 
 ### Goals
-1. **Agents are the main builders.** Any agent (AgentSQL's own, Claude, Codex, Cursor, a customer's) can define a working business app through SQL or MCP.
+1. **Agents are the main builders.** AgentSQL's own agents, working in Studio or through SQL, define working business apps. Outside agents can do the same later, through MCP (§9.1).
 2. **Guarantees come from the database.** No generated app, action or surface can reach beyond the grants and policies of whoever made it or whoever uses it.
 3. **Reuse by default.** A builder searches the feed before making anything, so similar requests converge on shared objects.
 4. **The UI is data.** Surfaces are declarative specs: stored, versioned, pinnable, checked against policy and renderable anywhere.
@@ -108,9 +108,9 @@ AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery,
 | Reuse | `agentsql.feed_posts` (kind tool/skill/agent), `search_feed`, reuse reviews | Feed kinds `entity`, `surface`, `bundle`; a cross-tenant registry |
 | Triggers and schedules | `create_agent_trigger`, `create_schedule` (run an agent) | Triggers that call a tool directly, with no model (§18.5) |
 | HTTP and live events | `agentsql serve`: threads, approvals, SSE from NOTIFY | Entity, action and surface routes; live surface bindings |
-| MCP server | `list_agents`, `run_agent`, approvals, memory; `define_*` for builder agents (08 §2) | Action tools, `search_feed`, entity/surface `define_*`, surface resources |
+| MCP server | Designed in 08 §2, not built (AgentSQL has an MCP client only) | Later: action tools, `search_feed`, `define_*`. Not needed for phases A–B |
 | Native SQL | Proxy with DataFusion's parser; statements become `agentsql.*` calls | `ENTITY`, `ACTION`, `SURFACE`, `TRIGGER` statements |
-| Studio | Agents, runs, feed | A2UI renderer, surface editor, approval inbox for app changes |
+| Studio | React app: agents, runs, feed, chat | **The surface renderer**: React components for the A2UI kit, surface pages, surfaces inline in chat, approval inbox for app changes |
 
 ## 6. Object model
 
@@ -299,7 +299,7 @@ Provenance columns, the same on every new table: `made_by` (principal), `made_by
    - `POST /v1/actions/:name` `{args, idempotency_key?}` → a run of the tool, through the policy gate
    - `GET /v1/surfaces/:name` → the A2UI document with resolved data; `GET /v1/surfaces/:name/events` → live updates over SSE (§18.3)
    - an OpenAPI document generated per bundle
-3. **MCP** (extends 08 §2):
+3. **MCP** (later; extends 08 §2, which isn't built yet):
    - tools: one per action (as the caller), `search_feed`, `query_entity`, `render_surface`; and, for builder agents only, `define_entity`, `define_action`, `define_surface`, `propose_change_set`
    - resources: `agentsql://entities/{name}`, `agentsql://surfaces/{name}` (A2UI), `agentsql://bundles/{name}`
 
@@ -325,7 +325,7 @@ As today: `agentsql.tenant()` and row-level security per tenant. An installed bu
 Surfaces store **A2UI** documents: Google's open, declarative protocol for agent-generated UI (1.0 released Nov 2026).
 - Declarative data, not executable code: safe to generate, store, diff and share.
 - Agents may place only components registered in a catalog, so screens stay consistent with one design system.
-- Native renderers exist for web, Flutter/Android and iOS, plus a way to run inside MCP Apps.
+- The format is renderer-independent. Studio renders it with its own React components (§10.5), matching Studio's theme.
 
 AgentSQL adds **bindings**, resolved on the server as the viewer; the client never sees SQL or storage details:
 ```json
@@ -356,10 +356,11 @@ People want the same button in the same place every day. A pinned surface is nev
 ### 10.5 Where surfaces show up
 | Where | How |
 |---|---|
-| **Studio** | An A2UI web renderer added to the existing studio |
-| **Claude, ChatGPT, VS Code and other MCP hosts** | One generic **MCP App** that bundles the A2UI renderer and can show any surface. Clicks call action tools over MCP. |
-| **Web and mobile** | A2UI's web, Flutter and iOS renderers + the HTTP routes |
-| **Custom screens (escape hatch)** | A custom MCP App (HTML in an iframe) for what A2UI can't express. Marked `custom_code`: always needs human approval and can't be published to the public registry. |
+| **Studio (the only renderer in phases A–F)** | A React renderer in `studio/` for the registered component kit. Surfaces get their own pages and appear inline in Studio chat when an agent makes or shows one. Clicks call actions through the gateway's HTTP routes, as the signed-in Studio principal. |
+| **Web and mobile embeds (later)** | The same specs through A2UI's web, Flutter and iOS renderers + the HTTP routes (needed for §18) |
+| **Other hosts (not planned)** | Rendering inside Claude, ChatGPT or other assistants (MCP Apps) is out of scope. Surfaces are designed and tested for Studio. |
+
+Studio is the reference renderer: a surface is valid if, and only if, it renders and works in Studio. Custom code (raw HTML or scripts) isn't supported; anything A2UI and the kit can't express means adding a component to the kit, reviewed like any code change.
 
 ### 10.6 What clients may do
 Render the spec, show bound data, call actions. Nothing else: no direct writes to entities, no state kept in the client.
@@ -406,7 +407,7 @@ These defaults are themselves policies, so a tenant can change them.
 
 ### 11.4 Who can build
 - AgentSQL's own agents with `CREATE ENTITY` / `CREATE SURFACE` / `CREATE TOOL` grants
-- Outside agents (Claude, Codex, Cursor, a customer's) through the MCP `define_*` tools, when they are turned on for the deployment
+- Later: outside agents through MCP `define_*` tools, when an MCP server exists (08 §2 describes it; it isn't built yet) and is turned on for the deployment
 - Agent-made agents, maintaining what they made
 
 ### 11.5 Avoiding sprawl
@@ -479,11 +480,11 @@ Every app made makes the next similar request cheaper. Measure it as the **time 
 ## 16. Architecture
 
 ```
-            People                     Agents (AgentSQL's own, Claude, Codex, Cursor, customers')
+            People                     Agents (AgentSQL's own; outside agents later)
               │                                     │
   ┌───────────┴───────────┐           ┌─────────────┴─────────────┐
-  │ Studio (A2UI renderer)│           │ MCP host / executor on any │
-  │ MCP App · web · mobile│           │ server                     │
+  │ Studio (React A2UI    │           │ Executors on any server;   │
+  │ renderer)             │           │ MCP later                  │
   └───────────┬───────────┘           └─────────────┬─────────────┘
               │      HTTP + SSE   ·   MCP   ·   Postgres wire        │
   ┌───────────▼─────────────────────────────────────▼──────────────┐
@@ -647,7 +648,7 @@ Extends 14 and the papers in `paper/`. Proposed benchmark: **AppBench-Agentic**,
 | Recovery | Correct state after failures injected mid-action (§17.6) |
 | Stability | How often a screen changes across sessions for the same request |
 | Learning | Task success and latency over N runs as memory grows |
-| Portability | The same surface working, with its actions, in Studio, Claude and ChatGPT |
+| Portability | The same surface working, with its actions, after export and import into another tenant |
 | Real time | §18.9 targets |
 
 Tasks: support desk, lightweight CRM, approvals, inventory, onboarding tracker, incident tracker, purchase requests, OKR tracker, fleet dispatch.
@@ -660,8 +661,8 @@ Durations are rough and assume the current team.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; MCP action tools; proxy grammar | Claude, over MCP, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
-| **B. Surfaces** (3–4 weeks) | `agentsql.surfaces`; A2UI storage and bindings; component kit; surface builder from intent with feed search; draft, pin; studio renderer; one generic MCP App | A "triage queue" made from a request, pinned, and used in the studio and in Claude with working actions |
+| **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; proxy grammar; built-in `define_entity` / `define_action` tools for AgentSQL's own builder agents; entity and action routes in the gateway | An AgentSQL agent, asked in Studio chat, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
+| **B. Surfaces in Studio** (3–4 weeks) | `agentsql.surfaces`; A2UI storage and bindings resolved as the viewer; React component kit and renderer in Studio; surface pages and inline surfaces in Studio chat; surface builder from intent with feed search; draft, pin | A "triage queue" made from a request in Studio chat, pinned, and used in Studio with working actions, showing only the viewer's rows |
 | **C. Building safely** (3 weeks) | Change sets; promotion rules as policies; required feed search; reuse reviews that can make apps; approval inbox for app changes | An agent builds a support-desk app end to end, a person approves it, and it's promoted as one change set |
 | **D. Next to an incumbent** (3–4 weeks) | Jira (or Zendesk) connector; `mirror` then `write_back` | A team works only in AgentSQL surfaces while Jira stays the system of record |
 | **E. Bundles v2 and registry** (4 weeks) | Bundle v2; signing; import checks; org feed; public registry | The cross-organization demo in §21 |
@@ -685,8 +686,8 @@ Durations are rough and assume the current team.
 **Pricing (proposed):** open-source core; managed version priced on usage (compute, action calls, storage), **never per seat**; enterprise adds SSO, audit export, private registry and support.
 
 **Five-minute demo:**
-1. Company A, in Claude: "I need ticket triage for my support team." The agent searches the feed, finds nothing, builds a support-desk change set, a person approves it, and the surface appears in Claude.
-2. Company B, in ChatGPT, asks the same. The agent finds it in the registry and imports it in seconds, at no build cost, adapted to B's fields.
+1. Company A, in Studio: "I need ticket triage for my support team." The agent searches the feed, finds nothing, builds a support-desk change set, a person approves it, and the surface appears in Studio.
+2. Company B, in its own Studio, asks the same. The agent finds it in the registry and imports it in seconds, at no build cost, adapted to B's fields.
 3. A ticket whose text tries to get the agent to read other teams' tickets: row-level security blocks it, and `SHOW SURFACE … AS VIEWER` shows why.
 4. An action fails halfway (the email provider is down): no duplicate email, compensation restores state, and the run shows exactly what happened.
 5. After a week of use, a better layout is proposed from usage and the owner accepts it.
@@ -703,7 +704,7 @@ As of Dec 2026. Extends 10.
 | Apps as metadata | Salesforce Platform, ServiceNow | The original idea | Open, made by agents, not per seat |
 | Schema → API | PostgREST, Hasura, Supabase | Automatic CRUD | Actions with guarantees, screens, agents |
 | SQL apps (12-B) | SQLPage, Oracle APEX, Evidence, Streamlit in Snowflake | Apps written in SQL by people | Agents build them; the feed and registry reuse them |
-| Generative UI formats | A2UI, MCP Apps | UI formats and transport | **Used, not competed with** |
+| Generative UI formats | A2UI, MCP Apps | UI formats and transport | A2UI is **used**, not competed with |
 | Agent frameworks | LangGraph, AgentCore and others | Harness code | Guarantees in the database (the AgentSQL thesis) |
 | Knowledge engineering | Tuneer.AI | Knowledge graphs and synthetic data | Complementary: Tuneer knowledge can back entities and agents |
 
@@ -717,7 +718,7 @@ As of Dec 2026. Extends 10.
 | Generated screens are poor or keep changing | A fixed component catalog; pinned by default; improvements only as proposals |
 | Malicious bundles in the registry | Signing; no data in bundles; importing grants nothing; import checks |
 | Agents create sprawl | Required feed search; merge proposals; retiring unused objects |
-| MCP hosts render differently | One renderer; a test matrix across hosts; the studio as the reference |
+| Studio-only rendering limits reach | Specs stay standard A2UI, so other renderers (web, mobile, other hosts) can be added later without changing stored surfaces |
 | Compliance (SOC 2, audit) | Provenance and runs already rows; audit export in the enterprise version |
 | Real-time load on one Postgres primary | `storage = ingest` partitions and `keep_latest_by`; FDW to a streaming or geospatial store beyond fleet scale |
 | Live updates leak rows | Row-level security checked on every change sent |
@@ -740,7 +741,6 @@ As of Dec 2026. Extends 10.
 - Satya Nadella on business applications collapsing into the AI tier (B2G podcast, Dec 2024): https://www.cxtoday.com/customer-analytics-intelligence/microsoft-ceo-ai-agents-will-transform-saas-as-we-know-it/
 - A2UI 1.0 (Google, Nov 2026): https://developers.googleblog.com/a2ui-10-build-delightful-fast-reliable-agentic-experiences/
 - Introducing A2UI (Google, Dec 2025): https://developers.googleblog.com/en/introducing-a2ui-an-open-project-for-agent-driven-interfaces/
-- A2UI and MCP Apps (Jun 2026): https://developers.googleblog.com/en/a2ui-and-mcp-apps/
 - Airtable's AI-native relaunch and Omni: https://airtable.com/newsroom/introducing-the-ai-native-airtable
 - Retool on AppGen and its MCP server: https://retool.com/blog/top-vibe-coding-tools
 - The New Stack, "Dawn of a SaaSpocalypse" (Feb 2026): https://thenewstack.io/dawn-of-a-saaspocalypse/
