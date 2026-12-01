@@ -286,7 +286,8 @@ Proposed additions to the `agentsql` schema (04). Every table has `tenant_id tex
 | `agentsql.feed_searches` (new) | search_id, query, kinds, scopes, results jsonb, chosen, run_id, created_at |
 | `agentsql.change_sets` (new) | change_set_id, made_in_run, members jsonb (object, version), status (`open`/`proposed`/`promoted`/`abandoned`), approvals |
 | `agentsql.app_triggers` (new, or an extension of the existing trigger table) | name, version, on (table/event/condition/timer or schedule), target (`tool:` or `agent:`), args_sql |
-| `agentsql.surface_views` (new) | surface, version, viewer, ts, actions_called. Feeds learning (§15) and retirement (§11.5) |
+| `agentsql.surface_views` (new) | surface, version, viewer, app, ts, actions_called. Feeds learning (§15), retirement (§11.5) and app usage (§10.7.6) |
+| `agentsql.apps` (new) | name, version, bundle, bundle_version, surfaces jsonb (surface, pinned version, label), home, audience jsonb, auth, domain, theme, embed_origins, status (`published`/`unpublished`), published_by, published_at |
 
 Provenance columns, the same on every new table: `made_by` (principal), `made_by_agent`, `made_in_run`, `made_for`, `model`, `parent_version`, `feed_search_id`, `approved_by`.
 
@@ -356,14 +357,80 @@ People want the same button in the same place every day. A pinned surface is nev
 ### 10.5 Where surfaces show up
 | Where | How |
 |---|---|
-| **Studio (the only renderer in phases A–F)** | A React renderer in `studio/` for the registered component kit. Surfaces get their own pages and appear inline in Studio chat when an agent makes or shows one. Clicks call actions through the gateway's HTTP routes, as the signed-in Studio principal. |
+| **Studio (where apps are built)** | The React renderer for the registered component kit. Surfaces get their own pages and appear inline in Studio chat when an agent makes or shows one. Clicks call actions through the gateway's HTTP routes, as the signed-in Studio principal. |
+| **Deployed apps (where apps are used)** | The same renderer, in a standalone app shell or an embed, for end users (§10.7) |
 | **Web and mobile embeds (later)** | The same specs through A2UI's web, Flutter and iOS renderers + the HTTP routes (needed for §18) |
 | **Other hosts (not planned)** | Rendering inside Claude, ChatGPT or other assistants (MCP Apps) is out of scope. Surfaces are designed and tested for Studio. |
 
-Studio is the reference renderer: a surface is valid if, and only if, it renders and works in Studio. Custom code (raw HTML or scripts) isn't supported; anything A2UI and the kit can't express means adding a component to the kit, reviewed like any code change.
+Studio is the reference renderer: a surface is valid if, and only if, it renders and works in Studio. Deployed apps use the same renderer package (§10.7.1), so what works in Studio works when deployed. Custom code (raw HTML or scripts) isn't supported; anything A2UI and the kit can't express means adding a component to the kit, reviewed like any code change.
 
 ### 10.6 What clients may do
 Render the spec, show bound data, call actions. Nothing else: no direct writes to entities, no state kept in the client.
+
+### 10.7 Deploying apps outside Studio
+
+Studio is where apps are **built**. A separate, lightweight **app runtime** is where people **use** them. Both run the same renderer code.
+
+#### 10.7.1 One renderer package
+The React component kit, the bindings client and the action-call client move from `studio/` into a package (for example `@agentsql/surfaces`). Studio, the app shell and the embed all use it, so a surface behaves identically everywhere. The package holds no state and talks only to the gateway's HTTP routes (§9.1).
+
+#### 10.7.2 Publishing an app
+A finalized app is a promoted change set (§11.3) whose surfaces are pinned. Publishing records what goes live, for whom, and how users sign in:
+
+```sql
+PUBLISH APP name
+  BUNDLE bundle VERSION 'semver'
+  SURFACES (surface [AS 'Menu label'], …)
+  [HOME surface]
+  FOR (principal | GROUP g | PUBLIC, …)
+  [WITH (auth = oidc | studio_token | none, domain = 'host', theme = JSON '{…}', embed_origins = ('https://…', …))]
+
+UNPUBLISH APP name;
+ROLLBACK APP name TO VERSION 'semver';
+SHOW APPS;
+```
+```sql
+PUBLISH APP support_desk
+  BUNDLE support_desk VERSION '1.2.0'
+  SURFACES (triage_queue AS 'Queue', sla_risk_board AS 'SLA risk', ticket_detail)
+  HOME triage_queue
+  FOR (GROUP support)
+  WITH (auth = oidc, domain = 'support.acme.com');
+```
+→ `agentsql.publish_app(name, bundle, version, surfaces, home, audience, options)`.
+- A published app is **tied to a bundle version and pinned surface versions**. Edits in Studio never change what's live until a new version is published.
+- Publishing needs a new tenant privilege, `PUBLISH APP` (extends 16), and checks that every surface's bindings are visible to the app's audience. A surface that would show its audience nothing, or fail for them, blocks publishing.
+- `ROLLBACK APP` points the app at an earlier version instantly; open shells pick it up on their next request.
+- `auth = none` is allowed only for apps whose surfaces read entities granted to `PUBLIC` and call no write actions (for example, a public status page).
+
+#### 10.7.3 Ways to deploy
+| Option | What it is | When |
+|---|---|---|
+| **Hosted app (default)** | `agentsql serve` gets an `/apps/:name` route: a standalone shell with navigation, sign-in and the app's surfaces, and no Studio features. The managed version gives `name.tenant.agentsql.app` or a custom domain with TLS. Self-hosters run the same gateway container. | Most internal apps |
+| **Embed** | A web component, `<agentsql-surface app="support_desk" name="triage_queue">`, plus a React component, to put a surface in an existing portal, intranet or internal tool. Only origins listed in `embed_origins` may load it. | Adding to tools people already use |
+| **Static shell** | The shell built once (`agentsql app build support_desk`) and hosted anywhere (S3 + CloudFront, Vercel, Nginx), pointed at a gateway URL. Specs load when the page runs, so deploying is mostly configuration. | Teams with their own hosting rules |
+| **API only** | Other front ends call the entity and action routes directly, with OpenAPI per bundle (§9.1). | Existing front ends |
+| **Mobile (later)** | The shell app in §18.7. | Field and consumer apps |
+
+#### 10.7.4 Environments and promotion
+- Build in a **dev** tenant; publish from a **prod** tenant. The bundle moves with the existing export and import (`agentsql export` / `import`), so production gets only reviewed versions.
+- Promotion to prod follows 13 §5 and 14: eval suites and policy tests must pass, plus an approval from whoever holds `PUBLISH APP` in prod.
+- Data never moves with the app (§13.4). Prod entities point at prod tables or prod connectors, set at import.
+- Publishing a new version updates every running shell on its next request. No redeploy, no app-store review for web.
+
+#### 10.7.5 Sign-in for end users
+Today `agentsql serve` serves one tenant with one bearer token, which is fine for Studio and not for real users. Deployed apps need:
+- **OIDC sign-in** (Okta, Entra ID, Google Workspace, Auth0 and others) through 16's `IdentityVerifier` hook. Users map to principals (`okta:alice@acme.com`), and group claims map to AgentSQL groups.
+- **The gateway acts for the signed-in user**: it holds `IMPERSONATE` (16), limited to the app's audience, and sets `agentsql.principal` per request. Every read and action then runs as that user, under their grants and row-level security.
+- **Sessions:** short-lived, HTTP-only, same-site cookies for the shell; short-lived tokens for embeds, exchanged by the host page's backend. Refresh and revocation through the identity provider.
+- **The `studio_token` option** exists for development only and is refused for apps published from a prod tenant.
+- Open source gets the `IdentityVerifier` hook and a generic OIDC verifier; the managed version adds SCIM and per-tenant identity-provider setup (16, D1).
+
+#### 10.7.6 Operating a deployed app
+- **Usage and errors:** surface views and action calls are already runs and rows (§8 `surface_views`, runs, steps), so the app's own usage, errors and slow actions are queryable and shown in Studio per app.
+- **Caching:** the shell and renderer are static and cached by the CDN; specs are cached per version; data is never cached across users.
+- **Availability:** the shell has no state; the gateway runs 2+ instances (§17.3). Pinned surfaces need no model, so **deployed apps keep working when the model provider is down** (§17.4).
+- **Branding:** per-app theme (colors, logo, fonts) in `theme`; the component kit stays the same.
 
 ## 11. How agents build apps
 
@@ -488,7 +555,7 @@ Every app made makes the next similar request cheaper. Measure it as the **time 
   └───────────┬───────────┘           └─────────────┬─────────────┘
               │      HTTP + SSE   ·   MCP   ·   Postgres wire        │
   ┌───────────▼─────────────────────────────────────▼──────────────┐
-  │ agentsql serve (gateway)  ·  MCP server  ·  agentsql-proxy     │
+  │ agentsql serve (gateway + /apps shell) · MCP (later) · proxy   │
   └───────────┬────────────────────────────────────────────────────┘
               │
   ┌───────────▼────────────────────────────────────────────────────┐
@@ -663,6 +730,7 @@ Durations are rough and assume the current team.
 |---|---|---|
 | **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; proxy grammar; built-in `define_entity` / `define_action` tools for AgentSQL's own builder agents; entity and action routes in the gateway | An AgentSQL agent, asked in Studio chat, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
 | **B. Surfaces in Studio** (3–4 weeks) | `agentsql.surfaces`; A2UI storage and bindings resolved as the viewer; React component kit and renderer in Studio; surface pages and inline surfaces in Studio chat; surface builder from intent with feed search; draft, pin | A "triage queue" made from a request in Studio chat, pinned, and used in Studio with working actions, showing only the viewer's rows |
+| **B2. Deploying apps** (2–3 weeks) | Renderer extracted to `@agentsql/surfaces`; `agentsql.apps` and `PUBLISH APP` / `ROLLBACK APP`; `/apps/:name` shell in `agentsql serve`; OIDC sign-in through `IdentityVerifier`, with the gateway acting for each user; `<agentsql-surface>` embed; static shell build | The triage queue published as `support_desk`, signed into with OIDC by two users from different teams, each seeing only their team's tickets; the same surface embedded in a test portal; a rollback taking effect without a redeploy |
 | **C. Building safely** (3 weeks) | Change sets; promotion rules as policies; required feed search; reuse reviews that can make apps; approval inbox for app changes | An agent builds a support-desk app end to end, a person approves it, and it's promoted as one change set |
 | **D. Next to an incumbent** (3–4 weeks) | Jira (or Zendesk) connector; `mirror` then `write_back` | A team works only in AgentSQL surfaces while Jira stays the system of record |
 | **E. Bundles v2 and registry** (4 weeks) | Bundle v2; signing; import checks; org feed; public registry | The cross-organization demo in §21 |
@@ -718,6 +786,7 @@ As of Dec 2026. Extends 10.
 | Generated screens are poor or keep changing | A fixed component catalog; pinned by default; improvements only as proposals |
 | Malicious bundles in the registry | Signing; no data in bundles; importing grants nothing; import checks |
 | Agents create sprawl | Required feed search; merge proposals; retiring unused objects |
+| A deployed app's sign-in or impersonation is misconfigured, exposing rows | The gateway may act only for the app's audience; RLS still applies per user; publishing checks bindings against the audience; `auth = none` only for public read-only apps |
 | Studio-only rendering limits reach | Specs stay standard A2UI, so other renderers (web, mobile, other hosts) can be added later without changing stored surfaces |
 | Compliance (SOC 2, audit) | Provenance and runs already rows; audit export in the enterprise version |
 | Real-time load on one Postgres primary | `storage = ingest` partitions and `keep_latest_by`; FDW to a streaming or geospatial store beyond fleet scale |
