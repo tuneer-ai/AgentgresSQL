@@ -123,6 +123,17 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 |---|---|
 | Web console: chat, inbox (approvals, questions), feed, agents, tools, skills, runs, memory, evals, policies, SQL console, usage, templates, export/import | ✅ [studio.md](studio.md) |
 
+## AgentSQL Apps, phase A (docs/design/18-apps.md)
+| Item | Status |
+|---|---|
+| Entities: tables with row-level security from a definition (fixed types, checked conditions), versions that add columns | ✅ [apps.md](apps.md) |
+| Entity tools run as `agentsql_app` for the run's caller and tenant; SQL tools bound to an entity, with `ensures` | ✅ |
+| Actions: operations AgentSQL writes the SQL for (insert, update, delete, get, list), `REQUIRES` and `APPROVAL` as policies | ✅ |
+| Native SQL: `CREATE ENTITY`, `CREATE ACTION`, grants on entities | ✅ |
+| Agents defining apps (`build_apps`: `define_entity`, `define_action`) | ✅ |
+| HTTP routes for entities and actions; surfaces in Studio | ❌ phase B |
+| Entities over existing tables, column migrations, `COMPENSATE WITH`, entities in the feed | ❌ later |
+
 ## Known limitations (alpha)
 - **Skills:** bundled scripts are stored but not executed; skill versions are not eval-gated yet; learned skills use a template, not a model.
 - **Grants are enforced in the functions and triggers, not by table privileges.** With `enforced` mode, every API path and the gate check grants, but any database user with table privileges could alter policies or disable triggers. Lockdown (least-privilege roles, RLS) is in the managed version.

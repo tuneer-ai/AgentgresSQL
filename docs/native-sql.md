@@ -297,9 +297,35 @@ DETACH SKILL refund_procedure FROM AGENT refund_agent;
 
 A skill folder (SKILL.md and its files) can also be imported with `agentsql skill import <dir>`.
 
+### Entities and actions (AgentSQL Apps)
+
+```sql
+CREATE ENTITY name (column type [PRIMARY KEY] [NOT NULL] [DEFAULT value] [CHECK IN (…)] [DESCRIPTION 'text'], …)
+  [DESCRIPTION 'text'] [IN SCHEMA schema]
+  WITH POLICY (READ USING (condition) [, WRITE USING (condition)])
+  [WITH (table = name)]
+
+CREATE ACTION name ON entity [PARAMS (field, …)] [DESCRIPTION 'text']
+  ( INSERT SET (column = :param | value, …) | UPDATE SET (…) | DELETE | GET
+  | LIST [WHERE (column = :param | value, …)] [ORDER BY column [DESC]] [LIMIT n]
+  | AS $$sql$$ [ENSURES (condition)] )
+  [REQUIRES (condition)] [APPROVAL FROM role [WITHIN 'interval'] [WHEN (condition)]]
+  [WITH (…)]
+```
+
+```sql
+CREATE ENTITY ticket (title text NOT NULL, status text DEFAULT 'open', owner text NOT NULL DEFAULT agentsql_app.viewer())
+  DESCRIPTION 'A support ticket' IN SCHEMA support
+  WITH POLICY (READ USING (owner = agentsql_app.viewer()), WRITE USING (owner = agentsql_app.viewer()));
+CREATE ACTION open_ticket ON ticket PARAMS (title text) INSERT SET (title = :title);
+CREATE ACTION close_ticket ON ticket PARAMS (id uuid) UPDATE SET (status = 'closed') APPROVAL FROM leads WITHIN '2 hours';
+```
+
+→ `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)` and `agentsql.create_action(name, entity, kind, params, description, body, target, requires, ensures, approval, options)`. What the clauses mean, and what conditions may contain: [apps.md](apps.md).
+
 ### Access
 
-Grants on AgentSQL objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
+Grants on AgentSQL objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `ENTITY`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
 
 ```sql
 SET SECURITY MODE enforced;                      -- SHOW SECURITY MODE; SHOW CURRENT PRINCIPAL

@@ -3,6 +3,7 @@ import { EgressError, toolFetch } from './egress.js';
 import type { Db } from './db.js';
 import { pgArray } from './embeddings.js';
 import type { RunRow, StepRow, ToolDef } from './types.js';
+import { asApp, checkEnsures, entityError } from './apps.js';
 
 export interface ToolResult {
   ok: boolean;
@@ -96,9 +97,19 @@ export class SqlToolAdapter implements ToolAdapter {
         const v = args[n];
         return v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null;
       }));
+      if (tool.entity) {
+        // bound to an entity: as agentsql_app, for the caller, with its ensures check in the same transaction
+        const rows = await asApp(ctx.db, ctx.run, tool.side_effect !== 'write', async (q) => {
+          const r = (await q(sql, params)).rows;
+          await checkEnsures(q, tool, args, r);
+          return r;
+        });
+        return { ok: true, result: rows };
+      }
       const r = tool.side_effect === 'write' ? await ctx.db.query(sql, params) : await ctx.db.queryReadOnly(sql, params);
       return { ok: true, result: r.rows };
     } catch (e) {
+      if (tool.entity) return { ok: false, error: entityError(e) };
       return { ok: false, error: { class: 'sql', message: errMessage(e), retryable: false } };
     }
   }

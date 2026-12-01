@@ -1,0 +1,151 @@
+/**
+ * AgentSQL Apps, phase A (docs/design/18-apps.md): running tools bound to an entity.
+ *
+ * An entity's table has row-level security for the agentsql_app role. Tools bound to it run their
+ * statements in one transaction as that role, with the run's caller (or the agent's owner, for RUN AS
+ * OWNER agents) as the viewer the row-level security sees, and the run's tenant. So a call sees and
+ * changes only the rows its caller could, whoever wrote the tool.
+ *
+ *   kind sql, entity = …   its own SQL body, plus an optional ensures condition checked afterwards in
+ *                          the same transaction (rolled back when it doesn't hold)
+ *   kind entity            SQL that AgentSQL writes from the tool's target: insert, update, delete, get
+ *                          or list; values come only from parameters or literals in the definition
+ */
+import type { Db, TxQuery } from './db.js';
+import type { ToolDef } from './types.js';
+import type { ToolContext, ToolResult } from './tools.js';
+
+export interface EntityColumn { name: string; type: string; primary_key?: boolean; not_null?: boolean; default?: unknown; check_in?: unknown[]; description?: string }
+export interface EntityDef { name: string; version: number; schema: string; table: string; columns: EntityColumn[]; writable: boolean }
+
+const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+
+/** Who a tool call acts for: the identity the run acts with. */
+export function viewerOf(run: { acting_as?: string | null; invoker?: string | null }): string | null {
+  return run.acting_as ?? run.invoker ?? null;
+}
+
+/** Run `fn` in one transaction as agentsql_app, with the run's tenant and viewer. */
+export async function asApp<T>(db: Db, run: { tenant_id: string; acting_as?: string | null; invoker?: string | null },
+                               readOnly: boolean, fn: (q: TxQuery) => Promise<T>): Promise<T> {
+  if (!db.transaction) throw new EntityError('config', 'this database connection can\'t run entity tools (it has no transactions)');
+  return db.transaction(async (q) => {
+    // set before the role switch: these are what the entity's row-level security reads
+    await q(`SELECT set_config('agentsql.tenant_id', $1, true), set_config('agentsql_app.viewer', $2, true)`,
+            [run.tenant_id, viewerOf(run) ?? '']);
+    await q('SET LOCAL ROLE agentsql_app');
+    return fn(q);
+  }, { readOnly });
+}
+
+export class EntityError extends Error {
+  constructor(public cls: string, message: string) { super(message); }
+}
+
+/** :name placeholders → $n, with the values: tool parameters first, then the extras (e.g. result). */
+export function bindNamed(sql: string, values: (name: string) => unknown): { sql: string; params: unknown[] } {
+  const names: string[] = [];
+  const out = sql.replace(/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)/g, (_m, n) => {
+    let i = names.indexOf(n);
+    if (i < 0) { names.push(n); i = names.length - 1; }
+    return `$${i + 1}`;
+  });
+  return { sql: out, params: names.map((n) => { const v = values(n); return v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null; }) };
+}
+
+/** Check a sql tool's ensures condition inside its transaction. Throws when it doesn't hold. */
+export async function checkEnsures(q: TxQuery, tool: ToolDef, args: Record<string, unknown>, rows: unknown[]) {
+  if (!tool.ensures) return;
+  const b = bindNamed(tool.ensures, (n) => (n === 'result' ? rows : args[n]));
+  const r = await q(`SELECT (${b.sql})::boolean AS ok`, b.params);
+  if (r.rows[0]?.ok !== true) throw new EntityError('ensures', `${tool.name}: its ensures condition does not hold afterwards (${tool.ensures}); nothing was changed`);
+}
+
+/** A value for a column, cast to the column's type: $n::type, or built from a JSON array for arrays. */
+function placeholder(i: number, type: string): string {
+  if (type.endsWith('[]')) return `(SELECT coalesce(array_agg(x), '{}')::${type} FROM jsonb_array_elements_text($${i}::jsonb) x)`;
+  return `$${i}::${type}`;
+}
+
+/** The SQL an entity tool runs, and its parameters. */
+export function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, unknown>): { sql: string; params: unknown[]; op: string } {
+  const t = tool.target ?? {};
+  const op: string = t.op;
+  const cols = new Map(def.columns.map((c) => [c.name, c]));
+  const params: unknown[] = [];
+  const table = `${ident(def.schema)}.${ident(def.table)}`;
+  // a value from the definition: ":param" takes the argument (undefined when it wasn't given), anything else is a literal
+  const valueOf = (v: unknown): unknown => (typeof v === 'string' && v.startsWith(':') ? args[v.slice(1)] : v);
+  const bind = (col: string, v: unknown) => {
+    const c = cols.get(col);
+    if (!c) throw new EntityError('definition', `${tool.name}: entity ${def.name} has no column ${col}`);
+    params.push(v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null);
+    return placeholder(params.length, c.type);
+  };
+  const keyWhere = () => (t.key as string[]).map((k) => {
+    if (args[k] === undefined || args[k] === null) throw new EntityError('invalid_args', `${tool.name} needs ${k} (the key of the row)`);
+    return `${ident(k)} = ${bind(k, args[k])}`;
+  }).join(' AND ');
+  // set: an omitted parameter leaves the column alone (its default on insert, its value on update)
+  const setPairs = () => Object.entries(t.set ?? {}).map(([c, v]) => [c, valueOf(v)] as const).filter(([, v]) => v !== undefined);
+
+  if (op === 'insert') {
+    const pairs = setPairs();
+    if (!pairs.length) return { sql: `INSERT INTO ${table} DEFAULT VALUES RETURNING *`, params, op };
+    const names = pairs.map(([c]) => ident(c)).join(', ');
+    const vals = pairs.map(([c, v]) => bind(c, v)).join(', ');
+    return { sql: `INSERT INTO ${table} (${names}) VALUES (${vals}) RETURNING *`, params, op };
+  }
+  if (op === 'update') {
+    const pairs = setPairs();
+    if (!pairs.length) throw new EntityError('invalid_args', `${tool.name}: nothing to change (give at least one of ${Object.keys(t.set ?? {}).join(', ')})`);
+    const sets = pairs.map(([c, v]) => `${ident(c)} = ${bind(c, v)}`).join(', ');
+    return { sql: `UPDATE ${table} SET ${sets} WHERE ${keyWhere()} RETURNING *`, params, op };
+  }
+  if (op === 'delete') return { sql: `DELETE FROM ${table} WHERE ${keyWhere()} RETURNING *`, params, op };
+  if (op === 'get') return { sql: `SELECT * FROM ${table} WHERE ${keyWhere()} LIMIT 1`, params, op };
+  if (op === 'list') {
+    // an omitted (or null) parameter doesn't filter
+    const where = Object.entries(t.filter ?? {}).map(([c, v]) => [c, valueOf(v)] as const)
+      .filter(([, v]) => v !== undefined && v !== null).map(([c, v]) => `${ident(c)} = ${bind(c, v)}`);
+    const order = t.order_by ? ` ORDER BY ${ident(t.order_by)}${t.descending ? ' DESC' : ''}` : '';
+    const limit = Math.min(Math.max(Number(t.limit) || 100, 1), 1000);
+    return { sql: `SELECT * FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order} LIMIT ${limit}`, params, op };
+  }
+  throw new EntityError('definition', `${tool.name}: unknown op ${op}`);
+}
+
+/** Runs entity tools (kind entity). */
+export class EntityToolAdapter {
+  async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
+    const def = tool.entity_def as EntityDef | undefined;
+    if (!def) return { ok: false, error: { class: 'definition', message: `${tool.name}: entity ${tool.entity} no longer exists`, retryable: false } };
+    try {
+      const { sql, params, op } = entitySql(tool, def, args ?? {});
+      const rows = await asApp(ctx.db, ctx.run, tool.side_effect !== 'write', async (q) => (await q(sql, params)).rows);
+      if (op === 'get' || op === 'update' || op === 'delete') {
+        if (!rows.length) {
+          return { ok: false, error: { class: 'not_found', retryable: false,
+            message: `${tool.name}: no ${def.name} with that key${op === 'get' ? '' : ' that you may change'}` } };
+        }
+        return { ok: true, result: rows[0] };
+      }
+      return { ok: true, result: op === 'insert' ? rows[0] : rows };
+    } catch (e) {
+      return { ok: false, error: entityError(e) };
+    }
+  }
+}
+
+export function entityError(e: unknown): { class: string; message: string; retryable: boolean } {
+  if (e instanceof EntityError) return { class: e.cls, message: e.message, retryable: false };
+  const msg = e instanceof Error ? e.message : String(e);
+  // a deployment that hasn't let the executor's role switch to agentsql_app
+  if (/permission denied to set role "agentsql_app"/i.test(msg)) {
+    return { class: 'config', retryable: false,
+      message: 'entity tools run as the agentsql_app role, and this connection\'s role may not switch to it: GRANT agentsql_app TO <the executor\'s role>' };
+  }
+  // what row-level security refused, said plainly
+  if (/row-level security/i.test(msg)) return { class: 'not_allowed', message: `not allowed: ${msg}`, retryable: false };
+  return { class: 'sql', message: msg, retryable: false };
+}

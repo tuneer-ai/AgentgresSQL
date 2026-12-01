@@ -243,12 +243,15 @@ BEGIN
            'params_schema', t.params_schema, 'body', t.body, 'target', t.target, 'side_effect', t.side_effect,
            'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox,
            'max_result_bytes', t.max_result_bytes,
+           -- AgentSQL Apps: the entity a tool is bound to, what it must leave true, and the entity's table
+           'entity', t.entity, 'ensures', t.ensures, 'entity_def', CASE WHEN t.entity IS NOT NULL THEN agentsql.entity_def(t.tenant_id, t.entity) END,
            -- another agent's built tool: shown to the model once the run finds it in the feed
            'from_feed', t.built_by_agent IS NOT NULL AND t.built_by_agent <> a.name AND NOT (t.name = ANY (a.tools))
                         AND NOT (t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))))), '[]')
     INTO tools FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.is_current
       AND (t.name = ANY (a.tools) OR t.name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id)))
-           OR t.name = ANY (agentsql.agent_built_tools(r.tenant_id, a)));   -- and code tools agents built (the feed's)
+           OR t.name = ANY (agentsql.agent_built_tools(r.tenant_id, a))   -- and code tools agents built (the feed's)
+           OR t.name = ANY (agentsql.defined_actions(r.tenant_id, a.name)));   -- and the actions it defined (define_action)
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
   IF r.plan_id IS NOT NULL THEN
     -- the goal's merged graph comes along for identical matches with more than one remembered path
