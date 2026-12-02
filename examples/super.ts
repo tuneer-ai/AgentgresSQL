@@ -57,6 +57,17 @@ CREATE TABLE IF NOT EXISTS workspace.files (
 ALTER TABLE workspace.files DROP CONSTRAINT IF EXISTS files_root_run_id_fkey;
 -- binary files (a PDF, a chart, a workbook) are kept as base64 text with encoding 'base64'
 ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS encoding text NOT NULL DEFAULT 'utf8';
+-- every file in the context graph: who wrote it (the step), or which conversation it was attached to
+CREATE OR REPLACE FUNCTION workspace.graph_on_file() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF to_regprocedure('memory.graph_file(text,uuid,text,uuid)') IS NOT NULL THEN
+    BEGIN PERFORM memory.graph_file(NEW.tenant_id, NEW.root_run_id, NEW.path, NEW.step_id);
+    EXCEPTION WHEN OTHERS THEN RAISE WARNING 'context graph: file %: %', NEW.path, SQLERRM; END;
+  END IF;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS graph_file ON workspace.files;
+CREATE TRIGGER graph_file AFTER INSERT OR UPDATE OF step_id, content ON workspace.files FOR EACH ROW EXECUTE FUNCTION workspace.graph_on_file();
 -- Large files keep their bytes in the executor's file store (a folder, or S3: AGENTSQL_FILE_STORE), not here: the
 -- row has the path, size, checksum and blob_key (where the bytes are), and content holds only a preview (the start
 -- of a text file). The executor and Studio read and write the store; SQL never does.
