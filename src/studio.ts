@@ -499,10 +499,26 @@ export const ACTIONS: Record<string, Handler> = {
   surface_data: async (a, c) => {
     const s = (await rows(c, 'SELECT agentsql.get_surface($1, $2) AS s', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].s;
     const wanted: string[] | undefined = Array.isArray(a.sources) ? a.sources : undefined;
-    const sources = Object.entries<any>(s.spec?.data ?? {}).filter(([k]) => !wanted || wanted.includes(k));
+    // the app's sources, and the page's (an app of pages)
+    const page = a.page && s.spec?.pages ? s.spec.pages[a.page] : undefined;
+    if (a.page && s.spec?.pages && !page) throw new HttpError(404, `no page ${a.page}`);
+    const sources = Object.entries<any>({ ...(s.spec?.data ?? {}), ...(page?.data ?? {}) }).filter(([k]) => !wanted || wanted.includes(k));
+    // "$param.<name>" (the page's parameters) and "$input.<name>" (inputs on the screen) in the spec's args
+    // take the values the screen sends; nothing else in the args can be changed from outside
+    const bind = { param: (a.params ?? {}) as Record<string, unknown>, input: (a.inputs ?? {}) as Record<string, unknown> };
+    const resolve = (args: Record<string, unknown>) => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(args)) {
+        const m = typeof v === 'string' ? /^\$(param|input)\.([a-z_][a-z0-9_]*)$/.exec(v) : null;
+        if (!m) { out[k] = v; continue; }
+        const x = bind[m[1] as 'param' | 'input'][m[2]];
+        if (x !== undefined && x !== null && x !== '') out[k] = typeof x === 'object' ? undefined : x;   // empty: the parameter isn't given
+      }
+      return out;
+    };
     const out: Record<string, unknown> = {};
     for (const [k, d] of sources) {
-      out[k] = await callSurfaceAction(c.client, s.name, d.action, d.args ?? {}, { executor: c.opts.executor, version: s.version });
+      out[k] = await callSurfaceAction(c.client, s.name, d.action, resolve(d.args ?? {}), { executor: c.opts.executor, version: s.version });
     }
     return { version: s.version, data: out };
   },
@@ -532,7 +548,9 @@ async function live(name: string, rq: http.IncomingMessage, res: http.ServerResp
   if (!c.client.db.listen) throw new HttpError(501, 'this database connection cannot listen for changes');
   const s = (await rows(c, 'SELECT agentsql.get_surface($1) AS s', [name]))[0].s;
   const tenant = (await rows(c, 'SELECT agentsql.tenant() AS t', []))[0].t as string;
-  const data = Object.entries<any>(s.spec?.data ?? {});
+  // the app's sources and every page's (a screen reloads the ones it shows)
+  const data: [string, any][] = [...Object.entries<any>(s.spec?.data ?? {}),
+    ...Object.values<any>(s.spec?.pages ?? {}).flatMap((p) => Object.entries<any>(p?.data ?? {}))];
   // the entities each source reads (a view's: those it is built on)
   const ent = new Map((await rows(c, `SELECT name, agentsql.entity_reads(tenant_id, entity) AS reads FROM agentsql.tools
       WHERE tenant_id = agentsql.tenant() AND is_current AND entity IS NOT NULL AND name = ANY ($1)`,

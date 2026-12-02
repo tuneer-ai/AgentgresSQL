@@ -141,3 +141,62 @@ describe('workflows', () => {
     expect(await wf([{ action: 'big_refund', args: { id: 'x' } }])).toMatch(/has policies of its own/);
   });
 });
+
+describe('apps of pages: theme, navigation, page parameters, inputs', () => {
+  const shop = {
+    title: 'Corner Shop',
+    theme: { accent: '#0f766e', mode: 'light', radius: 'lg', density: 'comfortable', font: 'rounded', logo: 'CS', subtitle: 'Local goods' },
+    nav: 'tabs', home: 'browse',
+    data: { cart: { action: 'my_cart' } },
+    pages: {
+      browse: { title: 'Browse', icon: '🛍️', data: { products: { action: 'catalog', args: { q: '$input.q' } } }, root: { type: 'column', children: [
+        { type: 'input', name: 'q', input: 'search', placeholder: 'Search products' },
+        { type: 'cards', rows: 'products', title: 'name', value: { field: 'price', format: 'currency' }, columns: 3, row_open: { page: 'product', args: { id: '$row.id' } },
+          row_actions: [{ label: 'Add to cart', action: 'add_to_cart', args: { product_id: '$row.id', quantity: 1 }, kind: 'primary' }] }] } },
+      product: { title: 'Product', params: ['id'], data: { one: { action: 'catalog', args: { q: '$param.name' } } }, root: { type: 'detail', rows: 'one', title: 'name',
+        fields: [{ field: 'price', format: 'currency' }, { field: 'stock', format: 'number' }] } },
+      cart: { title: 'Cart', icon: '🛒', root: { type: 'column', children: [
+        { type: 'table', rows: 'cart', columns: [{ field: 'name' }, { field: 'quantity', format: 'number' }, { field: 'line_total', format: 'currency' }] },
+        { type: 'stat', label: 'Total', rows: 'cart', agg: 'sum', field: 'line_total', format: 'currency', size: 'lg' },
+        { type: 'button', label: 'Check out', action: 'checkout', open: 'browse', width: 'full' }] } },
+      sell: { title: 'Sales', data: { sales: { action: 'my_sales' } }, root: { type: 'grid', columns: 2, children: [
+        { type: 'chart', rows: 'sales', x: 'product', y: ['units', 'revenue'], kind: 'bar' },
+        { type: 'tabs', tabs: [{ label: 'Table', children: [{ type: 'table', rows: 'sales', columns: [{ field: 'product' }, { field: 'revenue', format: 'currency' }] }] }] }] } },
+    },
+  };
+
+  it('a multi-page app is checked as a whole: every page\'s sources and actions, navigation targets, the theme', async () => {
+    const r = (await c.sql(`SELECT agentsql.create_surface('shop', $1::jsonb, 'The shop') AS r`, [JSON.stringify(shop)])).rows[0].r;
+    expect(r.version).toBeGreaterThan(0);
+    const acts = (await c.sql(`SELECT actions FROM agentsql.surfaces WHERE name = 'shop' AND is_current`)).rows[0].actions;
+    expect([...acts].sort()).toEqual(['add_to_cart', 'catalog', 'checkout', 'my_cart', 'my_sales']);
+    const bad = async (patch: (s: any) => void) => { const s = structuredClone(shop); patch(s); return err(`SELECT agentsql.create_surface('shop2', $1::jsonb, 'x')`, [JSON.stringify(s)]); };
+    expect(await bad((s) => { s.theme.accent = 'red'; })).toMatch(/theme accent is a colour like #2a78d6/);
+    expect(await bad((s) => { s.theme.css = 'body{}'; })).toMatch(/theme css: use accent/);
+    expect(await bad((s) => { s.home = 'nope'; })).toMatch(/home is one of the pages/);
+    expect(await bad((s) => { s.pages.browse.root.children[1].row_open = { page: 'nope' }; })).toMatch(/row_open is a page/);
+    expect(await bad((s) => { s.pages.cart.root.children[2].open = 'nope'; })).toMatch(/open is a page/);
+    expect(await bad((s) => { s.pages.sell.root.children[0].rows = 'cart_x'; })).toMatch(/page sell: chart shows rows from a data source/);
+    expect(await bad((s) => { s.pages.sell.root.children[0].kind = 'radar'; })).toMatch(/kind: bar, line, area or pie/);
+    expect(await bad((s) => { s.pages.browse.root.children[0].input = 'color'; })).toMatch(/input is text, search, number/);
+    expect(await bad((s) => { s.pages.browse.root.children[1].tone = 'neon'; })).toMatch(/tone is default, muted/);
+    expect(await bad((s) => { s.pages.cart.root.children.push({ type: 'image', src: 'javascript:alert(1)' }); })).toMatch(/src is an https:\/\/ address/);
+    // a page's sources are its own: another page can't show them
+    expect(await bad((s) => { s.pages.cart.root.children.push({ type: 'table', rows: 'products', columns: [{ field: 'name' }] }); })).toMatch(/page cart: table shows rows/);
+  });
+
+  it('the studio loads a page\'s sources with its parameters and the screen\'s inputs, and nothing else', async () => {
+    const { ACTIONS } = await import('../src/studio.js');
+    const sd = (a: Record<string, unknown>) => as('amy', () => ACTIONS.surface_data({ name: 'shop', ...a }, { client: c, opts: { client: c, executor: ex } as any })) as Promise<any>;
+    const all = await sd({ page: 'browse', inputs: {} });
+    expect(Object.keys(all.data).sort()).toEqual(['cart', 'products']);
+    expect(all.data.products.result.map((p: any) => p.name)).toEqual(['Lamp', 'Rug']);
+    const lamp = await sd({ page: 'browse', sources: ['products'], inputs: { q: 'lam' } });
+    expect(lamp.data.products.result.map((p: any) => p.name)).toEqual(['Lamp']);
+    const one = await sd({ page: 'product', params: { name: 'Rug' } });
+    expect(one.data.one.result.map((p: any) => p.name)).toEqual(['Rug']);
+    // only "$input."/"$param." args take outside values; a value that isn't one of those stays as the spec says
+    expect((await sd({ page: 'sell', inputs: { seller: 'sel' } })).data.sales.result).toEqual([]);
+    await expect(sd({ page: 'nope' })).rejects.toThrow(/no page nope/);
+  });
+});
