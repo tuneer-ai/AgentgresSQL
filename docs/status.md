@@ -139,6 +139,9 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Connectors: external APIs as app actions; `define_connector` limited to administrator-allowed hosts and secrets | ✅ |
 | Live screens (`/api/live`), `cards`, `steps`, `map`, `show_if`, `$here`, polled sources, inline asks, full-screen `#/app/<name>` | ✅ |
 | Pingu builds apps (`build_apps`, build-app skill); four unrelated apps built by an agent in tests; Chicago ride demo | ✅ |
+| Views (joins, totals; security_invoker) and workflows (several actions, one transaction) | ✅ |
+| Apps of pages: themes, navigation, page parameters, inputs; tabs, grid, kanban, detail, chart, image, link; formats and style choices | ✅ |
+| Customizing: ask an agent for a change (a draft to preview, use or discard), theme controls, spec editor | ✅ |
 | Apps outside Studio (app shell, end-user sign-in, embeds) | ❌ phase B2 |
 | Entities over existing tables, column migrations, `COMPENSATE WITH`, entities in the feed | ❌ later |
 

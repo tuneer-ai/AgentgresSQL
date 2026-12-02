@@ -72,6 +72,36 @@ CREATE ACTION drop_ticket ON ticket PARAMS (id uuid) DELETE
 
 Constraint errors come back plainly: a value outside a column's allowed values, `min` or `max` is `invalid_args` ("a value would be outside what its column allows"), a missing required value says which.
 
+**Views**: joins and totals over entities, as a read-only entity that list and get actions work on.
+
+```sql
+SELECT agentsql.create_view('sales', '{
+  "from": {"entity": "line", "as": "l"},
+  "join": [{"entity": "product", "as": "p", "on": {"l.product_id": "p.id"}, "type": "left"}],
+  "fields": [{"name": "product", "column": "p.name"}, {"name": "seller", "column": "l.seller"},
+             {"name": "orders", "agg": "count"}, {"name": "revenue", "agg": "sum", "of": "l.total"},
+             {"name": "big", "expr": "max(l.total) > 100", "type": "boolean"}],
+  "filter": "l.quantity > 0"}', 'Units and revenue per product');
+```
+
+- A Postgres view with `security_invoker`: each entity's row rules apply to whoever reads it, so a view never shows a row its reader couldn't read in the entity itself.
+- Fields are `{column: "alias.column"}`, `{agg: count|sum|avg|min|max, of}` or `{expr, type}` (checked like any app condition). With totals, rows are grouped by the fields without one, and keyed by them; otherwise by the first entity's key, as `id`.
+- Live screens follow a view to the entities it reads. Agents make views with `define_entity` and `view` instead of `columns`.
+
+**Workflows**: an action of op `steps` runs other actions one after another in one transaction, as the caller, all or nothing.
+
+```json
+{"op": "steps", "result": "order", "steps": [
+  {"name": "cart",  "action": "my_cart"},
+  {"name": "order", "action": "new_purchase"},
+  {"name": "stock", "action": "take_stock", "foreach": "$steps.cart", "args": {"id": "$item.product_id", "quantity": "$item.quantity"}},
+  {"name": "lines", "action": "add_line",   "foreach": "$steps.cart", "args": {"purchase_id": "$steps.order.id", "product_id": "$item.product_id", "quantity": "$item.quantity"}},
+  {"name": "empty", "action": "remove_from_cart", "foreach": "$steps.cart", "args": {"id": "$item.id"}}]}
+```
+
+- Args: `":param"` (the workflow's), `"$steps.<name>.<field>"`, `"$item.<field>"` (with `foreach: ":list"` or `"$steps.<list step>"`), `"$viewer"`, `"$now"`, or values. A step that finds no row (get, update, delete, claim) or breaks a rule (`min: 0` on stock, a `when` guard) fails the workflow, and nothing is kept.
+- Steps are operation actions without policies of their own (a step's approval would otherwise be skipped): put `REQUIRES` and approvals on the workflow. Workflows don't call workflows.
+
 **SQL actions**: your own statement, run as `agentsql_app` for the caller, with an optional check afterwards:
 
 ```sql
@@ -146,17 +176,52 @@ PIN SURFACE triage_queue;
 | Component | Props |
 |---|---|
 | `column`, `row`, `card` | layout, with `children` (`card` has `title`) |
-| `heading`, `text`, `badge` | `text` |
-| `table` | `rows`, `columns: [{field, label}]`, `row_actions` |
-| `list` | `rows`, `title`, `subtitle`, `badge`, `row_actions` |
-| `cards` | `rows`, `title`, `subtitle`, `badge`, `fields: [{field, label}]`, `steps: {field, steps}`, `row_actions`: one card per row, a single column on phones |
-| `steps` | `rows`, `field`, `steps: [values in order]`: a status stepper for the first row (done, current, to come) |
-| `map` | `rows`, `lat`, `lng` (default `lat`, `lng`), `label`, `color` (a field: a colour name, `#hex`, or any value, coloured steadily), `also: [{rows, lat, lng, label, color}]` for more layers, `row_actions`, `height`. OpenStreetMap tiles (Leaflet); clicking a dot shows its row and actions; dots move in place on live updates |
-| `stat` | `label`, `rows`, `agg`: count, sum, avg, min or max, `field` |
-| `form` | `action`, `fields` (or the action's parameters), `args`, `submit`, `refresh` |
-| `button` | `label`, `action`, `args`, `refresh`, `confirm`, `kind: danger` |
+| `grid` | `columns` (1 to 6), `children`; one column on phones |
+| `tabs` | `tabs: [{label, children}]` |
+| `heading`, `text`, `badge` | `text` (`heading` has `level`; `badge` has `colors`) |
+| `divider` | — |
+| `image` | `src` (an `https://` address), or `rows` + `field` |
+| `link` | `label`, `open` (a page), `args` |
+| `input` | `name`, `input` (text, search, number, date, select, checkbox), `label`, `options`, `placeholder`, `default`: sources read it as `"$input.<name>"` and reload as it changes |
+| `table` | `rows`, `columns: [{field, label, format, badge, colors}]`, `row_actions`, `row_open` |
+| `list` | `rows`, `title`, `subtitle`, `badge`, `value`, `image`, `row_actions`, `row_open` |
+| `cards` | `rows`, `title`, `subtitle`, `badge`, `value`, `image`, `fields`, `steps: {field, steps}`, `columns`, `row_actions`, `row_open` |
+| `kanban` | `rows`, `group` (a field), `columns` (its values, in order), `title`, `fields`, `move: {action, args}` (dragging a card calls it, `"$to"` = the column's value), `row_actions`, `row_open` |
+| `detail` | `rows` (its first row), `title`, `image`, `fields`, `row_actions` |
+| `chart` | `rows`, `x`, `y` (a field or fields), `kind` (bar, line, area, pie), `agg: count`, `format`; drawn as SVG, repeated x values added up |
+| `steps` | `rows`, `field`, `steps: [values in order]`: a status stepper for the first row |
+| `map` | `rows`, `lat`, `lng`, `label`, `color`, `also: [layers]`, `row_actions`, `height` (OpenStreetMap, Leaflet) |
+| `stat` | `label`, `rows`, `agg` (count, sum, avg, min, max), `field`, `format` |
+| `form` | `action`, `fields` (or the action's parameters, minus those `args` fill), `args`, `submit`, `layout: row`, `open` |
+| `button` | `label`, `action` and/or `open`, `args`, `confirm`, `kind` (primary, secondary, ghost, danger) |
 
-- **Calls** (buttons, forms, row actions): `{action, label, args, refresh, confirm, then, show_if}`. An argument may be a value, `"$row.<field>"`, or `"$here.lat"` / `"$here.lng"`: where the viewer is, from their device (the browser asks first). `show_if: {field: value or [values]}` shows a row action only on rows in those states (Accept on requested rides, Complete on picked-up ones). `then: {action, args}` calls a second action with the first one's result (`"$result.<path>"`): geocode an address, then save the coordinates. A row action whose action requires parameters the spec doesn't give asks for them inline (a rejection's reason, a quantity).
+- **Style** (any component, fixed choices, no CSS): `tone` (default, muted, accent, good, warn, bad, info), `size` (sm, md, lg, xl), `align` (start, center, end, stretch, between), `variant` (plain, outline, filled, elevated), `width` (auto, full, half, third, quarter, narrow), `gap` (none, sm, md, lg).
+- **Formats** for fields, stats and charts: `currency` (with `currency: "EUR"`), `number`, `percent`, `date`, `datetime`, `time`, `relative`, `boolean`, with `decimals`. Status words get a colour of their own (completed is good, cancelled is bad, …); `colors: {"overdue": "bad", "vip": "#7c3aed"}` sets others.
+- **Calls** (buttons, forms, row actions): `{action, label, args, refresh, confirm, then, show_if, open, open_args}`. An argument may be a value, `"$row.<field>"`, or `"$here.lat"` / `"$here.lng"` (where the viewer is; the browser asks first). `show_if: {field: value or [values]}` shows a row action only on rows in those states. `then: {action, args}` calls a second action with the first one's result (`"$result.<path>"`). `open` goes to a page after the call succeeds, with `open_args` from `"$result.<field>"`; a call with `open` and no `action` only navigates. `row_open: {page, args: {"id": "$row.id"}}` opens a page when a row is clicked. A row action whose action requires parameters the spec doesn't give asks for them inline.
+
+**Apps of pages.** A spec can be one screen (`root`) or an app of pages:
+
+```json
+{ "title": "Corner Shop",
+  "theme": {"accent": "#0f766e", "mode": "light", "radius": "lg", "density": "comfortable", "font": "rounded", "logo": "CS", "subtitle": "Local goods"},
+  "nav": "tabs", "menu": ["browse", "cart", "sell"], "home": "browse",
+  "data": {"cart": {"action": "my_cart"}},
+  "pages": {
+    "browse":  {"title": "Browse", "icon": "🛍️", "data": {"products": {"action": "catalog", "args": {"q": "$input.q"}}}, "root": {"type": "column", "children": [
+                  {"type": "input", "name": "q", "input": "search"},
+                  {"type": "cards", "rows": "products", "title": "name", "value": {"field": "price", "format": "currency"},
+                   "row_open": {"page": "product", "args": {"id": "$row.id"}}}]}},
+    "product": {"title": "Product", "params": ["id"], "data": {"one": {"action": "get_product", "args": {"id": "$param.id"}}}, "root": {"type": "detail", "rows": "one"}},
+    "cart":    {"title": "Cart", "root": {"type": "table", "rows": "cart", "columns": [{"field": "name"}, {"field": "line_total", "format": "currency"}]}},
+    "sell":    {"title": "Sales", "data": {"sales": {"action": "my_sales"}}, "root": {"type": "chart", "rows": "sales", "x": "product", "y": "revenue"}}}}
+```
+
+- `data` at the top is on every page; a page's `data` only on that page. Source args may be `"$param.<name>"` (the page's `params`, set by `open` or `row_open`) and `"$input.<name>"`; the studio fills those in on the server, and nothing else in a spec's args can be changed from outside.
+- `nav`: `tabs` (default with more than one page), `sidebar`, `bottom` (phones) or `none`; `menu` lists the pages it shows, in order. Pages with `params` are detail pages: reached by opening them, with a back button.
+- `theme`: `accent`, `background`, `surface`, `text`, `muted`, `border` (`#rrggbb`), `mode` (light, dark, auto), `radius` (none to xl), `density` (compact, comfortable, spacious), `font` (system, sans, serif, mono, rounded), `width` (narrow, medium, wide, full), `header`, `logo` (up to 4 characters), `subtitle`.
+- Everything is checked when saved, across all pages: sources, actions, navigation targets, theme values. The whole app's actions are what its screens may call.
+
+**Customizing.** An app's page in Studio has **Customize**: describe a change in words ("make it dark with an amber accent and add a board of orders by status") and an agent with `build_apps` (Pingu, if there is one) gets the request with the current spec and what it can call, in a conversation you can follow. It saves the change as a **draft**: you preview it, then **Use this version** or **Discard draft**; nothing changes for others until you do. The same panel sets the theme directly (colours, mode, radius, density, font, width, logo), and **Spec** edits the whole spec as JSON, checked on save. An agent changing a surface someone else made can only save a draft (`define_surface` with `draft: true`); on a pinned surface every new version is a draft. `discard_surface(name, version)` drops a draft. Pingu reads apps with its `read_app` tool.
 - **Live**: every entity table notifies `agentsql_apps` with `<tenant>:<entity>` on each change (no row data). Studio's `GET /api/live?surface=<name>` streams, at most every 250 ms, which of that screen's sources read a changed entity; the screen reloads just those, through its read actions as its viewer, so it never sees a row it couldn't read. The header shows **live** while connected.
 - **Full screen**: `#/app/<name>` shows one app without the Studio around it, laid out for a phone (the app page links to it).
 - Everything a spec names is checked when it is saved: component types, sources, and that every action is a tool bound to an entity with those parameters. Text is shown as text: no markup, links or scripts.
