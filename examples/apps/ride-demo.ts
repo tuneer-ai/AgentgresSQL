@@ -18,7 +18,12 @@ import { ScriptedModel, type Script } from '../../src/models.js';
 import { createStudio } from '../../src/studio.js';
 import { rideApp } from './ride-app.js';
 
+// a database: postgres://… or pglite (in memory); anything else (a pasted "# comment", say) is refused
 const db = process.argv[2] ?? 'pglite';
+if (!/^(postgres(ql)?:\/\/|pglite)/.test(db)) {
+  console.error(`ride-demo: "${db}" isn't a database. Run with no argument (in memory) or a postgres://user@host:port/db URL.`);
+  process.exit(1);
+}
 const port = Number(process.env.PORT ?? 7700);
 const ridersEvery = Number(process.env.RIDERS_EVERY ?? 5) * 1000;
 const LOOP = { lat: 41.8781, lng: -87.6298 };
