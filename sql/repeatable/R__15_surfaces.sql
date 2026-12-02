@@ -518,7 +518,8 @@ BEGIN
   PERFORM agentsql.making_as(r, a, true, prev);
   PERFORM set_config('agentsql.building_for', left(memory.goal_text(r.input), 1000), true);
   BEGIN
-    out := agentsql.create_surface(nm, p_args->'spec', p_args->>'description',
+    -- a spec sent as a JSON string (models do) is the spec it encodes
+    out := agentsql.create_surface(nm, CASE WHEN jsonb_typeof(p_args->'spec') = 'string' AND left(btrim(p_args->>'spec'), 1) = '{' THEN (p_args->>'spec')::jsonb ELSE p_args->'spec' END, p_args->>'description',
                                    CASE WHEN coalesce((p_args->>'draft')::boolean, false) THEN '{"draft": true}'::jsonb ELSE '{}'::jsonb END);
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.making_as(r, a, false, prev);

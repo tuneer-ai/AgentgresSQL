@@ -418,7 +418,7 @@ export function buildMessages(ctx: RunContext): any[] {
     for (const s of group) {
       if (REASONING_KINDS.has(s.kind)) continue;
       const id = `toolu_${s.step_id.replace(/-/g, '')}`;
-      assistant.push({ type: 'tool_use', id, name: s.kind === 'output' ? FINAL_TOOL : s.tool_name, input: s.args ?? {} });
+      assistant.push({ type: 'tool_use', id, name: s.kind === 'output' ? FINAL_TOOL : s.tool_name, input: toolInputObject(s.args) });
       results.push({ type: 'tool_result', tool_use_id: id, content: stepText(s), is_error: s.status !== 'committed' });
     }
     if (!assistant.length) continue;
@@ -826,6 +826,18 @@ export class AnthropicModel implements ModelProvider {
 /** Minimal client interface: a BedrockRuntimeClient, or a fake in tests. */
 export interface BedrockClientLike { send(command: any, options?: { abortSignal?: AbortSignal }): Promise<any> }
 
+/**
+ * A tool call's input as the object providers require. Models sometimes send it as a JSON string (encoded
+ * twice), or as something that isn't an object at all; sent back like that in the history, Bedrock and
+ * Anthropic refuse the whole request ("provide a json object"), and the run can't go on.
+ */
+export function toolInputObject(v: unknown): Record<string, unknown> {
+  let x = v;
+  for (let i = 0; i < 2 && typeof x === 'string'; i++) { try { x = JSON.parse(x); } catch { break; } }
+  if (x && typeof x === 'object' && !Array.isArray(x)) return x as Record<string, unknown>;
+  return x === undefined || x === null || x === '' ? {} : { input: x };
+}
+
 /** Anthropic-style message content (from buildMessages) → Bedrock Converse content blocks. */
 export function toConverseMessages(msgs: any[]): any[] {
   return msgs
@@ -833,7 +845,7 @@ export function toConverseMessages(msgs: any[]): any[] {
       role: m.role,
       content: (m.content as any[]).flatMap((c): any[] => {
         if (c.type === 'text') return c.text ? [{ text: c.text }] : [];
-        if (c.type === 'tool_use') return [{ toolUse: { toolUseId: c.id, name: c.name, input: c.input ?? {} } }];
+        if (c.type === 'tool_use') return [{ toolUse: { toolUseId: c.id, name: c.name, input: toolInputObject(c.input) } }];
         if (c.type === 'tool_result') {
           return [{ toolResult: { toolUseId: c.tool_use_id, content: [{ text: String(c.content ?? '') || '(empty)' }], status: c.is_error ? 'error' : 'success' } }];
         }
@@ -933,7 +945,7 @@ export class BedrockModel implements ModelProvider {
         }
       } else if (ev.contentBlockStop) {
         const i = ev.contentBlockStop.contentBlockIndex;
-        if (blocks[i]?.toolUse) { try { blocks[i].toolUse.input = json[i] ? JSON.parse(json[i]) : {}; } catch { stopReason = 'max_tokens'; } }
+        if (blocks[i]?.toolUse) { try { blocks[i].toolUse.input = json[i] ? toolInputObject(JSON.parse(json[i])) : {}; } catch { stopReason = 'max_tokens'; } }
       } else if (ev.messageStop) stopReason = ev.messageStop.stopReason;
       else if (ev.metadata) usage = ev.metadata.usage ?? usage;
       else {
@@ -968,7 +980,7 @@ export class BedrockModel implements ModelProvider {
       if (truncated && i + 1 < budgets.length) continue;
       const content: any[] = data.output?.message?.content ?? [];
       const text = content.filter((c) => typeof c.text === 'string').map((c) => c.text).join('\n') || undefined;
-      const uses = content.filter((c) => c.toolUse).map((c) => c.toolUse);
+      const uses = content.filter((c) => c.toolUse).map((c) => ({ ...c.toolUse, input: toolInputObject(c.toolUse.input) }));
       // With tool_choice 'auto' a model may answer in plain text; accept that as the answer when the
       // agent has no output schema (otherwise the text is kept as a thought and the loop continues).
       if (!uses.length && text && !ctx.agent.output_schema && data.stopReason === 'end_turn') {
