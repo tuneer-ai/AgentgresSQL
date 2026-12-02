@@ -122,7 +122,7 @@ For more than one screen's worth, make an **app of pages** instead of one root: 
 - One page per thing a user does: browse, item detail, cart, orders, dashboard. Shared sources (the cart) go in the app's `data`; a page's own in its `data`.
 - **Detail pages** take `params: ["id"]`; open them from a list with `row_open: {page: "order", args: {id: "$row.id"}}`, and read with `args: {"id": "$param.id"}`. After an action, `open` + `open_args: {"id": "$result.id"}` goes to the new record.
 - **Search and filters**: an `input` component (`name: "q"`), and a source arg `"$input.q"`.
-- `nav`: `tabs` (default), `sidebar` for back offices, `bottom` for phone apps.
+- `nav`: `tabs` (default), `sidebar` for back offices, `bottom` for phone apps; `menu` lists the pages in the order the navigation shows them.
 - **Theme**: pick an `accent` colour that suits the business, `mode` (light/dark), `radius`, `density`, `font`, a `logo` (an emoji or initials) and a `subtitle`. Don't leave everything default: a good first impression matters.
 - Choose the component for the job: `cards` with `image` and `value` for products, `kanban` with `move` for work moving through states, `detail` for one record, `chart` for trends and breakdowns, `stat` rows for headline numbers (`format: "currency"`), `table` with `format` per column for back offices, `tabs` to keep a page short.
 - Format numbers and dates (`format: currency|number|percent|date|relative`), and colour statuses (`badge: true` on a column, `colors: {"overdue": "bad"}`).

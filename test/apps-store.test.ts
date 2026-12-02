@@ -158,7 +158,7 @@ describe('apps of pages: theme, navigation, page parameters, inputs', () => {
   const shop = {
     title: 'Corner Shop',
     theme: { accent: '#0f766e', mode: 'light', radius: 'lg', density: 'comfortable', font: 'rounded', logo: 'CS', subtitle: 'Local goods' },
-    nav: 'tabs', home: 'browse',
+    nav: 'tabs', home: 'browse', menu: ['browse', 'cart', 'sell'],
     data: { cart: { action: 'my_cart' } },
     pages: {
       browse: { title: 'Browse', icon: '🛍️', data: { products: { action: 'catalog', args: { q: '$input.q' } } }, root: { type: 'column', children: [

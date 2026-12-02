@@ -124,7 +124,7 @@ function Customize({ s, onSaved }: { s: any; onSaved: (version?: number) => void
   const sel = (k: string, opts: string[]) => <label className="sf-field"><span className="small muted">{k[0].toUpperCase() + k.slice(1)}</span>
     <select className="input" value={t[k] ?? ''} onChange={(e) => setT({ ...t, [k]: e.target.value || undefined })}><option value="">default</option>{opts.map((o) => <option key={o}>{o}</option>)}</select></label>;
   const color = (k: string) => <label className="sf-field"><span className="small muted">{k[0].toUpperCase() + k.slice(1)}</span>
-    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="color" value={t[k] ?? '#7c6cf2'} onChange={(e) => setT({ ...t, [k]: e.target.value })} />
+    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="color" style={t[k] ? undefined : { opacity: .3 }} title={t[k] ? t[k] : "default"} value={t[k] ?? '#7c6cf2'} onChange={(e) => setT({ ...t, [k]: e.target.value })} />
       {t[k] && <button className="icon-btn small" onClick={() => setT({ ...t, [k]: undefined })} title="Default">×</button>}</span></label>;
   return <div className="card mb customize">
     <div className="sf-card-title">Ask for a change</div>

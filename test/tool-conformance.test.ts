@@ -152,6 +152,16 @@ describe('every tool, called the way models call it', () => {
     ok(s2);
   }, 120000);
 
+  it('apps: list them, and read one', async () => {
+    await c.sql(`SELECT agentsql.create_entity('note', '[{"name":"body","type":"text"}]', 'A note', 'apps', 'true', 'true')`);
+    await c.sql(`SELECT agentsql.create_action('notes', 'note', 'entity', '[]', 'Notes', NULL, '{"op":"list"}')`);
+    await c.sql(`SELECT agentsql.create_surface('notes_app', $1::jsonb, 'Notes')`, [JSON.stringify({ data: { n: { action: 'notes' } }, root: { type: 'table', rows: 'n', columns: [{ field: 'body' }] } })]);
+    const s = await calls([{ name: 'read_app', args: {} }, { name: 'read_app', args: { name: 'notes_app' } }]);
+    ok(s);
+    expect(JSON.stringify(s[0].result)).toMatch(/notes_app/);
+    expect(JSON.stringify(s[1].result)).toMatch(/"rows":\s*"n"/);
+  }, 120000);
+
   it('covers every tool Pingu has', async () => {
     const tools: string[] = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
     const src = (await import('node:fs')).readFileSync(new URL(import.meta.url), 'utf8');

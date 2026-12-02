@@ -18,7 +18,7 @@ type DataSpec = Record<string, { action: string; args?: any; every?: number }>;
 type Page = { title: string; data?: DataSpec; root: Comp; params?: string[]; icon?: string; nav?: boolean };
 type Theme = { accent?: string; background?: string; surface?: string; text?: string; muted?: string; border?: string; mode?: 'light' | 'dark' | 'auto';
   radius?: string; density?: string; font?: string; width?: string; header?: boolean; logo?: string; subtitle?: string };
-type Spec = { title?: string; theme?: Theme; data?: DataSpec; root?: Comp; pages?: Record<string, Page>; home?: string; nav?: 'tabs' | 'sidebar' | 'bottom' | 'none' };
+type Spec = { title?: string; theme?: Theme; data?: DataSpec; root?: Comp; pages?: Record<string, Page>; home?: string; menu?: string[]; nav?: 'tabs' | 'sidebar' | 'bottom' | 'none' };
 type Surface = { name: string; version: number; title: string; description: string; spec: Spec; params: Record<string, any>; pinned: boolean; status: string; drafts: number[] };
 
 export const rowsOf = (s?: Source): any[] => (!s?.ok ? [] : Array.isArray(s.result) ? s.result : s.result == null ? [] : [s.result]);
@@ -122,7 +122,7 @@ export function SurfaceView({ name, version, compact, fullScreen }: { name: stri
   }, [name, version]);
 
   const pages = s?.spec.pages;
-  const home = pages ? (s!.spec.home && pages[s!.spec.home] ? s!.spec.home : Object.keys(pages)[0]) : undefined;
+  const home = pages ? (s!.spec.home && pages[s!.spec.home] ? s!.spec.home : s!.spec.menu?.find((k) => pages[k]) ?? Object.keys(pages)[0]) : undefined;
   const cur = stack[stack.length - 1] ?? (home ? { page: home, params: {} } : undefined);
   const page = cur && pages ? pages[cur.page] : undefined;
   const sources: DataSpec = useMemo(() => ({ ...(s?.spec.data ?? {}), ...(page?.data ?? {}) }), [s, page]);
@@ -208,16 +208,27 @@ export function SurfaceView({ name, version, compact, fullScreen }: { name: stri
     finally { setBusy(null); }
   }, [s, load, toast, open, sources]);
 
+  // full screen: the page around the app takes its background
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!fullScreen || !root.current) return;
+    const el = document.documentElement, prev = el.style.background;
+    el.style.background = getComputedStyle(root.current).getPropertyValue('--bg');
+    return () => { el.style.background = prev; };
+  }, [fullScreen, s]);
+
   if (error) return <ErrorBox error={error} />;
   if (!s) return <Spinner />;
   const t = s.spec.theme ?? {};
   const ctx: Ctx = { data, loading, busy, call, params: s.params ?? {}, open, inputs, setInput };
   const full = !compact && !!fullScreen;
-  const navPages = pages ? Object.entries(pages).filter(([, p]) => p.nav !== false && !p.params?.length) : [];
+  // the navigation: menu's order, else home first and the rest as stored
+  const order = pages ? (s.spec.menu?.length ? s.spec.menu : [home!, ...Object.keys(pages).filter((k) => k !== home)]) : [];
+  const navPages = pages ? order.filter((k) => pages[k]).map((k) => [k, pages[k]] as const).filter(([, p]) => p.nav !== false && !p.params?.length) : [];
   const nav = pages ? (s.spec.nav ?? (navPages.length > 1 ? 'tabs' : 'none')) : 'none';
   const navEl = navPages.length > 1 && nav !== 'none' && <nav className={`sf-nav sf-nav-${nav}`}>{navPages.map(([k, p]) =>
     <button key={k} className={`sf-nav-item ${stack.length <= 1 && cur?.page === k ? 'on' : ''}`} onClick={() => open(k)}>{p.icon && <span className="sf-nav-icon">{p.icon}</span>}{p.title}</button>)}</nav>;
-  return <div className={`surface ${compact ? 'compact' : ''} ${full ? 'full' : ''} sf-d-${t.density ?? 'comfortable'} sf-w-${t.width ?? 'medium'} ${pages ? `sf-app sf-has-${nav}` : ''}`}
+  return <div ref={root} className={`surface ${compact ? 'compact' : ''} ${full ? 'full' : ''} sf-d-${t.density ?? 'comfortable'} sf-w-${t.width ?? 'medium'} ${pages ? `sf-app sf-has-${nav}` : ''}`}
     data-theme={t.mode && t.mode !== 'auto' ? t.mode : undefined} style={themeStyle(t)}>
     {t.header !== false && <div className="sf-head">
       {t.logo && <div className="sf-logo">{t.logo}</div>}

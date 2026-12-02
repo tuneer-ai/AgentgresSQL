@@ -247,7 +247,7 @@ DECLARE sources text[] := '{}'; acts text[] := '{}'; r record; k text; pg jsonb;
 BEGIN
   IF jsonb_typeof(p_spec) <> 'object' THEN RETURN jsonb_build_object('problem', 'the spec is an object {title, data, root} or {title, pages}'); END IF;
   IF length(p_spec::text) > 262144 THEN RETURN jsonb_build_object('problem', 'the spec is larger than 256 KB'); END IF;
-  SELECT string_agg(x, ', ') INTO k FROM jsonb_object_keys(p_spec) x WHERE x NOT IN ('title', 'data', 'root', 'version', 'theme', 'pages', 'home', 'nav');
+  SELECT string_agg(x, ', ') INTO k FROM jsonb_object_keys(p_spec) x WHERE x NOT IN ('title', 'data', 'root', 'version', 'theme', 'pages', 'home', 'nav', 'menu');
   IF k IS NOT NULL THEN RETURN jsonb_build_object('problem', format('unknown spec key(s): %s (use title, theme, data, root, or pages, home, nav)', k)); END IF;
   problem := agentsql.surface_problem_theme(p_spec->'theme');
   IF problem IS NOT NULL THEN RETURN jsonb_build_object('problem', problem); END IF;
@@ -267,6 +267,10 @@ BEGIN
   IF (SELECT count(*) FROM jsonb_object_keys(p_spec->'pages')) > 30 THEN RETURN jsonb_build_object('problem', 'more than 30 pages'); END IF;
   IF EXISTS (SELECT 1 FROM jsonb_object_keys(p_spec->'pages') x WHERE x !~ '^[a-z_][a-z0-9_]{0,40}$') THEN RETURN jsonb_build_object('problem', 'page keys: lower-case letters, digits and _'); END IF;
   IF p_spec ? 'home' AND NOT (p_spec->'pages') ? (p_spec->>'home') THEN RETURN jsonb_build_object('problem', 'home is one of the pages'); END IF;
+  -- menu: the pages in the navigation, in order (a spec's keys don't keep their order)
+  IF p_spec ? 'menu' AND (jsonb_typeof(p_spec->'menu') <> 'array' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_spec->'menu') x WHERE NOT (p_spec->'pages') ? x)) THEN
+    RETURN jsonb_build_object('problem', 'menu lists pages, in the order the navigation shows them');
+  END IF;
   IF p_spec ? 'nav' AND p_spec->>'nav' NOT IN ('tabs', 'sidebar', 'bottom', 'none') THEN RETURN jsonb_build_object('problem', 'nav is tabs, sidebar, bottom or none'); END IF;
   PERFORM set_config('agentsql.surface_pages', (SELECT string_agg(x, ',') FROM jsonb_object_keys(p_spec->'pages') x), true);
   FOR k, pg IN SELECT * FROM jsonb_each(p_spec->'pages') LOOP

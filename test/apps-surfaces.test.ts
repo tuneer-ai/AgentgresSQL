@@ -163,7 +163,7 @@ describe('agents defining surfaces', () => {
     // and it can't take over a surface it didn't make, or save a bad spec
     const bad = await run([{ tool: 'define_surface', args: { name: 'triage_queue', description: 'x', spec: SPEC } },
                            { tool: 'define_surface', args: { name: 'x_view', description: 'x', spec: { root: { type: 'script' } } } }]);
-    expect(bad[0].message).toMatch(/a surface named triage_queue already exists and isn't one you defined/);
+    expect(bad[0].message).toMatch(/surface triage_queue isn't one you defined: save your version as a draft/);
     expect(bad[1].message).toMatch(/unknown component type 'script'/);
   });
 });

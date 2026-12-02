@@ -778,7 +778,6 @@ button.ai-head:hover { background: var(--hover); }
 .surface.full .sf-title { font-size: 20px; }
 @media (max-width: 640px) {
   .sf-row > * { flex-basis: 100%; }
-  .surface .t { display: block; overflow-x: auto; }
   .sf-cards { grid-template-columns: 1fr; }
   .surface.full .sf-map { height: 55vh; }
   .sf-actions .btn { padding: 8px 12px; }
@@ -853,3 +852,4 @@ tr.click, .sf-item.click, .sf-c.click { cursor: pointer; } tr.click:hover td { b
 .customize-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .customize-grid input[type='color'] { width: 44px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; }
 .sf-draftbar { padding: 10px 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-color: var(--warn-line); background: var(--warn-bg); }
+body:has(.app-full) { background: transparent; }

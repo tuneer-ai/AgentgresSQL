@@ -248,7 +248,7 @@ export const DEFINE_ENTITY_TOOL: ToolDef = {
 export const DEFINE_SURFACE_TOOL: ToolDef = {
   name: 'define_surface', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Define a surface: an app people use in Studio (full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
-    + 'A spec is one screen {title, theme?, data, root} or an app of pages {title, theme?, nav?: tabs|sidebar|bottom|none, home?, data?, pages: {key: {title, icon?, data?, root, params?: [names]}}}. '
+    + 'A spec is one screen {title, theme?, data, root} or an app of pages {title, theme?, nav?: tabs|sidebar|bottom|none, menu?: [page keys in order], home?, data?, pages: {key: {title, icon?, data?, root, params?: [names]}}}. '
     + 'theme: {accent, background, surface, text, muted, border (#rrggbb), mode: light|dark|auto, radius: none|sm|md|lg|xl, density: compact|comfortable|spacious, '
     + 'font: system|sans|serif|mono|rounded, width: narrow|medium|wide|full, header: bool, logo: up to 4 characters, subtitle}. '
     + 'data names read actions (get, list, or read connectors) as sources: {"orders": {"action": "my_orders", "args": {"q": "$input.q", "id": "$param.id"}, "every"?: seconds}}; '
