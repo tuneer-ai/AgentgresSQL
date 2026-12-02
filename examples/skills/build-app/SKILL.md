@@ -127,6 +127,40 @@ For more than one screen's worth, make an **app of pages** instead of one root: 
 - Choose the component for the job: `cards` with `image` and `value` for products, `kanban` with `move` for work moving through states, `detail` for one record, `chart` for trends and breakdowns, `stat` rows for headline numbers (`format: "currency"`), `table` with `format` per column for back offices, `tabs` to keep a page short.
 - Format numbers and dates (`format: currency|number|percent|date|relative`), and colour statuses (`badge: true` on a column, `colors: {"overdue": "bad"}`).
 
+### A valid app spec to start from
+
+Save the whole app in **one** `define_surface` call. Adapt this shape (every key here is checked; keys not listed in the tool description are refused):
+
+```json
+{"title": "Acme CRM",
+ "theme": {"accent": "#2563eb", "mode": "light", "radius": "md", "density": "comfortable", "logo": "AC", "subtitle": "Customers and deals"},
+ "nav": "sidebar", "menu": ["customers", "pipeline", "dashboard"], "home": "customers",
+ "pages": {
+  "customers": {"title": "Customers", "icon": "👥",
+    "data": {"list": {"action": "list_customers", "args": {"q": "$input.q"}}},
+    "root": {"type": "column", "children": [
+      {"type": "row", "align": "between", "children": [{"type": "input", "name": "q", "input": "search", "placeholder": "Search customers"}]},
+      {"type": "table", "rows": "list", "columns": [{"field": "name"}, {"field": "company"}, {"field": "status", "badge": true}],
+       "row_open": {"page": "customer", "args": {"id": "$row.id"}}},
+      {"type": "form", "title": "New customer", "action": "add_customer", "layout": "row"}]}},
+  "customer": {"title": "Customer", "params": ["id"],
+    "data": {"one": {"action": "get_customer", "args": {"id": "$param.id"}},
+             "notes": {"action": "customer_notes", "args": {"customer_id": "$param.id"}}},
+    "root": {"type": "column", "children": [
+      {"type": "detail", "rows": "one", "title": "name"},
+      {"type": "list", "rows": "notes", "title": "summary", "subtitle": "channel"},
+      {"type": "form", "action": "log_note", "args": {"customer_id": "$param.id"}}]}},
+  "pipeline": {"title": "Pipeline", "icon": "📈", "data": {"deals": {"action": "list_deals"}},
+    "root": {"type": "kanban", "rows": "deals", "group": "stage", "columns": ["new", "qualified", "proposal", "won", "lost"], "title": "name",
+             "fields": [{"field": "value", "format": "currency"}], "move": {"action": "move_deal", "args": {"id": "$row.id", "stage": "$to"}}}},
+  "dashboard": {"title": "Dashboard", "icon": "📊", "data": {"by_stage": {"action": "pipeline_by_stage"}},
+    "root": {"type": "grid", "columns": 2, "children": [
+      {"type": "stat", "label": "Pipeline", "rows": "by_stage", "agg": "sum", "field": "value", "format": "currency"},
+      {"type": "chart", "rows": "by_stage", "x": "stage", "y": "value", "kind": "bar", "format": "currency"}]}}}}
+```
+
+Rules that trip people up: `theme` goes at the top, never in a page; a page has only `title`, `icon`, `data`, `root`, `params`, `nav`; `root` is one component (wrap several in a `column`); every `rows` names a source in the app's or that page's `data`; every `action` must already exist (define actions before the surface). If `define_surface` refuses, it lists every page's problem at once: fix them all, then save again.
+
 ### Changing an app
 
 People will ask to change how an app looks or works: "make it dark", "add a page for each order", "show revenue as a chart". Read the app with `read_app`, change only what was asked, and save the whole spec with `define_surface` under the same name. If they want to try it first, or the app isn't yours, add `draft: true`: they preview the draft and choose whether to use it. If the change needs new data, define the view or action first.

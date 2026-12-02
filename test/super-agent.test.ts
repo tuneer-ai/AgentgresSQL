@@ -79,7 +79,7 @@ describe('Atlas: built from AgentSQL primitives', () => {
     const a = (await c.sql(`SELECT instructions, memory_scope, budget_usd::float8 AS budget, max_steps, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
     expect(a.instructions).toBe(SUPER_INSTRUCTIONS);
     expect(a.instructions).toMatch(/^You are Pingu/);
-    expect(a).toMatchObject({ memory_scope: 'super_memory', budget: 2, max_steps: 60 });
+    expect(a).toMatchObject({ memory_scope: 'super_memory', budget: 5, max_steps: 100 });
     expect(a.options).toMatchObject({ todo: true, ask_user: true });
   });
 

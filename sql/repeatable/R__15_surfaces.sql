@@ -187,6 +187,60 @@ BEGIN
   END IF;
 END $$;
 
+-- What models (and people) commonly write that means something clear, rewritten before the spec is checked:
+-- a list of components where one is expected (a column of them); pages as a list ([{key, title, …}]);
+-- a page's theme (the app's, when it has none); a description on the spec or a page (dropped: the surface
+-- has its own); a component's "children" given as a single component.
+CREATE OR REPLACE FUNCTION agentsql.normalize_surface_component(c jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE out jsonb;
+BEGIN
+  IF jsonb_typeof(c) = 'array' THEN RETURN jsonb_build_object('type', 'column', 'children', (SELECT coalesce(jsonb_agg(agentsql.normalize_surface_component(x)), '[]') FROM jsonb_array_elements(c) x)); END IF;
+  IF jsonb_typeof(c) <> 'object' THEN RETURN c; END IF;
+  out := c;
+  IF c ? 'children' THEN
+    out := out || jsonb_build_object('children', (SELECT coalesce(jsonb_agg(agentsql.normalize_surface_component(x)), '[]')
+      FROM jsonb_array_elements(CASE jsonb_typeof(c->'children') WHEN 'array' THEN c->'children' WHEN 'object' THEN jsonb_build_array(c->'children') ELSE '[]' END) x));
+  END IF;
+  IF jsonb_typeof(c->'tabs') = 'array' THEN
+    out := out || jsonb_build_object('tabs', (SELECT coalesce(jsonb_agg(CASE WHEN t ? 'children' THEN t || jsonb_build_object('children',
+      (SELECT coalesce(jsonb_agg(agentsql.normalize_surface_component(x)), '[]') FROM jsonb_array_elements(CASE jsonb_typeof(t->'children') WHEN 'array' THEN t->'children' ELSE jsonb_build_array(t->'children') END) x))
+      ELSE t END), '[]') FROM jsonb_array_elements(c->'tabs') t));
+  END IF;
+  RETURN out;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.normalize_surface_spec(p jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE out jsonb := p; pages jsonb := '{}'; pg jsonb; k text; th jsonb;
+BEGIN
+  IF jsonb_typeof(p) <> 'object' THEN RETURN p; END IF;
+  out := out - 'description';
+  IF out ? 'root' THEN out := out || jsonb_build_object('root', agentsql.normalize_surface_component(out->'root')); END IF;
+  IF jsonb_typeof(out->'pages') = 'array' THEN
+    FOR pg IN SELECT * FROM jsonb_array_elements(out->'pages') LOOP
+      k := coalesce(pg->>'key', pg->>'name', pg->>'id', lower(regexp_replace(coalesce(pg->>'title', 'page'), '[^A-Za-z0-9]+', '_', 'g')));
+      pages := pages || jsonb_build_object(k, pg - 'key' - 'name' - 'id');
+    END LOOP;
+    IF NOT out ? 'menu' THEN out := out || jsonb_build_object('menu', (SELECT jsonb_agg(x) FROM jsonb_object_keys(pages) x)); END IF;
+    out := out || jsonb_build_object('pages', pages);
+  END IF;
+  IF jsonb_typeof(out->'pages') = 'object' THEN
+    pages := '{}';
+    FOR k, pg IN SELECT * FROM jsonb_each(out->'pages') LOOP
+      IF jsonb_typeof(pg) = 'object' THEN
+        IF pg ? 'theme' THEN th := coalesce(th, '{}') || CASE WHEN jsonb_typeof(pg->'theme') = 'object' THEN pg->'theme' ELSE '{}' END; END IF;
+        pg := pg - 'theme' - 'description';
+        IF pg ? 'root' THEN pg := pg || jsonb_build_object('root', agentsql.normalize_surface_component(pg->'root'));
+        ELSIF pg ? 'children' OR pg ? 'components' THEN pg := (pg - 'children' - 'components') || jsonb_build_object('root', agentsql.normalize_surface_component(coalesce(pg->'children', pg->'components')));
+        END IF;
+      END IF;
+      pages := pages || jsonb_build_object(k, pg);
+    END LOOP;
+    out := out || jsonb_build_object('pages', pages);
+    IF th IS NOT NULL THEN out := out || jsonb_build_object('theme', th || coalesce(out->'theme', '{}')); END IF;
+  END IF;
+  RETURN out;
+END $$;
+
 -- Data sources: {name: {action, args?, every?}}, each a read action. Adds them to p_sources and their
 -- actions to p_actions; returns a problem or NULL.
 CREATE OR REPLACE FUNCTION agentsql.surface_problem_data(p_data jsonb, p_where text, INOUT p_sources text[], INOUT p_actions text[], OUT problem text)
@@ -243,7 +297,7 @@ END $$;
 -- Check a spec. Returns {problem} or {actions, title}. A spec is one screen {title, theme?, data, root}
 -- or an app of pages {title, theme?, nav?, home?, data?, pages: {key: {title, data?, root, params?, icon?, nav?}}}.
 CREATE OR REPLACE FUNCTION agentsql.check_surface_spec(p_spec jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE sources text[] := '{}'; acts text[] := '{}'; r record; k text; pg jsonb; psrc text[]; pacts text[]; problem text;
+DECLARE sources text[] := '{}'; acts text[] := '{}'; r record; k text; pg jsonb; psrc text[]; pacts text[]; problem text; problems text[] := '{}';
 BEGIN
   IF jsonb_typeof(p_spec) <> 'object' THEN RETURN jsonb_build_object('problem', 'the spec is an object {title, data, root} or {title, pages}'); END IF;
   IF length(p_spec::text) > 262144 THEN RETURN jsonb_build_object('problem', 'the spec is larger than 256 KB'); END IF;
@@ -273,23 +327,29 @@ BEGIN
   END IF;
   IF p_spec ? 'nav' AND p_spec->>'nav' NOT IN ('tabs', 'sidebar', 'bottom', 'none') THEN RETURN jsonb_build_object('problem', 'nav is tabs, sidebar, bottom or none'); END IF;
   PERFORM set_config('agentsql.surface_pages', (SELECT string_agg(x, ',') FROM jsonb_object_keys(p_spec->'pages') x), true);
+  -- every page is checked, and every page's problem reported at once, so they can all be fixed in one go
   FOR k, pg IN SELECT * FROM jsonb_each(p_spec->'pages') LOOP
     IF jsonb_typeof(pg) <> 'object' OR jsonb_typeof(pg->'title') IS DISTINCT FROM 'string' OR pg->'root' IS NULL THEN
-      RETURN jsonb_build_object('problem', format('page %s: {title, root, data?, params?}', k));
+      problems := problems || format('page %s: {title, root, data?, params?}', k); CONTINUE;
     END IF;
     IF (SELECT string_agg(x, ', ') FROM jsonb_object_keys(pg) x WHERE x NOT IN ('title', 'data', 'root', 'params', 'icon', 'nav')) IS NOT NULL THEN
-      RETURN jsonb_build_object('problem', format('page %s: unknown key(s) %s (use title, data, root, params, icon, nav)', k, (SELECT string_agg(x, ', ') FROM jsonb_object_keys(pg) x WHERE x NOT IN ('title', 'data', 'root', 'params', 'icon', 'nav'))));
+      problems := problems || format('page %s: unknown key(s) %s (a page has title, data, root, params, icon, nav; the theme goes at the top of the spec)', k,
+        (SELECT string_agg(x, ', ') FROM jsonb_object_keys(pg) x WHERE x NOT IN ('title', 'data', 'root', 'params', 'icon', 'nav'))); CONTINUE;
     END IF;
     IF pg ? 'params' AND (jsonb_typeof(pg->'params') <> 'array' OR EXISTS (SELECT 1 FROM jsonb_array_elements(pg->'params') x WHERE jsonb_typeof(x) <> 'string')) THEN
-      RETURN jsonb_build_object('problem', format('page %s: params is a list of names (what "$param.<name>" reads; set by open)', k));
+      problems := problems || format('page %s: params is a list of names (what "$param.<name>" reads; set by open)', k); CONTINUE;
     END IF;
     SELECT * INTO r FROM agentsql.surface_problem_data(pg->'data', format('page %s: ', k), sources, acts);
-    IF r.problem IS NOT NULL THEN RETURN jsonb_build_object('problem', r.problem); END IF;
+    IF r.problem IS NOT NULL THEN problems := problems || r.problem; CONTINUE; END IF;
     psrc := r.p_sources; pacts := r.p_actions;
     SELECT * INTO r FROM agentsql.surface_problem_component(pg->'root', psrc, 1, pacts, 0);
-    IF r.problem IS NOT NULL THEN RETURN jsonb_build_object('problem', format('page %s: %s', k, r.problem)); END IF;
+    IF r.problem IS NOT NULL THEN problems := problems || format('page %s: %s', k, r.problem); CONTINUE; END IF;
     acts := (SELECT array_agg(DISTINCT x) FROM unnest(acts || r.p_actions) x);
   END LOOP;
+  IF array_length(problems, 1) > 0 THEN
+    PERFORM set_config('agentsql.surface_pages', '', true);
+    RETURN jsonb_build_object('problem', array_to_string(problems, '; ') || CASE WHEN array_length(problems, 1) > 1 THEN format(' (%s problems)', array_length(problems, 1)) ELSE '' END);
+  END IF;
   PERFORM set_config('agentsql.surface_pages', '', true);
   RETURN jsonb_build_object('actions', to_jsonb(coalesce(acts, '{}')), 'title', coalesce(p_spec->>'title', ''));
 END $$;
@@ -300,7 +360,8 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.create_surface(name text, spec jsonb, description text, options jsonb DEFAULT '{}')
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE t text := agentsql.tenant(); nm text := agentsql.app_ident(create_surface.name, 'a surface name');
-  chk jsonb := agentsql.check_surface_spec(spec); cur agentsql.surfaces; v int; st text; bad text;
+  sp jsonb := agentsql.normalize_surface_spec(spec);
+  chk jsonb := agentsql.check_surface_spec(sp); cur agentsql.surfaces; v int; st text; bad text;
   building text := CASE WHEN agentsql.trusted() AND coalesce(current_setting('agentsql.principal', true), '') = ''
                         THEN nullif(current_setting('agentsql.building_tool_for', true), '') END;
 BEGIN
@@ -315,7 +376,7 @@ BEGIN
     UPDATE agentsql.surfaces x SET is_current = false, status = 'old' WHERE x.tenant_id = t AND x.name = nm AND x.is_current;
   END IF;
   INSERT INTO agentsql.surfaces (name, version, title, description, spec, actions, status, pinned, intent, is_current, owner, made_by_agent, made_in_run)
-  VALUES (nm, v, coalesce(nullif(chk->>'title', ''), nm), btrim(description), spec, ARRAY(SELECT jsonb_array_elements_text(chk->'actions')),
+  VALUES (nm, v, coalesce(nullif(chk->>'title', ''), nm), btrim(description), sp, ARRAY(SELECT jsonb_array_elements_text(chk->'actions')),
           st, false, CASE WHEN building IS NOT NULL THEN nullif(current_setting('agentsql.building_for', true), '') END, st = 'current',
           CASE WHEN building IS NOT NULL THEN 'agent:' || building END, building,
           CASE WHEN building IS NOT NULL THEN nullif(current_setting('agentsql.building_tool_run', true), '')::uuid END);

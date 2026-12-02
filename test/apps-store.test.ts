@@ -246,3 +246,21 @@ describe('customizing an app', () => {
   });
 });
 function shop2() { return { title: 'x', root: { type: 'text', text: 'x' } }; }
+
+describe('specs as models write them', () => {
+  it('common shapes are read for what they mean, and every page\'s problem comes back at once', async () => {
+    const r = (await c.sql(`SELECT agentsql.create_surface('loose', $1::jsonb, 'x') AS r`, [JSON.stringify({
+      title: 'Loose', description: 'dropped',
+      pages: [{ key: 'home', title: 'Home', theme: { accent: '#16a34a' }, root: [{ type: 'heading', text: 'Hi' }, { type: 'table', rows: 'p', columns: [{ field: 'name' }] }],
+                data: { p: { action: 'catalog' } } },
+              { name: 'about', title: 'About', children: [{ type: 'text', text: 'x' }] }] })])).rows[0].r;
+    const s = (await c.sql(`SELECT spec FROM agentsql.surfaces WHERE name = 'loose' AND version = $1`, [r.version])).rows[0].spec;
+    expect(s.menu).toEqual(['home', 'about']);
+    expect(s.theme).toEqual({ accent: '#16a34a' });
+    expect(s.pages.home.root).toMatchObject({ type: 'column', children: [{ type: 'heading' }, { type: 'table' }] });
+    expect(s.pages.about.root.type).toBe('column');
+    const e = await err(`SELECT agentsql.create_surface('loose2', $1::jsonb, 'x')`, [JSON.stringify({ pages: {
+      a: { title: 'A', root: { type: 'nope' } }, b: { title: 'B', root: { type: 'table', rows: 'zz', columns: [{ field: 'x' }] } } } })]);
+    expect(e).toMatch(/page a: unknown component type 'nope'.*; page b: table shows rows from a data source.*\(2 problems\)/);
+  });
+});

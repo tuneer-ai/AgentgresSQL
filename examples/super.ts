@@ -442,9 +442,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat', 'read_app'],
-    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
+    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 100, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
-    plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 2, timeout: '30 minutes',
+    plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 5, timeout: '45 minutes',
   });
 
   for (const p of SUPER_POLICIES) await client.createPolicy(p);
