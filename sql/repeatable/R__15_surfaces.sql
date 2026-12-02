@@ -111,7 +111,7 @@ BEGIN
     FOR x IN SELECT * FROM jsonb_array_elements(coalesce(c->'row_actions', '[]')) LOOP
       SELECT * INTO sub FROM agentsql.surface_problem_call(x, p_sources, p_actions);
       p_actions := sub.p_actions;
-      IF sub.problem IS NOT NULL THEN problem := sub.problem; RETURN; END IF;
+      IF sub.problem IS NOT NULL THEN problem := format('%s (rows %s) row action %s: %s', t, coalesce(c->>'rows', '?'), coalesce(quote_literal(x->>'label'), '(no label)'), sub.problem); RETURN; END IF;
     END LOOP;
   END IF;
   IF t IN ('form', 'button') THEN
@@ -124,7 +124,7 @@ BEGIN
     IF NOT (t = 'button' AND NOT c ? 'action' AND c ? 'open') THEN
       SELECT * INTO sub FROM agentsql.surface_problem_call(c, p_sources, p_actions);
       p_actions := sub.p_actions;
-      IF sub.problem IS NOT NULL THEN problem := sub.problem; RETURN; END IF;
+      IF sub.problem IS NOT NULL THEN problem := format('%s %s: %s', t, coalesce(quote_literal(coalesce(c->>'label', c->>'title', c->>'submit')), ''), sub.problem); RETURN; END IF;
     END IF;
     IF c ? 'open' AND NOT (c->>'open') = ANY (pages) THEN problem := format('%s: open is a page (%s)', t, coalesce(nullif(array_to_string(pages, ', '), ''), 'this app has no pages')); RETURN; END IF;
   END IF;
@@ -160,7 +160,8 @@ BEGIN
   END IF;
   IF a IS NULL AND c ? 'open' THEN RETURN; END IF;
   SELECT * INTO tl FROM agentsql.tools x WHERE x.tenant_id = agentsql.tenant() AND x.name = a AND x.is_current;
-  IF tl.name IS NULL THEN problem := format('no action %s', coalesce(quote_literal(a), '(none given)')); RETURN; END IF;
+  IF a IS NULL THEN problem := 'no action given: a call is {action: "<an action''s name>", args?} (or {open: "<page>"} to go to a page)'; RETURN; END IF;
+  IF tl.name IS NULL THEN problem := format('no action %s (define it with define_action first)', quote_literal(a)); RETURN; END IF;
   IF tl.entity IS NULL AND NOT tl.app THEN problem := format('%s is not an action (a tool bound to an entity) or a connector (a tool marked app)', a); RETURN; END IF;
   IF c ? 'args' THEN
     IF jsonb_typeof(c->'args') <> 'object' THEN problem := format('%s: args is an object', a); RETURN; END IF;
@@ -191,6 +192,22 @@ END $$;
 -- a list of components where one is expected (a column of them); pages as a list ([{key, title, …}]);
 -- a page's theme (the app's, when it has none); a description on the spec or a page (dropped: the surface
 -- has its own); a component's "children" given as a single component.
+CREATE OR REPLACE FUNCTION agentsql.normalize_surface_call(c jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE out jsonb := c; nested jsonb;
+BEGIN
+  IF jsonb_typeof(c) <> 'object' THEN RETURN c; END IF;
+  nested := coalesce(c->'call', c->'on_click', c->'onClick', c->'do', c->'on_press');
+  IF NOT c ? 'action' AND jsonb_typeof(nested) = 'object' THEN out := (out - 'call' - 'on_click' - 'onClick' - 'do' - 'on_press') || nested; END IF;
+  IF jsonb_typeof(out->'action') = 'object' THEN
+    nested := out->'action';
+    out := (out - 'action') || (nested - 'name' - 'action' - 'tool') || jsonb_strip_nulls(jsonb_build_object('action', coalesce(nested->>'name', nested->>'action', nested->>'tool')));
+  END IF;
+  IF NOT out ? 'action' AND (out ? 'tool' OR out ? 'name') AND NOT out ? 'type' THEN out := (out - 'tool') || jsonb_build_object('action', coalesce(out->>'tool', out->>'name')); END IF;
+  IF jsonb_typeof(out->'arguments') = 'object' AND NOT out ? 'args' THEN out := (out - 'arguments') || jsonb_build_object('args', out->'arguments'); END IF;
+  IF jsonb_typeof(out->'params') = 'object' AND NOT out ? 'args' THEN out := (out - 'params') || jsonb_build_object('args', out->'params'); END IF;
+  RETURN out;
+END $$;
+
 CREATE OR REPLACE FUNCTION agentsql.normalize_surface_component(c jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE out jsonb;
 BEGIN
@@ -201,6 +218,16 @@ BEGIN
     out := out || jsonb_build_object('children', (SELECT coalesce(jsonb_agg(agentsql.normalize_surface_component(x)), '[]')
       FROM jsonb_array_elements(CASE jsonb_typeof(c->'children') WHEN 'array' THEN c->'children' WHEN 'object' THEN jsonb_build_array(c->'children') ELSE '[]' END) x));
   END IF;
+  -- a call written as {call|on_click|onClick|do: {...}}, or with action as an object {name|action, args}
+  IF NOT out ? 'action' THEN
+    out := (out - 'call' - 'on_click' - 'onClick' - 'do' - 'on_press') || CASE WHEN jsonb_typeof(coalesce(c->'call', c->'on_click', c->'onClick', c->'do', c->'on_press')) = 'object'
+                                                                          THEN agentsql.normalize_surface_call(coalesce(c->'call', c->'on_click', c->'onClick', c->'do', c->'on_press')) ELSE '{}' END;
+  END IF;
+  IF jsonb_typeof(out->'action') = 'object' THEN out := (out - 'action') || agentsql.normalize_surface_call(out->'action'); END IF;
+  IF jsonb_typeof(out->'row_actions') = 'array' THEN
+    out := out || jsonb_build_object('row_actions', (SELECT jsonb_agg(agentsql.normalize_surface_call(x)) FROM jsonb_array_elements(out->'row_actions') x));
+  END IF;
+  IF jsonb_typeof(out->'move') = 'object' THEN out := out || jsonb_build_object('move', agentsql.normalize_surface_call(out->'move')); END IF;
   IF jsonb_typeof(c->'tabs') = 'array' THEN
     out := out || jsonb_build_object('tabs', (SELECT coalesce(jsonb_agg(CASE WHEN t ? 'children' THEN t || jsonb_build_object('children',
       (SELECT coalesce(jsonb_agg(agentsql.normalize_surface_component(x)), '[]') FROM jsonb_array_elements(CASE jsonb_typeof(t->'children') WHEN 'array' THEN t->'children' ELSE jsonb_build_array(t->'children') END) x))

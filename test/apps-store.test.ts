@@ -288,3 +288,19 @@ describe('navigation as models write it', () => {
     expect(s.nav).toBeUndefined();
   });
 });
+
+describe('calls as models write them', () => {
+  it('a call nested under call/on_click, or with action as an object, is read for what it means; a call with no action says where it is', async () => {
+    const spec = { data: { p: { action: 'catalog' } }, root: { type: 'column', children: [
+      { type: 'button', label: 'Add', on_click: { action: 'add_product', args: { name: 'x', price: 1 } } },
+      { type: 'button', label: 'Add 2', action: { name: 'add_product', arguments: { name: 'y', price: 2 } } },
+      { type: 'table', rows: 'p', columns: [{ field: 'name' }], row_actions: [{ label: 'Cart', call: { action: 'add_to_cart', args: { product_id: '$row.id' } } }] }] } };
+    const r = (await c.sql(`SELECT agentsql.create_surface('calls', $1::jsonb, 'x') AS r`, [JSON.stringify(spec)])).rows[0].r;
+    const s = (await c.sql(`SELECT spec FROM agentsql.surfaces WHERE name = 'calls' AND version = $1`, [r.version])).rows[0].spec;
+    expect(s.root.children[0]).toMatchObject({ action: 'add_product', args: { name: 'x' } });
+    expect(s.root.children[1]).toMatchObject({ action: 'add_product', args: { name: 'y' } });
+    expect(s.root.children[2].row_actions[0]).toMatchObject({ action: 'add_to_cart' });
+    expect(await err(`SELECT agentsql.create_surface('calls2', $1::jsonb, 'x')`, [JSON.stringify({ root: { type: 'button', label: 'Play' } })]))
+      .toMatch(/button 'Play': no action given: a call is \{action/);
+  });
+});
