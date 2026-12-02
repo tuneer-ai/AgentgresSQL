@@ -19,14 +19,18 @@ CREATE OR REPLACE FUNCTION agentsql.surface_problem_component(c jsonb, p_sources
 LANGUAGE plpgsql AS $$
 DECLARE t text := c->>'type'; x jsonb; sub record; kids jsonb; src text;
   known constant text[] := ARRAY['column', 'row', 'card', 'grid', 'tabs', 'heading', 'text', 'badge', 'divider', 'image', 'link', 'input',
-                                 'table', 'list', 'cards', 'kanban', 'detail', 'chart', 'map', 'steps', 'stat', 'form', 'button'];
+                                 'table', 'list', 'cards', 'kanban', 'detail', 'chart', 'map', 'steps', 'stat', 'form', 'button', 'board'];
   pages text[] := coalesce(string_to_array(nullif(current_setting('agentsql.surface_pages', true), ''), ','), '{}');
 BEGIN
   problem := NULL;
   p_count := p_count + 1;
   IF p_count > 300 THEN problem := 'more than 300 components'; RETURN; END IF;
   IF p_depth > 12 THEN problem := 'components nested more than 12 deep'; RETURN; END IF;
-  IF jsonb_typeof(c) <> 'object' THEN problem := 'a component is an object {type, …}'; RETURN; END IF;
+  IF jsonb_typeof(c) <> 'object' THEN
+    problem := format('%s is not a component: a component is an object {type, …}%s', left(c::text, 60),
+                      CASE WHEN jsonb_typeof(c) = 'string' THEN ' (to show a record''s fields as squares you can click, use a board: {type: "board", rows, cells: ["b1", "b2", …], click})' ELSE '' END);
+    RETURN;
+  END IF;
   IF t IS NULL OR NOT t = ANY (known) THEN
     problem := format('unknown component type %s (use %s)', coalesce(quote_literal(t), 'null'), array_to_string(known, ', ')); RETURN;
   END IF;
@@ -61,7 +65,7 @@ BEGIN
                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(c->'tabs') k WHERE jsonb_typeof(k->'label') IS DISTINCT FROM 'string')) THEN
     problem := 'tabs: tabs = [{label, children}]'; RETURN;
   END IF;
-  IF t IN ('table', 'list', 'cards', 'kanban', 'detail', 'chart', 'map', 'steps', 'stat') OR (t = 'image' AND c ? 'rows') THEN
+  IF t IN ('table', 'list', 'cards', 'kanban', 'detail', 'chart', 'map', 'steps', 'stat', 'board') OR (t = 'image' AND c ? 'rows') THEN
     src := c->>'rows';
     IF src IS NULL OR NOT src = ANY (p_sources) THEN
       problem := format('%s shows rows from a data source: rows = one of %s, not %s', t, coalesce(nullif(array_to_string(p_sources, ', '), ''), '(no data sources)'), coalesce(quote_literal(src), 'null')); RETURN;
@@ -105,6 +109,19 @@ BEGIN
     IF t = 'map' AND c ? 'also' AND (jsonb_typeof(c->'also') <> 'array'
          OR EXISTS (SELECT 1 FROM jsonb_array_elements(c->'also') k WHERE NOT (k->>'rows') = ANY (p_sources))) THEN
       problem := format('map also: more layers [{rows, lat?, lng?, label?, color?}] from data sources (%s)', array_to_string(p_sources, ', ')); RETURN;
+    END IF;
+    -- a board: squares in a grid, either a record's fields (cells) or one square per row; clicking calls click
+    IF t = 'board' THEN
+      IF c ? 'columns' AND (jsonb_typeof(c->'columns') <> 'number' OR (c->>'columns')::numeric NOT BETWEEN 1 AND 24) THEN problem := 'board: columns is 1 to 24'; RETURN; END IF;
+      IF c ? 'cells' AND (jsonb_typeof(c->'cells') <> 'array' OR jsonb_array_length(c->'cells') NOT BETWEEN 1 AND 400
+                          OR EXISTS (SELECT 1 FROM jsonb_array_elements(c->'cells') k WHERE jsonb_typeof(k) <> 'string')) THEN
+        problem := 'board: cells lists the fields of the row to show as squares, e.g. ["b1", "b2", …]'; RETURN;
+      END IF;
+      IF c ? 'click' THEN
+        SELECT * INTO sub FROM agentsql.surface_problem_call(c->'click', p_sources, p_actions);
+        p_actions := sub.p_actions;
+        IF sub.problem IS NOT NULL THEN problem := 'board click: ' || sub.problem; RETURN; END IF;
+      END IF;
     END IF;
     IF t = 'stat' AND coalesce(c->>'agg', 'count') NOT IN ('count', 'sum', 'avg', 'min', 'max') THEN problem := 'stat agg is count, sum, avg, min or max'; RETURN; END IF;
     IF t = 'stat' AND coalesce(c->>'agg', 'count') <> 'count' AND c->>'field' IS NULL THEN problem := format('stat %s needs field', c->>'agg'); RETURN; END IF;
@@ -228,6 +245,7 @@ BEGIN
     out := out || jsonb_build_object('row_actions', (SELECT jsonb_agg(agentsql.normalize_surface_call(x)) FROM jsonb_array_elements(out->'row_actions') x));
   END IF;
   IF jsonb_typeof(out->'move') = 'object' THEN out := out || jsonb_build_object('move', agentsql.normalize_surface_call(out->'move')); END IF;
+  IF jsonb_typeof(out->'click') = 'object' THEN out := out || jsonb_build_object('click', agentsql.normalize_surface_call(out->'click')); END IF;
   IF jsonb_typeof(c->'tabs') = 'array' THEN
     out := out || jsonb_build_object('tabs', (SELECT coalesce(jsonb_agg(CASE WHEN t ? 'children' THEN t || jsonb_build_object('children',
       (SELECT coalesce(jsonb_agg(agentsql.normalize_surface_component(x)), '[]') FROM jsonb_array_elements(CASE jsonb_typeof(t->'children') WHEN 'array' THEN t->'children' ELSE jsonb_build_array(t->'children') END) x))

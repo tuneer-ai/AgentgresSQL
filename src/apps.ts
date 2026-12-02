@@ -205,7 +205,7 @@ async function runWorkflow(tool: ToolDef, args: Record<string, any>, ctx: ToolCo
     if (v.startsWith('$steps.')) {
       const [, step, field] = v.split('.');
       const r = out[step];
-      return Array.isArray(r) ? undefined : (r as any)?.[field];
+      return (Array.isArray(r) ? r[0] : r as any)?.[field];   // a list step: its first row
     }
     return v;   // a value, "$viewer" or "$now" (entitySql knows those two)
   };

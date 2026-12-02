@@ -853,3 +853,6 @@ tr.click, .sf-item.click, .sf-c.click { cursor: pointer; } tr.click:hover td { b
 .customize-grid input[type='color'] { width: 44px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; }
 .sf-draftbar { padding: 10px 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-color: var(--warn-line); background: var(--warn-bg); }
 body:has(.app-full) { background: transparent; }
+.sf-board { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: 6px; max-width: min(100%, calc(var(--cols, 3) * 110px)); }
+.sf-square { aspect-ratio: 1; border: 1px solid var(--border-2); background: var(--panel); border-radius: calc(var(--r) - 2px); font: inherit; font-size: clamp(18px, 6vw, 40px); font-weight: 700; color: var(--text); cursor: pointer; display: grid; place-items: center; }
+.sf-square:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-bg); } .sf-square:disabled { cursor: default; } .sf-square.set { color: var(--accent-text); }

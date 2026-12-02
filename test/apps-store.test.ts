@@ -304,3 +304,48 @@ describe('calls as models write them', () => {
       .toMatch(/button 'Play': no action given: a call is \{action/);
   });
 });
+
+describe('boards', () => {
+  it('a board of squares from rows or from a record\'s fields; strings where components belong say what to use', async () => {
+    await c.sql(`SELECT agentsql.create_surface('board1', $1::jsonb, 'x')`, [JSON.stringify({ data: { p: { action: 'catalog' } }, root: { type: 'column', children: [
+      { type: 'board', rows: 'p', label: 'name', columns: 3, click: { action: 'add_to_cart', args: { product_id: '$row.id', quantity: 1 } } },
+      { type: 'board', rows: 'p', cells: ['name', 'price'], columns: 2 }] } })]);
+    expect(await err(`SELECT agentsql.create_surface('board2', $1::jsonb, 'x')`, [JSON.stringify({ data: { p: { action: 'catalog' } }, root: { type: 'grid', columns: 3, children: ['b1', 'b2'] } })]))
+      .toMatch(/"b1" is not a component.*use a board/);
+    expect(await err(`SELECT agentsql.create_surface('board3', $1::jsonb, 'x')`, [JSON.stringify({ data: { p: { action: 'catalog' } }, root: { type: 'board', rows: 'p', click: { label: 'x' } } })]))
+      .toMatch(/board click: no action given/);
+  });
+});
+
+describe('a game, from the building blocks', () => {
+  it('tic-tac-toe: squares on a board, a move takes a free square for whoever\'s turn it is and passes the turn', async () => {
+    const out = await build([
+      { tool: 'define_entity', args: { name: 'ttt_game', description: 'The game', access: 'shared', columns: [{ name: 'turn', type: 'text', default: 'X', allowed: ['X', 'O'] }] } },
+      { tool: 'define_entity', args: { name: 'ttt_square', description: 'A square', access: 'shared', columns: [{ name: 'position', type: 'integer', required: true }, { name: 'mark', type: 'text', allowed: ['X', 'O'] }] } },
+      A('new_game', 'ttt_game', 'insert', { set: { turn: 'X' } }),
+      A('add_square', 'ttt_square', 'insert', { set: { position: ':position' } }),
+      A('games', 'ttt_game', 'list', { limit: 1 }),
+      A('squares', 'ttt_square', 'list', { order_by: 'position' }),
+      A('mark_square', 'ttt_square', 'update', { when: { mark: null }, set: { mark: ':mark' } }),
+      A('pass_turn', 'ttt_game', 'update', { compute: { turn: "CASE WHEN turn = 'X' THEN 'O' ELSE 'X' END" } }),
+      A('play', 'ttt_square', 'steps', { steps: [
+        { name: 'game', action: 'games' },
+        { name: 'square', action: 'mark_square', args: { id: ':id', mark: '$steps.game.turn' } },
+        { name: 'next', action: 'pass_turn', args: { id: '$steps.game.id' } }], result: 'square' }),
+      { tool: 'define_surface', args: { name: 'ttt', description: 'Tic-tac-toe', spec: { data: { sq: { action: 'squares' }, g: { action: 'games' } }, root: { type: 'column', children: [
+        { type: 'cards', rows: 'g', title: 'turn' },
+        { type: 'board', rows: 'sq', label: 'mark', columns: 3, click: { action: 'play', args: { id: '$row.id' } } },
+        { type: 'button', label: 'Add square', action: 'add_square' }, { type: 'button', label: 'New', action: 'new_game' }] } } } },
+    ]);
+    expect(out.filter((x) => x.status !== 'committed'), JSON.stringify(out.filter((x) => x.status !== 'committed'))).toEqual([]);
+    const p = (who: string, a: string, args: Record<string, unknown> = {}) => as(who, () => callSurfaceAction(c, 'ttt', a, args, { executor: ex })) as Promise<any>;
+    await p('x1', 'new_game');
+    for (let i = 1; i <= 9; i++) await p('x1', 'add_square', { position: i });
+    const sq = (await p('x1', 'squares')).result;
+    expect((await p('x1', 'play', { id: sq[4].id })).result).toMatchObject({ position: 5, mark: 'X' });
+    expect((await p('o1', 'play', { id: sq[0].id })).result).toMatchObject({ position: 1, mark: 'O' });
+    const taken = await p('x1', 'play', { id: sq[4].id });
+    expect(taken.ok).toBe(false);                                   // a taken square can't be played, and the turn stays
+    expect((await p('x1', 'games')).result[0].turn).toBe('X');
+  });
+});

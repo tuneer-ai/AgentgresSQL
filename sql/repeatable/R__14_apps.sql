@@ -689,7 +689,9 @@ BEGIN
     END LOOP;
   END IF;
   -- ":param" values in set, when and filter, and in compute, search and near
-  FOR k, val IN SELECT * FROM jsonb_each(coalesce(p_args->'set', '{}') || coalesce(p_args->'when', '{}') || coalesce(p_args->'filter', '{}')) LOOP
+  -- (each separately: the same column can be in when and set, e.g. when {mark: null}, set {mark: ":mark"})
+  FOR k, val IN SELECT * FROM jsonb_each(coalesce(p_args->'set', '{}')) UNION ALL SELECT * FROM jsonb_each(coalesce(p_args->'when', '{}'))
+                UNION ALL SELECT * FROM jsonb_each(coalesce(p_args->'filter', '{}')) LOOP
     IF jsonb_typeof(val) = 'string' AND left(val #>> '{}', 1) = ':'
        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(params) p WHERE p->>'name' = substr(val #>> '{}', 2)) THEN
       SELECT x INTO col FROM jsonb_array_elements(e->'columns') x WHERE x->>'name' = k;

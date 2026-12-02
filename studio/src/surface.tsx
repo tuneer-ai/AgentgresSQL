@@ -284,6 +284,7 @@ function Render({ c, ctx }: { c: Comp; ctx: Ctx }): ReactNode {
     case 'cards': return <Cards c={c} ctx={ctx} />;
     case 'kanban': return <Kanban c={c} ctx={ctx} />;
     case 'detail': return <Detail c={c} ctx={ctx} />;
+    case 'board': return <Board c={c} ctx={ctx} />;
     case 'chart': return <div><SourceState src={c.rows} ctx={ctx} /><Chart c={c} rows={rowsOf(ctx.data[c.rows])} /></div>;
     case 'steps': { const r = rowsOf(ctx.data[c.rows])[0]; return <div><SourceState src={c.rows} ctx={ctx} />{r && <Steps steps={c.steps} value={r[c.field]} />}</div>; }
     case 'map': return <div><SourceState src={c.rows} ctx={ctx} /><Suspense fallback={<div className="sf-map" />}><MapView c={c} ctx={ctx} /></Suspense></div>;
@@ -452,6 +453,32 @@ function Kanban({ c, ctx }: { c: Comp; ctx: Ctx }) {
           return <div key={r.id ?? i} className={`card sf-c sf-kcard ${go ? 'click' : ''}`} draggable={!!c.move} onDragStart={(e) => e.dataTransfer.setData('text/plain', cell(r.id))} onClick={go}>
             <CardBody c={{ ...c, badge: undefined }} r={r} ctx={ctx} fields={fields} /></div>; })}
       </div>; })}</div>}
+  </div>;
+}
+
+/**
+ * Squares in a grid, clicked to call an action. With cells, the first row's fields are the squares ("$cell" is
+ * the field's name, "$value" its value); without, each row is a square (its label field shown).
+ */
+function Board({ c, ctx }: { c: Comp; ctx: Ctx }) {
+  const rows = rowsOf(ctx.data[c.rows]);
+  const r0 = rows[0];
+  const squares: { key: string; value: unknown; row: any; cell: unknown }[] = c.cells
+    ? (r0 ? (c.cells as string[]).map((f) => ({ key: f, value: r0[f], row: r0, cell: f })) : [])
+    : rows.map((r, i) => ({ key: cell(r.id ?? i), value: r[c.label ?? 'label'], row: r, cell: r[c.cell ?? 'cell'] ?? i }));
+  const cols = Number(c.columns) || Math.round(Math.sqrt(squares.length)) || 3;
+  const click = async (q: typeof squares[number]) => {
+    if (!c.click) return;
+    const args = Object.fromEntries(Object.entries(resolveArgs(c.click.args, q.row)).map(([k, v]) => [k, v === '$cell' ? q.cell : v === '$value' ? q.value : v]));
+    await ctx.call(c.click, args, q.row);
+  };
+  return <div>
+    <SourceState src={c.rows} ctx={ctx} />
+    {ctx.data[c.rows]?.ok && (!squares.length ? <Empty c={c} /> : <div className={cls(c, 'sf-board')} style={{ '--cols': cols } as CSSProperties}>
+      {squares.map((q) => { const v = q.value === null || q.value === undefined || q.value === '' ? (c.empty_label ?? '') : fmt(q.value);
+        return <button key={q.key} className={`sf-square ${v ? 'set' : ''}`} disabled={!c.click || (!!c.click.action && ctx.busy === c.click.action)}
+          style={c.colors?.[cell(q.value)] ? { color: c.colors[cell(q.value)] } : undefined} onClick={() => void click(q)}>{v}</button>; })}
+    </div>)}
   </div>;
 }
 

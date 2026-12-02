@@ -159,6 +159,8 @@ Save the whole app in **one** `define_surface` call. Adapt this shape (every key
       {"type": "chart", "rows": "by_stage", "x": "stage", "y": "value", "kind": "bar", "format": "currency"}]}}}}
 ```
 
+**Boards** (a game, seats, a grid of rooms or bins): make an entity with one row per square (`position`, `mark`, a link to the game), list them in order, and show them with `{"type": "board", "rows": "squares", "label": "mark", "columns": 3, "click": {"action": "play", "args": {"id": "$row.id"}}}`. The click's action changes that one row (`update` with `when: {"mark": null}` so a taken square can't be played), and a workflow can also flip whose turn it is. Rules that need real computation (who won) belong in a view (`expr` fields) or are left to the players.
+
 Rules that trip people up: `theme` goes at the top, never in a page; a page has only `title`, `icon`, `data`, `root`, `params`, `nav`; `root` is one component (wrap several in a `column`); every `rows` names a source in the app's or that page's `data`; every `action` must already exist (define actions before the surface). If `define_surface` refuses, it lists every page's problem at once: fix them all, then save again.
 
 ### Changing an app
