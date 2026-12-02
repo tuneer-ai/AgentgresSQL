@@ -32,6 +32,8 @@ An app here is four kinds of definitions, all stored in the database and all enf
 | Surface | `define_surface` | A screen: data from read actions, buttons and forms that call actions |
 | Automation | `define_automation` | What happens on its own when a record reaches a state, now or later |
 | Connector | `define_connector` | A call to an outside API (maps, payments, messages, a CRM) |
+| View | `define_entity` with `view` | Read-only joins and totals over entities: an order with its product names, revenue per seller |
+| Workflow | `define_action` with op `steps` | Several actions in one transaction, all or nothing: checkout |
 
 Everything runs **as the person using the app**: a screen's data is what they may see, a button can only do what they may do, and an automation acts as the person whose change started it. You never write SQL, and you never check permissions in a screen: the access rules on the entity are the permissions.
 
@@ -82,6 +84,10 @@ Custom conditions use the row's columns and `agentsql_app.viewer()`. The same co
 
 Name actions as verbs a user would say: *request_ride*, *accept_ride*, *my_rides*, *open_requests*.
 
+**Views** for anything a screen shows from more than one entity, or totals: `define_entity` with `view` instead of `columns`: `from`, `join` (`on: {"l.product_id": "p.id"}`), `fields` (`{name, column: "p.name"}`, `{name, agg: "sum", of: "l.total"}`, `{name, expr, type}`). With totals, rows group by the other fields. Define `list`/`get` actions on views like on entities; access rules of the entities underneath still apply to whoever reads.
+
+**Workflows** when one press must change several rows together (checkout, transfer stock, close a month): `define_action` op `steps`, each step `{name, action, args, foreach}`. Pass values with `"$steps.<name>.<field>"`, loop with `foreach: "$steps.<list step>"` and `"$item.<field>"`. If any step fails (a `when` guard, `min: 0` on stock), nothing is kept. Steps call actions without policies; put approvals on the workflow itself.
+
 ## 4. Automations and connectors
 
 An automation is: when a row of an entity enters a state (`match`), on `insert`, `update` or either, optionally after `after_seconds`, call an action or connector with values from the row (`"$row.<column>"`), and optionally `then` call another with the result (`"$result.<path>"`). Patterns:
@@ -108,6 +114,22 @@ Each surface's `data` names read actions; components show them; buttons, forms a
 - Screens update live when the records change; for connector data, add `"every": 30` to the source.
 - Row actions whose action needs more parameters than the row gives are asked for inline (a rating, a reason), so don't make separate forms for them.
 - Tell the user they can open each screen full screen on a phone at `#/app/<name>`.
+
+### Apps with pages, and how they look
+
+For more than one screen's worth, make an **app of pages** instead of one root: `{title, theme, nav, home, data, pages: {key: {title, icon, data, root, params}}}`.
+
+- One page per thing a user does: browse, item detail, cart, orders, dashboard. Shared sources (the cart) go in the app's `data`; a page's own in its `data`.
+- **Detail pages** take `params: ["id"]`; open them from a list with `row_open: {page: "order", args: {id: "$row.id"}}`, and read with `args: {"id": "$param.id"}`. After an action, `open` + `open_args: {"id": "$result.id"}` goes to the new record.
+- **Search and filters**: an `input` component (`name: "q"`), and a source arg `"$input.q"`.
+- `nav`: `tabs` (default), `sidebar` for back offices, `bottom` for phone apps.
+- **Theme**: pick an `accent` colour that suits the business, `mode` (light/dark), `radius`, `density`, `font`, a `logo` (an emoji or initials) and a `subtitle`. Don't leave everything default: a good first impression matters.
+- Choose the component for the job: `cards` with `image` and `value` for products, `kanban` with `move` for work moving through states, `detail` for one record, `chart` for trends and breakdowns, `stat` rows for headline numbers (`format: "currency"`), `table` with `format` per column for back offices, `tabs` to keep a page short.
+- Format numbers and dates (`format: currency|number|percent|date|relative`), and colour statuses (`badge: true` on a column, `colors: {"overdue": "bad"}`).
+
+### Changing an app
+
+People will ask to change how an app looks or works: "make it dark", "add a page for each order", "show revenue as a chart". Read the app with `read_app`, change only what was asked, and save the whole spec with `define_surface` under the same name. If they want to try it first, or the app isn't yours, add `draft: true`: they preview the draft and choose whether to use it. If the change needs new data, define the view or action first.
 
 ## 6. Try it before you answer
 

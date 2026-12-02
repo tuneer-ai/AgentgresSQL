@@ -333,6 +333,14 @@ BEGIN
   WHERE x.tenant_id = t AND x.name = s.name AND x.version = s.version;
 END $$;
 
+-- Discard a draft: it stays in the history, as old, and is no longer offered.
+CREATE OR REPLACE FUNCTION agentsql.discard_surface(name text, version int) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM agentsql.require('surface', discard_surface.name, 'ALTER');
+  UPDATE agentsql.surfaces x SET status = 'old' WHERE x.tenant_id = agentsql.tenant() AND x.name = discard_surface.name AND x.version = discard_surface.version AND x.status = 'draft';
+  IF NOT FOUND THEN PERFORM agentsql.raise('AS101', format('surface %s has no draft version %s', discard_surface.name, discard_surface.version)); END IF;
+END $$;
+
 -- Pin: the current version (or the given one, made current) stays until someone accepts another.
 CREATE OR REPLACE FUNCTION agentsql.pin_surface(name text, version int DEFAULT NULL) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE t text := agentsql.tenant(); v int := pin_surface.version;
@@ -417,14 +425,17 @@ BEGIN
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_surface', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
-  SELECT x.owner INTO other_owner FROM agentsql.surfaces x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.version DESC LIMIT 1;
-  IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name THEN
-    PERFORM agentsql.raise('AS103', format('a surface named %s already exists and isn''t one you defined; choose another name', nm));
+  -- the current version's owner: an agent changes a screen someone else made only as a draft, which waits
+  -- for a person to accept it (asked to customize it, say)
+  SELECT x.owner INTO other_owner FROM agentsql.surfaces x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.is_current DESC, x.version DESC LIMIT 1;
+  IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name AND coalesce((p_args->>'draft')::boolean, false) IS NOT TRUE THEN
+    PERFORM agentsql.raise('AS103', format('surface %s isn''t one you defined: save your version as a draft (draft: true) for its owner to accept, or choose another name', nm));
   END IF;
   PERFORM agentsql.making_as(r, a, true, prev);
   PERFORM set_config('agentsql.building_for', left(memory.goal_text(r.input), 1000), true);
   BEGIN
-    out := agentsql.create_surface(nm, p_args->'spec', p_args->>'description', '{}');
+    out := agentsql.create_surface(nm, p_args->'spec', p_args->>'description',
+                                   CASE WHEN coalesce((p_args->>'draft')::boolean, false) THEN '{"draft": true}'::jsonb ELSE '{}'::jsonb END);
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.making_as(r, a, false, prev);
     PERFORM set_config('agentsql.building_for', '', true);

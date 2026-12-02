@@ -847,3 +847,9 @@ tr.click, .sf-item.click, .sf-c.click { cursor: pointer; } tr.click:hover td { b
   .sf-with-side { grid-template-columns: 1fr; } .sf-nav-sidebar { flex-direction: row; border-right: none; border-bottom: 1px solid var(--border); position: static; padding: 0; }
   .sf-kanban { grid-auto-columns: 82%; }
 }
+.customize { padding: 14px 16px; }
+.customize .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .customize .chip { cursor: pointer; padding: 3px 10px; }
+.customize .chip:hover { border-color: var(--accent); color: var(--text); }
+.customize-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.customize-grid input[type='color'] { width: 44px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; }
+.sf-draftbar { padding: 10px 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-color: var(--warn-line); background: var(--warn-bg); }

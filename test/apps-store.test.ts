@@ -15,6 +15,18 @@ const caller: Script = (s) => {
   if (done.length < spec.calls.length) return { toolCalls: [{ name: spec.calls[done.length].tool, args: spec.calls[done.length].args ?? {} }] };
   return { final: { answer: JSON.stringify(done.map((x) => ({ tool: x.tool, status: x.status, result: x.result ?? null, message: x.error?.message ?? null }))) } };
 };
+// an agent asked to change an app: reads the spec from the request, makes it dark with a board of orders, saves a draft
+const designer: Script = (s) => {
+  const text = typeof s.input === 'string' ? s.input : JSON.stringify(s.input);
+  const done = s.steps.filter((x) => x.kind === 'tool');
+  if (done.length) return { final: { answer: done.map((x) => `${x.tool}: ${x.status} ${x.error?.message ?? ''}`).join('; ') } };
+  const m = /```json\n([\s\S]*?)\n```/.exec(text.replace(/\\n/g, '\n').replace(/\\"/g, '"'));
+  const spec = JSON.parse(m![1]);
+  const name = /surface `([a-z_]+)`/.exec(text)![1];
+  spec.theme = { ...(spec.theme ?? {}), mode: 'dark', accent: '#f59e0b' };
+  spec.pages.orders = { title: 'Orders', data: { mine: { action: 'my_cart' } }, root: { type: 'kanban', rows: 'mine', group: 'name', columns: ['Lamp', 'Rug'], title: 'name' } };
+  return { toolCalls: [{ name: 'define_surface', args: { name, description: 'The shop', spec, draft: !text.includes('NO DRAFT') } }] };
+};
 const build = async (calls: { tool: string; args: Record<string, unknown> }[]) => {
   const id = await c.run('maker', JSON.stringify({ calls }));
   await ex.runUntilIdle();
@@ -33,7 +45,7 @@ const A = (name: string, entity: string, op: string, more: Record<string, unknow
 beforeAll(async () => {
   c = await openTestDb();
   await c.createModel('scripted', 'scripted');
-  ex = new Executor({ db: c.db, id: 'ex-store', model: new ScriptedModel({ maker: caller }) });
+  ex = new Executor({ db: c.db, id: 'ex-store', model: new ScriptedModel({ maker: caller, designer }) });
   await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'build', tools: [], build_apps: true, max_defined: 100, max_steps: 80 } as any);
   const out = await build([
     { tool: 'define_entity', args: { name: 'product', description: 'Something for sale', access: 'custom', who_can_see: 'true', who_can_change: 'true', columns: [
@@ -200,3 +212,37 @@ describe('apps of pages: theme, navigation, page parameters, inputs', () => {
     await expect(sd({ page: 'nope' })).rejects.toThrow(/no page nope/);
   });
 });
+
+describe('customizing an app', () => {
+  it('a person asks for a change in words; the agent saves a draft they preview, then use or discard', async () => {
+    await c.createAgent({ name: 'designer', model: 'scripted', instructions: 'change apps', tools: [], build_apps: true } as any);
+    const { ACTIONS } = await import('../src/studio.js');
+    const ctx = { client: c, opts: { client: c, executor: ex } as any };
+    const before = (await c.sql(`SELECT version FROM agentsql.surfaces WHERE name = 'shop' AND is_current`)).rows[0].version;
+    const job = await ACTIONS.customize_app({ name: 'shop', request: 'Make it dark, with an amber accent and a board of orders', agent: 'designer' }, ctx) as any;
+    expect(job).toMatchObject({ agent: 'designer' });
+    await ex.runUntilIdle();
+    expect((await c.getRun(job.run_id)).status).toBe('succeeded');
+    const s = (await c.sql(`SELECT agentsql.get_surface('shop') AS s`)).rows[0].s;
+    expect(s.version).toBe(before);                      // what people use hasn't changed
+    expect(s.drafts.length).toBe(1);
+    const draft = (await c.sql(`SELECT agentsql.get_surface('shop', $1) AS s`, [s.drafts[0]])).rows[0].s;
+    expect(draft).toMatchObject({ status: 'draft', made_by_agent: 'designer', spec: { theme: { mode: 'dark', accent: '#f59e0b' } } });
+    expect(Object.keys(draft.spec.pages)).toContain('orders');
+    // the conversation has the request, with the spec, for the person to follow and continue
+    const msgs = await c.threadMessages(job.thread_id);
+    expect(msgs[0].content).toMatch(/Change the app "Corner Shop" \(surface `shop`, version \d+\): Make it dark/);
+    expect(msgs[0].content).toMatch(/- checkout \(purchase, write\)/);
+    // an agent can't replace a screen someone else made: only a draft
+    const r = await ACTIONS.customize_app({ name: 'shop', request: 'NO DRAFT please', agent: 'designer' }, ctx) as any;
+    await ex.runUntilIdle();
+    expect((await c.getRun(r.run_id)).output?.answer).toMatch(/define_surface: failed .*save your version as a draft/);
+    // use it, then a later draft is discarded
+    await ACTIONS.accept_surface({ name: 'shop', version: draft.version }, ctx);
+    expect((await c.sql(`SELECT agentsql.get_surface('shop') AS s`)).rows[0].s.spec.theme.mode).toBe('dark');
+    const d2 = (await c.sql(`SELECT agentsql.create_surface('shop', $1::jsonb, 'x', '{"draft": true}') AS r`, [JSON.stringify(shop2())])).rows[0].r;
+    await ACTIONS.discard_surface({ name: 'shop', version: d2.version }, ctx);
+    expect((await c.sql(`SELECT agentsql.get_surface('shop') AS s`)).rows[0].s.drafts).toEqual([]);
+  });
+});
+function shop2() { return { title: 'x', root: { type: 'text', text: 'x' } }; }

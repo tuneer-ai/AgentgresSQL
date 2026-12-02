@@ -528,6 +528,32 @@ export const ACTIONS: Record<string, Handler> = {
     [req(a, 'name'), j(req(a, 'spec')), req(a, 'description'), j(a.draft ? { draft: true } : {})]))[0].r,
   accept_surface: async (a, c) => { await c.client.sql('SELECT agentsql.accept_surface($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
   pin_surface: async (a, c) => ({ version: (await rows(c, 'SELECT agentsql.pin_surface($1, $2) AS v', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].v }),
+  discard_surface: async (a, c) => { await c.client.sql('SELECT agentsql.discard_surface($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
+  // Ask an agent that builds apps to change one: a message in a conversation (so it can be followed and
+  // continued), with the app's current spec and what it calls. The agent saves its change as a draft, which
+  // waits for the person to preview and accept.
+  customize_app: async (a, c) => {
+    const name = String(req(a, 'name')), request = String(req(a, 'request')).trim();
+    if (!request) throw new HttpError(400, 'say what to change');
+    const agent = a.agent ? String(a.agent) : (await rows(c, `SELECT name FROM agentsql.agents WHERE ${T} AND is_current AND coalesce((options->>'build_apps')::boolean, false)
+        ORDER BY (name = 'super_agent') DESC, created_at DESC LIMIT 1`))[0]?.name;
+    if (!agent) throw new HttpError(409, 'no agent here can build apps: give one the build_apps option (Pingu has it)');
+    const s = (await rows(c, 'SELECT agentsql.get_surface($1) AS s', [name]))[0].s;
+    const acts = await rows(c, `SELECT t.name, t.description, t.entity, t.side_effect, t.params_schema->'properties' AS params FROM agentsql.tools t
+        WHERE ${T.replace('tenant_id', 't.tenant_id')} AND t.is_current AND (t.kind = 'entity' OR t.app) ORDER BY t.name`);
+    const ents = await rows(c, `SELECT e.name, e.description, (SELECT jsonb_agg(x->>'name') FROM jsonb_array_elements(e.columns) x) AS columns, e.options ? 'view' AS view
+        FROM agentsql.entities e WHERE ${T.replace('tenant_id', 'e.tenant_id')} AND e.is_current ORDER BY e.name`);
+    const text = [`Change the app "${s.title || name}" (surface \`${name}\`, version ${s.version}): ${request}`, '',
+      `Save the change with define_surface under the same name with draft: true, so I can preview it before using it; keep what I didn't ask to change. `
+      + `If it needs data or actions the app doesn't have yet, define them first (define_entity, define_action). Then tell me in a sentence what you changed.`, '',
+      'The current spec:', '```json', JSON.stringify(s.spec, null, 1), '```', '',
+      'Actions and connectors it can use (name, entity, read/write, parameters):',
+      ...acts.map((t: any) => `- ${t.name} (${t.entity ?? 'connector'}, ${t.side_effect}): ${Object.keys(t.params ?? {}).join(', ') || 'no parameters'}. ${String(t.description ?? '').slice(0, 120)}`), '',
+      'Entities and views:', ...ents.map((e: any) => `- ${e.name}${e.view ? ' (view)' : ''}: ${(e.columns ?? []).join(', ')}`)].join('\n');
+    const thread = a.thread_id ? String(a.thread_id) : await c.client.startThread(agent, `Customize ${s.title || name}`);
+    const m = await c.client.sendMessage(thread, text);
+    return { thread_id: thread, run_id: m.run_id, agent };
+  },
   unpin_surface: async (a, c) => { await c.client.sql('SELECT agentsql.unpin_surface($1)', [req(a, 'name')]); return { ok: true }; },
 
   run_eval: async (a, c) => {

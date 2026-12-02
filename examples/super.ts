@@ -266,7 +266,7 @@ How you work:
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Memory: use recall for facts stored earlier. Store a fact with remember only if it will still be true and useful next time; never personal data or secrets.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
-- Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
+- Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them. To change an app (its look, layout, pages or what it does), read it with read_app, change the spec, and save the whole spec with define_surface under the same name; when the user wants to preview first, or the app isn't yours, save it with draft: true.
 - Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
 - Make calls that don't depend on each other in the same turn (several pages, several files): a task has a limited number of turns.
 - Finish with final_answer: the answer first, then the details, and the paths of the files you made.`;
@@ -429,12 +429,19 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     params: [{ name: 'thread_id', type: 'string', description: 'A thread_id from search_chats' },
       { name: 'from_seq', type: 'integer', required: false, description: 'The message number to start at (default: the first); for the next 50, the last seq you got plus 1' }],
     body: 'SELECT * FROM workspace.read_chat(:tenant_id, :invoker, :thread_id, :from_seq)', max_result_bytes: 64000 });
+  await client.createTool({ name: 'read_app', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'The apps (surfaces) here, or one app\'s current spec and the parameters of what it calls, to change it: '
+      + 'read it, edit the spec, and save the whole spec again with define_surface under the same name.',
+    params: [{ name: 'name', type: 'string', required: false, description: 'An app\'s name; leave out to list the apps' }],
+    body: `SELECT CASE WHEN coalesce(:name, '') <> '' THEN agentsql.get_surface(:name)
+      ELSE (SELECT coalesce(jsonb_agg(jsonb_build_object('name', s.name, 'title', s.title, 'description', s.description, 'version', s.version) ORDER BY s.name), '[]')
+            FROM agentsql.surfaces s WHERE s.tenant_id = :tenant_id AND s.is_current) END AS app`, max_result_bytes: 64000 });
 
   for (const k of SUPER_SKILLS) await importSkill(client, path.join(skillsDir(), k));
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
-    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
+    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat', 'read_app'],
     memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 2, timeout: '30 minutes',
