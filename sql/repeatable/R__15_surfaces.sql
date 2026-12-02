@@ -178,6 +178,12 @@ BEGIN
   IF a IS NULL AND c ? 'open' THEN RETURN; END IF;
   SELECT * INTO tl FROM agentsql.tools x WHERE x.tenant_id = agentsql.tenant() AND x.name = a AND x.is_current;
   IF a IS NULL THEN problem := 'no action given: a call is {action: "<an action''s name>", args?} (or {open: "<page>"} to go to a page)'; RETURN; END IF;
+  -- checking only the shape (validate_app with actions not defined yet): any name will do
+  IF tl.name IS NULL AND current_setting('agentsql.surface_shape_only', true) = 'on' THEN
+    IF NOT a = ANY (p_actions) THEN p_actions := p_actions || a; END IF;
+    IF c ? 'args' AND jsonb_typeof(c->'args') <> 'object' THEN problem := format('%s: args is an object', a); END IF;
+    RETURN;
+  END IF;
   IF tl.name IS NULL THEN problem := format('no action %s (define it with define_action first)', quote_literal(a)); RETURN; END IF;
   IF tl.entity IS NULL AND NOT tl.app THEN problem := format('%s is not an action (a tool bound to an entity) or a connector (a tool marked app)', a); RETURN; END IF;
   IF c ? 'args' THEN
@@ -318,6 +324,11 @@ BEGIN
     IF src !~ '^[a-z_][a-z0-9_]{0,62}$' THEN problem := format('%sdata source name %s: lower-case letters, digits and _', p_where, quote_literal(src)); RETURN; END IF;
     IF src = ANY (p_sources) THEN problem := format('%sdata source %s is defined twice (the app''s data and a page''s)', p_where, src); RETURN; END IF;
     SELECT * INTO tl FROM agentsql.tools x WHERE x.tenant_id = agentsql.tenant() AND x.name = d->>'action' AND x.is_current;
+    IF tl.name IS NULL AND d ? 'action' AND current_setting('agentsql.surface_shape_only', true) = 'on' THEN
+      p_sources := p_sources || src;
+      IF NOT (d->>'action') = ANY (p_actions) THEN p_actions := p_actions || (d->>'action'); END IF;
+      CONTINUE;
+    END IF;
     IF tl.name IS NULL THEN problem := format('%sdata source %s: no action %s', p_where, src, coalesce(quote_literal(d->>'action'), '(none given)')); RETURN; END IF;
     IF (tl.entity IS NULL AND NOT tl.app) OR tl.side_effect <> 'read' THEN
       problem := format('%sdata source %s: %s must be a read action (a get or list action, a read tool bound to an entity, or a read connector)', p_where, src, tl.name); RETURN;

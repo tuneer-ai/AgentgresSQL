@@ -162,6 +162,16 @@ describe('every tool, called the way models call it', () => {
     expect(JSON.stringify(s[1].result)).toMatch(/"rows":\s*"n"/);
   }, 120000);
 
+  it('apps: check a definition before saving it', async () => {
+    const s = await calls([{ name: 'check_app', args: { kind: 'surface', definition: { name: 'x', description: 'x', spec: { root: { type: 'nope' } } } } },
+      { name: 'check_app', args: { kind: 'entity', definition: { name: 'thing', description: 'A thing', columns: [{ name: 'label', type: 'text' }] } } },
+      { name: 'check_app', args: { kind: 'surface', definition: { root: { type: 'button', label: 'Go', action: 'later' } }, shape_only: true } }]);
+    ok(s);
+    expect(JSON.stringify(s[0].result)).toMatch(/unknown component type/);
+    expect(JSON.stringify(s[1].result)).toMatch(/"ok":\s*true/);
+    expect(JSON.stringify(s[2].result)).toMatch(/"ok":\s*true/);
+  }, 120000);
+
   it('covers every tool Pingu has', async () => {
     const tools: string[] = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
     const src = (await import('node:fs')).readFileSync(new URL(import.meta.url), 'utf8');

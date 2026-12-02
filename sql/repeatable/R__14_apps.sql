@@ -662,17 +662,12 @@ END $$;
 -- Define (or redefine) an action (an entity tool) as the run's agent. Parameters it needs and doesn't
 -- declare are added, typed from the entity's columns: the key for update, delete and get, and every
 -- ":param" in set and filter. Executor-only.
-CREATE OR REPLACE FUNCTION agentsql.make_defined_action(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
-  e jsonb; op text := lower(p_args->>'op'); params jsonb := coalesce(p_args->'params', '[]'); target jsonb; k text; val jsonb; col jsonb;
+-- What define_action makes of its arguments: the target, and the parameters (declared, or found in
+-- set, when, filter, compute, search, near and a workflow's steps). make_defined_action and validate_app use it.
+CREATE OR REPLACE FUNCTION agentsql.defined_action_parts(p_tenant text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE e jsonb; op text := lower(p_args->>'op'); params jsonb := coalesce(p_args->'params', '[]'); target jsonb; k text; val jsonb; col jsonb;
 BEGIN
-  PERFORM agentsql.require_unasserted('make_defined_action');   -- executor-only
-  err := agentsql.define_app_error(r, a, 'define_action', p_args);
-  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
-  err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
-           jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_action', 'args', p_args)));
-  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
-  e := agentsql.entity_def(r.tenant_id, p_args->>'entity');
+  e := agentsql.entity_def(p_tenant, p_args->>'entity');
   IF jsonb_typeof(params) <> 'array' THEN PERFORM agentsql.raise('AS103', 'params: a list of {name, type}'); END IF;
   -- (only the top level loses its nulls: set {"claimed_by": null} clears a column)
   SELECT coalesce(jsonb_object_agg(k2, v2), '{}') INTO target FROM jsonb_each(jsonb_build_object('op', op, 'set', p_args->'set', 'compute', p_args->'compute', 'when', p_args->'when',
@@ -720,11 +715,26 @@ BEGIN
         IF jsonb_typeof(val) = 'string' AND left(val #>> '{}', 1) = ':'
            AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(params) p WHERE p->>'name' = substr(val #>> '{}', 2)) THEN
           params := params || jsonb_build_object('name', substr(val #>> '{}', 2),
-                      'type', coalesce((SELECT t.params_schema->'properties'->k->>'type' FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = col->>'action' AND t.is_current), 'string'));
+                      'type', coalesce((SELECT t.params_schema->'properties'->k->>'type' FROM agentsql.tools t WHERE t.tenant_id = p_tenant AND t.name = col->>'action' AND t.is_current), 'string'));
         END IF;
       END LOOP;
     END LOOP;
   END IF;
+  RETURN jsonb_build_object('target', target, 'params', params);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.make_defined_action(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
+  op text := lower(p_args->>'op'); params jsonb; target jsonb; parts jsonb;
+BEGIN
+  PERFORM agentsql.require_unasserted('make_defined_action');   -- executor-only
+  err := agentsql.define_app_error(r, a, 'define_action', p_args);
+  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
+  err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
+           jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_action', 'args', p_args)));
+  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
+  parts := agentsql.defined_action_parts(r.tenant_id, p_args);
+  target := parts->'target'; params := parts->'params';
   PERFORM agentsql.making_as(r, a, true, prev);
   BEGIN
     v := agentsql.create_action(nm, p_args->>'entity', 'entity', params, p_args->>'description', NULL, target);

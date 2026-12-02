@@ -269,7 +269,8 @@ export const DEFINE_SURFACE_TOOL: ToolDef = {
     + '"$here.lat"/"$here.lng" (where the person is); open goes to a page after it succeeds, with open_args from "$result.<field>"; without action it just opens the page. '
     + 'row_open: {page, args: {"id": "$row.id"}} opens a page when a row is clicked. Required parameters the args don\'t give are asked for inline. '
     + 'Text is shown as plain text. Everything runs as the person using the app, on the rows they may see. '
-    + 'Changing a surface someone else made, or one that is pinned: your version is saved as a draft for them to preview and accept (draft: true makes any version a draft).',
+    + 'Changing a surface someone else made, or one that is pinned: your version is saved as a draft for them to preview and accept (draft: true makes any version a draft). '
+    + 'The full spec as JSON Schema, and examples that pass, are in the build-app skill (reference/); check a spec with check_app before saving it, if you have it.',
   params_schema: { type: 'object', required: ['name', 'description', 'spec'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. triage_queue' },
     description: { type: 'string', description: 'What it is for' },

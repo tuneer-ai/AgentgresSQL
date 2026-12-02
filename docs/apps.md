@@ -231,6 +231,19 @@ PIN SURFACE triage_queue;
 
 **Agents** with `build_apps` also get `define_surface {name, description, spec}`. A surface someone pinned isn't replaced: the agent's new version waits as a draft.
 
+## Checking before saving
+
+`agentsql.validate_app(kind, definition, options)` checks a definition exactly as saving it would, and saves nothing: entities, views, actions and automations are made inside a subtransaction that is rolled back; surfaces go through the same checker `create_surface` uses. It returns `{ok, problems: [...]}` with every problem at once (each page's), plus what it found: a surface's `normalized` spec and `actions`, an action's `params`.
+
+```sql
+SELECT agentsql.validate_app('surface', '{"name": "crm", "description": "…", "spec": {…}}');
+SELECT agentsql.validate_app('surface', '{…spec…}', '{"shape_only": true}');   -- structure only, before its actions exist
+SELECT agentsql.validate_app('entity', '{"name": "lead", "description": "…", "columns": [...]}');   -- or {view: …}
+SELECT agentsql.validate_app('action', '{"name": "close", "entity": "ticket", "op": "update", …}');
+```
+
+Pingu has it as the `check_app` tool. The surface spec is published for agents as JSON Schema in the build-app skill (`reference/surface.schema.json`, generated from `src/app-schema.ts`), with example apps that pass the checker (`reference/examples/`: a CRM, a store, a help desk, a board game). Tests keep the schema, the examples and the checker in step.
+
 ## Automations
 
 When a row of an entity **enters** a state, call an action or connector, now or after a delay, as the person whose change started it:

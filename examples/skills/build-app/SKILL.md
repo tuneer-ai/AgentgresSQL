@@ -127,39 +127,15 @@ For more than one screen's worth, make an **app of pages** instead of one root: 
 - Choose the component for the job: `cards` with `image` and `value` for products, `kanban` with `move` for work moving through states, `detail` for one record, `chart` for trends and breakdowns, `stat` rows for headline numbers (`format: "currency"`), `table` with `format` per column for back offices, `tabs` to keep a page short.
 - Format numbers and dates (`format: currency|number|percent|date|relative`), and colour statuses (`badge: true` on a column, `colors: {"overdue": "bad"}`).
 
-### A valid app spec to start from
+### The spec, examples, and checking before you save
 
-Save the whole app in **one** `define_surface` call. Adapt this shape (every key here is checked; keys not listed in the tool description are refused):
+You have the exact spec and a checker; use them instead of guessing:
 
-```json
-{"title": "Acme CRM",
- "theme": {"accent": "#2563eb", "mode": "light", "radius": "md", "density": "comfortable", "logo": "AC", "subtitle": "Customers and deals"},
- "nav": "sidebar", "menu": ["customers", "pipeline", "dashboard"], "home": "customers",
- "pages": {
-  "customers": {"title": "Customers", "icon": "👥",
-    "data": {"list": {"action": "list_customers", "args": {"q": "$input.q"}}},
-    "root": {"type": "column", "children": [
-      {"type": "row", "align": "between", "children": [{"type": "input", "name": "q", "input": "search", "placeholder": "Search customers"}]},
-      {"type": "table", "rows": "list", "columns": [{"field": "name"}, {"field": "company"}, {"field": "status", "badge": true}],
-       "row_open": {"page": "customer", "args": {"id": "$row.id"}}},
-      {"type": "form", "title": "New customer", "action": "add_customer", "layout": "row"}]}},
-  "customer": {"title": "Customer", "params": ["id"],
-    "data": {"one": {"action": "get_customer", "args": {"id": "$param.id"}},
-             "notes": {"action": "customer_notes", "args": {"customer_id": "$param.id"}}},
-    "root": {"type": "column", "children": [
-      {"type": "detail", "rows": "one", "title": "name"},
-      {"type": "list", "rows": "notes", "title": "summary", "subtitle": "channel"},
-      {"type": "form", "action": "log_note", "args": {"customer_id": "$param.id"}}]}},
-  "pipeline": {"title": "Pipeline", "icon": "📈", "data": {"deals": {"action": "list_deals"}},
-    "root": {"type": "kanban", "rows": "deals", "group": "stage", "columns": ["new", "qualified", "proposal", "won", "lost"], "title": "name",
-             "fields": [{"field": "value", "format": "currency"}], "move": {"action": "move_deal", "args": {"id": "$row.id", "stage": "$to"}}}},
-  "dashboard": {"title": "Dashboard", "icon": "📊", "data": {"by_stage": {"action": "pipeline_by_stage"}},
-    "root": {"type": "grid", "columns": 2, "children": [
-      {"type": "stat", "label": "Pipeline", "rows": "by_stage", "agg": "sum", "field": "value", "format": "currency"},
-      {"type": "chart", "rows": "by_stage", "x": "stage", "y": "value", "kind": "bar", "format": "currency"}]}}}}
-```
+- **The spec**: `read_skill_file` with `reference/surface.schema.json` is the whole surface format as JSON Schema: every component, its props, the theme, pages, calls and fields. Read it before writing your first surface.
+- **Examples that pass the checker** (adapt one; don't start from nothing): `reference/examples/crm.json` (pages, detail page, kanban, dashboard), `store.json` (catalog, cart, checkout that opens the new order, order steps), `help-desk.json` (sidebar, filters, show_if, board by status, charts), `board-game.json` (a board of squares).
+- **check_app**: checks a definition exactly as saving would, and saves nothing. `{kind: "surface", definition: {name, description, spec}}` (add `shape_only: true` to check the structure before the actions exist), `{kind: "entity", definition: <define_entity args>}`, `{kind: "action", ...}`, `{kind: "automation", ...}`. It returns every problem at once. Fix them all, check again, then save with the define_ tool. Saving something check_app hasn't passed wastes turns.
 
-**Boards** (a game, seats, a grid of rooms or bins): make an entity with one row per square (`position`, `mark`, a link to the game), list them in order, and show them with `{"type": "board", "rows": "squares", "label": "mark", "columns": 3, "click": {"action": "play", "args": {"id": "$row.id"}}}`. The click's action changes that one row (`update` with `when: {"mark": null}` so a taken square can't be played), and a workflow can also flip whose turn it is. Rules that need real computation (who won) belong in a view (`expr` fields) or are left to the players.
+Order: model → entities (check, define) → actions (check, define) → automations → surface (check with shape_only while drafting, check fully, define once).
 
 Rules that trip people up: `theme` goes at the top, never in a page; a page has only `title`, `icon`, `data`, `root`, `params`, `nav`; `root` is one component (wrap several in a `column`); every `rows` names a source in the app's or that page's `data`; every `action` must already exist (define actions before the surface). If `define_surface` refuses, it lists every page's problem at once: fix them all, then save again.
 
