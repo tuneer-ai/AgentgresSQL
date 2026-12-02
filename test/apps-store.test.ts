@@ -264,3 +264,13 @@ describe('specs as models write them', () => {
     expect(e).toMatch(/page a: unknown component type 'nope'.*; page b: table shows rows from a data source.*\(2 problems\)/);
   });
 });
+
+describe('upgrades', () => {
+  it('the schema\'s repeatable scripts run again over a database that has views', async () => {
+    const fs = await import('node:fs');
+    for (const f of ['R__14_apps.sql', 'R__15_surfaces.sql', 'R__16_automations.sql', 'R__17_views_workflows.sql']) {
+      await c.db.exec(fs.readFileSync(new URL(`../sql/repeatable/${f}`, import.meta.url), 'utf8'));
+    }
+    expect((await ok('amy', 'catalog')).length).toBeGreaterThan(0);
+  });
+});
