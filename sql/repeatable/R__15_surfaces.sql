@@ -111,6 +111,12 @@ BEGIN
        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(c->'refresh') r WHERE NOT r = ANY (p_sources))) THEN
     problem := format('%s: refresh lists data sources (%s)', a, array_to_string(p_sources, ', ')); RETURN;
   END IF;
+  -- show_if (row actions): only on rows in these states, {field: value or [values]}
+  IF c ? 'show_if' AND (jsonb_typeof(c->'show_if') <> 'object' OR EXISTS (SELECT 1 FROM jsonb_each(c->'show_if') e
+       WHERE NOT (jsonb_typeof(e.value) IN ('string', 'number', 'boolean') OR (jsonb_typeof(e.value) = 'array'
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(e.value) x WHERE jsonb_typeof(x) NOT IN ('string', 'number', 'boolean')))))) THEN
+    problem := format('%s: show_if is {field: value or [values]}: the rows the action shows on', a); RETURN;
+  END IF;
   IF NOT a = ANY (p_actions) THEN p_actions := p_actions || a; END IF;
   -- then: what to call with the result ("$result.<path>" args)
   IF c ? 'then' THEN

@@ -254,7 +254,7 @@ export const DEFINE_SURFACE_TOOL: ToolDef = {
     + 'stat {label, rows, agg?: count|sum|avg|min|max, field?}; '
     + 'form {action, fields?: [{name, label?, input?: text|textarea|number|checkbox|date|select, options?}], args?, submit?, refresh?}; '
     + 'button {label, action, args?, refresh?, confirm?, kind?: danger}. '
-    + 'A row action is {label, action, args: {"id": "$row.id"}, refresh?, confirm?, then?}; parameters the action requires that args don\'t give are asked for inline. '
+    + 'A row action is {label, action, args: {"id": "$row.id"}, show_if?: {field: value or [values]}, refresh?, confirm?, then?} (show_if: only on rows in those states); parameters the action requires that args don\'t give are asked for inline. '
     + 'Arg values: a value, "$row.<field>", or "$here.lat" / "$here.lng" (where the person is, from their device). '
     + 'then: {action, args} called with the first call\'s result ("$result.<path>"), e.g. a connector, then save what it returned. '
     + 'Text is shown as plain text. Everything runs as the person using the screen, on the rows they may see. '

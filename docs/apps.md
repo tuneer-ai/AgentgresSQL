@@ -1,6 +1,6 @@
-# Apps: entities and actions
+# Apps: entities, actions, screens, automations and connectors
 
-AgentSQL Apps (design: [design/18-apps.md](design/18-apps.md)) lets you, or an agent, define the records an app keeps, the operations on them and the screens people use, in the same catalog as agents and tools: **entities**, **actions** and **surfaces**.
+AgentSQL Apps (design: [design/18-apps.md](design/18-apps.md)) lets you, or an agent, define the records an app keeps, the operations on them and the screens people use, in the same catalog as agents and tools: **entities**, **actions**, **surfaces**, **automations** and **connectors**. The blocks are generic: the same ones make a ride-hailing app, clinic bookings, inventory with orders and expense approvals (test/apps-build.test.ts builds all four through an agent's define_* tools).
 
 - An **entity** is a table that AgentSQL makes from a definition, with row-level security that says which rows each person can read and write.
 - An **action** is a tool bound to an entity. It runs for whoever calls it, on the rows they may see, so an agent working for Alice can't read or change Bob's rows whatever the model is told.
@@ -25,6 +25,7 @@ WITH POLICY (
 → `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)`
 
 - **Columns** use a fixed set of types: `text`, `varchar(n)`, `uuid`, `integer`, `bigint`, `smallint`, `numeric[(p,s)]`, `real`, `double precision`, `boolean`, `date`, `timestamp`, `timestamptz`, `jsonb`, or an array of one (`text[]`). A column may be `PRIMARY KEY`, `NOT NULL`, have a `DEFAULT` (a value, or `now()`, `current_date`, `gen_random_uuid()` or `agentsql_app.viewer()`) and a list of allowed values (`CHECK IN (…)`). Without a primary key, an `id uuid` key is added.
+- A number column may have `min` and `max` (`stock` never below 0, a rating from 1 to 5). A column may be **computed** from the row's other columns (`"computed": "quantity * unit_price"`, `GENERATED ALWAYS AS … STORED`): nobody sets it, and it can't use `now()`, the viewer or queries.
 - **READ USING** says which rows a viewer sees; **WRITE USING** which rows they may insert, change or delete. Without WRITE USING, nobody can write the entity's rows through actions. Both are conditions on the row's columns that may use `agentsql_app.viewer()` (who is calling), `agentsql_app.in_group(g)` and common functions (`lower`, `coalesce`, `now`, …). They can't call anything else: no `set_config`, nothing in AgentSQL's own schemas, no comments, `;` or `$`.
 - The schema defaults to `apps`. `agentsql`, `agentsql_app`, `memory`, `public` and `pg_*` aren't allowed. A table that already exists, or belongs to another entity, isn't taken over.
 - **New versions** (`CREATE ENTITY` again) may add columns and change the conditions. Removing or changing a column needs a migration, which isn't supported yet.
@@ -54,6 +55,22 @@ CREATE ACTION drop_ticket ON ticket PARAMS (id uuid) DELETE
 - `UPDATE`, `DELETE` and `GET` find the row by its key, from parameters of the same names. A row the caller can't see, or may not change, is reported as not found.
 - An omitted parameter leaves a column alone (its default on `INSERT`) and doesn't filter a `LIST`.
 - These are tools of kind `entity`: `CREATE TOOL … KIND entity TARGET JSON '{"op": "list", …}' WITH (entity = ticket)` is the same thing.
+
+**Building blocks of operations** (the `target` of an entity tool, or the arguments of `define_action`):
+
+| Setting | For | What it does |
+|---|---|---|
+| `set` | insert, update, claim | `{column: ":param" \| "$viewer" \| "$now" \| value}`. `$viewer` is the caller, `$now` the time; `null` clears a column |
+| `when` | update, delete, get, claim | `{column: value}`: only if the row is in that state, checked in the same statement. A state machine: `accept_ride` is `update when {status: requested}`, so two drivers can't both accept |
+| `compute` | update, claim | `{column: expression}` over the row and `:params` (`"stock - :quantity"`, `"trips + 1"`), checked like any app condition |
+| `filter` | list, claim | equality filters; an omitted parameter doesn't filter |
+| `search` | list | `{columns, query: ":q"}`: case-insensitive text search |
+| `near` | list, claim | `{lat, lng, lat_column, lng_column, within_km?}`: nearest first (haversine, no PostGIS), adds `distance_km` |
+| `order_by`, `descending`, `limit` | list (claim: `order_by`) | ordering and size |
+
+`claim` takes the first row that matches (by `order_by`, or the nearest with `near`) that no other call is taking at that moment (`FOR UPDATE SKIP LOCKED`), and changes it in the same statement: dispatching the nearest available driver, taking the next ticket in a queue, booking the earliest free slot, picking stock. When none is left it fails with "no … to take right now".
+
+Constraint errors come back plainly: a value outside a column's allowed values, `min` or `max` is `invalid_args` ("a value would be outside what its column allows"), a missing required value says which.
 
 **SQL actions**: your own statement, run as `agentsql_app` for the caller, with an optional check afterwards:
 
@@ -86,16 +103,19 @@ Every call to an action (or any tool bound to an entity) runs in one transaction
 
 ## Agents that define apps
 
-An agent with `build_apps` gets two built-in tools:
+An agent with `build_apps` gets the define_* built-in tools:
 
-- `define_entity {name, description, columns, access}`: `access` is `owner` (default: each person sees and changes the rows they made; an `owner` column is added), `shared` (everyone, every row) or `read_only`.
-- `define_action {name, description, entity, op, set?, filter?, order_by?, descending?, limit?, params?}`: an operation action. Parameters it uses but doesn't declare are added, typed from the columns.
+- `define_entity {name, description, columns, access, who_can_see?, who_can_change?}`: `access` is `owner` (default: each person sees and changes the rows they made; an `owner` column is added), `shared` (everyone, every row), `read_only`, or `custom`, with `who_can_see` and `who_can_change` conditions over the row and `agentsql_app.viewer()`, checked like any READ/WRITE USING condition. Custom access is how two-sided apps work: `rider = agentsql_app.viewer() OR driver = agentsql_app.viewer() OR status = 'requested'`. Columns may have `allowed`, `min`, `max`, `computed`.
+- `define_action {name, description, entity, op, set?, compute?, when?, filter?, search?, near?, order_by?, descending?, limit?, params?}`: an operation action (`op` is insert, update, delete, get, list or claim). Parameters it uses but doesn't declare are added, typed from the columns.
+- `define_surface`, `define_automation` and `define_connector`: below.
 
 ```ts
 await client.createAgent({ name: 'builder', model: 'claude', instructions: '…', tools: [], build_apps: true });
 ```
 
-What the agent defines is owned by it (`agent:builder`) and recorded with the run and request it was made for. It can redefine only what it defined, and its actions are offered to it from the next turn. Another agent uses them once a person attaches them. Agents can't write SQL actions or row-level security conditions of their own.
+What the agent defines is owned by it (`agent:builder`) and recorded with the run and request it was made for. It can redefine only what it defined, and its actions are offered to it from the next turn. Another agent uses them once a person attaches them. Agents can't write SQL actions; their row conditions are limited to `custom` access, checked like yours.
+
+**Pingu** (examples/super.ts) has `build_apps` and the **build-app** skill (examples/skills/build-app/SKILL.md): asked to build an app, it models the users, records, states and access rules first, then defines entities, actions, automations, connectors and one screen per kind of user, and tries every action before answering. The skill describes patterns (marketplaces, claims, bookings, inventory, approvals, expiry, enrichment), not any one app.
 
 With grants enforced, `define_entity` needs `CREATE ENTITY` and `define_action` needs `CREATE TOOL:entity` (covered by `CREATE TOOL`), for the agent and for the caller when the run acts with the caller's rights. Making an action also needs `READ` (for `get` and `list`) or `WRITE` on the entity.
 
@@ -120,14 +140,67 @@ PIN SURFACE triage_queue;
 → `agentsql.create_surface(name, spec, description, options)`, `pin_surface(name, version)`, `unpin_surface(name)`, `accept_surface(name, version)`, `get_surface(name, version)`.
 
 - **data**: named sources, each a read action (`get` or `list`, or a read tool bound to an entity) with fixed arguments.
-- **Components**: `column`, `row`, `card` (layout, with `children`); `heading`, `text`, `badge` (`text`); `table` (`rows`, `columns: [{field, label}]`, `row_actions`); `list` (`rows`, `title`, `subtitle`, `badge`, `row_actions`); `stat` (`label`, `rows`, `agg`: count, sum, avg, min or max, `field`); `form` (`action`, `fields` or the action's parameters, `submit`, `refresh`); `button` (`label`, `action`, `args`, `refresh`, `confirm`).
-- **Calls** (buttons, forms, row actions): `{action, label, args, refresh, confirm}`; an argument may be `"$row.<field>"`.
+- **data**: a source may add `"every": seconds` (2 or more) to reload on a timer: for connectors, whose data lives elsewhere. Sources that read entities update **live** (below).
+- **Components**:
+
+| Component | Props |
+|---|---|
+| `column`, `row`, `card` | layout, with `children` (`card` has `title`) |
+| `heading`, `text`, `badge` | `text` |
+| `table` | `rows`, `columns: [{field, label}]`, `row_actions` |
+| `list` | `rows`, `title`, `subtitle`, `badge`, `row_actions` |
+| `cards` | `rows`, `title`, `subtitle`, `badge`, `fields: [{field, label}]`, `steps: {field, steps}`, `row_actions`: one card per row, a single column on phones |
+| `steps` | `rows`, `field`, `steps: [values in order]`: a status stepper for the first row (done, current, to come) |
+| `map` | `rows`, `lat`, `lng` (default `lat`, `lng`), `label`, `color` (a field: a colour name, `#hex`, or any value, coloured steadily), `also: [{rows, lat, lng, label, color}]` for more layers, `row_actions`, `height`. OpenStreetMap tiles (Leaflet); clicking a dot shows its row and actions; dots move in place on live updates |
+| `stat` | `label`, `rows`, `agg`: count, sum, avg, min or max, `field` |
+| `form` | `action`, `fields` (or the action's parameters), `args`, `submit`, `refresh` |
+| `button` | `label`, `action`, `args`, `refresh`, `confirm`, `kind: danger` |
+
+- **Calls** (buttons, forms, row actions): `{action, label, args, refresh, confirm, then, show_if}`. An argument may be a value, `"$row.<field>"`, or `"$here.lat"` / `"$here.lng"`: where the viewer is, from their device (the browser asks first). `show_if: {field: value or [values]}` shows a row action only on rows in those states (Accept on requested rides, Complete on picked-up ones). `then: {action, args}` calls a second action with the first one's result (`"$result.<path>"`): geocode an address, then save the coordinates. A row action whose action requires parameters the spec doesn't give asks for them inline (a rejection's reason, a quantity).
+- **Live**: every entity table notifies `agentsql_apps` with `<tenant>:<entity>` on each change (no row data). Studio's `GET /api/live?surface=<name>` streams, at most every 250 ms, which of that screen's sources read a changed entity; the screen reloads just those, through its read actions as its viewer, so it never sees a row it couldn't read. The header shows **live** while connected.
+- **Full screen**: `#/app/<name>` shows one app without the Studio around it, laid out for a phone (the app page links to it).
 - Everything a spec names is checked when it is saved: component types, sources, and that every action is a tool bound to an entity with those parameters. Text is shown as text: no markup, links or scripts.
 - **Versions**: each save is a new version and becomes current, unless the surface is pinned (or saved with `WITH (draft)`): then it waits as a draft until someone accepts it. Any earlier version can be made current again.
 
 **How a surface runs.** Loading its data and pressing its buttons call its actions as the person using it, through the tenant's `surface` agent: a *direct* agent (agent option `direct`) whose runs call the one tool their input names, with no model. So every call passes the gate (policies, approvals, grants), runs under the entity's row-level security for that person, and is recorded as a run tagged with the surface. A surface can call only the actions it names, and adds no rights: with grants enforced, its viewer needs `VIEW` on the surface and `EXECUTE` on each action. Studio runs these calls on its own executor (`--executor`), or waits for another one.
 
 **Agents** with `build_apps` also get `define_surface {name, description, spec}`. A surface someone pinned isn't replaced: the agent's new version waits as a draft.
+
+## Automations
+
+When a row of an entity **enters** a state, call an action or connector, now or after a delay, as the person whose change started it:
+
+```sql
+SELECT agentsql.create_automation(
+  'dispatch', 'ride', 'insert', '{"status": "requested"}', 0,          -- name, entity, event (insert|update|change), match, after_seconds
+  'claim_nearest_driver', '{"lat": "$row.pickup_lat", "lng": "$row.pickup_lng", "ride_id": "$row.id"}',
+  'Send each request to the nearest available driver',
+  '{"action": "assign_ride", "args": {"id": "$row.id", "driver": "$result.owner", "driver_id": "$result.id"}}');   -- then (optional)
+```
+
+- **Entering a state**: an insert that matches, or an update after which the row matches and before which it didn't. A later change while still in the state doesn't fire again. An empty `match` fires on every change.
+- **Delays** (`after_seconds`, up to 7 days): pair with a `when` guard so the action does nothing if the row moved on (`expire_ride` is `update when {status: requested}`).
+- **As whom**: the row's trigger records each change in `agentsql_events.row_changes`, stamped (by a trigger, not by the writer) with the viewer when an action made it. The executor turns changes into jobs (`agentsql.automation_jobs`) and starts each due job as a direct run of the tenant's `apps` agent, as that person: the action passes the gate and row-level security like any call of theirs, so an automation can do only what its starter could. A change made outside an action (an administrator's SQL) has no person: its jobs are skipped with a note. Automations started by automations stop 5 deep.
+- `set_automation_enabled(name, enabled)`; `define_automation` for agents with `build_apps` (`{name, description, entity, event, match, after_seconds, action, args, then}`).
+- Executors run automations by default (option `automations: false` turns it off for one).
+
+## Connectors
+
+A connector is an external API (geocoding, payments, messages, a CRM) that screens and automations can call like an action: a tool of kind `http`, `mcp` or `function` with `app = true`.
+
+```sql
+SELECT agentsql.create_tool('geocode', 'http', '[{"name":"address","type":"string"}]', 'Coordinates of an address', NULL,
+  '{"method": "GET", "url": "https://geo.example.com/search?q={{address}}"}', '{"app": true}');
+```
+
+Agents with `build_apps` make them with `define_connector {name, description, url, method, params, headers, body, select}`, only to hosts an administrator allowed, and only with the secrets allowed there:
+
+```sql
+SELECT agentsql.allow_connector_host('api.weather.example', ARRAY['WEATHER_KEY'], 'Forecasts');   -- ADMIN
+SELECT agentsql.disallow_connector_host('api.weather.example');
+```
+
+`url` is `https://<allowed host>/…` with `{{param}}` only after the host; headers and body may use `{{param}}` and `{{env:VAR}}` for allowed variables. A connector that isn't `GET` writes (and is sent with an idempotency key).
 
 ## Grants
 
@@ -138,9 +211,18 @@ GRANT READ, WRITE ON ENTITY ticket TO GROUP support;
 
 Entity privileges are `READ`, `WRITE`, `ALTER`, `DROP` and `MANAGE`; surface privileges are `VIEW`, `ALTER`, `DROP` and `MANAGE`, and making one needs `CREATE SURFACE`. `READ` and `WRITE` decide who may bind tools to an entity; which rows each caller sees is still up to the entity's own conditions.
 
+## Try it: ride hailing in Chicago
+
+```sh
+npx tsx examples/apps/ride-demo.ts                 # in memory
+npx tsx examples/apps/ride-demo.ts postgres://…    # or a Postgres database
+```
+
+An agent builds the app (examples/apps/ride-app.ts: the define_* calls Pingu makes with the build-app skill), 20 simulated drivers go online around Chicago and move, simulated riders request rides, automations dispatch each to the nearest available driver, and drivers pick up and complete. Open the printed Studio link: `#/app/ride` (you are the rider "you"; "Request a ride here" uses your browser's location) and `#/apps/drive` update live. The simulation is a demo only: it presses the same actions on the same screens, under the same rules, as people would.
+
 ## Not yet
 
 - Apps outside Studio (a published app shell, sign-in for end users, embeds): phase B2.
-- Live updates in surfaces; surfaces in the feed and the registry.
+- Surfaces in the feed and the registry; push notifications.
 - Entities over existing tables (foreign tables, connectors), column migrations, `COMPENSATE WITH`.
 - Posting entities and actions to the feed.

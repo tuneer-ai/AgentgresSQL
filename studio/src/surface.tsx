@@ -9,14 +9,17 @@ import { Radio, RefreshCw } from 'lucide-react';
 import { api, auth } from './api';
 import { Badge, Btn, ErrorBox, Spinner, useToast } from './ui';
 
-export type Call = { action: string; label?: string; kind?: string; args?: Record<string, unknown>; refresh?: string[]; confirm?: string; then?: { action: string; args?: Record<string, unknown> } };
+export type Call = { action: string; label?: string; kind?: string; show_if?: Record<string, unknown>; args?: Record<string, unknown>; refresh?: string[]; confirm?: string; then?: { action: string; args?: Record<string, unknown> } };
 export type Comp = { type: string; [k: string]: any };
 export type Source = { state: string; ok?: boolean; result?: any; error?: string; message?: string };
 type Surface = { name: string; version: number; title: string; description: string; spec: { title?: string; data?: Record<string, { action: string; args?: any; every?: number }>; root: Comp };
   params: Record<string, any>; pinned: boolean; status: string; drafts: number[] };
 
 export const rowsOf = (s?: Source): any[] => (!s?.ok ? [] : Array.isArray(s.result) ? s.result : s.result == null ? [] : [s.result]);
-export const cell = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+/** A value as text; a timestamp in the viewer's own time and words. */
+export const cell = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v)
+  : typeof v === 'string' && ISO.test(v) ? new Date(v).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : String(v));
 export const label = (field: string) => field.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 /** "$row.id" → the row's id; anything else as given ("$here.…" is filled in when the call is made). */
@@ -161,11 +164,15 @@ export function RowActions({ actions, row, ctx }: { actions?: Call[]; row: any; 
     const p = ctx.params[a.action] ?? {};
     return ((p.required ?? []) as string[]).filter((k) => !(a.args && k in a.args)).map((k) => ({ name: k, ...(p.properties?.[k] ?? {}) }));
   };
+  // show_if: only on rows in those states (an accept button on requested rides, complete on picked-up ones)
+  const shown = actions.map((x, i) => [x, i] as const).filter(([x]) => !x.show_if || Object.entries(x.show_if).every(([f, v]) =>
+    (Array.isArray(v) ? v : [v]).some((w) => cell(w) === cell(row?.[f]))));
+  if (!shown.length) return null;
   const a = asking === null ? undefined : actions[asking];
   return <div className="sf-actions">
     {a ? <Ask a={a} fields={missing(a)} ctx={ctx} onCancel={() => setAsking(null)}
       onSubmit={async (extra) => { if (await ctx.call(a, { ...resolveArgs(a.args, row), ...extra }, row)) setAsking(null); }} />
-      : actions.map((x, i) => <Btn key={i} sm kind={x.kind === 'danger' ? 'danger' : undefined} disabled={ctx.busy === x.action}
+      : shown.map(([x, i]) => <Btn key={i} sm kind={x.kind === 'danger' ? 'danger' : undefined} disabled={ctx.busy === x.action}
           onClick={() => missing(x).length ? setAsking(i) : void ctx.call(x, resolveArgs(x.args, row), row)}>{x.label ?? x.action}</Btn>)}
   </div>;
 }
