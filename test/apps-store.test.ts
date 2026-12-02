@@ -185,7 +185,7 @@ describe('apps of pages: theme, navigation, page parameters, inputs', () => {
     const bad = async (patch: (s: any) => void) => { const s = structuredClone(shop); patch(s); return err(`SELECT agentsql.create_surface('shop2', $1::jsonb, 'x')`, [JSON.stringify(s)]); };
     expect(await bad((s) => { s.theme.accent = 'red'; })).toMatch(/theme accent is a colour like #2a78d6/);
     expect(await bad((s) => { s.theme.css = 'body{}'; })).toMatch(/theme css: use accent/);
-    expect(await bad((s) => { s.home = 'nope'; })).toMatch(/home is one of the pages/);
+    expect(await bad((s) => { s.home = 'nope'; })).toBeNull();   // a home that isn't a page is left out
     expect(await bad((s) => { s.pages.browse.root.children[1].row_open = { page: 'nope' }; })).toMatch(/row_open is a page/);
     expect(await bad((s) => { s.pages.cart.root.children[2].open = 'nope'; })).toMatch(/open is a page/);
     expect(await bad((s) => { s.pages.sell.root.children[0].rows = 'cart_x'; })).toMatch(/page sell: chart shows rows from a data source/);
@@ -272,5 +272,19 @@ describe('upgrades', () => {
       await c.db.exec(fs.readFileSync(new URL(`../sql/repeatable/${f}`, import.meta.url), 'utf8'));
     }
     expect((await ok('amy', 'catalog')).length).toBeGreaterThan(0);
+  });
+});
+
+describe('navigation as models write it', () => {
+  it('menu entries as objects or among the pages, a home or nav that isn\'t one: kept to what makes sense', async () => {
+    const r = (await c.sql(`SELECT agentsql.create_surface('nav_loose', $1::jsonb, 'x') AS r`, [JSON.stringify({
+      title: 'Game', home: 'nowhere', nav: 'top',
+      pages: { lobby: { title: 'Lobby', root: { type: 'text', text: 'hi' } }, game: { title: 'Game', root: { type: 'text', text: 'x' } },
+               menu: [{ page: 'game', label: 'Play' }, 'lobby', 'ghost', 'game'] } })])).rows[0].r;
+    const s = (await c.sql(`SELECT spec FROM agentsql.surfaces WHERE name = 'nav_loose' AND version = $1`, [r.version])).rows[0].spec;
+    expect(s.menu).toEqual(['game', 'lobby']);
+    expect(Object.keys(s.pages).sort()).toEqual(['game', 'lobby']);
+    expect(s.home).toBeUndefined();
+    expect(s.nav).toBeUndefined();
   });
 });

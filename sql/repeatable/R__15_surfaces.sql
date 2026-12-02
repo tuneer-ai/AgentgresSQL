@@ -210,7 +210,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.normalize_surface_spec(p jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE out jsonb := p; pages jsonb := '{}'; pg jsonb; k text; th jsonb;
+DECLARE out jsonb := p; pages jsonb := '{}'; pg jsonb; k text; th jsonb; menu jsonb; e jsonb;
 BEGIN
   IF jsonb_typeof(p) <> 'object' THEN RETURN p; END IF;
   out := out - 'description';
@@ -237,6 +237,25 @@ BEGIN
     END LOOP;
     out := out || jsonb_build_object('pages', pages);
     IF th IS NOT NULL THEN out := out || jsonb_build_object('theme', th || coalesce(out->'theme', '{}')); END IF;
+    -- a "menu" put among the pages is the app's menu, not a page
+    IF jsonb_typeof(pages->'menu') = 'array' THEN
+      out := jsonb_set(out, '{pages}', pages - 'menu');
+      IF NOT out ? 'menu' THEN out := out || jsonb_build_object('menu', pages->'menu'); END IF;
+      pages := pages - 'menu';
+    END IF;
+    -- the navigation is how the app looks, not what it does: entries name pages ("key", or {page|key|id|name}),
+    -- and anything that isn't a page is left out rather than refused
+    IF out ? 'menu' THEN
+      menu := '[]';
+      FOR e IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(out->'menu') = 'array' THEN out->'menu' ELSE '[]' END) LOOP
+        k := CASE jsonb_typeof(e) WHEN 'string' THEN e #>> '{}' WHEN 'object' THEN coalesce(e->>'page', e->>'key', e->>'id', e->>'name') END;
+        IF k IS NOT NULL AND pages ? k AND NOT menu ? k THEN menu := menu || to_jsonb(k); END IF;
+      END LOOP;
+      out := out || jsonb_build_object('menu', menu);
+      IF out->'menu' = '[]' THEN out := out - 'menu'; END IF;
+    END IF;
+    IF out ? 'home' AND NOT pages ? (out->>'home') THEN out := out - 'home'; END IF;
+    IF out ? 'nav' AND coalesce(out->>'nav', '') NOT IN ('tabs', 'sidebar', 'bottom', 'none') THEN out := out - 'nav'; END IF;
   END IF;
   RETURN out;
 END $$;
