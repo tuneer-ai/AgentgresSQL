@@ -160,6 +160,7 @@ export class EntityToolAdapter {
   async execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
     const def = tool.entity_def as EntityDef | undefined;
     if (!def) return { ok: false, error: { class: 'definition', message: `${tool.name}: entity ${tool.entity} no longer exists`, retryable: false } };
+    if (tool.target?.op === 'steps') return runWorkflow(tool, args ?? {}, ctx);
     try {
       const { sql, params, op } = entitySql(tool, def, args ?? {});
       const rows = await asApp(ctx.db, ctx.run, tool.side_effect !== 'write', async (q) => (await q(sql, params)).rows);
@@ -178,6 +179,62 @@ export class EntityToolAdapter {
     } catch (e) {
       return { ok: false, error: entityError(e) };
     }
+  }
+}
+
+/**
+ * A workflow (target op "steps"): its steps' actions, run one after another in one transaction as the caller,
+ * all or nothing. Returns the result step's row(s), or every step's.
+ */
+async function runWorkflow(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
+  const steps = (tool.target.steps ?? []) as { name?: string; action: string; args?: Record<string, unknown>; foreach?: string }[];
+  const names = [...new Set(steps.map((x) => x.action))];
+  // the steps' actions as they are now (the executor's connection reads the catalog; the steps run as the caller)
+  const defs = new Map<string, ToolDef>((await ctx.db.query(`SELECT t.*, agentsql.entity_def(t.tenant_id, t.entity) AS entity_def
+      FROM agentsql.tools t WHERE t.tenant_id = $1 AND t.name = ANY ($2) AND t.is_current AND t.kind = 'entity'`, [ctx.run.tenant_id, names])).rows
+    .map((r: any) => [r.name, r as ToolDef]));
+  for (const n of names) {
+    const d = defs.get(n);
+    if (!d || !d.entity_def || d.target?.op === 'steps') return { ok: false, error: { class: 'definition', retryable: false, message: `${tool.name}: step action ${n} no longer exists` } };
+  }
+  const out: Record<string, unknown> = {};
+  const pick = (v: unknown, item?: Record<string, unknown>): unknown => {
+    if (typeof v !== 'string') return v;
+    if (v.startsWith(':')) return args[v.slice(1)];
+    if (v.startsWith('$item.')) return item?.[v.slice(6)];
+    if (v.startsWith('$steps.')) {
+      const [, step, field] = v.split('.');
+      const r = out[step];
+      return Array.isArray(r) ? undefined : (r as any)?.[field];
+    }
+    return v;   // a value, "$viewer" or "$now" (entitySql knows those two)
+  };
+  try {
+    await asApp(ctx.db, ctx.run, tool.side_effect !== 'write', async (q) => {
+      for (const [i, st] of steps.entries()) {
+        const name = st.name ?? `step${i + 1}`;
+        const d = defs.get(st.action)!;
+        const items: (Record<string, unknown> | undefined)[] = st.foreach === undefined ? [undefined]
+          : (() => { const l = st.foreach.startsWith(':') ? args[st.foreach.slice(1)] : out[st.foreach.split('.')[1]];
+                     if (!Array.isArray(l)) throw new EntityError('invalid_args', `${tool.name}: step ${name} runs for each item of ${st.foreach}, which isn't a list`);
+                     return l as Record<string, unknown>[]; })();
+        const results: unknown[] = [];
+        for (const item of items) {
+          const a: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(st.args ?? {})) a[k] = pick(v, item);
+          const { sql, params, op } = entitySql(d, d.entity_def as EntityDef, a);
+          const rows = (await q(sql, params)).rows;
+          if (['get', 'update', 'delete', 'claim'].includes(op) && !rows.length) {
+            throw new EntityError('not_found', `${tool.name}: step ${name} (${d.name}) found no ${d.entity}${item ? ` for ${JSON.stringify(item).slice(0, 120)}` : ''} that it may ${op === 'get' ? 'read' : 'change'}${d.target?.when ? ' in that state' : ''}; nothing was changed`);
+          }
+          results.push(op === 'list' ? rows : rows[0]);
+        }
+        out[name] = st.foreach === undefined ? results[0] : results;
+      }
+    });
+    return { ok: true, result: tool.target.result ? out[tool.target.result] : out };
+  } catch (e) {
+    return { ok: false, error: entityError(e) };
   }
 }
 

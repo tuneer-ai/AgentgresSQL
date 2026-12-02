@@ -533,10 +533,12 @@ async function live(name: string, rq: http.IncomingMessage, res: http.ServerResp
   const s = (await rows(c, 'SELECT agentsql.get_surface($1) AS s', [name]))[0].s;
   const tenant = (await rows(c, 'SELECT agentsql.tenant() AS t', []))[0].t as string;
   const data = Object.entries<any>(s.spec?.data ?? {});
-  const ent = new Map((await rows(c, `SELECT name, entity FROM agentsql.tools WHERE tenant_id = agentsql.tenant() AND is_current AND entity IS NOT NULL AND name = ANY ($1)`,
-    [data.map(([, d]) => d.action)])).map((r: any) => [r.name as string, r.entity as string]));
+  // the entities each source reads (a view's: those it is built on)
+  const ent = new Map((await rows(c, `SELECT name, agentsql.entity_reads(tenant_id, entity) AS reads FROM agentsql.tools
+      WHERE tenant_id = agentsql.tenant() AND is_current AND entity IS NOT NULL AND name = ANY ($1)`,
+    [data.map(([, d]) => d.action)])).map((r: any) => [r.name as string, (r.reads ?? []) as string[]]));
   const byEntity = new Map<string, string[]>();
-  for (const [src, d] of data) { const e = ent.get(d.action); if (e) byEntity.set(e, [...(byEntity.get(e) ?? []), src]); }
+  for (const [src, d] of data) for (const e of ent.get(d.action) ?? []) byEntity.set(e, [...(byEntity.get(e) ?? []), src]);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
   res.write(`event: ready\ndata: ${JSON.stringify({ entities: [...byEntity.keys()] })}\n\n`);
   let pending = new Set<string>(); let timer: NodeJS.Timeout | undefined;
