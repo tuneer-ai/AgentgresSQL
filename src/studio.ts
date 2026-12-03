@@ -312,7 +312,7 @@ export const QUERIES: Record<string, Handler> = {
         // from /api/file when it's opened
         const bin = `coalesce(to_jsonb(f)->>'encoding', 'utf8') = 'base64'`, stored = `to_jsonb(f)->>'blob_key' IS NOT NULL`;
         const f = await rows(c, `SELECT path, CASE WHEN ${stored} THEN content WHEN ${bin} THEN content ELSE left(content, 400000) END AS content,
-            CASE WHEN ${stored} THEN (to_jsonb(f)->>'blob_bytes')::bigint WHEN ${bin} THEN octet_length(decode(content, 'base64')) ELSE octet_length(content) END AS bytes,
+            CASE WHEN ${stored} THEN (to_jsonb(f)->>'blob_bytes')::int WHEN ${bin} THEN octet_length(decode(content, 'base64')) ELSE octet_length(content) END AS bytes,
             ${stored} OR (NOT ${bin} AND length(content) > 400000) AS truncated, ${stored} AS stored, f.root_run_id AS workspace,
             coalesce(to_jsonb(f)->>'encoding', 'utf8') AS encoding, updated_at
           FROM workspace.files f WHERE f.${T} AND (f.root_run_id = $2 OR (f.root_run_id = $1 AND EXISTS (
