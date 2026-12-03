@@ -431,6 +431,7 @@
       "max_defined": 100,
       "memory_scope": "super_memory",
       "context_graph": true,
+      "graph_extraction": true,
       "plan_output_check": "SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done"
     }
   ],

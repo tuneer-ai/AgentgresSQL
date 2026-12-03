@@ -64,3 +64,61 @@ export function parseVerdict(text: string): { same: boolean; reason: string } {
   }
   return { same: /^\s*(yes|same|true)\b/i.test(text), reason: text.slice(0, 300) };
 }
+
+/**
+ * Background extraction for the context graph (docs/design/19-context-graph.md §9): after a run of an agent with the
+ * option graph_extraction succeeds, a cheap model (the memory scope's extractor_model, else the run's) reads what the
+ * run saw and made and proposes the entities it mentions and the relations between them. The database keeps them as
+ * mentions and relation edges below full confidence, with the passage each came from, and skips personal data.
+ */
+export class GraphExtractionWorker {
+  constructor(private opts: EntityWorkerOptions) {}
+
+  /** Claim and read one finished run. Null when none are waiting. */
+  async runOnce(): Promise<'done' | 'failed' | null> {
+    const db = this.opts.db;
+    const job = (await db.query('SELECT memory.claim_graph_extraction($1, $2) AS j', [this.opts.id, this.opts.leaseSeconds ?? 180])).rows[0]?.j;
+    if (!job) return null;
+    let cost = 0;
+    try {
+      if (!job.model) throw new Error('no model to read the run with: set the memory scope\'s extractor_model');
+      const ctx = {
+        run: { run_id: job.run_id, input: '', tenant_id: job.tenant_id, summary: null, summary_upto_seq: 0 } as any,
+        agent: { name: job.agent?.name ?? 'context_graph', version: job.agent?.version, model: job.model.name,
+                 instructions: 'You keep the knowledge graph of an organization\'s agents accurate.', tools: [], skills: [], output_schema: null,
+                 memory_scope: job.scope, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} } as any,
+        tools: [], skills: [], steps: [], plan: null, model: job.model,
+      } as any as RunContext;
+      const m = typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
+      if (!m.complete) throw new Error('the model provider cannot answer this');
+      const c = await m.complete(ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}\n\n${job.material}`);
+      cost = c.usage.usd;
+      const found = (await db.query('SELECT memory.apply_graph_extraction($1, $2, $3, $4) AS f',
+        [job.extraction_id, this.opts.id, JSON.stringify(parseProposals(c.text)), cost])).rows[0].f;
+      this.opts.onEvent?.({ type: 'graph_extracted', run_id: job.run_id, found });
+      return 'done';
+    } catch (e) {
+      await db.query('SELECT memory.fail_graph_extraction($1, $2, $3, $4)', [job.extraction_id, this.opts.id, String((e as Error).message ?? e), cost]);
+      this.opts.onEvent?.({ type: 'graph_extraction_failed', run_id: job.run_id, error: String((e as Error).message ?? e) });
+      return 'failed';
+    }
+  }
+
+  async drain(max = 100): Promise<number> {
+    let n = 0;
+    while (n < max && (await this.runOnce()) !== null) n++;
+    return n;
+  }
+}
+
+/** The model's proposals, from the first JSON object in its answer; nothing when there is none. */
+export function parseProposals(text: string): { entities: unknown[]; relations: unknown[] } {
+  const m = text.match(/\{[\s\S]*\}/);
+  if (m) {
+    try {
+      const j = JSON.parse(m[0]);
+      return { entities: Array.isArray(j.entities) ? j.entities : [], relations: Array.isArray(j.relations) ? j.relations : [] };
+    } catch { /* below */ }
+  }
+  return { entities: [], relations: [] };
+}

@@ -39,7 +39,7 @@ describe('the context graph', () => {
   it('records what happened: the conversation, its runs, their steps, the tools they called and the files they wrote', async () => {
     const r1 = await node('run', run1);
     const out = await edges(`SELECT rel, kind, name FROM memory.neighbors($1, 1) ORDER BY rel, name`, [r1]);
-    expect([...new Set(out.map((r: any) => `${r.rel}:${r.kind}`))].sort()).toEqual(['in_thread:thread', 'step_of:step']);
+    expect([...new Set(out.map((r: any) => `${r.rel}:${r.kind}`))].sort()).toEqual(['in_thread:thread', 'informed_by:decision', 'step_of:step']);   // decisions name the run's goal as informing them
     const file = await node('file', `${th}:notes/billing.md`);
     expect(file).toBeTruthy();
     const wrote = await edges(`SELECT n.name AS step, (SELECT name FROM memory.nodes WHERE node_id = e.dst) AS file, e.source_run_id
@@ -77,7 +77,8 @@ describe('the context graph', () => {
     // the note and the fact learned in the same run: the run's two steps
     const oldFact = (await edges(`SELECT fact_id FROM memory.facts WHERE object = '"payments team"'`))[0].fact_id;
     const hops = await edges(`SELECT rel, src_name, dst_name FROM memory.path($1, $2)`, [await node('file', `${th}:notes/billing.md`), await node('fact', oldFact)]);
-    expect(hops.map((h: any) => h.rel)).toEqual(['wrote', 'step_of', 'step_of', 'asserted']);
+    // four hops: the step that wrote it, then through its run (or a decision informed by both steps), to the step that asserted the fact
+    expect(hops.map((h: any) => h.rel)).toEqual([...['wrote'], ...[expect.stringMatching(/^(step_of|informed_by)$/), expect.stringMatching(/^(step_of|informed_by)$/)], 'asserted']);
     // a superseded claim doesn't connect things any more: the old owner isn't reachable from the service now
     expect(await edges(`SELECT * FROM memory.path($1, $2, 2)`, [await node('entity', 'billing service'), await node('entity', 'payments team')])).toEqual([]);
   });

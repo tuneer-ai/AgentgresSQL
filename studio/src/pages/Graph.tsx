@@ -20,7 +20,10 @@ const KIND: Record<string, { label: string; color: string; Icon: typeof Brain }>
 };
 const kindOf = (k: string) => KIND[k] ?? { label: k, color: '#94a3b8', Icon: Database };
 const REL: Record<string, string> = { in_thread: 'in conversation', subrun_of: 'sub-run of', step_of: 'step of', called: 'called', delegated_to: 'delegated to',
-  wrote: 'wrote', asserted: 'asserted', about: 'about', made: 'made', reused: 'reused', attached_to: 'attached to' };
+  wrote: 'wrote', asserted: 'asserted', about: 'about', made: 'made', reused: 'reused', attached_to: 'attached to',
+  decided: 'decided', informed_by: 'informed by', mentions: 'mentions', same_as: 'same as' };
+type Why = { decision_id: string; decision: string; what: string; decided_by: string | null; made_at: string;
+  informed_by: string | null; informed_kind: string | null; seq: number | null; detail: string | null };
 const relText = (r: string) => REL[r] ?? r.replace(/_/g, ' ');
 
 /** Where a node's own page is, if it has one. */
@@ -68,11 +71,17 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
   const [at, setAt] = useState('');
   // a node by its id, or by kind:ref (graph/run:<run_id>, from a run's page)
   const m = /^(thread|run|step|tool|skill|agent|file|fact|entity|decision):(.+)$/.exec(id);
-  const g = useQuery<{ node: Node; neighbors: Edge[]; lineage: (Node & { depth: number; rel: string | null })[] }>('graph_node',
+  const g = useQuery<{ node: Node; neighbors: Edge[]; lineage: (Node & { depth: number; rel: string | null })[]; why?: Why[] }>('graph_node',
     { ...(m ? { kind: m[1], ref: m[2] } : { id }), depth, at: at ? new Date(at).toISOString() : undefined });
   if (g.loading && !g.data) return <Spinner />;
   if (g.error) return <ErrorBox error={g.error} />;
-  const { node, neighbors, lineage } = g.data!;
+  const { node, neighbors, lineage, why = [] } = g.data!;
+  // one entry per decision, with what informed it
+  const decisions = [...why.reduce((m, w) => {
+    const d = m.get(w.decision_id) ?? { ...w, inputs: [] as Why[] };
+    if (w.informed_by) d.inputs.push(w);
+    return m.set(w.decision_id, d);
+  }, new Map<string, Why & { inputs: Why[] }>()).values()];
   const k = kindOf(node.kind); const src = source(node);
   return <div className="graph-explore">
     <div className="graph-head">
@@ -105,6 +114,18 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
           })}
         </tbody></table>
       </section>
+      {decisions.length > 0 && <section className="graph-why">
+        <h3>Why</h3>
+        {decisions.map((d) => <div key={d.decision_id} className="graph-decision">
+          <div><button className="link-btn" onClick={() => go(`graph/${d.decision_id}`)}><b>{d.decision}</b></button>
+            <span className="muted small"> · {d.decided_by?.replace(/^agent:/, 'agent ').replace(/^policy:/, 'policy ') ?? 'unknown'} · {ago(d.made_at)}</span></div>
+          {d.inputs.length > 0 && <ul>{d.inputs.map((i, n) => <li key={n} className="small">
+            <span className="muted">{i.informed_kind === 'run' ? 'the goal' : i.informed_by}</span>
+            {i.detail && i.informed_kind !== 'run' && <span className="graph-why-detail"> {i.detail}</span>}
+            {i.informed_kind === 'run' && i.detail && <span className="graph-why-detail"> {i.detail.replace(/^the goal: /, '')}</span>}
+          </li>)}</ul>}
+        </div>)}
+      </section>}
       <section>
         <h3>Where it came from</h3>
         {lineage.length <= 1 ? <div className="muted small">Nothing recorded before it.</div>

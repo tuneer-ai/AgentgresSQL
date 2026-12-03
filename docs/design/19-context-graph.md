@@ -98,7 +98,11 @@ SQL functions, run-access checked like the trace functions:
 - `memory.neighbors(node, depth => 1, rels => NULL, direction => 'both', at => now())`: the nodes within `depth`
   hops, with the edges that reach them, only edges valid at `at`.
 - `memory.path(from, to, max_depth => 4)`: the shortest path between two nodes.
-- `memory.lineage(node, max_depth => 6)`: provenance upward: the steps, runs and threads a node came from.
+- `memory.lineage(node, max_depth => 6)`: provenance upward: the steps, runs and threads a node came from; from a
+  decision, the step that made it and what informed it.
+- `memory.why(node, limit => 20)` (phase 3, built): for a step, a file or fact a step made, a run, or a decision, the
+  decisions behind it (what, who, when) and, for each, what informed it: the run's goal and the step results in view,
+  with a short excerpt of each.
 - `memory.context(question, vector, model, scope, k => 5, hops => 2, budget => 20, tenant)` (phase 2, built): what
   is known that bears on a question. Seeds: entities the question names (by name or alias, score 1); entities sharing
   a distinctive word with it, one found in at most two entity names (0.5 × the share of the name matched); with a
@@ -154,11 +158,57 @@ and `ask_user` records the user's answer. Phase 3 turns each into a `decision` n
 are the steps rendered into that turn). "Why did the agent refund this order?" is then `memory.lineage` from the
 refund step's decision.
 
+As built (no executor change: triggers on steps and approvals, `memory.graph_decide`):
+
+| Decision (`props.what`) | Made when | Decided by | Informed by |
+|---|---|---|---|
+| `act` "called issue_refund", "delegated to fraud_check" | a step of a `write` tool, a subagent, or a builder tool (`build_tool`, `define_*`, …) commits or fails | `agent:<name>` | the goal, and the run's committed or failed tool, subagent and message steps after the last compaction and before this step, the latest 8 (what the model had in view; steps of the same turn hadn't happened yet) |
+| `plan` "changed its plan" | `update_plan` commits | the agent | as for `act` |
+| `answer_given` "gave its answer" | the output step commits | the agent | as for `act` |
+| `policy` "refund_cap asked for approval of issue_refund" | a step's `policy_result` has `deny`, `require_approval` or `warn` | `policy:<name>` | (the policy's own check) |
+| `approval` "alice approved issue_refund: photos verified" | an approval is approved or denied | the approver | the `policy` decision that asked for it |
+| `answer` "the person answered: …" | `ask_user` is answered | the run's invoker | (later decisions are informed by its step) |
+
+Reads are not decisions. Each decision is linked `decided` from its step. `memory.graph_backfill_decisions()` adds
+those recorded before phase 3 (run once on upgrade, and by `graph_backfill`). Studio's graph page shows a **Why**
+section for steps, files, facts, runs and decisions.
+
 ## 9. Background extraction (phase 3)
 
 Reusing the `memory.extraction_jobs` queue (events-first, 07): a cheap model reads new messages, tool results and
 files, and proposes entities and relations. Each proposal becomes an edge with `confidence < 1` and provenance to
 its source. Personal data rules apply as for facts: extraction skips the categories memory never stores.
+
+As built: a queue of its own, `memory.graph_extractions` (one job per run; `extraction_jobs` is keyed by plan).
+
+- **When.** A run of an agent with the option `graph_extraction` (Pingu has it) succeeds, and its memory isn't off.
+- **What the model reads.** `claim_graph_extraction` labels the run's material, about 30k characters at most:
+  - `[goal]`: the run's input;
+  - `[S<seq>]`: each committed tool, subagent or message step, with the tool's arguments and result;
+  - `[answer]`: the run's answer;
+  - `[F<n>]`: each text file its steps wrote.
+
+  It leaves out memory and bookkeeping tools (recall, remember, explore_context, update_plan, search_chats,
+  read_chat, list_files, skills), whose results restate what's already known.
+- **Which model.** The memory scope's `extractor_model`, else the run's model (purpose `extract_graph`, in the
+  executor's background loop).
+- **What the model returns.** `{entities: [{name, type, sources}], relations: [{subject, relation, object, source,
+  confidence}]}`.
+- **How it's applied.** `apply_graph_extraction` adds:
+  - entity nodes;
+  - `mentions` edges, from the passage's node (the run, step or file) to the entity, at confidence 0.7;
+  - relation edges between entities, at the model's confidence clamped to 0.3–0.9 (default 0.7).
+
+  All of them carry `props.method = 'extraction'`, the scope, the source label and the job, with the run and step as
+  provenance. The job's `found` counts entities, relations, mentions and what was skipped.
+- **What's skipped.** Names or relations with personal data or secrets (`contains_pii`, `contains_secret`, as for
+  facts), labels the model made up, the graph's own relations, and a relation a current fact already states for the
+  subject in the scope.
+- **Stated beats noticed.** When a fact is stored for a subject and predicate, current extracted edges with that
+  relation from that subject (same scope) are closed (`settled_by_fact`): confirmed if the same, replaced if not.
+- **Reading it.** `memory.context` walks extracted edges at their confidence and shows them after the facts they
+  rank with, as "subject — relation: object (noticed date, unconfirmed)", only in their scope. New entity nodes are
+  embedded and resolved like any other (§6).
 
 ## 10. Studio
 
@@ -180,7 +230,7 @@ graph" opens the run's node.
 |---|---|---|
 | **1. Structural graph** (built) | Tables, triggers for §4's phase-1 relations, backfill of existing data, `neighbors`, `path`, `lineage`, Studio Graph view | Any run, file or fact can be traced to its sources and neighbors from SQL and Studio |
 | **2. Entities and context** (built) | Resolution (§6), `memory.context`, context at run start, `explore_context` | A run gets relevant prior knowledge it didn't ask for; measured on the memory benchmark |
-| **3. Decisions and extraction** | Decision nodes and `informed_by`, background extraction | "Why" questions answered by `lineage` on the refund demo and the research agent |
+| **3. Decisions and extraction** (built) | Decision nodes and `informed_by`, background extraction | "Why" questions answered by `lineage` on the refund demo and the research agent |
 
 ## 13. Open questions
 

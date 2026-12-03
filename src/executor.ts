@@ -4,7 +4,7 @@ import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, S
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, planView, renderSteps, renderTodo, STEP_TURNS_DROP, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
 import { ReuseWorker } from './reuse.js';
-import { EntityWorker } from './entities.js';
+import { EntityWorker, GraphExtractionWorker } from './entities.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
@@ -365,6 +365,7 @@ export class Executor {
   private memory: MemoryWorker;
   private reuse: ReuseWorker;
   private entities: EntityWorker;
+  private graphExtraction: GraphExtractionWorker;
   private embeddings?: EmbeddingWorker;
   /** Vectors of tool and skill descriptions for tool search, per model and version. */
   private toolVectors = new Map<string, number[]>();
@@ -385,6 +386,7 @@ export class Executor {
     this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
     this.reuse = new ReuseWorker({ db: this.db, id: this.id, model: opts.model, code: this.adapters.code, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     this.entities = new EntityWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+    this.graphExtraction = new GraphExtractionWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
   }
 
   /** Review finished runs for reuse (agentsql.reuse_reviews): make a tool, skill or agent where one is worth keeping. */
@@ -405,6 +407,11 @@ export class Executor {
   /** Decide pending entity checks of the context graph (whether two entities are one). */
   async checkEntities(max = 100): Promise<number> {
     return this.entities.drain(max);
+  }
+
+  /** Read pending finished runs for the context graph (entities they mention, relations they state). */
+  async extractGraph(max = 100): Promise<number> {
+    return this.graphExtraction.drain(max);
   }
 
   /** Run pending memory extraction jobs (background Gherkin writing by the scope's extractor_model). */
@@ -431,9 +438,11 @@ export class Executor {
           const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
           // the context graph: whether two entities are one (when their names are close, but not that close)
           const checked = !did && !extracted && !embedded && !reviewed && this.opts.memoryWorker !== false ? await this.entities.drain(1).catch(() => 0) : 0;
+          // and what finished runs mention, read by a cheap model
+          const read = !did && !extracted && !embedded && !reviewed && !checked && this.opts.memoryWorker !== false ? await this.graphExtraction.drain(1).catch(() => 0) : 0;
           if (failures) this.emit('db_recovered', '', { after_failures: failures });
           failures = 0;
-          if (!did && !extracted && !embedded && !reviewed && !checked) await sleep(this.opts.pollMs ?? 200);
+          if (!did && !extracted && !embedded && !reviewed && !checked && !read) await sleep(this.opts.pollMs ?? 200);
         } catch (e) {
           // The database went away (restart, failover, network). Keep polling with backoff instead of
           // dying: runs are durable, and leases let this or another executor pick them up again.

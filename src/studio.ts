@@ -278,7 +278,10 @@ export const QUERIES: Record<string, Handler> = {
     const neighbors = await rows(c, `SELECT depth, edge_id, src, rel, dst, node_id, kind, ref, name, props, confidence, source_run_id,
         valid_from, valid_to FROM memory.neighbors($1, $2, NULL, 'both', $3::timestamptz, 150)`, [id, depth, at]);
     const lineage = await rows(c, `SELECT depth, rel, node_id, kind, ref, name FROM memory.lineage($1, 6)`, [id]);
-    return { node, neighbors, lineage };
+    // why it was done: the decisions behind a step, file, fact, run or decision, and what informed each
+    const why = ['step', 'file', 'fact', 'run', 'decision'].includes(node.kind)
+      ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail FROM memory.why($1, 20)`, [id]) : [];
+    return { node, neighbors, lineage, why };
   },
   run_files: async (a, c) => {
     const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws

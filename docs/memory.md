@@ -218,6 +218,22 @@ SELECT memory.alias_entity('Ledger', 'Ledger DB');      -- one thing, two names
 SELECT memory.unalias_entity('Ledger', 'Ledger DB');    -- not the same, for good
 ```
 
+Decisions are recorded too: each action an agent takes (a tool that changes something, a delegation, its answer, a
+plan change), each policy outcome, approval and answer from a person, with what informed it:
+
+```sql
+-- why was this refund issued? the decisions on the step, who made them, and what the agent had in view
+SELECT decision, decided_by, informed_by, detail FROM memory.why(memory.graph_node('step', '<step_id>'));
+--  refund_cap asked for approval of issue_refund | policy:refund_cap |                      |
+--  alice approved issue_refund: photos verified   | alice             | refund_cap asked …   |
+--  called issue_refund                            | agent:refund_agent| refund_agent run     | the goal: Order A-2001 is damaged…
+--  called issue_refund                            | agent:refund_agent| fraud_check (step 3) | {"risk": "low", …}
+```
+
+With the agent option `graph_extraction: true`, a cheap model also reads each finished run (its goal, results,
+answer and files) and records the things it mentions and the relations it states, below full confidence, never
+personal data; facts stated later replace what it noticed.
+
 With the agent option `context_graph: true`, a run's first turn includes those lines for its goal (and the trace
 keeps them as a note); Pingu also has an `explore_context` tool to look further.
 

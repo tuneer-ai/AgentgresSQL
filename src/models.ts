@@ -56,6 +56,8 @@ export interface ScriptSet {
   reuse?: (c: ScriptContext, view: any) => any;
   /** Deciding whether two entities of the context graph are one: receives {a, b, similarity}, returns {same, reason}. */
   same_entity?: (c: ScriptContext, view: any) => any;
+  /** Reading a finished run for the context graph: receives the labeled material, returns {entities, relations}. */
+  extract_graph?: (c: ScriptContext, material: string) => any;
 }
 
 /** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
@@ -198,7 +200,7 @@ export class ScriptedModel implements ModelProvider {
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     // extraction works without a script for the agent (falls back to the template wording)
-    const set = (purpose === 'extract' || purpose === 'reuse' || purpose === 'same_entity') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
+    const set = (purpose === 'extract' || purpose === 'reuse' || purpose === 'same_entity' || purpose === 'extract_graph') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
@@ -207,6 +209,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
+    } else if (purpose === 'extract_graph') {
+      text = JSON.stringify(set.extract_graph?.(c, input) ?? { entities: [], relations: [] });
     } else if (purpose === 'same_entity') {
       text = JSON.stringify(set.same_entity?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? { same: false, reason: 'scripted: not sure' });
     } else if (purpose === 'reuse') {
@@ -464,6 +468,15 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
+  extract_graph: 'You are building a knowledge graph of an organization from the work its agents do. Below is what one task saw and made, '
+    + 'as labeled passages: [goal], [S<n>] for a step, [F<n>] for a file, [answer]. Name the things they are about that are worth knowing '
+    + 'next time: systems, services, products, projects, teams, companies, places, documents, datasets. For each, list the labels of the passages '
+    + 'that mention it. Then the relations between them that the passages state plainly (owns, depends on, located in, part of, replaces, '
+    + 'supplies, uses), each with the label it comes from and your confidence (0.3 to 0.9). Leave out: private individuals and anything '
+    + 'personal about anyone (health, money, family, contact details), secrets and credentials, guesses, and generic words (data, report, task). '
+    + 'Use names as the passages write them. Nothing worth keeping is a fine answer. '
+    + 'Answer with JSON only: {"entities": [{"name": "...", "type": "service", "sources": ["S3"]}], '
+    + '"relations": [{"subject": "...", "relation": "depends on", "object": "...", "source": "S3", "confidence": 0.7}]}.',
   same_entity: 'You are keeping a knowledge graph tidy. Two names were recorded separately, and their meanings are close. Decide whether they '
     + 'name the same thing (one entity, as with "billing" and "Billing Service", or an abbreviation and its full name), using the names and what '
     + 'is known about each. Different things that are merely related (a team and its lead, a service and its database) are not the same. '
@@ -505,7 +518,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   return {
     system: `${ctx.agent.instructions}\n\n${PURPOSE_PROMPTS[purpose]}`,
     content,
-    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' || purpose === 'summarize_thread' ? 2000 : purpose === 'reuse' ? 4000 : 1200,
+    maxTokens: purpose === 'review' || purpose === 'progress' ? 400 : purpose === 'extract' || purpose === 'summarize_thread' || purpose === 'extract_graph' ? 2000 : purpose === 'reuse' ? 4000 : 1200,
   };
 }
 

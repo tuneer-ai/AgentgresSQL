@@ -816,3 +816,8 @@ button.ai-head:hover { background: var(--hover); }
 .graph-table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .graph-rel { white-space: nowrap; font-size: 13px; color: var(--muted); }
 .graph-lineage { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+
+.graph-why { grid-column: 1 / -1; }
+.graph-decision { border-left: 3px solid #ef4444; padding: 6px 12px; margin: 8px 0; background: var(--panel); border-radius: 0 var(--r) var(--r) 0; }
+.graph-decision ul { margin: 6px 0 0; padding-left: 18px; }
+.graph-why-detail { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }

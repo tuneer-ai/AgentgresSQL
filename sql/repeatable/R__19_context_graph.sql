@@ -86,6 +86,13 @@ BEGIN
   subj := memory.gnode(f.tenant_id, 'entity', memory.entity_key(f.subject), f.subject);
   PERFORM memory.gedge(f.tenant_id, fn, 'about', subj, f.source_run_id, f.source_step_id, tag, f.confidence, f.valid_from);
   IF jsonb_typeof(f.object) = 'string' AND memory.entity_key(obj) <> '' AND length(obj) <= 200 THEN
+    -- what extraction noticed about this subject and predicate (phase 3) gives way to what was stated: confirmed when
+    -- the same, replaced when not
+    IF f.valid_to IS NULL THEN
+      UPDATE memory.edges x SET valid_to = clock_timestamp(), props = x.props || jsonb_build_object('settled_by_fact', f.fact_id)
+       WHERE x.src = subj AND x.rel = replace(memory.entity_key(f.predicate), ' ', '_') AND x.valid_to IS NULL
+         AND x.props->>'method' = 'extraction' AND (x.props->>'scope') IS NOT DISTINCT FROM f.scope;
+    END IF;
     PERFORM memory.gedge(f.tenant_id, subj, replace(memory.entity_key(f.predicate), ' ', '_'), memory.gnode(f.tenant_id, 'entity', memory.entity_key(obj), obj),
       f.source_run_id, f.source_step_id, tag, f.confidence, f.valid_from);
   END IF;
@@ -210,6 +217,8 @@ BEGIN
       PERFORM memory.graph_file(r.tenant_id, r.root_run_id, r.path, r.step_id);
     END LOOP;
   END IF;
+  -- and the decisions (phase 3), when their functions are there
+  IF to_regprocedure('memory.graph_backfill_decisions()') IS NOT NULL THEN PERFORM memory.graph_backfill_decisions(); END IF;
   RETURN jsonb_build_object('nodes', (SELECT count(*) FROM memory.nodes) - n0, 'edges', (SELECT count(*) FROM memory.edges) - e0);
 END $$;
 
@@ -330,8 +339,8 @@ RETURNS TABLE (depth int, rel text, node_id uuid, kind text, ref text, name text
     UNION ALL
     SELECT u.depth + 1, e.rel, nx.node_id, u.seen || nx.node_id, e.valid_from
     FROM up u
-    JOIN memory.edges e ON (e.dst = u.node_id AND e.rel IN ('wrote', 'asserted', 'about', 'made'))
-                        OR (e.src = u.node_id AND e.rel IN ('step_of', 'in_thread', 'subrun_of', 'attached_to'))
+    JOIN memory.edges e ON (e.dst = u.node_id AND e.rel IN ('wrote', 'asserted', 'about', 'made', 'decided'))
+                        OR (e.src = u.node_id AND e.rel IN ('step_of', 'in_thread', 'subrun_of', 'attached_to', 'informed_by'))
     JOIN memory.nodes nx ON nx.node_id = CASE WHEN e.dst = u.node_id THEN e.src ELSE e.dst END
     WHERE u.depth < least(coalesce(p_max, 6), 10) AND NOT nx.node_id = ANY (u.seen) AND memory.graph_visible(nx)
   )
@@ -478,7 +487,8 @@ $$;
 
 -- Relations that record what happened, not what is known: memory.context doesn't walk them.
 CREATE OR REPLACE FUNCTION memory.structural_rels() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
-  SELECT ARRAY['in_thread', 'subrun_of', 'step_of', 'called', 'delegated_to', 'wrote', 'attached_to', 'asserted', 'about', 'made', 'reused']
+  SELECT ARRAY['in_thread', 'subrun_of', 'step_of', 'called', 'delegated_to', 'wrote', 'attached_to', 'asserted', 'about', 'made', 'reused',
+               'decided', 'informed_by', 'mentions']
 $$;
 
 DROP FUNCTION IF EXISTS memory.context(text, float8[], text, text, int, int, int);
@@ -530,10 +540,12 @@ BEGIN
   walk(node_id, s, hops, seen) AS (
     SELECT sd.node_id, max(sd.s), 0, ARRAY[sd.node_id] FROM seeds sd GROUP BY sd.node_id
     UNION ALL
-    SELECT z.nx, w.s * CASE WHEN e.rel = 'same_as' THEN e.confidence::float8 ELSE 0.6 END,
+    SELECT z.nx, w.s * CASE WHEN e.rel = 'same_as' THEN e.confidence::float8
+                            WHEN e.props->>'method' = 'extraction' THEN 0.6 * e.confidence::float8 ELSE 0.6 END,
            w.hops + CASE WHEN e.rel = 'same_as' THEN 0 ELSE 1 END, w.seen || z.nx
     FROM walk w
     JOIN memory.edges e ON (e.src = w.node_id OR e.dst = w.node_id) AND e.valid_to IS NULL AND NOT e.rel = ANY (memory.structural_rels())
+                        AND (e.props->>'method' IS DISTINCT FROM 'extraction' OR p_scope IS NULL OR e.props->>'scope' = p_scope)
     CROSS JOIN LATERAL (SELECT CASE WHEN e.src = w.node_id THEN e.dst ELSE e.src END AS nx) z
     JOIN memory.nodes n2 ON n2.node_id = z.nx AND n2.kind = 'entity'
     WHERE (w.hops < least(greatest(coalesce(p_hops, 2), 0), 3) OR e.rel = 'same_as')
@@ -548,12 +560,334 @@ BEGIN
     JOIN memory.edges a ON a.dst = r.node_id AND a.rel = 'about' AND a.valid_to IS NULL
     JOIN memory.nodes fn ON fn.node_id = a.src AND fn.kind = 'fact'
     JOIN memory.facts f ON f.fact_id = fn.ref::uuid AND f.valid_to IS NULL AND (p_scope IS NULL OR f.scope = p_scope)
+  ),
+  -- what background extraction noticed between reached entities (phase 3): weaker than what was stated, and said so
+  noticed AS (
+    SELECT e.edge_id, a.name || ' — ' || replace(e.rel, '_', ' ') || ': ' || b.name
+             || ' (noticed ' || to_char(e.valid_from, 'YYYY-MM-DD') || ', unconfirmed)' AS line,
+           r.s * e.confidence::float8 * (0.8 + 0.2 / (1 + extract(epoch FROM (now() - e.valid_from)) / 2592000.0)) AS sc,
+           CASE WHEN e.src = r.node_id THEN a.name ELSE b.name END AS ename, r.h, e.source_run_id, e.valid_from
+    FROM reached r
+    JOIN memory.edges e ON (e.src = r.node_id OR e.dst = r.node_id) AND e.valid_to IS NULL AND e.props->>'method' = 'extraction'
+                        AND e.rel <> 'mentions' AND (p_scope IS NULL OR e.props->>'scope' = p_scope)
+    JOIN memory.nodes a ON a.node_id = e.src AND a.kind = 'entity'
+    JOIN memory.nodes b ON b.node_id = e.dst AND b.kind = 'entity'
   )
   SELECT x.line, x.sc, x.fact_id, x.ename, x.h, x.source_run_id, x.valid_from FROM (
     SELECT DISTINCT ON (k.fact_id)
            k.subject || ' — ' || replace(k.predicate, '_', ' ') || ': ' || (k.object #>> '{}') || ' (since ' || to_char(k.valid_from, 'YYYY-MM-DD') || ')' AS line,
            k.sc, k.fact_id, k.ename, k.h, k.source_run_id, k.valid_from
     FROM known k ORDER BY k.fact_id, k.sc DESC
-  ) x ORDER BY x.sc DESC, x.valid_from DESC
+  ) x
+  UNION ALL
+  SELECT y.line, y.sc, NULL::uuid, y.ename, y.h, y.source_run_id, y.valid_from FROM (
+    SELECT DISTINCT ON (n.edge_id) n.* FROM noticed n ORDER BY n.edge_id, n.sc DESC
+  ) y
+  ORDER BY 2 DESC, 7 DESC
   LIMIT least(greatest(coalesce(p_budget, 20), 1), 100);
 END $$;
+
+-- ================================================================ phase 3: decisions and extraction (19 §8–9)
+
+-- What informed a decision: the run's goal, and the step results the model had in view when it was made (those after
+-- the last compaction, before the step, the most recent 8; steps of the same turn hadn't happened yet).
+CREATE OR REPLACE FUNCTION memory.graph_informed_by(p_decision uuid, s agentsql.steps) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; p record;
+BEGIN
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = s.run_id;
+  PERFORM memory.gedge(s.tenant_id, p_decision, 'informed_by', memory.gnode_run(s.run_id), s.run_id, s.step_id, '{"as": "goal"}');
+  FOR p IN SELECT x.step_id, x.seq FROM agentsql.steps x
+            WHERE x.run_id = s.run_id AND x.seq < s.seq AND x.seq > coalesce(r.summary_upto_seq, 0)
+              AND x.kind IN ('tool', 'subagent', 'message') AND x.status IN ('committed', 'failed')
+            ORDER BY x.seq DESC, x.group_seq LIMIT 8 LOOP
+    PERFORM memory.gedge(s.tenant_id, p_decision, 'informed_by', memory.gnode_step(p.step_id), s.run_id, s.step_id, jsonb_build_object('seq', p.seq));
+  END LOOP;
+END $$;
+
+-- The decisions a step records: a policy's outcome on it (deny, approval needed, warning); what the agent chose to do
+-- (an action that changes something, a delegation, its answer, a change of plan); the person's answer to its question.
+-- Safe to call again: nodes and edges that exist are kept.
+CREATE OR REPLACE FUNCTION memory.graph_decide(p_step uuid) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE s agentsql.steps; sn uuid; d uuid; pr jsonb; n int := 0; fx text; agent text; asker text;
+BEGIN
+  SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
+  IF s.step_id IS NULL OR s.status = 'proposed' THEN RETURN 0; END IF;
+  SELECT agent_name, invoker INTO agent, asker FROM agentsql.runs WHERE run_id = s.run_id;
+  -- a policy's outcome
+  FOR pr IN SELECT x FROM jsonb_array_elements(coalesce(s.policy_result, '[]')) x WHERE x->>'outcome' IN ('deny', 'require_approval', 'warn') LOOP
+    sn := coalesce(sn, memory.gnode_step(s.step_id));
+    d := memory.gnode(s.tenant_id, 'decision', s.step_id || ':policy:' || coalesce(pr->>'policy', '?'),
+      format('%s %s %s', coalesce(pr->>'policy', 'a policy'),
+             CASE pr->>'outcome' WHEN 'deny' THEN 'stopped' WHEN 'require_approval' THEN 'asked for approval of' ELSE 'warned about' END,
+             coalesce(s.tool_name, s.kind)),
+      jsonb_build_object('what', 'policy', 'by', 'policy:' || coalesce(pr->>'policy', '?'), 'outcome', pr->>'outcome',
+                         'message', left(pr->>'message', 500), 'tool', s.tool_name, 'run_id', s.run_id));
+    PERFORM memory.gedge(s.tenant_id, sn, 'decided', d, s.run_id, s.step_id, '{}', 1, s.created_at);
+    n := n + 1;
+  END LOOP;
+  IF s.status NOT IN ('committed', 'failed') THEN RETURN n; END IF;
+  IF s.kind = 'tool' THEN
+    SELECT t.side_effect INTO fx FROM agentsql.tools t WHERE t.tenant_id = s.tenant_id AND t.name = s.tool_name
+     ORDER BY (t.version = s.tool_version) DESC, t.is_current DESC LIMIT 1;
+  END IF;
+  -- the person's answer to the agent's question
+  IF s.tool_name = 'ask_user' AND s.status = 'committed' THEN
+    sn := coalesce(sn, memory.gnode_step(s.step_id));
+    d := memory.gnode(s.tenant_id, 'decision', s.step_id || ':answer', 'the person answered: ' || left(coalesce(s.result->>'answer', ''), 120),
+      jsonb_build_object('what', 'answer', 'by', asker, 'question', left(s.args->>'question', 500), 'answer', left(s.result->>'answer', 1000), 'run_id', s.run_id));
+    PERFORM memory.gedge(s.tenant_id, sn, 'decided', d, s.run_id, s.step_id, '{}', 1, coalesce(s.ended_at, s.created_at));
+    RETURN n + 1;
+  END IF;
+  -- what the agent chose to do
+  IF s.kind IN ('subagent', 'output') OR s.tool_name = 'update_plan' OR fx = 'write'
+     OR s.tool_name IN ('build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector') THEN
+    sn := coalesce(sn, memory.gnode_step(s.step_id));
+    d := memory.gnode(s.tenant_id, 'decision', s.step_id || ':act',
+      CASE WHEN s.kind = 'output' THEN 'gave its answer' WHEN s.kind = 'subagent' THEN 'delegated to ' || s.tool_name
+           WHEN s.tool_name = 'update_plan' THEN 'changed its plan' ELSE 'called ' || s.tool_name END
+        || CASE WHEN s.status = 'failed' THEN ' (failed)' ELSE '' END,
+      jsonb_build_object('what', CASE WHEN s.kind = 'output' THEN 'answer_given' WHEN s.tool_name = 'update_plan' THEN 'plan' ELSE 'act' END,
+                         'by', 'agent:' || agent, 'tool', s.tool_name, 'args', left(s.args::text, 1000), 'thought', left(s.thought, 1000),
+                         'failed', s.status = 'failed', 'run_id', s.run_id));
+    PERFORM memory.gedge(s.tenant_id, sn, 'decided', d, s.run_id, s.step_id, '{}', 1, s.created_at);
+    PERFORM memory.graph_informed_by(d, s);
+    n := n + 1;
+  END IF;
+  RETURN n;
+END $$;
+
+CREATE OR REPLACE FUNCTION memory.graph_on_step_decide() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.status = NEW.status THEN RETURN NULL; END IF;
+  BEGIN
+    PERFORM memory.graph_decide(NEW.step_id);
+  EXCEPTION WHEN OTHERS THEN RAISE WARNING 'context graph: decisions of step %: %', NEW.step_id, SQLERRM;
+  END;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS graph_step_decide ON agentsql.steps;
+CREATE TRIGGER graph_step_decide AFTER INSERT OR UPDATE OF status ON agentsql.steps
+  FOR EACH ROW WHEN (NEW.status <> 'proposed') EXECUTE FUNCTION memory.graph_on_step_decide();
+
+-- A person's approval or refusal: a decision on the step, informed by the policy that asked for it.
+CREATE OR REPLACE FUNCTION memory.graph_approval(a agentsql.approvals) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE sn uuid; d uuid; pol uuid; tl text;
+BEGIN
+  IF a.status NOT IN ('approved', 'denied') THEN RETURN; END IF;
+  SELECT tool_name INTO tl FROM agentsql.steps WHERE step_id = a.step_id;
+  sn := memory.gnode_step(a.step_id);
+  d := memory.gnode(a.tenant_id, 'decision', a.approval_id || ':approval',
+    format('%s %s %s', coalesce(a.decided_by, 'someone'), a.status, coalesce(tl, 'the step')) || coalesce(': ' || left(a.decision_reason, 120), ''),
+    jsonb_build_object('what', 'approval', 'by', a.decided_by, 'outcome', a.status, 'policy', a.policy_name, 'reason', left(a.decision_reason, 1000),
+                       'run_id', a.run_id));
+  PERFORM memory.gedge(a.tenant_id, sn, 'decided', d, a.run_id, a.step_id, '{}', 1, coalesce(a.decided_at, a.created_at));
+  SELECT node_id INTO pol FROM memory.nodes WHERE tenant_id = a.tenant_id AND kind = 'decision' AND ref = a.step_id || ':policy:' || a.policy_name;
+  PERFORM memory.gedge(a.tenant_id, d, 'informed_by', pol, a.run_id, a.step_id, '{"as": "request"}');
+END $$;
+
+CREATE OR REPLACE FUNCTION memory.graph_on_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  BEGIN
+    PERFORM memory.graph_approval(NEW);
+  EXCEPTION WHEN OTHERS THEN RAISE WARNING 'context graph: approval %: %', NEW.approval_id, SQLERRM;
+  END;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS graph_approval ON agentsql.approvals;
+CREATE TRIGGER graph_approval AFTER UPDATE OF status ON agentsql.approvals
+  FOR EACH ROW WHEN (NEW.status IN ('approved', 'denied') AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION memory.graph_on_approval();
+
+-- Decisions recorded before phase 3. Safe to run again.
+CREATE OR REPLACE FUNCTION memory.graph_backfill_decisions() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE r record; ap agentsql.approvals; n int := 0;
+BEGIN
+  IF NOT agentsql.trusted() THEN PERFORM agentsql.require_admin('backfill the context graph'); END IF;
+  FOR r IN SELECT step_id FROM agentsql.steps WHERE status <> 'proposed' ORDER BY run_id, seq LOOP n := n + memory.graph_decide(r.step_id); END LOOP;
+  FOR ap IN SELECT * FROM agentsql.approvals WHERE status IN ('approved', 'denied') LOOP PERFORM memory.graph_approval(ap); END LOOP;
+  RETURN n;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM memory.nodes WHERE kind = 'decision') AND EXISTS (SELECT 1 FROM memory.nodes) THEN
+    PERFORM memory.graph_backfill_decisions();
+  END IF;
+END $$;
+
+-- Why something was done (19 §8): for a decision, a step, a file or fact a step made, or a run, the decisions behind
+-- it, who made each, and what informed each (the goal, the results in view), oldest decision first.
+CREATE OR REPLACE FUNCTION memory.why(p_node uuid, p_limit int DEFAULT 20)
+RETURNS TABLE (decision_id uuid, decision text, what text, decided_by text, made_at timestamptz, step_id uuid,
+               informed_by text, informed_kind text, seq int, detail text) LANGUAGE sql STABLE AS $$
+  WITH start AS (SELECT n.* FROM memory.nodes n WHERE n.node_id = p_node AND memory.graph_visible(n)),
+  -- the steps behind the node
+  steps AS (
+    SELECT s.node_id FROM start s WHERE s.kind = 'step'
+    UNION SELECT e.src FROM start s JOIN memory.edges e ON e.dst = s.node_id AND e.rel IN ('wrote', 'asserted') WHERE s.kind IN ('file', 'fact')
+    UNION SELECT e.src FROM start s JOIN memory.edges e ON e.dst = s.node_id AND e.rel = 'step_of' WHERE s.kind = 'run'
+  ),
+  decs AS (
+    SELECT s.node_id AS d FROM start s WHERE s.kind = 'decision'
+    UNION SELECT e.dst FROM steps st JOIN memory.edges e ON e.src = st.node_id AND e.rel = 'decided'
+  ),
+  dd AS (
+    SELECT n.*, (SELECT e.src FROM memory.edges e WHERE e.dst = n.node_id AND e.rel = 'decided' LIMIT 1) AS by_step,
+           (SELECT min(e.valid_from) FROM memory.edges e WHERE e.dst = n.node_id AND e.rel = 'decided') AS at
+    FROM decs JOIN memory.nodes n ON n.node_id = decs.d AND memory.graph_visible(n)
+    ORDER BY at LIMIT least(coalesce(p_limit, 20), 100)
+  )
+  SELECT dd.node_id, dd.name, dd.props->>'what', dd.props->>'by', dd.at, (sn.ref)::uuid,
+         i.name, i.kind, (ie.props->>'seq')::int,
+         CASE i.kind
+           WHEN 'run' THEN 'the goal: ' || left(coalesce((SELECT CASE WHEN jsonb_typeof(r.input) = 'string' THEN r.input #>> '{}' ELSE r.input::text END
+                                                       FROM agentsql.runs r WHERE r.run_id = i.ref::uuid), ''), 300)
+           WHEN 'step' THEN (SELECT left(coalesce(CASE WHEN s.kind = 'message' THEN s.thought END, s.result::text, s.error::text, ''), 300)
+                              FROM agentsql.steps s WHERE s.step_id = i.ref::uuid)
+           WHEN 'decision' THEN i.props->>'message' END
+  FROM dd
+  LEFT JOIN memory.nodes sn ON sn.node_id = dd.by_step
+  LEFT JOIN memory.edges ie ON ie.src = dd.node_id AND ie.rel = 'informed_by'
+  LEFT JOIN memory.nodes i ON i.node_id = ie.dst AND memory.graph_visible(i)
+  ORDER BY dd.at, dd.node_id, i.kind = 'run' DESC, (ie.props->>'seq')::int DESC NULLS LAST
+$$;
+
+-- ---------------------------------------------------------------- background extraction
+
+-- After a run of an agent with option graph_extraction succeeds (and its memory isn't off), queue it.
+CREATE OR REPLACE FUNCTION memory.graph_on_run_done() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE ag agentsql.agents;
+BEGIN
+  BEGIN
+    SELECT * INTO ag FROM agentsql.agents WHERE tenant_id = NEW.tenant_id AND name = NEW.agent_name AND is_current;
+    IF coalesce((ag.options->>'graph_extraction')::boolean, false) AND NEW.memory_mode <> 'off' THEN
+      INSERT INTO memory.graph_extractions (tenant_id, run_id, scope) VALUES (NEW.tenant_id, NEW.run_id, ag.memory_scope)
+      ON CONFLICT (run_id) DO NOTHING;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN RAISE WARNING 'context graph: extraction for run %: %', NEW.run_id, SQLERRM;
+  END;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS graph_run_done ON agentsql.runs;
+CREATE TRIGGER graph_run_done AFTER UPDATE OF status ON agentsql.runs
+  FOR EACH ROW WHEN (NEW.status = 'succeeded' AND OLD.status IS DISTINCT FROM 'succeeded') EXECUTE FUNCTION memory.graph_on_run_done();
+
+-- Tools whose results restate memory or the agent's own bookkeeping: not material for extraction.
+CREATE OR REPLACE FUNCTION memory.graph_unread_tools() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT ARRAY['update_plan', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'recall', 'remember', 'explore_context',
+               'search_chats', 'read_chat', 'list_files']
+$$;
+
+-- Claim a job: what the run saw and made, as labeled passages (goal, S<seq> for steps, F<n> for files, answer), at most
+-- ~30k characters, and the model to read it (the scope's extractor_model, else the run's). Executors only.
+CREATE OR REPLACE FUNCTION memory.claim_graph_extraction(p_worker text, p_lease int DEFAULT 180) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE j memory.graph_extractions; r agentsql.runs; ag agentsql.agents; m agentsql.models; s record; f record;
+  parts text[] := '{}'; src jsonb := '{}'; used int := 0; budget int := 30000; piece text; k int := 0; mname text;
+BEGIN
+  PERFORM agentsql.require_unasserted('claim_graph_extraction');
+  SELECT * INTO j FROM memory.graph_extractions
+   WHERE (status = 'pending' OR (status = 'running' AND lease_until < now())) AND attempts < 3
+   ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = j.run_id;
+  SELECT * INTO ag FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND is_current;
+  mname := coalesce(CASE WHEN j.scope IS NOT NULL THEN memory.scope_text(j.scope, 'extractor_model', j.tenant_id) END, r.model_name);
+  SELECT * INTO m FROM agentsql.models WHERE tenant_id = r.tenant_id AND name = mname;
+  -- the goal
+  piece := left(CASE WHEN jsonb_typeof(r.input) = 'string' THEN r.input #>> '{}' ELSE r.input::text END, 3000);
+  parts := parts || ('[goal] ' || piece); used := length(piece); src := src || jsonb_build_object('goal', memory.gnode_run(r.run_id));
+  -- what its steps saw and said
+  FOR s IN SELECT * FROM agentsql.steps x WHERE x.run_id = r.run_id AND x.status = 'committed'
+             AND (x.kind IN ('subagent', 'output', 'message') OR (x.kind = 'tool' AND NOT x.tool_name = ANY (memory.graph_unread_tools())))
+           ORDER BY x.seq, x.group_seq LOOP
+    EXIT WHEN used >= budget;
+    piece := CASE
+      WHEN s.kind = 'output' THEN '[answer] ' || left(coalesce(s.args->>'answer', s.args::text, s.result::text), 4000)
+      WHEN s.kind = 'message' THEN format('[S%s] the person wrote: %s', s.seq, left(coalesce(s.thought, s.args::text), 2000))
+      WHEN s.tool_name = 'ask_user' THEN format('[S%s] asked: %s; the person answered: %s', s.seq, left(s.args->>'question', 500), left(s.result->>'answer', 1500))
+      ELSE format('[S%s] %s(%s) returned: %s', s.seq, s.tool_name, left(coalesce(s.args::text, ''), 300), left(coalesce(s.result::text, ''), 3000)) END;
+    parts := parts || piece; used := used + length(piece);
+    src := src || jsonb_build_object(CASE WHEN s.kind = 'output' THEN 'answer' ELSE 'S' || s.seq END, memory.gnode_step(s.step_id));
+  END LOOP;
+  -- the text files it wrote
+  IF to_regclass('workspace.files') IS NOT NULL THEN
+    FOR f IN EXECUTE 'SELECT w.root_run_id, w.path, w.step_id, w.content FROM workspace.files w JOIN agentsql.steps x ON x.step_id = w.step_id
+                       WHERE x.run_id = $1 AND w.encoding = ''utf8'' AND w.content IS NOT NULL AND w.content <> '''' ORDER BY w.path' USING r.run_id LOOP
+      EXIT WHEN used >= budget;
+      k := k + 1;
+      piece := format('[F%s] the file %s:%s%s', k, f.path, E'\n', left(f.content, 5000));
+      parts := parts || piece; used := used + length(piece);
+      src := src || jsonb_build_object('F' || k, memory.graph_file(r.tenant_id, f.root_run_id, f.path, f.step_id));
+    END LOOP;
+  END IF;
+  UPDATE memory.graph_extractions SET status = 'running', worker = p_worker, attempts = attempts + 1, sources = src,
+         lease_until = now() + make_interval(secs => p_lease) WHERE extraction_id = j.extraction_id;
+  RETURN jsonb_build_object('extraction_id', j.extraction_id, 'tenant_id', j.tenant_id, 'run_id', r.run_id, 'scope', j.scope,
+    'material', array_to_string(parts, E'\n\n'), 'labels', (SELECT jsonb_agg(k2) FROM jsonb_object_keys(src) k2),
+    'model', to_jsonb(m), 'agent', jsonb_build_object('name', ag.name, 'version', ag.version));
+END $$;
+
+-- Apply what the model proposed: {entities: [{name, type, sources: [label]}], relations: [{subject, relation, object,
+-- source, confidence}]}. Entities get mentions edges from the passages that named them; relations become edges
+-- between entities, at most 0.9 confident (default 0.7), marked method extraction with the scope and the source.
+-- Names with personal data or secrets, made-up labels and the graph's own relations are skipped.
+CREATE OR REPLACE FUNCTION memory.apply_graph_extraction(p_id uuid, p_worker text, p jsonb, p_cost numeric DEFAULT 0) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE j memory.graph_extractions; e jsonb; x jsonb; nm text; ent uuid; a uuid; b uuid; lbl text; srcn uuid; v_rel text; conf numeric;
+  stp uuid; ents int := 0; rels int := 0; skipped int := 0; mentions int := 0; tag jsonb;
+  reserved text[] := memory.structural_rels() || ARRAY['same_as'];
+BEGIN
+  PERFORM agentsql.require_unasserted('apply_graph_extraction');
+  SELECT * INTO j FROM memory.graph_extractions WHERE extraction_id = p_id AND status = 'running' AND worker = p_worker FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  tag := jsonb_build_object('method', 'extraction', 'extraction_id', j.extraction_id, 'scope', j.scope);
+  FOR e IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'entities') = 'array' THEN p->'entities' ELSE '[]' END) LIMIT 40 LOOP
+    nm := btrim(CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' ELSE e->>'name' END);
+    IF nm IS NULL OR length(nm) < 2 OR length(nm) > 120 OR memory.entity_key(nm) = '' OR agentsql.contains_pii(nm) OR agentsql.contains_secret(nm) THEN
+      skipped := skipped + 1; CONTINUE;
+    END IF;
+    ent := memory.gnode(j.tenant_id, 'entity', memory.entity_key(nm), nm);
+    ents := ents + 1;
+    IF jsonb_typeof(e->'type') = 'string' THEN
+      UPDATE memory.nodes SET props = props || jsonb_build_object('type', left(e->>'type', 40)) WHERE node_id = ent AND NOT props ? 'type';
+    END IF;
+    FOR lbl IN SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(e->'sources') = 'array' THEN e->'sources' ELSE '[]' END) LOOP
+      srcn := (j.sources->>lbl)::uuid;
+      IF srcn IS NULL THEN CONTINUE; END IF;
+      stp := CASE WHEN lbl LIKE 'S%' OR lbl = 'answer' THEN (SELECT n.ref::uuid FROM memory.nodes n WHERE n.node_id = srcn AND n.kind = 'step') END;
+      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', ent, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7);
+    END LOOP;
+  END LOOP;
+  FOR x IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'relations') = 'array' THEN p->'relations' ELSE '[]' END) LIMIT 60 LOOP
+    v_rel := left(replace(memory.entity_key(coalesce(x->>'relation', '')), ' ', '_'), 40);
+    IF v_rel = '' OR v_rel = ANY (reserved) OR coalesce(length(x->>'subject'), 0) NOT BETWEEN 2 AND 120 OR coalesce(length(x->>'object'), 0) NOT BETWEEN 2 AND 120
+       OR memory.entity_key(x->>'subject') IN ('', memory.entity_key(x->>'object'))
+       OR agentsql.contains_pii(x::text) OR agentsql.contains_secret(x::text) THEN
+      skipped := skipped + 1; CONTINUE;
+    END IF;
+    a := memory.gnode(j.tenant_id, 'entity', memory.entity_key(x->>'subject'), btrim(x->>'subject'));
+    b := memory.gnode(j.tenant_id, 'entity', memory.entity_key(x->>'object'), btrim(x->>'object'));
+    conf := least(greatest(coalesce(CASE WHEN jsonb_typeof(x->'confidence') = 'number' THEN (x->>'confidence')::numeric END, 0.7), 0.3), 0.9);
+    lbl := x->>'source'; srcn := CASE WHEN lbl IS NOT NULL THEN (j.sources->>lbl)::uuid END;
+    stp := CASE WHEN srcn IS NOT NULL AND (lbl LIKE 'S%' OR lbl = 'answer') THEN (SELECT n.ref::uuid FROM memory.nodes n WHERE n.node_id = srcn AND n.kind = 'step') END;
+    -- a fact already states this subject and relation (in this scope): what was stated wins
+    IF EXISTS (SELECT 1 FROM memory.edges y WHERE y.src = a AND y.rel = v_rel AND y.valid_to IS NULL AND y.props ? 'fact_id'
+                 AND EXISTS (SELECT 1 FROM memory.facts f WHERE f.fact_id = (y.props->>'fact_id')::uuid AND f.scope IS NOT DISTINCT FROM j.scope)) THEN
+      skipped := skipped + 1; CONTINUE;
+    END IF;
+    PERFORM memory.gedge(j.tenant_id, a, v_rel, b, j.run_id, stp, tag || jsonb_build_object('source', lbl), conf);
+    rels := rels + 1;
+    IF srcn IS NOT NULL THEN
+      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', a, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7);
+      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', b, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7);
+    END IF;
+  END LOOP;
+  SELECT count(*) INTO mentions FROM memory.edges y WHERE y.rel = 'mentions' AND y.props->>'extraction_id' = p_id::text;
+  UPDATE memory.graph_extractions SET status = 'done', cost_usd = cost_usd + coalesce(p_cost, 0), finished_at = clock_timestamp(), lease_until = NULL,
+         found = jsonb_build_object('entities', ents, 'relations', rels, 'mentions', mentions, 'skipped', skipped)
+   WHERE extraction_id = p_id RETURNING graph_extractions.found INTO e;
+  RETURN e;
+END $$;
+
+CREATE OR REPLACE FUNCTION memory.fail_graph_extraction(p_id uuid, p_worker text, p_error text, p_cost numeric DEFAULT 0) RETURNS void LANGUAGE sql AS $$
+  UPDATE memory.graph_extractions SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, error = left(p_error, 500),
+         cost_usd = cost_usd + coalesce(p_cost, 0), lease_until = NULL
+   WHERE extraction_id = p_id AND worker = p_worker AND status = 'running'
+$$;
