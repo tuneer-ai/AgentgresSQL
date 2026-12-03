@@ -99,9 +99,14 @@ SQL functions, run-access checked like the trace functions:
   hops, with the edges that reach them, only edges valid at `at`.
 - `memory.path(from, to, max_depth => 4)`: the shortest path between two nodes.
 - `memory.lineage(node, max_depth => 6)`: provenance upward: the steps, runs and threads a node came from.
-- `memory.context(question, k => 5, hops => 2, budget => 40)` (phase 2): seed nodes by vector search over entity
-  and decision embeddings, expand `hops` along valid edges, rank by hop distance, confidence and recency, and return
-  at most `budget` facts as short lines with their sources.
+- `memory.context(question, vector, model, scope, k => 5, hops => 2, budget => 20, tenant)` (phase 2, built): what
+  is known that bears on a question. Seeds: entities the question names (by name or alias, score 1); entities sharing
+  a distinctive word with it, one found in at most two entity names (0.5 × the share of the name matched); with a
+  vector, the `k` entities and the `k` facts nearest in meaning (their similarity, at least 0.5). The walk follows
+  current, non-structural edges between entities, up to `hops` (at most 3), each hop × 0.6; `same_as` costs no hop
+  and multiplies by its confidence. Each reached entity's current facts in `scope` are scored by reach × the fact's
+  confidence × recency (0.8 + 0.2 / (1 + age in months)) and returned best first as lines, "subject — predicate:
+  object (since date)", with the fact, entity, hops and source run; at most `budget`.
 
 ## 6. Entities and resolution (phase 2)
 
@@ -115,12 +120,30 @@ Service" and "billing  service" are one node. Phase 2 adds:
 
 Resolution never rewrites facts; it adds `same_as` edges, which traversal follows.
 
+As built:
+
+- Entity names are embedded like facts (kind `entity` in `memory.embeddings`, by the embedding worker). When an
+  entity's embedding is stored, `memory.resolve_entity` compares it with the 5 nearest entities: similarity at least
+  `agentsql.graph_same_as` (default 0.93) links them `same_as` (method `embedding`, confidence = similarity); at
+  least `agentsql.graph_ask_from` (default 0.85) queues a check in `memory.entity_checks`. Pairs already linked or
+  checked are left alone.
+- The executor's background loop decides checks (`EntityWorker`, purpose `same_entity`): the model of the run that
+  last said something about either entity is shown both names and their facts and answers `{same, reason}`. Same
+  links them (method `model`, confidence 0.9); different is kept, so the pair is never asked again. Unsure means
+  different.
+- By hand: `memory.alias_entity(a, b)` links two names at once (confidence 1, each in the other's `aliases`);
+  `memory.unalias_entity(a, b)` closes the link and records the pair as different for good.
+
 ## 7. Using it in runs
 
-- **Context at the start of a run** (phase 2): `memory.context(goal)` becomes a short note in the first model turn
-  ("What's known: … (from <run>, <date>)"), within a token budget, alongside the remembered facts and plan that are
-  injected today. Agents opt in with `memory_mode` as for plans.
-- **A tool** (phase 2): `explore_context(entity or question, depth)` for agents that need to look further.
+- **Context at the start of a run** (phase 2, built): agents with the option `context_graph` (Pingu has it) get
+  `memory.context(goal)` in their scope, looked up once before the first model turn (with the goal's embedding when
+  an embedder is configured; `context_budget` facts, default 12; `context_hops`, default 2). The lines are kept in
+  the run as a note step (source `context`, with the facts and runs they came from), which the first message shows
+  under "What's known from earlier work". Runs with `memory_mode` off get nothing; a failed lookup is an event, and
+  the run goes on.
+- **A tool** (phase 2, built): Pingu's `explore_context(about, depth)` returns everything known around a subject
+  or question, best first, with the run each fact came from.
 - **remember and recall** keep their interface; they write and read facts, which are now part of the graph.
 
 ## 8. Decisions (phase 3)
@@ -155,8 +178,8 @@ graph" opens the run's node.
 
 | Phase | Scope | Exit |
 |---|---|---|
-| **1. Structural graph** | Tables, triggers for §4's phase-1 relations, backfill of existing data, `neighbors`, `path`, `lineage`, Studio Graph view | Any run, file or fact can be traced to its sources and neighbors from SQL and Studio |
-| **2. Entities and context** | Resolution (§6), `memory.context`, context at run start, `explore_context` | A run gets relevant prior knowledge it didn't ask for; measured on the memory benchmark |
+| **1. Structural graph** (built) | Tables, triggers for §4's phase-1 relations, backfill of existing data, `neighbors`, `path`, `lineage`, Studio Graph view | Any run, file or fact can be traced to its sources and neighbors from SQL and Studio |
+| **2. Entities and context** (built) | Resolution (§6), `memory.context`, context at run start, `explore_context` | A run gets relevant prior knowledge it didn't ask for; measured on the memory benchmark |
 | **3. Decisions and extraction** | Decision nodes and `informed_by`, background extraction | "Why" questions answered by `lineage` on the refund demo and the research agent |
 
 ## 13. Open questions

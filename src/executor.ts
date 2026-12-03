@@ -4,6 +4,7 @@ import type { CompletionPurpose, ModelProvider, ModelTurn, RunContext, RunRow, S
 import { currentPlan, estimateContextTokens, isTransientModelError, graphChecklist, parsePlanItems, parseReview, planChecklist, planView, renderSteps, renderTodo, STEP_TURNS_DROP, type TodoItem } from './models.js';
 import { MemoryWorker } from './memory.js';
 import { ReuseWorker } from './reuse.js';
+import { EntityWorker } from './entities.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
@@ -245,6 +246,7 @@ export class Executor {
   private deadlines = new Map<string, number>();
   private memory: MemoryWorker;
   private reuse: ReuseWorker;
+  private entities: EntityWorker;
   private embeddings?: EmbeddingWorker;
   /** Vectors of tool and skill descriptions for tool search, per model and version. */
   private toolVectors = new Map<string, number[]>();
@@ -264,6 +266,7 @@ export class Executor {
     this.memory = new MemoryWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
     this.reuse = new ReuseWorker({ db: this.db, id: this.id, model: opts.model, code: this.adapters.code, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+    this.entities = new EntityWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
   }
 
   /** Review finished runs for reuse (agentsql.reuse_reviews): make a tool, skill or agent where one is worth keeping. */
@@ -279,6 +282,11 @@ export class Executor {
   private embedCtx() {
     const w = this.embeddings;
     return w ? { model: w.embedder.id, query: (t: string) => w.query(t) } : undefined;
+  }
+
+  /** Decide pending entity checks of the context graph (whether two entities are one). */
+  async checkEntities(max = 100): Promise<number> {
+    return this.entities.drain(max);
   }
 
   /** Run pending memory extraction jobs (background Gherkin writing by the scope's extractor_model). */
@@ -303,9 +311,11 @@ export class Executor {
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
           const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
+          // the context graph: whether two entities are one (when their names are close, but not that close)
+          const checked = !did && !extracted && !embedded && !reviewed && this.opts.memoryWorker !== false ? await this.entities.drain(1).catch(() => 0) : 0;
           if (failures) this.emit('db_recovered', '', { after_failures: failures });
           failures = 0;
-          if (!did && !extracted && !embedded && !reviewed) await sleep(this.opts.pollMs ?? 200);
+          if (!did && !extracted && !embedded && !reviewed && !checked) await sleep(this.opts.pollMs ?? 200);
         } catch (e) {
           // The database went away (restart, failover, network). Keep polling with backoff instead of
           // dying: runs are durable, and leases let this or another executor pick them up again.
@@ -626,6 +636,7 @@ export class Executor {
   private async loopRun(runId: string): Promise<void> {
     let ctx = await this.context(runId);
     await this.lookupPlan(ctx);
+    await this.lookupContext(ctx);
     const maxTurns = this.opts.maxTurnsPerClaim ?? 50;
     let modelTurns = 0;   // in this claim
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -847,6 +858,31 @@ export class Executor {
 
   private note(ctx: RunContext, kind: string, text: string, meta: Record<string, unknown>) {
     return this.db.query('SELECT agentsql.exec_note($1, $2, $3, $4, $5)', [ctx.run.run_id, this.id, kind, text, JSON.stringify(meta)]);
+  }
+
+  /**
+   * What the context graph knows that bears on the task (agent option context_graph; docs/design/19 §7): looked up
+   * once, before the first model turn, and kept in the run as a note (source 'context'), which the first message
+   * shows. Agent options context_budget (facts, default 12) and context_hops (default 2).
+   */
+  private async lookupContext(ctx: RunContext) {
+    const run = ctx.run; const o = ctx.agent.options ?? {};
+    if (!o.context_graph || run.step_count > 0 || run.memory_mode === 'off') return;
+    if (ctx.steps.some((s) => s.kind === 'note' && (s.args as any)?.source === 'context')) return;
+    const goal = typeof run.input === 'string' ? run.input : JSON.stringify(run.input);
+    try {
+      const meaning = this.embeddings ? await this.embeddings.query(goal) : null;
+      const rows = (await this.db.query(
+        `SELECT line, fact_id, source_run_id FROM memory.context($1, $2::float8[], $3, $4, 5, $5, $6, $7)`,
+        [goal, pgArray(meaning), meaning ? this.embeddings!.embedder.id : null, ctx.agent.memory_scope ?? null,
+         Number(o.context_hops ?? 2), Number(o.context_budget ?? 12), run.tenant_id])).rows;
+      if (!rows.length) return;
+      await this.note(ctx, 'note', rows.map((r: any) => `- ${r.line}`).join('\n'),
+        { source: 'context', facts: rows.map((r: any) => r.fact_id), runs: [...new Set(rows.map((r: any) => r.source_run_id).filter(Boolean))] });
+      this.emit('context_found', run.run_id, { facts: rows.length });
+    } catch (e) {
+      this.emit('context_failed', run.run_id, { error: (e as Error).message });   // the run goes on without it
+    }
   }
 
   private async lookupPlan(ctx: RunContext) {
