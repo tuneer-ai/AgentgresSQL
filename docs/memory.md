@@ -249,8 +249,14 @@ and their own, in every lookup and in Studio:
 ```sql
 SELECT memory.upsert_fact('super_memory', 'Project Falcon', 'deadline', '"March"', p_owner => agentsql.principal());   -- mine
 SELECT memory.upsert_fact('super_memory', 'Billing Service', 'owner', '"Platform team"');                             -- everyone's
-SELECT memory.share_fact('<fact_id>');   -- make one of mine everyone's
+SELECT memory.upsert_fact('super_memory', 'Billing Service', 'on call', '"Arjun"', p_owner => 'platform');            -- my team's
+SELECT memory.share_fact('<fact_id>', NULL, 'platform');   -- one of mine, with my team
+SELECT memory.share_fact('<fact_id>');                     -- with everyone
 ```
+
+Groups come from your directory (`agentsql.principal_groups()`; agentsql-managed fills it). Each person sees what's
+shared, their own and their groups'. When their group's fact differs from everyone's, they see both, labelled, theirs
+first.
 
 Pingu keeps what you say about yourself as yours, and stores facts with `remember` as yours unless they're clearly
 about the work (then shared). What it notices in your conversations is yours. In Studio, your own facts are marked

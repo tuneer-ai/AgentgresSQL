@@ -325,23 +325,36 @@ END $$;
 
 -- The person's own facts about themselves as lines ("name: Mahesh"), oldest first: shown at the start of each of their runs.
 CREATE OR REPLACE FUNCTION workspace.profile_lines(p_tenant text, p_scope text, p_principal text) RETURNS TABLE (line text) LANGUAGE sql STABLE AS $$
-  SELECT f.predicate || ': ' || (f.object #>> '{}') FROM memory.facts f
-   WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL
-   ORDER BY f.valid_from, f.predicate
+  SELECT x.line FROM (
+    SELECT f.predicate || ': ' || (f.object #>> '{}') AS line, f.valid_from AS at, f.predicate AS k FROM memory.facts f
+     WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL
+    UNION ALL   -- their groups (from the directory), for keeping or sharing a fact with one
+    SELECT 'groups: ' || array_to_string(g, ', '), 'infinity', '' FROM (SELECT memory.viewer_groups(p_tenant, p_principal) AS g) y WHERE cardinality(y.g) > 0
+  ) x ORDER BY x.at, x.k
 $$;
 
 -- Share one of the person's own facts (subject and predicate as they were saved) with everyone who uses the agent.
-CREATE OR REPLACE FUNCTION workspace.share_memory(p_tenant text, p_scope text, p_principal text, p_subject text, p_predicate text, p_run uuid)
+DROP FUNCTION IF EXISTS workspace.share_memory(text, text, text, text, text, uuid);
+-- p_with: one of their groups, or NULL for everyone. Their own fact, or their group's (shared more widely).
+CREATE OR REPLACE FUNCTION workspace.share_memory(p_tenant text, p_scope text, p_principal text, p_subject text, p_predicate text, p_run uuid,
+                                                  p_with text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE f memory.facts;
+DECLARE f memory.facts; w text := nullif(btrim(coalesce(p_with, '')), '');
 BEGIN
   PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_principal, 'invoker');
-  SELECT * INTO f FROM memory.facts x WHERE x.tenant_id = p_tenant AND x.scope = p_scope AND x.owner = p_principal AND x.valid_to IS NULL
-     AND memory.entity_key(x.subject) = memory.entity_key(coalesce(p_subject, '')) AND memory.entity_key(x.predicate) = memory.entity_key(coalesce(p_predicate, ''));
-  IF f.fact_id IS NULL THEN RAISE EXCEPTION 'none of this person''s own facts has that subject and predicate (recall shows them)'; END IF;
+  IF lower(w) IN ('everyone', 'all', 'everybody') THEN w := NULL; END IF;
+  SELECT * INTO f FROM memory.facts x WHERE x.tenant_id = p_tenant AND x.scope = p_scope AND x.owner IS NOT NULL AND x.valid_to IS NULL
+     AND memory.sees(x.owner, p_principal, p_tenant) AND x.owner IS DISTINCT FROM w
+     AND memory.entity_key(x.subject) = memory.entity_key(coalesce(p_subject, '')) AND memory.entity_key(x.predicate) = memory.entity_key(coalesce(p_predicate, ''))
+   ORDER BY x.owner = p_principal DESC LIMIT 1;
+  IF f.fact_id IS NULL THEN RAISE EXCEPTION 'none of this person''s own (or their groups'') facts has that subject and predicate (recall shows them)'; END IF;
+  IF w IS NOT NULL AND NOT w = ANY (memory.viewer_groups(p_tenant, p_principal)) THEN
+    RAISE EXCEPTION '% isn''t one of this person''s groups (%)', w, coalesce(nullif(array_to_string(memory.viewer_groups(p_tenant, p_principal), ', '), ''), 'they''re in none');
+  END IF;
   IF f.subject = 'me' THEN RAISE EXCEPTION 'what someone said about themselves stays theirs: save it again with remember, shared, if it''s about the work'; END IF;
-  PERFORM memory.share_fact(f.fact_id, p_run);
-  RETURN jsonb_build_object('shared', f.subject || ' — ' || f.predicate || ': ' || (f.object #>> '{}'), 'seen_by', 'everyone who uses this agent');
+  PERFORM memory.share_fact(f.fact_id, p_run, w);
+  RETURN jsonb_build_object('shared', f.subject || ' — ' || f.predicate || ': ' || (f.object #>> '{}'),
+                            'seen_by', coalesce('the group ' || w, 'everyone who uses this agent'));
 END $$;
 
 -- Pingu's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
@@ -354,7 +367,9 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object(
     -- what the person asking has told you about themselves (only theirs)
     'about_you', coalesce((SELECT jsonb_object_agg(f.predicate, f.object #>> '{}') FROM memory.facts f
-                            WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL), '{}'),
+                            WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL), '{}')
+                 || CASE WHEN cardinality(memory.viewer_groups(p_tenant, p_principal)) > 0
+                         THEN jsonb_build_object('groups', to_jsonb(memory.viewer_groups(p_tenant, p_principal))) ELSE '{}' END,
     'procedures', coalesce((SELECT jsonb_agg(p ORDER BY p.similarity DESC) FROM (
         SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
                round(memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model)::numeric, 2) AS similarity
@@ -363,11 +378,12 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
           AND memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model) >= CASE WHEN p_meaning IS NULL THEN 0.3 ELSE 0.45 END
         ORDER BY 6 DESC LIMIT 3) p), '[]'),
     'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from,
-                                                           'seen_by', CASE WHEN f.owner IS NULL THEN 'everyone' ELSE 'only this person' END)
+                                                           'seen_by', CASE WHEN f.owner IS NULL THEN 'everyone' WHEN f.owner = p_principal THEN 'only this person'
+                                                                           ELSE 'the group ' || f.owner END)
                                         ORDER BY coalesce(n.similarity, 1) DESC, f.subject, f.predicate)
         FROM memory.facts f
         LEFT JOIN memory.nearest(p_tenant, 'fact', p_model, p_meaning, 8, 0.35) n ON n.ref_id = f.fact_id
-        WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.valid_to IS NULL AND memory.sees(f.owner, p_principal) AND f.subject <> 'me'
+        WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.valid_to IS NULL AND memory.sees(f.owner, p_principal, p_tenant) AND f.subject <> 'me'
           AND (n.ref_id IS NOT NULL
                OR (f.subject ILIKE '%' || coalesce(p_subject, '') || '%' AND coalesce(p_subject, '') <> '')
                OR p_question ILIKE '%' || f.subject || '%')), '[]'),
@@ -456,7 +472,7 @@ How you work:
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - The person: what they've told you about themselves is in the task's first message ("About the person you're working with"). When they tell you something about themselves worth knowing next time (their name, role, team, employer, projects, how they like answers), save it with remember_about_user: only they see it. If they ask you to forget it, use forget_about_user. Never save their health, money, passwords, ID numbers or contact details.
-- Memory: what's already known that bears on the task is in its first message ("yours" marks the person's own). Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time. It is the person's own unless you set shared: share only facts about the work that everyone who uses you should know; when unsure, keep it theirs and ask whether to share it (share_memory, once they agree). Never contact details or secrets.
+- Memory: what's already known that bears on the task is in its first message ("yours" marks the person's own). Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time. It is the person's own unless you set shared (facts about the work that everyone who uses you should know) or a group (their team's business: one of the groups in the task's first message); when unsure, keep it theirs and ask whether to share it, and with whom (share_memory, once they agree). Facts marked as a group's are that group's; when a group's or the person's own fact differs from what everyone sees, say both. Never contact details or secrets.
 - Before saying you don't know something the person may have told you, or about a person or earlier work they mention, check recall and search their earlier conversations with search_chats.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
 - Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in Agentgres itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
@@ -622,21 +638,24 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     params: [{ name: 'what', type: 'string', description: 'e.g. employer, or all' }],
     body: `SELECT workspace.forget_about_user(:tenant_id, '${SUPER_MEMORY}', :invoker, :what) AS result` });
   await client.createTool({ name: 'share_memory', kind: 'sql', side_effect: 'write', idempotency: 'natural',
-    description: 'Share one of the person\'s own facts (saved with remember, not shared) with everyone who uses you, when they agree it is team knowledge. '
-      + 'Give its subject and predicate as recall shows them.',
-    params: [{ name: 'subject', type: 'string', description: 'e.g. billing service' }, { name: 'predicate', type: 'string', description: 'e.g. owner' }],
-    body: `SELECT workspace.share_memory(:tenant_id, '${SUPER_MEMORY}', :invoker, :subject, :predicate, :run_id) AS result` });
+    description: 'Share one of the person\'s own facts (or their group\'s) more widely, once they agree: with one of their groups, or with everyone '
+      + 'who uses you. Give its subject and predicate as recall shows them.',
+    params: [{ name: 'subject', type: 'string', description: 'e.g. billing service' }, { name: 'predicate', type: 'string', description: 'e.g. owner' },
+      { name: 'with', type: 'string', required: false, description: 'One of their groups; leave out to share with everyone' }],
+    body: `SELECT workspace.share_memory(:tenant_id, '${SUPER_MEMORY}', :invoker, :subject, :predicate, :run_id, :with) AS result` });
   await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
     description: 'Store a lasting fact for future tasks as subject, predicate, value, e.g. ("billing service", "owner", "payments team"). '
       + 'It is the person\'s own unless shared is true: share facts about the work that everyone who uses you should know (who owns a service, '
-      + 'how a system works, what a term means here); keep anything about the person, their own plans, or said in confidence as theirs. When unsure, '
-      + 'keep it theirs and offer to share it. A new value for the same subject and predicate replaces the old one. Never contact details or secrets.',
+      + 'how a system works, what a term means here), or keep it for one of their groups (group) when it is their team\'s business; keep anything '
+      + 'about the person, their own plans, or said in confidence as theirs. When unsure, keep it theirs and offer to share it. A new value for the same subject and predicate replaces the old one. Never contact details or secrets.',
     params: [{ name: 'subject', type: 'string', description: 'What the fact is about, e.g. billing service' },
       { name: 'predicate', type: 'string', description: 'Which property, e.g. owner, limit, location' },
       { name: 'value', type: 'string', description: 'The value, e.g. payments team' },
-      { name: 'shared', type: 'boolean', required: false, description: 'true: everyone who uses you sees it (facts about the work); false (default): only this person' }],
+      { name: 'shared', type: 'boolean', required: false, description: 'true: everyone who uses you sees it (facts about the work); false (default): only this person' },
+      { name: 'group', type: 'string', required: false, description: 'Keep it for one of the person\'s groups instead (their team; the groups are listed in the task\'s first message)' }],
     body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id'),
-             CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL ELSE workspace.need_run(:invoker, 'invoker') END) AS fact_id` });
+             CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL
+                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END) AS fact_id` });
   // the context graph: everything known around a subject, following what connects it to other things
   await client.createTool({ name: 'explore_context', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'See what is known around a subject: the facts about it and about the things it is connected to (its owner, what it depends on, '

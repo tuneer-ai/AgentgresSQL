@@ -397,9 +397,15 @@ $$;
 
 -- Who a link between two names belongs to: shared when both are; the person whose name it is when one or both are
 -- theirs; '*' (no link) when they belong to different people.
+-- A person inside the other's group: theirs (they see both names; nobody else learns anything).
 CREATE OR REPLACE FUNCTION memory.link_owner(p_a uuid, p_b uuid) RETURNS text LANGUAGE sql STABLE AS $$
-  SELECT CASE WHEN oa IS NULL THEN ob WHEN ob IS NULL THEN oa WHEN oa = ob THEN oa ELSE '*' END
-  FROM (SELECT memory.entity_owner(p_a) AS oa, memory.entity_owner(p_b) AS ob) x
+  SELECT CASE WHEN oa IS NULL THEN ob WHEN ob IS NULL THEN oa WHEN oa = ob THEN oa
+              WHEN oa = '*' OR ob = '*' THEN '*'
+              WHEN oa = ANY (memory.viewer_groups(t, ob)) THEN ob
+              WHEN ob = ANY (memory.viewer_groups(t, oa)) THEN oa
+              ELSE '*' END
+  FROM (SELECT memory.entity_owner(p_a) AS oa, memory.entity_owner(p_b) AS ob,
+               (SELECT n.tenant_id FROM memory.nodes n WHERE n.node_id = p_a) AS t) x
 $$;
 
 CREATE OR REPLACE FUNCTION memory.resolve_entity(p_node uuid, p_model text) RETURNS int LANGUAGE plpgsql AS $$
@@ -567,7 +573,7 @@ BEGIN
     -- facts close in meaning: their subjects
     SELECT e.dst, x.similarity FROM memory.nearest(t, 'fact', p_model, p_vector, greatest(p_k, 1), 0.5) x
       JOIN memory.nodes fn ON fn.tenant_id = t AND fn.kind = 'fact' AND fn.ref = x.ref_id::text
-      JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about' AND e.valid_to IS NULL AND memory.sees(e.owner, v)
+      JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about' AND e.valid_to IS NULL AND memory.sees(e.owner, v, t)
   ),
   walk(node_id, s, hops, seen) AS (
     SELECT sd.node_id, max(sd.s), 0, ARRAY[sd.node_id] FROM seeds sd GROUP BY sd.node_id
@@ -578,7 +584,7 @@ BEGIN
     FROM walk w
     JOIN memory.edges e ON (e.src = w.node_id OR e.dst = w.node_id) AND e.valid_to IS NULL AND NOT e.rel = ANY (memory.structural_rels())
                         AND (e.props->>'method' IS DISTINCT FROM 'extraction' OR p_scope IS NULL OR e.props->>'scope' = p_scope)
-                        AND memory.sees(e.owner, v)
+                        AND memory.sees(e.owner, v, t)
     CROSS JOIN LATERAL (SELECT CASE WHEN e.src = w.node_id THEN e.dst ELSE e.src END AS nx) z
     JOIN memory.nodes n2 ON n2.node_id = z.nx AND n2.kind = 'entity'
     WHERE (w.hops < least(greatest(coalesce(p_hops, 2), 0), 3) OR e.rel = 'same_as')
@@ -587,12 +593,13 @@ BEGIN
   reached AS (SELECT w.node_id, max(w.s) AS s, min(w.hops) AS h FROM walk w GROUP BY w.node_id),
   known AS (
     SELECT f.*, r.h, n.name AS ename,
-           r.s * f.confidence::float8 * (0.8 + 0.2 / (1 + extract(epoch FROM (now() - f.valid_from)) / 2592000.0)) AS sc
+           r.s * f.confidence::float8 * (0.8 + 0.2 / (1 + extract(epoch FROM (now() - f.valid_from)) / 2592000.0))
+             * CASE WHEN f.owner IS NULL THEN 1 WHEN f.owner = v THEN 1.06 ELSE 1.03 END AS sc   -- the more specific first, for this person
     FROM reached r
     JOIN memory.nodes n ON n.node_id = r.node_id
-    JOIN memory.edges a ON a.dst = r.node_id AND a.rel = 'about' AND a.valid_to IS NULL AND memory.sees(a.owner, v)
+    JOIN memory.edges a ON a.dst = r.node_id AND a.rel = 'about' AND a.valid_to IS NULL AND memory.sees(a.owner, v, t)
     JOIN memory.nodes fn ON fn.node_id = a.src AND fn.kind = 'fact'
-    JOIN memory.facts f ON f.fact_id = fn.ref::uuid AND f.valid_to IS NULL AND (p_scope IS NULL OR f.scope = p_scope) AND memory.sees(f.owner, v)
+    JOIN memory.facts f ON f.fact_id = fn.ref::uuid AND f.valid_to IS NULL AND (p_scope IS NULL OR f.scope = p_scope) AND memory.sees(f.owner, v, t)
   ),
   -- what background extraction noticed between reached entities (phase 3): weaker than what was stated, and said so
   noticed AS (
@@ -602,7 +609,7 @@ BEGIN
            CASE WHEN e.src = r.node_id THEN a.name ELSE b.name END AS ename, r.h, e.source_run_id, e.valid_from
     FROM reached r
     JOIN memory.edges e ON (e.src = r.node_id OR e.dst = r.node_id) AND e.valid_to IS NULL AND e.props->>'method' = 'extraction'
-                        AND e.rel <> 'mentions' AND (p_scope IS NULL OR e.props->>'scope' = p_scope) AND memory.sees(e.owner, v)
+                        AND e.rel <> 'mentions' AND (p_scope IS NULL OR e.props->>'scope' = p_scope) AND memory.sees(e.owner, v, t)
     JOIN memory.nodes a ON a.node_id = e.src AND a.kind = 'entity'
     JOIN memory.nodes b ON b.node_id = e.dst AND b.kind = 'entity'
   )
@@ -610,9 +617,9 @@ BEGIN
     -- one line per statement: the shared one when someone also has it as their own
     SELECT DISTINCT ON (memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object)
            k.subject || ' — ' || replace(k.predicate, '_', ' ') || ': ' || (k.object #>> '{}') || ' (since ' || to_char(k.valid_from, 'YYYY-MM-DD')
-             || CASE WHEN k.owner IS NOT NULL THEN ', yours' ELSE '' END || ')' AS line,
+             || CASE WHEN k.owner IS NULL THEN '' WHEN k.owner = v THEN ', yours' ELSE ', ' || k.owner || '''s' END || ')' AS line,
            k.sc, k.fact_id, k.ename, k.h, k.source_run_id, k.valid_from
-    FROM known k ORDER BY memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object, k.owner IS NULL DESC, k.sc DESC
+    FROM known k ORDER BY memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object, k.owner IS NULL DESC, k.owner = v, k.sc DESC
   ) x
   UNION ALL
   SELECT y.line, y.sc, NULL::uuid, y.ename, y.h, y.source_run_id, y.valid_from FROM (
@@ -1096,21 +1103,24 @@ END $$;
 
 -- Share a link someone has as their own (what extraction noticed in their work): it becomes shared, or, when the
 -- same link is already shared, theirs ends. Its owner, an executor for a run they started, or an ADMIN.
-CREATE OR REPLACE FUNCTION memory.share_edge(p_edge uuid, p_run uuid DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DROP FUNCTION IF EXISTS memory.share_edge(uuid, uuid);
+-- p_to: a group to share it with (one they're in), or NULL for everyone.
+CREATE OR REPLACE FUNCTION memory.share_edge(p_edge uuid, p_run uuid DEFAULT NULL, p_to text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE e memory.edges; got uuid;
 BEGIN
   SELECT * INTO e FROM memory.edges WHERE edge_id = p_edge AND valid_to IS NULL
      AND (tenant_id = agentsql.tenant() OR (p_run IS NOT NULL AND agentsql.trusted()));
   IF e.edge_id IS NULL THEN PERFORM agentsql.raise('MEM203', 'no current link with that id'); END IF;
-  IF e.owner IS NULL THEN RETURN e.edge_id; END IF;
+  IF e.owner IS NULL OR e.owner IS NOT DISTINCT FROM p_to THEN RETURN e.edge_id; END IF;
   PERFORM memory.require_owner(e.owner, p_run);
+  IF p_to IS NOT NULL THEN PERFORM memory.require_owner(p_to, p_run); END IF;
   SELECT x.edge_id INTO got FROM memory.edges x
-   WHERE x.tenant_id = e.tenant_id AND x.src = e.src AND x.rel = e.rel AND x.dst = e.dst AND x.owner IS NULL AND x.valid_to IS NULL;
+   WHERE x.tenant_id = e.tenant_id AND x.src = e.src AND x.rel = e.rel AND x.dst = e.dst AND x.owner IS NOT DISTINCT FROM p_to AND x.valid_to IS NULL;
   IF got IS NOT NULL THEN
     UPDATE memory.edges SET valid_to = clock_timestamp() WHERE edge_id = e.edge_id;
     RETURN got;
   END IF;
-  UPDATE memory.edges SET owner = NULL, props = props || jsonb_build_object('shared_by', e.owner, 'shared_at', clock_timestamp())
+  UPDATE memory.edges SET owner = p_to, props = props || jsonb_build_object('shared_by', e.owner, 'shared_at', clock_timestamp())
    WHERE edge_id = e.edge_id;
   RETURN e.edge_id;
 END $$;

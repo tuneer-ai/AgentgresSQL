@@ -161,7 +161,29 @@ or said in a private conversation, could come back in someone else's answer. Fac
   one person's conversations stays theirs; two names are linked `same_as` only when the link shows nobody anything
   new (`memory.link_owner`).
 
-Not yet: an organization layer read by every agent of the tenant, across scopes.
+**Groups.** An owner can be a group as well as a person: `agentsql.principal_groups()` says who is in which (none in
+AgentSQL itself; a directory's, with agentsql-managed). Each person sees what's shared, their own, and their groups'
+(`memory.sees`), so the layers are whatever the directory has: me, my team, my department, everyone who uses the
+agent.
+
+- **Keeping a fact for a group:** a member, an executor for a run a member started, or an ADMIN
+  (`memory.require_owner`). In a run, only the person who started it counts, not the executor's own database user.
+- **Sharing widens step by step:** `memory.share_fact(fact, run, to)` and `memory.share_edge(edge, run, to)` share
+  with a group the person is in, or with everyone (`to` NULL). A member may share their group's fact with everyone.
+- **Clashes aren't settled silently:** supersession is per owner, so a group's fact and everyone's can differ. Both
+  are shown, labelled (`memory.context`: "(since …, platform's)"; `recall`: `seen_by`), and the more specific ranks
+  first for the person (theirs, then their group's, then everyone's). The same statement held at several levels is
+  shown once, as everyone's.
+- **Links between names:** two names are linked `same_as` when they're shared, the same owner's, or one is a
+  person's and the other a group they're in (then the link is the person's); never across different groups or people
+  (`memory.link_owner`).
+- **Speed:** a person's groups are looked up once per transaction (`memory.viewer_groups`), so a change in the
+  directory shows on the next read.
+- **Pingu:** the task's first message lists the person's groups; `remember` takes a `group` (their team's business),
+  and `share_memory` takes `with` (a group, or everyone).
+
+Not yet: an organization layer read by every agent of the tenant, across scopes. Owner decides who sees a fact;
+scope decides which agent's memory it's in, so that is a separate step.
 
 ## 9. External events and log mining
 - System logs and other events land in `agentsql.events` (topic, payload/payload_ref) via ingestion connectors.
