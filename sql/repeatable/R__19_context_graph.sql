@@ -259,8 +259,11 @@ $$;
 -- that visits each node once, so a busy graph costs what it returns. Only edges holding now, or at p_at. Tools,
 -- skills and agents are shown but not walked through (that two runs called run_python doesn't relate them), unless
 -- one is where the walk starts.
+DROP FUNCTION IF EXISTS memory.neighbors(uuid, int, text[], text, timestamptz, int);
+DROP FUNCTION IF EXISTS memory.view_edges(uuid, timestamptz);
+DROP FUNCTION IF EXISTS memory.graph_view(uuid, int, timestamptz, int);
 CREATE OR REPLACE FUNCTION memory.neighbors(p_node uuid, p_depth int DEFAULT 1, p_rels text[] DEFAULT NULL, p_direction text DEFAULT 'both',
-                                            p_at timestamptz DEFAULT NULL, p_limit int DEFAULT 200)
+                                            p_at timestamptz DEFAULT NULL, p_limit int DEFAULT 200, p_except text[] DEFAULT NULL)
 RETURNS TABLE (depth int, edge_id uuid, src uuid, rel text, dst uuid, node_id uuid, kind text, ref text, name text, props jsonb,
                confidence numeric, source_run_id uuid, source_step_id uuid, valid_from timestamptz, valid_to timestamptz)
 LANGUAGE plpgsql STABLE AS $$
@@ -277,7 +280,7 @@ BEGIN
       JOIN memory.nodes nx ON nx.node_id = CASE WHEN e.src = cur.node_id THEN e.dst ELSE e.src END
       WHERE ((p_direction IN ('both', 'out') AND e.src = ANY (frontier)) OR (p_direction IN ('both', 'in') AND e.dst = ANY (frontier)))
         AND (cur.node_id = p_node OR cur.kind NOT IN ('tool', 'skill', 'agent'))
-        AND (p_rels IS NULL OR e.rel = ANY (p_rels))
+        AND (p_rels IS NULL OR e.rel = ANY (p_rels)) AND (p_except IS NULL OR NOT e.rel = ANY (p_except))
         AND CASE WHEN p_at IS NULL THEN e.valid_to IS NULL ELSE e.valid_from <= p_at AND (e.valid_to IS NULL OR e.valid_to > p_at) END
         AND NOT nx.node_id = ANY (seen)
         AND memory.graph_visible(nx)
@@ -608,7 +611,7 @@ END $$;
 -- (an action that changes something, a delegation, its answer, a change of plan); the person's answer to its question.
 -- Safe to call again: nodes and edges that exist are kept.
 CREATE OR REPLACE FUNCTION memory.graph_decide(p_step uuid) RETURNS int LANGUAGE plpgsql AS $$
-DECLARE s agentsql.steps; sn uuid; d uuid; pr jsonb; n int := 0; fx text; agent text; asker text;
+DECLARE s agentsql.steps; sn uuid; d uuid; pr jsonb; n int := 0; fx text; agent text; asker text; tgt text; label text;
 BEGIN
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   IF s.step_id IS NULL OR s.status = 'proposed' THEN RETURN 0; END IF;
@@ -642,13 +645,27 @@ BEGIN
   IF s.kind IN ('subagent', 'output') OR s.tool_name = 'update_plan' OR fx = 'write'
      OR s.tool_name IN ('build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector') THEN
     sn := coalesce(sn, memory.gnode_step(s.step_id));
-    d := memory.gnode(s.tenant_id, 'decision', s.step_id || ':act',
-      CASE WHEN s.kind = 'output' THEN 'gave its answer' WHEN s.kind = 'subagent' THEN 'delegated to ' || s.tool_name
-           WHEN s.tool_name = 'update_plan' THEN 'changed its plan' ELSE 'called ' || s.tool_name END
-        || CASE WHEN s.status = 'failed' THEN ' (failed)' ELSE '' END,
+    -- what it acted on: the file it saved (where it was saved), or what it was asked to save
+    tgt := coalesce(
+      CASE WHEN jsonb_typeof(s.result) = 'array' THEN s.result->0->>'path' END,
+      s.result->>'saved',
+      (SELECT string_agg(x->>'path', ', ') FROM (SELECT x FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.result->'files_saved') = 'array'
+                                                     THEN s.result->'files_saved' END) x LIMIT 3) y),
+      s.args->>'path', s.args->>'save_as');
+    label := CASE WHEN s.kind = 'output' THEN 'gave its answer' WHEN s.kind = 'subagent' THEN 'delegated to ' || s.tool_name
+             WHEN s.tool_name = 'update_plan' THEN 'changed its plan'
+             WHEN s.tool_name = 'write_file' AND tgt IS NOT NULL THEN 'wrote ' || tgt
+             WHEN s.tool_name = 'edit_file' AND tgt IS NOT NULL THEN 'edited ' || tgt
+             WHEN s.tool_name = 'run_python' THEN 'ran Python' || coalesce(', saving ' || tgt, '')
+             WHEN s.tool_name = 'remember' THEN 'remembered ' || coalesce(s.args->>'subject', '') || coalesce(' — ' || (s.args->>'predicate'), '')
+             ELSE 'called ' || s.tool_name || coalesce(' (' || tgt || ')', '') END
+             || CASE WHEN s.status = 'failed' THEN ' (failed)' ELSE '' END;
+    d := memory.gnode(s.tenant_id, 'decision', s.step_id || ':act', label,
       jsonb_build_object('what', CASE WHEN s.kind = 'output' THEN 'answer_given' WHEN s.tool_name = 'update_plan' THEN 'plan' ELSE 'act' END,
                          'by', 'agent:' || agent, 'tool', s.tool_name, 'args', left(s.args::text, 1000), 'thought', left(s.thought, 1000),
-                         'failed', s.status = 'failed', 'run_id', s.run_id));
+                         'failed', s.status = 'failed', 'run_id', s.run_id, 'target', tgt));
+    UPDATE memory.nodes SET name = left(label, 300), props = props || jsonb_build_object('target', tgt)   -- named before it said (v1)
+     WHERE node_id = d AND (name IS DISTINCT FROM left(label, 300) OR NOT props ? 'target');
     PERFORM memory.gedge(s.tenant_id, sn, 'decided', d, s.run_id, s.step_id, '{}', 1, s.created_at);
     PERFORM memory.graph_informed_by(d, s);
     n := n + 1;
@@ -891,3 +908,146 @@ CREATE OR REPLACE FUNCTION memory.fail_graph_extraction(p_id uuid, p_worker text
          cost_usd = cost_usd + coalesce(p_cost, 0), lease_until = NULL
    WHERE extraction_id = p_id AND worker = p_worker AND status = 'running'
 $$;
+
+-- ================================================================ the knowledge view (19 §10)
+-- What a person looks at by default: the things agents know about and what they made, not how they worked. Steps
+-- are folded into their runs; tools, skills, agents, decisions and fact nodes are left out (a fact is its edge
+-- between two entities); "informed by" is shown as text (memory.why), never drawn.
+
+-- A node's label for people: a run by its goal, a conversation by its current title.
+CREATE OR REPLACE FUNCTION memory.node_label(n memory.nodes) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT CASE n.kind
+    WHEN 'run' THEN coalesce((SELECT '“' || left(regexp_replace(CASE WHEN jsonb_typeof(r.input) = 'string' THEN r.input #>> '{}' ELSE r.input::text END,
+                                                   '\s+', ' ', 'g'), 60) || '”' FROM agentsql.runs r WHERE r.run_id = n.ref::uuid), n.name)
+    WHEN 'thread' THEN coalesce((SELECT t.title FROM agentsql.threads t WHERE t.thread_id = n.ref::uuid), n.name)
+    ELSE n.name END
+$$;
+
+CREATE OR REPLACE FUNCTION memory.edge_at(e memory.edges, p_at timestamptz) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN p_at IS NULL THEN e.valid_to IS NULL ELSE e.valid_from <= p_at AND (e.valid_to IS NULL OR e.valid_to > p_at) END
+$$;
+
+-- A step stands for its run in the knowledge view.
+CREATE OR REPLACE FUNCTION memory.lift(p_node uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
+  SELECT coalesce((SELECT e.dst FROM memory.edges e JOIN memory.nodes s ON s.node_id = e.src AND s.kind = 'step'
+                    WHERE e.src = p_node AND e.rel = 'step_of' LIMIT 1), p_node)
+$$;
+
+-- Where the knowledge view centers for a node: a step or decision on its run, a fact on its subject; null for a
+-- tool, skill or agent (only the activity view says anything about those).
+CREATE OR REPLACE FUNCTION memory.view_center(p_node uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
+  SELECT CASE n.kind
+    WHEN 'step' THEN memory.lift(n.node_id)
+    WHEN 'decision' THEN (SELECT memory.lift(e.src) FROM memory.edges e WHERE e.dst = n.node_id AND e.rel = 'decided' LIMIT 1)
+    WHEN 'fact' THEN coalesce((SELECT e.dst FROM memory.edges e WHERE e.src = n.node_id AND e.rel = 'about' ORDER BY e.valid_to IS NULL DESC LIMIT 1), n.node_id)
+    WHEN 'tool' THEN NULL WHEN 'skill' THEN NULL WHEN 'agent' THEN NULL
+    ELSE n.node_id END
+  FROM memory.nodes n WHERE n.node_id = p_node
+$$;
+
+-- The knowledge view's edges at one node (as of p_at): between entities, what they say about each other (stated
+-- facts, what extraction noticed, same_as); a run made a file, learned about an entity, mentions one; a run is in
+-- a conversation or under another run; a file is attached to a conversation, mentions an entity.
+CREATE OR REPLACE FUNCTION memory.view_edges(p_node uuid, p_at timestamptz DEFAULT NULL)
+RETURNS TABLE (src uuid, rel text, dst uuid, confidence numeric, source_run_id uuid, valid_from timestamptz, valid_to timestamptz, noticed boolean)
+LANGUAGE sql STABLE AS $$
+  WITH me AS (SELECT * FROM memory.nodes WHERE node_id = p_node),
+  -- a run's steps (for a run), or nothing
+  steps AS (SELECT e.src AS s FROM me JOIN memory.edges e ON e.dst = me.node_id AND e.rel = 'step_of' WHERE me.kind = 'run'),
+  raw AS (
+    -- entity: to other entities
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' AS noticed FROM me
+      JOIN memory.edges e ON (e.src = me.node_id OR e.dst = me.node_id) AND memory.edge_at(e, p_at)
+      JOIN memory.nodes o ON o.node_id = CASE WHEN e.src = me.node_id THEN e.dst ELSE e.src END AND o.kind = 'entity'
+     WHERE me.kind = 'entity' AND NOT e.rel = ANY (memory.structural_rels())
+    UNION ALL   -- entity: who mentions it (a step as its run)
+    SELECT memory.lift(e.src), 'mentions', me.node_id, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+      JOIN memory.edges e ON e.dst = me.node_id AND e.rel = 'mentions' AND memory.edge_at(e, p_at) WHERE me.kind = 'entity'
+    UNION ALL   -- entity: the runs that learned something about it (a fact stated in one of its steps)
+    SELECT memory.lift(a.src), 'learned', me.node_id, ab.confidence, ab.source_run_id, ab.valid_from, ab.valid_to, false FROM me
+      JOIN memory.edges ab ON ab.dst = me.node_id AND ab.rel = 'about' AND memory.edge_at(ab, p_at)
+      JOIN memory.edges a ON a.dst = ab.src AND a.rel = 'asserted' WHERE me.kind = 'entity'
+    UNION ALL   -- file: the runs that made it
+    SELECT memory.lift(e.src), 'made', me.node_id, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+      JOIN memory.edges e ON e.dst = me.node_id AND e.rel = 'wrote' AND memory.edge_at(e, p_at) WHERE me.kind = 'file'
+    UNION ALL   -- file: attached to a conversation; what it mentions
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+      JOIN memory.edges e ON e.src = me.node_id AND e.rel IN ('attached_to', 'mentions') AND memory.edge_at(e, p_at) WHERE me.kind = 'file'
+    UNION ALL   -- run: its conversation, parent and sub-runs
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+      JOIN memory.edges e ON (e.src = me.node_id OR e.dst = me.node_id) AND e.rel IN ('in_thread', 'subrun_of') AND memory.edge_at(e, p_at) WHERE me.kind = 'run'
+    UNION ALL   -- run: the files its steps made
+    SELECT me.node_id, 'made', e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me CROSS JOIN steps
+      JOIN memory.edges e ON e.src = steps.s AND e.rel = 'wrote' AND memory.edge_at(e, p_at)
+    UNION ALL   -- run: what its steps learned about
+    SELECT me.node_id, 'learned', ab.dst, ab.confidence, ab.source_run_id, ab.valid_from, ab.valid_to, false FROM me CROSS JOIN steps
+      JOIN memory.edges a ON a.src = steps.s AND a.rel = 'asserted'
+      JOIN memory.edges ab ON ab.src = a.dst AND ab.rel = 'about' AND memory.edge_at(ab, p_at)
+    UNION ALL   -- run: what it or its steps mention
+    SELECT me.node_id, 'mentions', e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+      JOIN memory.edges e ON (e.src = me.node_id OR e.src IN (SELECT s FROM steps)) AND e.rel = 'mentions' AND memory.edge_at(e, p_at)
+     WHERE me.kind = 'run'
+    UNION ALL   -- conversation: its runs and attachments
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+      JOIN memory.edges e ON e.dst = me.node_id AND e.rel IN ('in_thread', 'attached_to') AND memory.edge_at(e, p_at) WHERE me.kind = 'thread'
+  )
+  SELECT r.src, r.rel, r.dst, max(r.confidence), (array_agg(r.source_run_id ORDER BY r.valid_from DESC))[1], min(r.valid_from),
+         CASE WHEN bool_or(r.valid_to IS NULL) THEN NULL ELSE max(r.valid_to) END, bool_and(coalesce(r.noticed, false))
+  FROM raw r WHERE r.src IS NOT NULL AND r.dst IS NOT NULL AND r.src <> r.dst
+  GROUP BY r.src, r.rel, r.dst
+$$;
+
+-- The knowledge view around a node, breadth-first to p_depth (3 at most): rows like memory.neighbors', with the
+-- nodes' labels for people. Center it with memory.view_center.
+CREATE OR REPLACE FUNCTION memory.graph_view(p_node uuid, p_depth int DEFAULT 1, p_at timestamptz DEFAULT NULL, p_limit int DEFAULT 80)
+RETURNS TABLE (depth int, edge_id uuid, src uuid, rel text, dst uuid, node_id uuid, kind text, ref text, name text, props jsonb,
+               confidence numeric, source_run_id uuid, valid_from timestamptz, valid_to timestamptz, noticed boolean)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE seen uuid[]; frontier uuid[]; nxt uuid[]; d int := 0; got int := 0; lim int := least(coalesce(p_limit, 80), 300); f uuid; r record; nx memory.nodes;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM memory.nodes n WHERE n.node_id = p_node AND memory.graph_visible(n)) THEN RETURN; END IF;
+  seen := ARRAY[p_node]; frontier := ARRAY[p_node];
+  WHILE d < least(greatest(coalesce(p_depth, 1), 1), 3) AND cardinality(frontier) > 0 AND got < lim LOOP
+    d := d + 1; nxt := ARRAY[]::uuid[];
+    FOREACH f IN ARRAY frontier LOOP
+      FOR r IN SELECT v.* FROM memory.view_edges(f, p_at) v ORDER BY v.rel = 'mentions', v.valid_from DESC LOOP
+        EXIT WHEN got >= lim;
+        SELECT * INTO nx FROM memory.nodes WHERE memory.nodes.node_id = CASE WHEN r.src = f THEN r.dst ELSE r.src END;
+        CONTINUE WHEN nx.node_id IS NULL OR nx.node_id = ANY (seen) OR nx.kind NOT IN ('entity', 'file', 'run', 'thread') OR NOT memory.graph_visible(nx);
+        depth := d; edge_id := md5(r.src::text || r.rel || r.dst::text)::uuid; src := r.src; rel := r.rel; dst := r.dst;
+        node_id := nx.node_id; kind := nx.kind; ref := nx.ref; name := memory.node_label(nx); props := nx.props;
+        confidence := r.confidence; source_run_id := r.source_run_id; valid_from := r.valid_from; valid_to := r.valid_to; noticed := r.noticed;
+        RETURN NEXT;
+        got := got + 1; seen := seen || nx.node_id; nxt := nxt || nx.node_id;
+      END LOOP;
+    END LOOP;
+    frontier := nxt;
+  END LOOP;
+END $$;
+
+-- Where to start: the most connected entities, the latest facts, the latest files (the caller's tenant, what they
+-- may see).
+CREATE OR REPLACE FUNCTION memory.graph_overview(p_limit int DEFAULT 12) RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT jsonb_build_object(
+    'entities', coalesce((SELECT jsonb_agg(x ORDER BY x.degree DESC, x.name) FROM (
+        SELECT n.node_id, n.kind, n.ref, n.name, count(e.edge_id)::int AS degree FROM memory.nodes n
+        JOIN memory.edges e ON (e.src = n.node_id OR e.dst = n.node_id) AND e.valid_to IS NULL AND e.rel NOT IN ('same_as')
+         AND (NOT e.rel = ANY (memory.structural_rels()) OR e.rel IN ('mentions', 'about'))
+        WHERE n.tenant_id = agentsql.tenant() AND n.kind = 'entity' GROUP BY n.node_id ORDER BY count(e.edge_id) DESC, n.name LIMIT p_limit) x), '[]'),
+    'facts', coalesce((SELECT jsonb_agg(x ORDER BY x.valid_from DESC) FROM (
+        SELECT f.fact_id, f.subject || ' — ' || replace(f.predicate, '_', ' ') || ': ' || (f.object #>> '{}') AS line, f.valid_from,
+               (SELECT e.dst FROM memory.nodes fn JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about'
+                 WHERE fn.tenant_id = f.tenant_id AND fn.kind = 'fact' AND fn.ref = f.fact_id::text LIMIT 1) AS node_id
+        FROM memory.facts f WHERE f.tenant_id = agentsql.tenant() AND f.valid_to IS NULL ORDER BY f.valid_from DESC LIMIT p_limit) x), '[]'),
+    'files', coalesce((SELECT jsonb_agg(x ORDER BY x.created_at DESC) FROM (
+        SELECT n.node_id, n.kind, n.ref, n.name, n.props, n.created_at FROM memory.nodes n
+        WHERE n.tenant_id = agentsql.tenant() AND n.kind = 'file' AND memory.graph_visible(n) ORDER BY n.created_at DESC LIMIT p_limit) x), '[]'))
+$$;
+
+-- Decisions named before they said what they acted on ("called edit_file"): named again, once.
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT DISTINCT split_part(n.ref, ':', 1)::uuid AS step_id FROM memory.nodes n
+            WHERE n.kind = 'decision' AND n.props->>'what' = 'act' AND NOT n.props ? 'target' LOOP
+    BEGIN PERFORM memory.graph_decide(r.step_id); EXCEPTION WHEN OTHERS THEN NULL; END;
+  END LOOP;
+END $$;

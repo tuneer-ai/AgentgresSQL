@@ -102,9 +102,12 @@ steps, facts, feed posts and workspace files are recorded; queries see the calle
 |---|---|
 | `memory.graph_node(kind, ref)` → uuid | A node by kind (`thread`, `run`, `step`, `tool`, `skill`, `agent`, `file`, `fact`, `entity`) and reference: a run_id, a tool's name, an entity's name, `workspace_id:path` for a file |
 | `memory.graph_search(text, kinds, limit)` | Nodes whose name matches, exact entity matches first: node_id, kind, ref, name, props, degree |
-| `memory.neighbors(node, depth, rels, direction, at, limit)` | Breadth-first, up to 4 hops: depth, the edge (rel, src, dst, confidence, source_run_id, source_step_id, valid_from, valid_to) and the node it reaches. Edges holding now, or at `at`. Tools, skills and agents aren't walked through unless the walk starts there |
+| `memory.neighbors(node, depth, rels, direction, at, limit, except)` | Breadth-first, up to 4 hops: depth, the edge (rel, src, dst, confidence, source_run_id, source_step_id, valid_from, valid_to) and the node it reaches. Edges holding now, or at `at`. Tools, skills and agents aren't walked through unless the walk starts there |
 | `memory.path(from, to, max)` | The shortest path (up to 6 hops), one row per edge |
 | `memory.lineage(node, max)` | Where a node came from: the steps that wrote or asserted it, their runs, parent runs and conversations; for an entity, its facts; for a decision, its step and what informed it |
+| `memory.graph_view(node, depth, at, limit)` | The knowledge view around a node: entities and how they relate, files, runs (steps folded in), conversations; rows like `neighbors`, with `noticed` for what extraction noticed. Center it with `memory.view_center(node)` |
+| `memory.graph_overview(limit)` | Where to start: the most connected entities, the latest facts, the latest files |
+| `memory.node_label(node)` | A node's name for people: a run by its goal, a conversation by its title |
 | `memory.why(node, limit)` | Why a step, file, fact, run or decision came about: each decision behind it (decision, what, decided_by, made_at) with what informed it (informed_by, informed_kind, seq, detail: the goal or a result excerpt) |
 | `memory.graph_decide(step)` / `memory.graph_backfill_decisions()` | Record a step's decisions (a policy's outcome, an action, a delegation, the answer, a plan change, the person's answer); triggers call it. The backfill adds those recorded before |
 | `memory.graph_extractions` / `claim_graph_extraction` / `apply_graph_extraction` / `fail_graph_extraction` | Background extraction (agent option `graph_extraction`): one job per succeeded run, its status and `found`; the worker's protocol (the executor runs it) |

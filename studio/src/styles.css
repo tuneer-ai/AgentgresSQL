@@ -821,3 +821,12 @@ button.ai-head:hover { background: var(--hover); }
 .graph-decision { border-left: 3px solid #ef4444; padding: 6px 12px; margin: 8px 0; background: var(--panel); border-radius: 0 var(--r) var(--r) 0; }
 .graph-decision ul { margin: 6px 0 0; padding-left: 18px; }
 .graph-why-detail { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
+
+.graph-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; margin-top: 16px; }
+.graph-overview h3 { margin: 0 0 2px; }
+.graph-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.graph-facts { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.graph-facts .link-btn { text-align: left; font-weight: 400; color: var(--text); }
+.graph-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.graph-arrow { fill: var(--muted, #8b93a7); }
+.graph-edge.unsure { stroke-dasharray: 4 3; }
