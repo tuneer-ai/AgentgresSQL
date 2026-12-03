@@ -265,7 +265,8 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 | Read, write, edit and list files for the task | SQL tools over a `workspace.files` table, keyed by the conversation (or the task's root run), so later messages and subagents share them. Attachments are under `uploads/` and are never changed; everything it makes goes under `outputs/`, and a file an earlier message made is never overwritten: the new one gets a name of its own (`report-2.docx`) |
 | Run Python | A code tool (standard library only, no network or files) |
 | Search the web and read pages | HTTP tools: [SearXNG](https://docs.searxng.org/), the free open-source search engine you run yourself (`deploy/searxng`, no API key), and a fetch that takes the URL as its argument |
-| Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`) |
+| Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`), shared by everyone who uses it |
+| Know who it's working with | `remember_about_user` / `forget_about_user` over `workspace.profile`, kept per person (the run's invoker) and shown at the start of each of their tasks (the agent option `about_user_sql`); never contact details, ID numbers or secrets |
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
 | Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |
 | Write tools when it needs the same calculation again, and reuse ones other agents wrote | The `build_tools` option: Python or JavaScript tools in the sandbox, registered in the tools catalog and posted to the feed with how they were used. Any agent's run finds them by meaning with `search_feed`, under the same gate, policies and grants |

@@ -288,12 +288,71 @@ BEGIN
   RETURN QUERY SELECT f.path, workspace.size(f), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
 END $$;
 
+-- What each person has told the agent about themselves (their name, role, employer, how they like answers), kept
+-- for them alone: keyed by the person who sent the message (the run's invoker), never shared with others who use
+-- the same agent, unlike the facts in its memory scope.
+CREATE TABLE IF NOT EXISTS workspace.profile (
+  tenant_id  text NOT NULL,
+  principal  text NOT NULL,
+  key        text NOT NULL,          -- what it is, normalized ("name", "role", "employer")
+  label      text NOT NULL,          -- as they said it
+  value      text NOT NULL,
+  run_id     uuid,
+  step_id    uuid,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, principal, key)
+);
+
+CREATE OR REPLACE FUNCTION workspace.remember_about_user(p_tenant text, p_principal text, p_what text, p_value text, p_run uuid, p_step uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE k text := memory.entity_key(coalesce(p_what, ''));
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_principal, 'invoker');
+  IF k = '' OR coalesce(btrim(p_value), '') = '' THEN RAISE EXCEPTION 'give what it is (e.g. name, role, employer) and its value'; END IF;
+  IF length(p_what) > 60 OR length(p_value) > 500 THEN RAISE EXCEPTION 'keep it short: what (60 characters) and value (500)'; END IF;
+  IF agentsql.contains_pii(p_value) OR agentsql.contains_secret(p_value) OR agentsql.contains_secret(p_what) THEN
+    RAISE EXCEPTION 'not saved: it looks like an email address, an ID or card number, or a password, which memory never keeps';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM workspace.profile WHERE tenant_id = p_tenant AND principal = p_principal AND key = k)
+     AND (SELECT count(*) FROM workspace.profile WHERE tenant_id = p_tenant AND principal = p_principal) >= 50 THEN
+    RAISE EXCEPTION 'already 50 things saved about this person: replace or forget one first';
+  END IF;
+  INSERT INTO workspace.profile (tenant_id, principal, key, label, value, run_id, step_id)
+  VALUES (p_tenant, p_principal, k, btrim(p_what), btrim(p_value), p_run, p_step)
+  ON CONFLICT (tenant_id, principal, key) DO UPDATE SET label = EXCLUDED.label, value = EXCLUDED.value, run_id = EXCLUDED.run_id,
+    step_id = EXCLUDED.step_id, updated_at = clock_timestamp();
+  RETURN jsonb_build_object('saved', btrim(p_what), 'value', btrim(p_value), 'seen_by', 'only this person');
+END $$;
+
+CREATE OR REPLACE FUNCTION workspace.forget_about_user(p_tenant text, p_principal text, p_what text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE n int;
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_principal, 'invoker');
+  IF lower(btrim(coalesce(p_what, ''))) IN ('all', 'everything', '*') THEN
+    DELETE FROM workspace.profile WHERE tenant_id = p_tenant AND principal = p_principal;
+  ELSE
+    DELETE FROM workspace.profile WHERE tenant_id = p_tenant AND principal = p_principal AND key = memory.entity_key(coalesce(p_what, ''));
+  END IF;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN jsonb_build_object('forgotten', n);
+END $$;
+
+-- The person's profile as lines ("name: Mahesh"), oldest first: shown at the start of each of their runs.
+CREATE OR REPLACE FUNCTION workspace.profile_lines(p_tenant text, p_principal text) RETURNS TABLE (line text) LANGUAGE sql STABLE AS $$
+  SELECT p.label || ': ' || p.value FROM workspace.profile p WHERE p.tenant_id = p_tenant AND p.principal = p_principal ORDER BY p.updated_at, p.key
+$$;
+
 -- Atlas's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
 -- meaning (p_meaning, a vector of the question from the executor's embedding model), and by words:
 -- the subject given, or a subject the question names.
-CREATE OR REPLACE FUNCTION workspace.recall(p_tenant text, p_scope text, p_question text, p_subject text, p_meaning float8[], p_model text)
+DROP FUNCTION IF EXISTS workspace.recall(text, text, text, text, float8[], text);   -- before the person's profile
+CREATE OR REPLACE FUNCTION workspace.recall(p_tenant text, p_scope text, p_question text, p_subject text, p_meaning float8[], p_model text,
+                                            p_principal text DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object(
+    -- what the person asking has told you about themselves (only theirs)
+    'about_you', coalesce((SELECT jsonb_object_agg(p.label, p.value) FROM workspace.profile p
+                            WHERE p.tenant_id = p_tenant AND p.principal = p_principal), '{}'),
     'procedures', coalesce((SELECT jsonb_agg(p ORDER BY p.similarity DESC) FROM (
         SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
                round(memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model)::numeric, 2) AS similarity
@@ -393,7 +452,9 @@ How you work:
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
-- Memory: what's already known that bears on the task is in its first message. Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time; never personal data or secrets.
+- The person: what they've told you about themselves is in the task's first message ("About the person you're working with"). When they tell you something about themselves worth knowing next time (their name, role, team, employer, projects, how they like answers), save it with remember_about_user: only they see it. If they ask you to forget it, use forget_about_user. Never save their health, money, passwords, ID numbers or contact details.
+- Memory: what's already known that bears on the task is in its first message. Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact about the work with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time; everyone who uses you sees these, so never private details about people, or secrets.
+- Before saying you don't know something the person may have told you, or about a person or earlier work they mention, check recall and search their earlier conversations with search_chats.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
 - Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
 - Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
@@ -544,7 +605,19 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     description: 'Look up stored facts (saved with remember) about a subject, and procedures that worked for similar past tasks.',
     params: [{ name: 'question', type: 'string', description: 'The goal or situation, in words' },
       { name: 'subject', type: 'string', required: false, description: 'A subject to look up facts about, e.g. a system or product name' }],
-    body: `SELECT workspace.recall(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :question, :subject, :embed_question, :embed_model) AS memory` });
+    body: `SELECT workspace.recall(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :question, :subject, :embed_question, :embed_model, :invoker) AS memory` });
+  // what a person tells Pingu about themselves: kept for them alone (not in the shared memory scope)
+  await client.createTool({ name: 'remember_about_user', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Save something the person you\'re working with told you about themselves, to know it next time: their name, role, team, '
+      + 'employer, location, current projects, how they like answers. Only they see it, and it is in the first message of every task they give you. '
+      + 'Saying the same thing again replaces it. Not for other people, and never health, money, passwords, ID numbers or contact details.',
+    params: [{ name: 'what', type: 'string', description: 'What it is, e.g. name, role, employer, answer style' },
+      { name: 'value', type: 'string', description: 'e.g. Mahesh' }],
+    body: `SELECT workspace.remember_about_user(:tenant_id, :invoker, :what, :value, :run_id, :step_id) AS result` });
+  await client.createTool({ name: 'forget_about_user', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Forget something saved about the person you\'re working with (as remember_about_user saved it), or everything with "all".',
+    params: [{ name: 'what', type: 'string', description: 'e.g. employer, or all' }],
+    body: `SELECT workspace.forget_about_user(:tenant_id, :invoker, :what) AS result` });
   await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
     description: 'Store a lasting fact for future tasks as subject, predicate, value, e.g. ("billing service", "owner", "payments team"). '
       + 'A new value for the same subject and predicate replaces the old one. Never personal data or secrets.',
@@ -578,8 +651,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
-    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'explore_context', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
+    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'explore_context', 'search_chats', 'read_chat'],
+    memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
+    about_user_sql: 'SELECT line FROM workspace.profile_lines(:tenant_id, :invoker)', ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = workspace.resolve(:workspace_id, :path)) AS done', budget_usd: 2, timeout: '30 minutes',
   });

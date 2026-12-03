@@ -395,6 +395,8 @@ export function buildMessages(ctx: RunContext): any[] {
   } else if (ownPlan?.thought && ownPlan.args?.source !== 'memory') first += `\n\nYour plan for this task:\n${ownPlan.thought}`;
   // what the context graph knows that bears on the task (the executor looked it up at the start: a note step)
   const known = ctx.steps.find((s) => s.kind === 'note' && s.args?.source === 'context');
+  const about = known?.args?.about_user as string[] | undefined;
+  if (about?.length) first += `\n\nAbout the person you're working with (what they told you earlier):\n${about.map((l) => `- ${l}`).join('\n')}`;
   if (known?.thought) first += `\n\nWhat's known from earlier work (remembered facts, newest first where they conflict; check anything that matters before relying on it):\n${known.thought}`;
   if (ctx.run.summary && upto > 0) first += `\n\nSummary of earlier work (older steps were compacted):\n${ctx.run.summary}`;
   const msgs: any[] = [{ role: 'user', content: [{ type: 'text', text: first }] }];

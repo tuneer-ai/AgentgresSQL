@@ -112,6 +112,8 @@ describe('every tool, called the way models call it', () => {
       { name: 'remember', args: { subject: 'Denver', predicate: 'companies in the list', value: '2' } },
       { name: 'recall', args: { subject: 'Denver', question: 'companies' } },
       { name: 'explore_context', args: { about: 'Denver', depth: 'null' } },
+      { name: 'remember_about_user', args: { what: 'name', value: 'Sam' } },
+      { name: 'forget_about_user', args: { what: 'name' } },
       { name: 'update_plan', args: { items: [{ task: 'Count companies per city', status: 'done' }] } },
     ]);
     ok(s);
