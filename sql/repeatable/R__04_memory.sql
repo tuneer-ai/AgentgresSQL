@@ -408,9 +408,29 @@ END $$;
 
 -- ---------------------------------------------------------------- facts
 
--- Whether a person sees a fact or edge with this owner: shared ones (no owner), and their own.
-CREATE OR REPLACE FUNCTION memory.sees(p_owner text, p_viewer text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+-- The groups a person is in (agentsql.principal_groups: none here, a directory's with agentsql-managed), looked up
+-- once per transaction: every read of memory asks, for each row.
+CREATE OR REPLACE FUNCTION memory.viewer_groups(p_tenant text, p_viewer text) RETURNS text[] LANGUAGE plpgsql STABLE AS $$
+DECLARE k text := 'agentsql_groups.g' || md5(coalesce(p_tenant, '') || '|' || coalesce(p_viewer, '')); v text; g text[];
+BEGIN
+  IF p_viewer IS NULL THEN RETURN '{}'; END IF;
+  v := current_setting(k, true);
+  IF v IS NOT NULL AND v <> '' THEN RETURN v::text[]; END IF;
+  g := coalesce(agentsql.principal_groups(p_tenant, p_viewer), '{}');
+  PERFORM set_config(k, g::text, true);
+  RETURN g;
+END $$;
+
+-- Whether a person sees a fact or edge with this owner: shared ones (no owner), their own, and their groups'.
+DROP FUNCTION IF EXISTS memory.sees(text, text);
+CREATE OR REPLACE FUNCTION memory.sees(p_owner text, p_viewer text, p_tenant text DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT p_owner IS NULL OR p_owner = p_viewer
+      OR (p_viewer IS NOT NULL AND p_owner = ANY (memory.viewer_groups(coalesce(p_tenant, agentsql.tenant()), p_viewer)))
+$$;
+
+-- Who an owner is to a viewer: 'everyone' (shared), 'you', or the group's name (a group they're in).
+CREATE OR REPLACE FUNCTION memory.owner_label(p_owner text, p_viewer text) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN p_owner IS NULL THEN 'everyone' WHEN p_owner = p_viewer THEN 'you' ELSE p_owner END
 $$;
 
 -- Who is looking: the caller, or (for an executor acting in a run) the person given. Only executors may look as
@@ -422,15 +442,21 @@ BEGIN
   RETURN p_viewer;
 END $$;
 
--- Who may keep a fact as p_owner's: that person, an executor for a run they started, or an ADMIN.
+-- Who may keep a fact as p_owner's (a person, or a group): that person or a member of the group; an executor for a
+-- run started by them (or by a member); or an ADMIN.
 CREATE OR REPLACE FUNCTION memory.require_owner(p_owner text, p_run uuid) RETURNS void LANGUAGE plpgsql STABLE AS $$
+DECLARE who text; tn text;
 BEGIN
-  IF p_owner IS NULL OR p_owner = agentsql.principal() THEN RETURN; END IF;
-  IF p_run IS NOT NULL AND EXISTS (SELECT 1 FROM agentsql.runs r WHERE r.run_id = p_run AND r.invoker = p_owner) THEN
-    PERFORM agentsql.require_unasserted('a fact for the person who started the run'); RETURN;
+  IF p_owner IS NULL THEN RETURN; END IF;
+  -- an executor acting in a run: for the person who started it, and only them (not its own database user)
+  IF p_run IS NOT NULL AND agentsql.trusted() THEN
+    SELECT r.invoker, r.tenant_id INTO who, tn FROM agentsql.runs r WHERE r.run_id = p_run;
+    IF who IS NOT NULL AND (who = p_owner OR p_owner = ANY (memory.viewer_groups(tn, who))) THEN RETURN; END IF;
+    PERFORM agentsql.raise('MEM202', format('a fact can be kept only for yourself or a group you''re in, not for %s', p_owner));
   END IF;
+  IF p_owner = agentsql.principal() OR p_owner = ANY (memory.viewer_groups(agentsql.tenant(), agentsql.principal())) THEN RETURN; END IF;
   IF agentsql.is_admin(agentsql.tenant(), agentsql.principal()) THEN RETURN; END IF;
-  PERFORM agentsql.raise('MEM202', format('a fact can be kept only for yourself, not for %s', p_owner));
+  PERFORM agentsql.raise('MEM202', format('a fact can be kept only for yourself or a group you''re in, not for %s', p_owner));
 END $$;
 
 DROP FUNCTION IF EXISTS memory.upsert_fact(text, text, text, jsonb, numeric, text, uuid, uuid, text);   -- before owners
@@ -908,19 +934,24 @@ BEGIN
 END $$;
 
 
--- Share someone's fact with everyone who uses the scope's agents (its owner, or an ADMIN): it becomes the shared
--- fact for its subject and predicate (superseding a shared one with another value), and the personal copy ends.
--- p_run: an executor sharing for the person who started that run.
+-- Share a fact more widely: with everyone who uses the scope's agents (p_to NULL), or with a group (p_to). Whoever
+-- may act for its owner (the person, a member of its group, an executor for their run, or an ADMIN) may, to a group
+-- they're in or to everyone. It becomes that audience's fact for its subject and predicate (superseding theirs with
+-- another value), and the narrower copy ends.
 DROP FUNCTION IF EXISTS memory.share_fact(uuid);
-CREATE OR REPLACE FUNCTION memory.share_fact(p_fact uuid, p_run uuid DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DROP FUNCTION IF EXISTS memory.share_fact(uuid, uuid);
+CREATE OR REPLACE FUNCTION memory.share_fact(p_fact uuid, p_run uuid DEFAULT NULL, p_to text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE f memory.facts; fid uuid;
 BEGIN
   SELECT * INTO f FROM memory.facts WHERE fact_id = p_fact AND valid_to IS NULL
      AND (tenant_id = agentsql.tenant() OR (p_run IS NOT NULL AND agentsql.trusted()));
   IF f.fact_id IS NULL THEN PERFORM agentsql.raise('MEM203', 'no current fact with that id'); END IF;
-  IF f.owner IS NULL THEN RETURN f.fact_id; END IF;
+  IF f.owner IS NULL OR f.owner IS NOT DISTINCT FROM p_to THEN RETURN f.fact_id; END IF;
   PERFORM memory.require_owner(f.owner, p_run);
-  fid := memory.upsert_fact(f.scope, f.subject, f.predicate, f.object, f.confidence, f.source, f.source_run_id, f.source_step_id, f.tenant_id, NULL);
-  UPDATE memory.facts SET valid_to = now() WHERE fact_id = f.fact_id;
+  IF p_to IS NOT NULL THEN PERFORM memory.require_owner(p_to, p_run); END IF;   -- a group they're in
+  -- as the caller (their run, if any), then with the original's provenance: only an executor may name a run
+  fid := memory.upsert_fact(f.scope, f.subject, f.predicate, f.object, f.confidence, f.source, p_run, NULL, f.tenant_id, p_to);
+  UPDATE memory.facts SET source_run_id = f.source_run_id, source_step_id = f.source_step_id WHERE fact_id = fid AND fid <> f.fact_id;
+  UPDATE memory.facts SET valid_to = now() WHERE fact_id = f.fact_id AND fid <> f.fact_id;
   RETURN fid;
 END $$;

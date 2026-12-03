@@ -156,7 +156,7 @@ function Facts({ scope }: { scope: string }) {
     <div className="card flush">{!f.data?.length ? <Empty title="No facts">Turn on facts for this scope (option facts: true) to remember what read tools returned.</Empty> :
       <table className="t"><thead><tr><th>Subject</th><th>Predicate</th><th>Value</th><th>Who sees it</th><th>From</th><th>Since</th></tr></thead><tbody>
         {f.data.map((x) => <tr key={x.fact_id}><td className="mono small">{x.subject}</td><td className="mono small">{x.predicate}</td><td className="mono small">{JSON.stringify(x.object)}</td>
-          <td>{x.personal ? <span className="row" style={{ gap: 6 }}><Badge kind="info">Yours</Badge>
+          <td>{x.personal ? <span className="row" style={{ gap: 6 }}><Badge kind="info">{x.seen_by === 'you' ? 'Yours' : x.seen_by}</Badge>
               {!x.valid_to && x.subject !== 'me' && <Btn sm onClick={() => void share(x.fact_id)}>Share</Btn>}</span> : <span className="muted small">Everyone</span>}</td>
           <td>{x.source_run_id && <a href={href(`runs/${x.source_run_id}`)}>{short(x.source_run_id)}</a>}</td><td className="muted">{ago(x.valid_from)}{x.valid_to && ' (superseded)'}</td></tr>)}</tbody></table>}</div>
   </div>;

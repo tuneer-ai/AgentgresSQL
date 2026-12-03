@@ -97,12 +97,12 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
   // a node by its id, or by kind:ref (graph/run:<run_id>, from a run's page)
   const m = /^(thread|run|step|tool|skill|agent|file|fact|entity|decision):(.+)$/.exec(id);
   const g = useQuery<{ node: Node & { label?: string }; center: Node; view: 'knowledge' | 'activity'; neighbors: Edge[];
-    lineage: (Node & { depth: number; rel: string | null })[]; why?: Why[] }>('graph_node',
+    lineage: (Node & { depth: number; rel: string | null })[]; why?: Why[]; viewer?: string }>('graph_node',
     { ...(m ? { kind: m[1], ref: m[2] } : { id }), depth, at: at ? new Date(at).toISOString() : undefined, view: activity ? 'activity' : 'knowledge' });
   if (g.loading && !g.data) return <Spinner />;
   if (g.error) return <ErrorBox error={g.error} />;
   const shareEdge = async (edge: string) => { if (await act(() => api.a('share_edge', { edge_id: edge }), 'Shared: everyone who uses these agents sees it now')) void g.reload(); };
-  const { node, center, view, neighbors, lineage, why = [] } = g.data!;
+  const { node, center, view, neighbors, lineage, why = [], viewer } = g.data!;
   const elsewhere = center && center.node_id !== node.node_id;
   // one entry per decision, with what informed it
   const decisions = [...why.reduce((m, w) => {
@@ -146,7 +146,7 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
               <td><NodeChip n={e} onClick={() => go(`graph/${e.node_id}`)} /></td>
               <td className="muted small" title={e.valid_from}>{e.valid_to ? `until ${ago(e.valid_to)}` : `since ${ago(e.valid_from)}`}</td>
               <td>{e.source_run_id && <a className="small" href={`#/runs/${e.source_run_id}`}>run</a>}</td>
-              <td>{e.owner && <span className="row" style={{ gap: 6 }}><Badge kind="info">Yours</Badge>
+              <td>{e.owner && <span className="row" style={{ gap: 6 }}><Badge kind="info">{e.owner === viewer ? 'Yours' : e.owner}</Badge>
                 {e.noticed && !e.valid_to && <Btn sm title="Everyone who uses these agents will see it" onClick={() => void shareEdge(e.edge_id)}>Share</Btn>}</span>}</td>
             </tr>;
           })}

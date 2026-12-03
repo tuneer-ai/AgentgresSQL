@@ -295,7 +295,8 @@ export const QUERIES: Record<string, Handler> = {
     const why = ['step', 'file', 'fact', 'run', 'decision'].includes(node.kind)
       ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail FROM memory.why($1, 20)`, [id]) : [];
     return { node: { ...node, label: (await rows(c, `SELECT memory.node_label(n) AS l FROM memory.nodes n WHERE n.node_id = $1`, [id]))[0]?.l ?? node.name },
-             center: { ...center, name: center.label ?? center.name }, view, neighbors, lineage, why };
+             center: { ...center, name: center.label ?? center.name }, view, neighbors, lineage, why,
+             viewer: (await rows(c, `SELECT agentsql.principal() AS p`))[0].p };
   },
   graph_overview: async (_a, c) => (await rows(c, `SELECT memory.graph_overview(12) AS o`))[0].o,
   run_files: async (a, c) => {
@@ -366,7 +367,8 @@ export const QUERIES: Record<string, Handler> = {
       (SELECT goal_text FROM memory.plans p WHERE p.tenant_id = g.tenant_id AND p.scope = g.scope AND p.goal_hash = g.goal_hash LIMIT 1) AS goal_text
     FROM memory.goal_graphs g WHERE g.${T} AND g.scope = $1 ORDER BY paths DESC, updated_at DESC LIMIT 100`, [req(a, 'scope')]),
   // shared facts and the viewer's own (marked personal); nobody else's
-  memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to, owner IS NOT NULL AS personal
+  memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to, owner IS NOT NULL AS personal,
+      memory.owner_label(owner, agentsql.principal()) AS seen_by
     FROM memory.facts WHERE ${T} AND scope = $1 AND memory.sees(owner, agentsql.principal())
       ${a.subject ? 'AND subject ILIKE $2' : ''} ${a.history === 'true' ? '' : 'AND valid_to IS NULL'}
     ORDER BY valid_from DESC LIMIT 200`, a.subject ? [req(a, 'scope'), `%${a.subject}%`] : [req(a, 'scope')]),
@@ -460,9 +462,10 @@ async function attachFile(c: Ctx, threadId: string, name: string, data: Buffer, 
 }
 
 export const ACTIONS: Record<string, Handler> = {
-  // personal memory: share one of your own facts, or a link noticed in your work, with everyone who uses the scope's agents
-  share_fact: async (a, c) => ({ fact_id: (await rows(c, 'SELECT memory.share_fact($1) AS id', [req(a, 'fact_id')]))[0].id }),
-  share_edge: async (a, c) => ({ edge_id: (await rows(c, 'SELECT memory.share_edge($1) AS id', [req(a, 'edge_id')]))[0].id }),
+  // personal memory: share one of your own (or your group's) facts, or a link noticed in your work, more widely
+  // (to: one of your groups; left out, everyone)
+  share_fact: async (a, c) => ({ fact_id: (await rows(c, 'SELECT memory.share_fact($1, NULL, $2) AS id', [req(a, 'fact_id'), a.to || null]))[0].id }),
+  share_edge: async (a, c) => ({ edge_id: (await rows(c, 'SELECT memory.share_edge($1, NULL, $2) AS id', [req(a, 'edge_id'), a.to || null]))[0].id }),
   create_model: async (a, c) => { await c.client.createModel(req(a, 'name'), req(a, 'provider'), a.options ?? {}, a.secret_ref || undefined); return { ok: true }; },
   delete_model: async (a, c) => {
     const used = await rows(c, `SELECT name FROM agentsql.agents WHERE ${T} AND is_current AND (model = $1 OR options->>'reviewer_model' = $1)`, [req(a, 'name')]);
