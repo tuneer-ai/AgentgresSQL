@@ -144,7 +144,7 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
 
     // memory.context shows what was noticed, marked so, weaker than what's stated
     const ctx = (await rows(`SELECT line FROM memory.context('what does the checkout api depend on?', NULL, NULL, 'super_memory')`)).map((r: any) => r.line);
-    expect(ctx.map((l: string) => l.replace(/ \(noticed \d{4}-\d\d-\d\d, unconfirmed\)$/, ''))).toEqual([   // most confident first
+    expect(ctx.map((l: string) => l.replace(/ \(noticed in your work \d{4}-\d\d-\d\d, unconfirmed\)$/, ''))).toEqual([   // most confident first
       'Checkout API — owner: Retail team', 'Checkout API — depends on: Inventory Service', 'Checkout API — stores data in: Orders DB']);
     expect(await rows(`SELECT * FROM memory.context('checkout api', NULL, NULL, 'another_scope')`)).toEqual([]);
 

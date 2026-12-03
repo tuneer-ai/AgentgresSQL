@@ -103,7 +103,7 @@ describe.skipIf(!online)('Pingu works with Word, PowerPoint, Excel and PDF files
     expect(out[4].value).toMatch(/Revenue rose 4%/);
     expect(out[4].environment).toBeUndefined();   // nothing new to install
     const files = (await c.sql(`SELECT path FROM workspace.files WHERE root_run_id = $1 ORDER BY path`, [th])).rows.map((r: any) => r.path);
-    expect(files).toEqual(['out/plan.docx', 'out/q3.pptx', 'out/r.pdf', 'out/sales.xlsx']);
+    expect(files).toEqual(['outputs/out/plan.docx', 'outputs/out/q3.pptx', 'outputs/out/r.pdf', 'outputs/out/sales.xlsx']);
     expect(fs.readdirSync(process.env.AGENTSQL_PYTHON_PACKAGES!).filter((f) => f.endsWith('.whl')).length).toBeGreaterThanOrEqual(8);
   }, 600000);
 

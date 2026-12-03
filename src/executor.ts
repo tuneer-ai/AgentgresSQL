@@ -1010,19 +1010,29 @@ export class Executor {
    */
   private async lookupContext(ctx: RunContext) {
     const run = ctx.run; const o = ctx.agent.options ?? {};
-    if (!o.context_graph || run.step_count > 0 || run.memory_mode === 'off') return;
+    if ((!o.context_graph && !o.about_user_sql) || run.step_count > 0 || run.memory_mode === 'off') return;
     if (ctx.steps.some((s) => s.kind === 'note' && (s.args as any)?.source === 'context')) return;
     const goal = typeof run.input === 'string' ? run.input : JSON.stringify(run.input);
     try {
-      const meaning = this.embeddings ? await this.embeddings.query(goal) : null;
-      const rows = (await this.db.query(
-        `SELECT line, fact_id, source_run_id FROM memory.context($1, $2::float8[], $3, $4, 5, $5, $6, $7)`,
+      // what the person who started the run told the agent about themselves (agent option about_user_sql)
+      // (SQL with the run's parameters, :tenant_id and :invoker, run read-only like a SQL tool)
+      let about: string[] = [];
+      if (typeof o.about_user_sql === 'string' && o.about_user_sql.trim() && run.invoker) {
+        const r = await new SqlToolAdapter().execute({ name: 'about_user_sql', kind: 'sql', body: o.about_user_sql, side_effect: 'read', params_schema: { properties: {} } } as any,
+          {}, { db: this.db, run, step: { step_id: null } as any, idempotencyKey: '', embed: this.embedCtx() });
+        if (r.ok && Array.isArray(r.result)) about = r.result.map((x: any) => String(x.line ?? '')).filter(Boolean).slice(0, 50);
+        else this.emit('context_failed', run.run_id, { error: `about_user_sql: ${r.error?.message}` });
+      }
+      const meaning = o.context_graph && this.embeddings ? await this.embeddings.query(goal) : null;
+      const rows = o.context_graph ? (await this.db.query(
+        `SELECT line, fact_id, source_run_id FROM memory.context($1, $2::float8[], $3, $4, 5, $5, $6, $7, $8)`,
         [goal, pgArray(meaning), meaning ? this.embeddings!.embedder.id : null, ctx.agent.memory_scope ?? null,
-         Number(o.context_hops ?? 2), Number(o.context_budget ?? 12), run.tenant_id])).rows;
-      if (!rows.length) return;
+         Number(o.context_hops ?? 2), Number(o.context_budget ?? 12), run.tenant_id, run.invoker ?? null])).rows : [];   // as the person who started it
+      if (!rows.length && !about.length) return;
       await this.note(ctx, 'note', rows.map((r: any) => `- ${r.line}`).join('\n'),
-        { source: 'context', facts: rows.map((r: any) => r.fact_id), runs: [...new Set(rows.map((r: any) => r.source_run_id).filter(Boolean))] });
-      this.emit('context_found', run.run_id, { facts: rows.length });
+        { source: 'context', facts: rows.map((r: any) => r.fact_id), runs: [...new Set(rows.map((r: any) => r.source_run_id).filter(Boolean))],
+          ...(about.length ? { about_user: about } : {}) });
+      this.emit('context_found', run.run_id, { facts: rows.length, about_user: about.length });
     } catch (e) {
       this.emit('context_failed', run.run_id, { error: (e as Error).message });   // the run goes on without it
     }

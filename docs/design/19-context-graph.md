@@ -252,6 +252,17 @@ As built:
 | **2. Entities and context** (built) | Resolution (§6), `memory.context`, context at run start, `explore_context` | A run gets relevant prior knowledge it didn't ask for; measured on the memory benchmark |
 | **3. Decisions and extraction** (built) | Decision nodes and `informed_by`, background extraction | "Why" questions answered by `lineage` on the refund demo and the research agent |
 
+## 11a. Personal and shared (built)
+
+Edges have an owner, like facts (07 §8b). Edges from a fact carry the fact's owner (`about`, `asserted`, its
+predicate); what extraction noticed is the run invoker's; `same_as` is shared, or the person's when one of the
+names is only theirs, and isn't made when the names belong to different people. Uniqueness and supersession are per
+owner. Every read follows "shared or mine": `memory.context` (as `p_viewer`), the knowledge view (`memory.edge_at`),
+`neighbors`, `path`, `lineage`, `graph_search`, `graph_overview`, and `graph_visible` (a fact node by its fact's
+owner, an entity by whether the viewer sees any edge of it). The page marks the viewer's own lines and rows
+"Yours", with Share on what extraction noticed. Migration V0022 made what extraction had already noticed the run
+invoker's.
+
 ## 13. Open questions
 
 - Steps are the largest table; giving every committed tool step a node could be pruned to steps that wrote, asserted

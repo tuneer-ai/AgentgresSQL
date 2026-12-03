@@ -241,6 +241,21 @@ In Studio, **Context graph** (under Operate) searches the graph and draws a node
 run opens it there. Design and the next phases (context for runs, decisions, extraction):
 [19 — Context Graph](design/19-context-graph.md).
 
+## Personal and shared
+
+What an agent remembers is either shared by everyone who uses it or one person's own. Each person sees what's shared
+and their own, in every lookup and in Studio:
+
+```sql
+SELECT memory.upsert_fact('super_memory', 'Project Falcon', 'deadline', '"March"', p_owner => agentsql.principal());   -- mine
+SELECT memory.upsert_fact('super_memory', 'Billing Service', 'owner', '"Platform team"');                             -- everyone's
+SELECT memory.share_fact('<fact_id>');   -- make one of mine everyone's
+```
+
+Pingu keeps what you say about yourself as yours, and stores facts with `remember` as yours unless they're clearly
+about the work (then shared). What it notices in your conversations is yours. In Studio, your own facts are marked
+"Yours" with a Share button.
+
 ## Limits in v1
 
 - Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).

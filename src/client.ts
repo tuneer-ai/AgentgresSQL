@@ -68,6 +68,7 @@ export class AgentSQL {
                            /** use the shared feed (search_feed, and what other agents made). Default: only if the agent builds tools, writes skills or creates agents */ feed?: boolean;
                            /** SQL answering whether a plan step's output (:path) exists, with the run's parameters: a step marked done without it stays in progress */ plan_output_check?: string;
                            /** the context graph: what's known that bears on the task, found before the first turn and shown in it (with context_budget facts, default 12, and context_hops, default 2) */ context_graph?: boolean; context_budget?: number; context_hops?: number;
+                           /** SQL returning rows with a line column, with the run's parameters (:tenant_id, :invoker, the person who started it): what they told the agent about themselves, shown at the start of each of their runs */ about_user_sql?: string;
                            /** after a run succeeds, a cheap model (the scope's extractor_model, else the agent's) reads it for the context graph: the entities it mentions and the relations it states */ graph_extraction?: boolean;
                            /** The agent may create agents (create_agent), posted to the feed and called like tools. Limits: max_created_agents (10), max_created_agent_bytes (20000). */
                            create_agents?: boolean | 'always'; max_created_agents?: number; max_created_agent_bytes?: number;

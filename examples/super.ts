@@ -288,12 +288,73 @@ BEGIN
   RETURN QUERY SELECT f.path, workspace.size(f), f.updated_at FROM workspace.files f WHERE f.root_run_id = p_root ORDER BY f.path;
 END $$;
 
+-- What a person told the agent about themselves (their name, role, employer, how they like answers): personal facts
+-- about "me" in the agent's memory scope, owned by them (the run's invoker), so only they see them.
+CREATE OR REPLACE FUNCTION workspace.remember_about_user(p_tenant text, p_scope text, p_principal text, p_what text, p_value text, p_run uuid, p_step uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_principal, 'invoker');
+  IF memory.entity_key(coalesce(p_what, '')) = '' OR coalesce(btrim(p_value), '') = '' THEN RAISE EXCEPTION 'give what it is (e.g. name, role, employer) and its value'; END IF;
+  IF length(p_what) > 60 OR length(p_value) > 500 THEN RAISE EXCEPTION 'keep it short: what (60 characters) and value (500)'; END IF;
+  IF (SELECT count(*) FROM memory.facts f WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL) >= 50
+     AND NOT EXISTS (SELECT 1 FROM memory.facts f WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me'
+                       AND f.valid_to IS NULL AND memory.entity_key(f.predicate) = memory.entity_key(p_what)) THEN
+    RAISE EXCEPTION 'already 50 things saved about this person: replace or forget one first';
+  END IF;
+  BEGIN
+    PERFORM memory.upsert_fact(p_scope, 'me', btrim(p_what), to_jsonb(btrim(p_value)), 1, 'agent', p_run, p_step, p_tenant, p_principal);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE '%personal data or secrets%' THEN
+      RAISE EXCEPTION 'not saved: it looks like an email address, an ID or card number, or a password, which memory never keeps';
+    END IF;
+    RAISE;
+  END;
+  RETURN jsonb_build_object('saved', btrim(p_what), 'value', btrim(p_value), 'seen_by', 'only this person');
+END $$;
+
+CREATE OR REPLACE FUNCTION workspace.forget_about_user(p_tenant text, p_scope text, p_principal text, p_what text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE n int;
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_principal, 'invoker');
+  UPDATE memory.facts f SET valid_to = now()
+   WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL
+     AND (lower(btrim(coalesce(p_what, ''))) IN ('all', 'everything', '*') OR memory.entity_key(f.predicate) = memory.entity_key(coalesce(p_what, '')));
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN jsonb_build_object('forgotten', n);
+END $$;
+
+-- The person's own facts about themselves as lines ("name: Mahesh"), oldest first: shown at the start of each of their runs.
+CREATE OR REPLACE FUNCTION workspace.profile_lines(p_tenant text, p_scope text, p_principal text) RETURNS TABLE (line text) LANGUAGE sql STABLE AS $$
+  SELECT f.predicate || ': ' || (f.object #>> '{}') FROM memory.facts f
+   WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL
+   ORDER BY f.valid_from, f.predicate
+$$;
+
+-- Share one of the person's own facts (subject and predicate as they were saved) with everyone who uses the agent.
+CREATE OR REPLACE FUNCTION workspace.share_memory(p_tenant text, p_scope text, p_principal text, p_subject text, p_predicate text, p_run uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE f memory.facts;
+BEGIN
+  PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_principal, 'invoker');
+  SELECT * INTO f FROM memory.facts x WHERE x.tenant_id = p_tenant AND x.scope = p_scope AND x.owner = p_principal AND x.valid_to IS NULL
+     AND memory.entity_key(x.subject) = memory.entity_key(coalesce(p_subject, '')) AND memory.entity_key(x.predicate) = memory.entity_key(coalesce(p_predicate, ''));
+  IF f.fact_id IS NULL THEN RAISE EXCEPTION 'none of this person''s own facts has that subject and predicate (recall shows them)'; END IF;
+  IF f.subject = 'me' THEN RAISE EXCEPTION 'what someone said about themselves stays theirs: save it again with remember, shared, if it''s about the work'; END IF;
+  PERFORM memory.share_fact(f.fact_id, p_run);
+  RETURN jsonb_build_object('shared', f.subject || ' — ' || f.predicate || ': ' || (f.object #>> '{}'), 'seen_by', 'everyone who uses this agent');
+END $$;
+
 -- Atlas's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
 -- meaning (p_meaning, a vector of the question from the executor's embedding model), and by words:
 -- the subject given, or a subject the question names.
-CREATE OR REPLACE FUNCTION workspace.recall(p_tenant text, p_scope text, p_question text, p_subject text, p_meaning float8[], p_model text)
+DROP FUNCTION IF EXISTS workspace.recall(text, text, text, text, float8[], text);   -- before personal memory
+CREATE OR REPLACE FUNCTION workspace.recall(p_tenant text, p_scope text, p_question text, p_subject text, p_meaning float8[], p_model text,
+                                            p_principal text DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object(
+    -- what the person asking has told you about themselves (only theirs)
+    'about_you', coalesce((SELECT jsonb_object_agg(f.predicate, f.object #>> '{}') FROM memory.facts f
+                            WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.owner = p_principal AND f.subject = 'me' AND f.valid_to IS NULL), '{}'),
     'procedures', coalesce((SELECT jsonb_agg(p ORDER BY p.similarity DESC) FROM (
         SELECT pl.title, pl.gherkin, pl.uses, pl.successes, round(pl.score, 2) AS score,
                round(memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model)::numeric, 2) AS similarity
@@ -301,11 +362,12 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
         WHERE pl.tenant_id = p_tenant AND pl.scope = p_scope AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
           AND memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model) >= CASE WHEN p_meaning IS NULL THEN 0.3 ELSE 0.45 END
         ORDER BY 6 DESC LIMIT 3) p), '[]'),
-    'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from)
+    'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from,
+                                                           'seen_by', CASE WHEN f.owner IS NULL THEN 'everyone' ELSE 'only this person' END)
                                         ORDER BY coalesce(n.similarity, 1) DESC, f.subject, f.predicate)
         FROM memory.facts f
         LEFT JOIN memory.nearest(p_tenant, 'fact', p_model, p_meaning, 8, 0.35) n ON n.ref_id = f.fact_id
-        WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.valid_to IS NULL
+        WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.valid_to IS NULL AND memory.sees(f.owner, p_principal) AND f.subject <> 'me'
           AND (n.ref_id IS NOT NULL
                OR (f.subject ILIKE '%' || coalesce(p_subject, '') || '%' AND coalesce(p_subject, '') <> '')
                OR p_question ILIKE '%' || f.subject || '%')), '[]'),
@@ -393,7 +455,9 @@ How you work:
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
-- Memory: what's already known that bears on the task is in its first message. Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time; never personal data or secrets.
+- The person: what they've told you about themselves is in the task's first message ("About the person you're working with"). When they tell you something about themselves worth knowing next time (their name, role, team, employer, projects, how they like answers), save it with remember_about_user: only they see it. If they ask you to forget it, use forget_about_user. Never save their health, money, passwords, ID numbers or contact details.
+- Memory: what's already known that bears on the task is in its first message ("yours" marks the person's own). Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time. It is the person's own unless you set shared: share only facts about the work that everyone who uses you should know; when unsure, keep it theirs and ask whether to share it (share_memory, once they agree). Never contact details or secrets.
+- Before saying you don't know something the person may have told you, or about a person or earlier work they mention, check recall and search their earlier conversations with search_chats.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
 - Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
 - Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
@@ -544,14 +608,35 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     description: 'Look up stored facts (saved with remember) about a subject, and procedures that worked for similar past tasks.',
     params: [{ name: 'question', type: 'string', description: 'The goal or situation, in words' },
       { name: 'subject', type: 'string', required: false, description: 'A subject to look up facts about, e.g. a system or product name' }],
-    body: `SELECT workspace.recall(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :question, :subject, :embed_question, :embed_model) AS memory` });
+    body: `SELECT workspace.recall(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :question, :subject, :embed_question, :embed_model, :invoker) AS memory` });
+  // what a person tells Pingu about themselves: kept for them alone (not in the shared memory scope)
+  await client.createTool({ name: 'remember_about_user', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Save something the person you\'re working with told you about themselves, to know it next time: their name, role, team, '
+      + 'employer, location, current projects, how they like answers. Only they see it, and it is in the first message of every task they give you. '
+      + 'Saying the same thing again replaces it. Not for other people, and never health, money, passwords, ID numbers or contact details.',
+    params: [{ name: 'what', type: 'string', description: 'What it is, e.g. name, role, employer, answer style' },
+      { name: 'value', type: 'string', description: 'e.g. Mahesh' }],
+    body: `SELECT workspace.remember_about_user(:tenant_id, '${SUPER_MEMORY}', :invoker, :what, :value, :run_id, :step_id) AS result` });
+  await client.createTool({ name: 'forget_about_user', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Forget something saved about the person you\'re working with (as remember_about_user saved it), or everything with "all".',
+    params: [{ name: 'what', type: 'string', description: 'e.g. employer, or all' }],
+    body: `SELECT workspace.forget_about_user(:tenant_id, '${SUPER_MEMORY}', :invoker, :what) AS result` });
+  await client.createTool({ name: 'share_memory', kind: 'sql', side_effect: 'write', idempotency: 'natural',
+    description: 'Share one of the person\'s own facts (saved with remember, not shared) with everyone who uses you, when they agree it is team knowledge. '
+      + 'Give its subject and predicate as recall shows them.',
+    params: [{ name: 'subject', type: 'string', description: 'e.g. billing service' }, { name: 'predicate', type: 'string', description: 'e.g. owner' }],
+    body: `SELECT workspace.share_memory(:tenant_id, '${SUPER_MEMORY}', :invoker, :subject, :predicate, :run_id) AS result` });
   await client.createTool({ name: 'remember', kind: 'sql', side_effect: 'write', idempotency: 'natural',
     description: 'Store a lasting fact for future tasks as subject, predicate, value, e.g. ("billing service", "owner", "payments team"). '
-      + 'A new value for the same subject and predicate replaces the old one. Never personal data or secrets.',
+      + 'It is the person\'s own unless shared is true: share facts about the work that everyone who uses you should know (who owns a service, '
+      + 'how a system works, what a term means here); keep anything about the person, their own plans, or said in confidence as theirs. When unsure, '
+      + 'keep it theirs and offer to share it. A new value for the same subject and predicate replaces the old one. Never contact details or secrets.',
     params: [{ name: 'subject', type: 'string', description: 'What the fact is about, e.g. billing service' },
       { name: 'predicate', type: 'string', description: 'Which property, e.g. owner, limit, location' },
-      { name: 'value', type: 'string', description: 'The value, e.g. payments team' }],
-    body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id')) AS fact_id` });
+      { name: 'value', type: 'string', description: 'The value, e.g. payments team' },
+      { name: 'shared', type: 'boolean', required: false, description: 'true: everyone who uses you sees it (facts about the work); false (default): only this person' }],
+    body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id'),
+             CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL ELSE workspace.need_run(:invoker, 'invoker') END) AS fact_id` });
   // the context graph: everything known around a subject, following what connects it to other things
   await client.createTool({ name: 'explore_context', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'See what is known around a subject: the facts about it and about the things it is connected to (its owner, what it depends on, '
@@ -559,7 +644,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     params: [{ name: 'about', type: 'string', description: 'A subject or a question, e.g. billing service, or who to ask about a billing outage' },
       { name: 'depth', type: 'integer', required: false, description: 'How far to follow connections: 1 to 3 (default 2)' }],
     body: `SELECT coalesce(jsonb_agg(jsonb_build_object('known', c.line, 'from_run', c.source_run_id) ORDER BY c.score DESC), '[]'::jsonb) AS known
-      FROM memory.context(:about, :embed_about, :embed_model, '${SUPER_MEMORY}', 5, coalesce(:depth::int, 2), 25, workspace.need_run(:tenant_id, 'tenant_id')) c` });
+      FROM memory.context(:about, :embed_about, :embed_model, '${SUPER_MEMORY}', 5, coalesce(:depth::int, 2), 25, workspace.need_run(:tenant_id, 'tenant_id'),
+                          workspace.need_run(:invoker, 'invoker')) c` });
 
   // past conversations: the caller's own, found through :invoker and :tenant_id, never through the model
   await client.createTool({ name: 'search_chats', kind: 'sql', side_effect: 'read', idempotency: 'natural',
@@ -578,8 +664,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
-    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'explore_context', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
+    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat'],
+    memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
+    about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = workspace.resolve(:workspace_id, :path)) AS done', budget_usd: 2, timeout: '30 minutes',
   });

@@ -135,6 +135,34 @@ Every match is logged in `memory.match_log` (used to measure reuse and memory qu
 ## 8a. The context graph
 Facts, plans and traces are connected into one graph of entities, runs, steps, files and decisions, with provenance and validity on every edge: see [19 — Context Graph](19-context-graph.md).
 
+## 8b. Personal and shared memory
+
+A scope's facts used to be shared by everyone whose runs used it: what one person told an agent about themselves,
+or said in a private conversation, could come back in someone else's answer. Facts and graph edges now have an
+**owner**: a person (theirs alone) or none (shared, as before).
+
+- **Who sees what.** A person sees what's shared and their own, everywhere memory is read: `recall`,
+  `memory.query_facts`, `memory.context` (and the context a run gets at its start), the graph's queries and Studio.
+  An executor reads as the person who started the run (`memory.context`'s `p_viewer`; only executors may pass someone
+  else).
+- **What goes where.** What a person says about themselves (subject `me`) is always theirs. What an agent stores with
+  `remember` is theirs unless the agent marks it shared, which it should do only for facts about the work everyone
+  using it should know; when unsure, it keeps it theirs and offers to share. What background extraction notices in a
+  run is the run invoker's, since it came from their conversation.
+- **Supersession is per owner.** Someone's note never replaces the shared fact, and a shared fact never replaces
+  their note: they see both.
+- **Sharing.** `memory.share_fact(fact)` makes a person's fact shared (superseding a shared one with another value);
+  `memory.share_edge(edge)` does the same for a link extraction noticed. Its owner may, an executor for a run they
+  started may (Pingu's `share_memory`, once they agree), or an ADMIN. What someone said about themselves isn't
+  shared.
+- **Keeping a fact as someone's.** `upsert_fact(..., p_owner)`: for yourself, by an executor for the run's invoker, or
+  by an ADMIN (`memory.require_owner`).
+- **Names.** In the graph, a name (an entity) is visible to those who see something about it, so a name said only in
+  one person's conversations stays theirs; two names are linked `same_as` only when the link shows nobody anything
+  new (`memory.link_owner`).
+
+Not yet: an organization layer read by every agent of the tenant, across scopes.
+
 ## 9. External events and log mining
 - System logs and other events land in `agentsql.events` (topic, payload/payload_ref) via ingestion connectors.
 - A **log-miner agent** (scheduled) reads recent events, groups them into flows (e.g., "deploy → error spike → rollback"), and writes them to memory as plans/facts in a dedicated scope.

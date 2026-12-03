@@ -408,18 +408,46 @@ END $$;
 
 -- ---------------------------------------------------------------- facts
 
+-- Whether a person sees a fact or edge with this owner: shared ones (no owner), and their own.
+CREATE OR REPLACE FUNCTION memory.sees(p_owner text, p_viewer text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT p_owner IS NULL OR p_owner = p_viewer
+$$;
+
+-- Who is looking: the caller, or (for an executor acting in a run) the person given. Only executors may look as
+-- someone else.
+CREATE OR REPLACE FUNCTION memory.viewer(p_viewer text DEFAULT NULL) RETURNS text LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF p_viewer IS NULL OR p_viewer = agentsql.principal() THEN RETURN agentsql.principal(); END IF;
+  PERFORM agentsql.require_unasserted('memory as another person');
+  RETURN p_viewer;
+END $$;
+
+-- Who may keep a fact as p_owner's: that person, an executor for a run they started, or an ADMIN.
+CREATE OR REPLACE FUNCTION memory.require_owner(p_owner text, p_run uuid) RETURNS void LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF p_owner IS NULL OR p_owner = agentsql.principal() THEN RETURN; END IF;
+  IF p_run IS NOT NULL AND EXISTS (SELECT 1 FROM agentsql.runs r WHERE r.run_id = p_run AND r.invoker = p_owner) THEN
+    PERFORM agentsql.require_unasserted('a fact for the person who started the run'); RETURN;
+  END IF;
+  IF agentsql.is_admin(agentsql.tenant(), agentsql.principal()) THEN RETURN; END IF;
+  PERFORM agentsql.raise('MEM202', format('a fact can be kept only for yourself, not for %s', p_owner));
+END $$;
+
+DROP FUNCTION IF EXISTS memory.upsert_fact(text, text, text, jsonb, numeric, text, uuid, uuid, text);   -- before owners
+-- p_owner: whose fact it is (theirs alone), or NULL for a fact shared by everyone who uses the scope's agents.
 CREATE OR REPLACE FUNCTION memory.upsert_fact(p_scope text, subject text, predicate text, object jsonb, confidence numeric DEFAULT 1,
                                               source text DEFAULT 'manual', p_run uuid DEFAULT NULL, p_step uuid DEFAULT NULL,
-                                              p_tenant text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+                                              p_tenant text DEFAULT NULL, p_owner text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE tn text := coalesce(p_tenant, agentsql.tenant()); cur memory.facts; fid uuid;
 BEGIN
   IF p_tenant IS NOT NULL AND p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_unasserted('p_tenant'); END IF;
   PERFORM memory.require_scope(p_scope, 'WRITE', p_run);
+  PERFORM memory.require_owner(p_owner, p_run);
   IF agentsql.contains_pii(object::text) OR agentsql.contains_secret(object::text) OR agentsql.contains_pii(subject) THEN
     PERFORM agentsql.raise('MEM201', 'facts must not contain personal data or secrets');
   END IF;
   -- the same subject and predicate however they're written ("Billing Service" and "billing  service")
-  SELECT * INTO cur FROM memory.facts f WHERE f.tenant_id = tn AND f.scope = p_scope
+  SELECT * INTO cur FROM memory.facts f WHERE f.tenant_id = tn AND f.scope = p_scope AND coalesce(f.owner, '') = coalesce(p_owner, '')
     AND memory.entity_key(f.subject) = memory.entity_key(upsert_fact.subject)
     AND memory.entity_key(f.predicate) = memory.entity_key(upsert_fact.predicate) AND f.valid_to IS NULL
     ORDER BY f.valid_from DESC LIMIT 1 FOR UPDATE;
@@ -431,8 +459,8 @@ BEGIN
   -- tool reported or someone set: it's skipped
   IF FOUND AND upsert_fact.source = 'model' AND cur.source <> 'model' THEN RETURN cur.fact_id; END IF;
   IF FOUND THEN UPDATE memory.facts SET valid_to = now() WHERE fact_id = cur.fact_id; END IF;   -- newer value supersedes
-  INSERT INTO memory.facts (tenant_id, scope, subject, predicate, object, confidence, source, source_run_id, source_step_id)
-  VALUES (tn, p_scope, upsert_fact.subject, upsert_fact.predicate, upsert_fact.object, upsert_fact.confidence, upsert_fact.source, p_run, p_step)
+  INSERT INTO memory.facts (tenant_id, scope, subject, predicate, object, confidence, source, source_run_id, source_step_id, owner)
+  VALUES (tn, p_scope, upsert_fact.subject, upsert_fact.predicate, upsert_fact.object, upsert_fact.confidence, upsert_fact.source, p_run, p_step, p_owner)
   RETURNING fact_id INTO fid;
   RETURN fid;
 END $$;
@@ -447,6 +475,7 @@ BEGIN
   SELECT f.subject, f.predicate, f.object, f.confidence, f.source, f.valid_from, f.valid_to, f.source_run_id
   FROM memory.facts f
   WHERE f.tenant_id = agentsql.tenant() AND f.scope = p_scope AND memory.entity_key(f.subject) = memory.entity_key(p_subject)
+    AND memory.sees(f.owner, agentsql.principal())
     AND (p_predicate IS NULL OR memory.entity_key(f.predicate) = memory.entity_key(p_predicate))
     AND CASE WHEN as_of IS NULL THEN f.valid_to IS NULL ELSE f.valid_from <= as_of AND (f.valid_to IS NULL OR f.valid_to > as_of) END
     AND (memory.scope_opt(p_scope, 'fact_ttl_days', NULL) IS NULL
@@ -876,4 +905,22 @@ BEGIN
          round(avg(model_calls), 2), round(avg(step_count), 2)
   FROM (SELECT *, (row_number() OVER (ORDER BY created_at, run_id) - 1) / greatest(batch, 1) + 1 AS b FROM memory.scope_runs(p_scope)) x
   GROUP BY b ORDER BY b;
+END $$;
+
+
+-- Share someone's fact with everyone who uses the scope's agents (its owner, or an ADMIN): it becomes the shared
+-- fact for its subject and predicate (superseding a shared one with another value), and the personal copy ends.
+-- p_run: an executor sharing for the person who started that run.
+DROP FUNCTION IF EXISTS memory.share_fact(uuid);
+CREATE OR REPLACE FUNCTION memory.share_fact(p_fact uuid, p_run uuid DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE f memory.facts; fid uuid;
+BEGIN
+  SELECT * INTO f FROM memory.facts WHERE fact_id = p_fact AND valid_to IS NULL
+     AND (tenant_id = agentsql.tenant() OR (p_run IS NOT NULL AND agentsql.trusted()));
+  IF f.fact_id IS NULL THEN PERFORM agentsql.raise('MEM203', 'no current fact with that id'); END IF;
+  IF f.owner IS NULL THEN RETURN f.fact_id; END IF;
+  PERFORM memory.require_owner(f.owner, p_run);
+  fid := memory.upsert_fact(f.scope, f.subject, f.predicate, f.object, f.confidence, f.source, f.source_run_id, f.source_step_id, f.tenant_id, NULL);
+  UPDATE memory.facts SET valid_to = now() WHERE fact_id = f.fact_id;
+  RETURN fid;
 END $$;
