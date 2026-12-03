@@ -213,6 +213,13 @@ describe('live screens and richer components', () => {
     ac.abort(); await pump; server.close();
   });
 
+  it('a view registered as an entity gets no row trigger when the schema scripts run again (they would fail: "… is a view")', async () => {
+    await c.sql(`CREATE SCHEMA IF NOT EXISTS board`); await c.sql(`CREATE OR REPLACE VIEW board.board_square AS SELECT 1 AS id`);
+    expect(await err(`SELECT agentsql.install_entity_trigger(agentsql.tenant(), 'board_square', 'board', 'board_square')`)).toBeNull();
+    expect((await c.sql(`SELECT count(*)::int AS n FROM pg_trigger t JOIN pg_class r ON r.oid = t.tgrelid WHERE r.relname = 'board_square'`)).rows[0].n).toBe(0);
+    await c.sql(`DROP VIEW board.board_square`);
+  });
+
   it('cards, steps, maps and polled sources are checked like the rest', async () => {
     const ok = (spec: unknown) => c.sql(`SELECT agentsql.create_surface('rich', $1::jsonb, 'Rich')`, [JSON.stringify(spec)]);
     const data = { orders: { action: 'my_orders', every: 5 } };

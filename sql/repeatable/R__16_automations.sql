@@ -78,6 +78,8 @@ END $$;
 -- Install (or refresh) the trigger on an entity's table. create_entity calls it.
 CREATE OR REPLACE FUNCTION agentsql.install_entity_trigger(p_tenant text, p_entity text, p_schema text, p_table text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+  -- views (joins and totals over entities) have no rows of their own, and can't take row triggers: the entities under them notify
+  IF (SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = p_schema AND c.relname = p_table) IS DISTINCT FROM 'r' THEN RETURN; END IF;
   EXECUTE format('DROP TRIGGER IF EXISTS entity_changed ON %I.%I', p_schema, p_table);
   EXECUTE format('CREATE TRIGGER entity_changed AFTER INSERT OR UPDATE OR DELETE ON %I.%I FOR EACH ROW EXECUTE FUNCTION agentsql_events.entity_row_changed(%L, %L)',
                  p_schema, p_table, p_tenant, p_entity);
