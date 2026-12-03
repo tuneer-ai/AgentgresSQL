@@ -321,11 +321,18 @@ CREATE ACTION open_ticket ON ticket PARAMS (title text) INSERT SET (title = :tit
 CREATE ACTION close_ticket ON ticket PARAMS (id uuid) UPDATE SET (status = 'closed') APPROVAL FROM leads WITHIN '2 hours';
 ```
 
+```sql
+CREATE SURFACE name [DESCRIPTION 'text'] AS [JSON] '{…}' | $${…}$$ [WITH (draft)]
+PIN SURFACE name [VERSION n]
+UNPIN SURFACE name
+ACCEPT SURFACE name VERSION n
+```
+
 → `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)` and `agentsql.create_action(name, entity, kind, params, description, body, target, requires, ensures, approval, options)`. What the clauses mean, and what conditions may contain: [apps.md](apps.md).
 
 ### Access
 
-Grants on AgentSQL objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `ENTITY`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
+Grants on AgentSQL objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `ENTITY`, `SURFACE`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
 
 ```sql
 SET SECURITY MODE enforced;                      -- SHOW SECURITY MODE; SHOW CURRENT PRINCIPAL

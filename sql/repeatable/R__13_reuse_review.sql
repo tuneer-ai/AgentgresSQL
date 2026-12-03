@@ -24,7 +24,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.steps s WHERE s.run_id = NEW.run_id AND s.kind IN ('tool', 'subagent') AND s.status = 'committed'
                    AND s.tool_name NOT IN ('update_plan', 'ask_user', 'search_tools', 'search_feed', 'final_answer'))
      OR EXISTS (SELECT 1 FROM agentsql.steps s WHERE s.run_id = NEW.run_id AND s.status = 'committed'
-                  AND s.tool_name IN ('build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action'))
+                  AND s.tool_name IN ('build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector'))
      -- it reused a tool, skill or agent from the feed
      OR EXISTS (SELECT 1 FROM agentsql.feed_uses u WHERE u.run_id = NEW.run_id) THEN
     RETURN NULL;

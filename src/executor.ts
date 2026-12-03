@@ -14,6 +14,8 @@ export interface ExecutorOptions {
   db: Db;
   /** One provider for every model, or a function choosing one per run. */
   model: ModelProvider | ((ctx: RunContext) => ModelProvider);
+  /** Start due automation jobs (AgentSQL Apps). Default true. */
+  automations?: boolean;
   id?: string;
   /** Model errors in a row (overloaded, rate limited, network) before a run fails. Default 6. */
   modelErrorLimit?: number;
@@ -138,40 +140,156 @@ export function buildToolFor(allowed: string[]): ToolDef {
 }
 
 /** Built-in: the agent writes a skill (agent option write_skills), posted to the feed. */
+/**
+ * A direct agent's turn (agent option direct, used by surfaces): no model. The run's input names one tool
+ * ({"call": {"tool", "args"}}); the first turn calls it, the next answers with how it went. The call goes
+ * through the gate like any other, with the caller's rights.
+ */
+export function directTurn(ctx: RunContext): ModelTurn {
+  const usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
+  const call = (ctx.run.input as any)?.call;
+  if (!call || typeof call.tool !== 'string') return { usage, final: { ok: false, error: 'invalid_input', message: 'a direct run needs input {"call": {"tool", "args"}}' } };
+  const done = ctx.steps.filter((x) => x.kind === 'tool' || x.kind === 'subagent');
+  if (!done.length) return { usage, toolCalls: [{ name: call.tool, args: call.args ?? {} }] };
+  const s = done[done.length - 1];
+  // then: a second call, with values from the first one's result ("$result.<path>")
+  if (s.status === 'committed' && done.length === 1 && call.then?.action) {
+    return { usage, toolCalls: [{ name: call.then.action, args: resolveResultArgs(call.then.args ?? {}, s.result) }] };
+  }
+  if (s.status === 'committed') return { usage, final: { ok: true, result: s.result ?? null, ...(done.length > 1 ? { first: done[0].result ?? null } : {}) } };
+  const why = s.status === 'blocked' ? (s.policy_result ?? []).map((p: any) => p.message).filter(Boolean).join('; ') : s.error?.message;
+  return { usage, final: { ok: false, status: s.status, error: s.error?.class ?? s.status, message: why || s.status } };
+}
+
+/** "$result" and "$result.<path>" (dots; numbers index arrays) → values from a call's result. */
+export function resolveResultArgs(args: Record<string, unknown>, result: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (typeof v === 'string' && (v === '$result' || v.startsWith('$result.'))) {
+      let cur: any = result;
+      for (const part of v === '$result' ? [] : v.slice(8).split('.')) {
+        if (cur == null) break;
+        cur = Array.isArray(cur) && !/^\d+$/.test(part) ? cur[0]?.[part] : cur[part];
+      }
+      out[k] = cur ?? null;
+    } else out[k] = v;
+  }
+  return out;
+}
+
+/** Built-in (agent option build_apps): an automation, run when a row enters a state. */
+export const DEFINE_AUTOMATION_TOOL: ToolDef = {
+  name: 'define_automation', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define an automation: when a row of an entity enters a state (match), now or after_seconds, call an action or connector with '
+    + 'values from the row ("$row.<column>"). Optionally then call another with the first call\'s result ("$result.<path>"). It acts as the '
+    + 'person whose change started it, so it can only do what they could. Use for follow-ups: compute or notify when something is done, '
+    + 'expire or escalate what nobody picked up, fill in data from an API after a row is saved.',
+  params_schema: { type: 'object', required: ['name', 'description', 'entity', 'action'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. expire_unclaimed' },
+    description: { type: 'string' },
+    entity: { type: 'string', description: 'Whose rows it watches' },
+    event: { type: 'string', enum: ['insert', 'update', 'change'], description: 'Default change (either)' },
+    match: { type: 'object', description: '{column: value}: the state a row enters, e.g. {"status": "done"}; empty: every change' },
+    after_seconds: { type: 'integer', description: 'Wait this long first (0 to 604800). Guard the action with when so it does nothing if the row moved on' },
+    action: { type: 'string', description: 'An action or connector' },
+    args: { type: 'object', description: '{param: "$row.<column>" or a value}' },
+    then: { type: 'object', description: 'Optional {action, args}: args may use "$result.<path>" and "$row.<column>"' } } },
+};
+
+/** Built-in (agent option build_apps): an HTTP connector to an external API an administrator allowed. */
+export const DEFINE_CONNECTOR_TOOL: ToolDef = {
+  name: 'define_connector', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define a connector: a call to an external HTTP API (geocoding, payments, messages, a CRM…) that screens and automations can use. '
+    + 'Only hosts an administrator allowed, and only the secrets allowed for them ({{env:VAR}}); if a host isn\'t allowed, say which one is needed. '
+    + 'url is https://host/path with {{param}} for parameters (after the host); headers and body may use {{param}} and {{env:VAR}}. '
+    + 'select keeps only the fields you need from the response. GET is read; anything else writes (sent with an idempotency key).',
+  params_schema: { type: 'object', required: ['name', 'description', 'url'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. geocode_address' },
+    description: { type: 'string', description: 'What it does and returns' },
+    method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
+    url: { type: 'string' },
+    params: { type: 'array', items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, type: { type: 'string' }, required: { type: 'boolean' }, description: { type: 'string' } } } },
+    headers: { type: 'object' }, body: { description: 'JSON body template' },
+    select: { type: 'array', items: { type: 'string' }, description: 'Fields to keep, e.g. ["results.0.geometry.location"]' } } },
+};
+
 /** Built-in (agent option build_apps): define an entity, a table with rows only their makers (or everyone) see. */
 export const DEFINE_ENTITY_TOOL: ToolDef = {
   name: 'define_entity', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define an entity: a kind of record an app keeps (tickets, orders, visits…), stored as a table in the database. '
-    + 'Each row gets an id; with access "owner" (the default) each person sees and changes only the rows they made. Use it when '
-    + 'the work needs records that last beyond this run. Defining one with the name of an entity you defined before adds the new '
-    + 'columns. Then define actions on it (define_action) to make, change and look up its rows.',
+  description: 'Define an entity: a kind of record an app keeps (tickets, orders, rides, bookings, products…), stored as a table in the database. '
+    + 'Each row gets an id. access says who sees and changes which rows, enforced by the database for every screen, action and automation: '
+    + 'owner (default: each person their own rows; an owner column is added), shared, read_only, or custom with who_can_see and who_can_change, '
+    + 'conditions over the row\'s columns and agentsql_app.viewer() (the person using the app), e.g. '
+    + '"rider = agentsql_app.viewer() OR driver = agentsql_app.viewer() OR status = \'requested\'". '
+    + 'Defining one with the name of an entity you defined before adds the new columns. Then define actions on it (define_action).',
   params_schema: { type: 'object', required: ['name', 'description', 'columns'], properties: {
     name: { type: 'string', description: 'snake_case, singular, e.g. ticket' },
     description: { type: 'string', description: 'What one row is' },
     columns: { type: 'array', description: 'Its fields (an id is added)', items: { type: 'object', required: ['name', 'type'], properties: {
       name: { type: 'string' },
-      type: { type: 'string', enum: ['text', 'integer', 'numeric', 'boolean', 'date', 'timestamptz', 'uuid', 'jsonb', 'text[]'] },
-      required: { type: 'boolean' }, default: { description: 'A value, or now() / current_date' },
-      allowed: { type: 'array', description: 'The only values it may take' }, description: { type: 'string' } } } },
-    access: { type: 'string', enum: ['owner', 'shared', 'read_only'],
-      description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes' } } },
+      type: { type: 'string', enum: ['text', 'integer', 'numeric', 'double precision', 'boolean', 'date', 'timestamptz', 'uuid', 'jsonb', 'text[]'],
+        description: 'double precision for coordinates (lat, lng)' },
+      required: { type: 'boolean' }, default: { description: 'A value, or now() / current_date / agentsql_app.viewer() (who made the row)' },
+      allowed: { type: 'array', description: 'The only values it may take (a status, a category)' },
+      computed: { type: 'string', description: 'Instead of stored: an expression over other columns, e.g. "price * quantity"' },
+      min: { type: 'number', description: 'The lowest value allowed (stock: 0)' }, max: { type: 'number', description: 'The highest value allowed' },
+      description: { type: 'string' } } } },
+    access: { type: 'string', enum: ['owner', 'shared', 'read_only', 'custom'],
+      description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes; custom: who_can_see / who_can_change' },
+    who_can_see: { type: 'string', description: 'custom: the condition a row meets for the viewer to see it' },
+    who_can_change: { type: 'string', description: 'custom: the condition for the viewer to change it (and for new rows); omit: nobody changes rows' } } },
+};
+
+/** Built-in (agent option build_apps): define a surface, a screen over actions, shown in Studio. */
+export const DEFINE_SURFACE_TOOL: ToolDef = {
+  name: 'define_surface', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define a surface: a screen people use in Studio (and full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
+    + 'spec = {title, data, root}. data names read actions (get or list, or read connectors) as sources: {"rides": {"action": "my_rides", "args": {}}}; '
+    + 'screens update live when rows of those entities change; add "every": seconds to reload a connector source on a timer. '
+    + 'root is a component: column/row/card {children, title?}; heading/text/badge {text}; '
+    + 'table {rows: source, columns: [{field, label}], row_actions?}; list {rows, title: field, subtitle?, badge?, row_actions?}; '
+    + 'cards {rows, title: field, subtitle?, badge?, fields?: [{field, label}], steps?: {field, steps: [values in order]}, row_actions?} (best on phones); '
+    + 'steps {rows, field, steps: [values in order]} (a status stepper for the first row); '
+    + 'map {rows, lat?: field, lng?: field, label?: field, color?: field, also?: [{rows, lat?, lng?, label?, color?}], row_actions?, height?}; '
+    + 'stat {label, rows, agg?: count|sum|avg|min|max, field?}; '
+    + 'form {action, fields?: [{name, label?, input?: text|textarea|number|checkbox|date|select, options?}], args?, submit?, refresh?}; '
+    + 'button {label, action, args?, refresh?, confirm?, kind?: danger}. '
+    + 'A row action is {label, action, args: {"id": "$row.id"}, show_if?: {field: value or [values]}, refresh?, confirm?, then?} (show_if: only on rows in those states); parameters the action requires that args don\'t give are asked for inline. '
+    + 'Arg values: a value, "$row.<field>", or "$here.lat" / "$here.lng" (where the person is, from their device). '
+    + 'then: {action, args} called with the first call\'s result ("$result.<path>"), e.g. a connector, then save what it returned. '
+    + 'Text is shown as plain text. Everything runs as the person using the screen, on the rows they may see. '
+    + 'A surface someone pinned isn\'t replaced: your new version waits for them to accept it.',
+  params_schema: { type: 'object', required: ['name', 'description', 'spec'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. triage_queue' },
+    description: { type: 'string', description: 'What it is for' },
+    spec: { type: 'object', description: '{title, data, root}' } } },
 };
 
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
 export const DEFINE_ACTION_TOOL: ToolDef = {
   name: 'define_action', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define an action on an entity: a tool that makes (insert), changes (update), deletes (delete), fetches (get) or lists '
-    + '(list) its rows. It runs for whoever calls it, on the rows they may see. In set and filter, ":name" is a parameter of the '
-    + 'action (added for you, typed from the column) and anything else is a fixed value. update, delete and get find the row by '
-    + 'its id. You can call the action from your next turn.',
+  description: 'Define an action on an entity: a tool that makes (insert), changes (update), deletes (delete), fetches (get), lists (list) '
+    + 'or claims (claim) its rows. It runs for whoever calls it, on the rows they may see and change. In set, when and filter, ":name" is a '
+    + 'parameter of the action (added for you, typed from the column), "$viewer" is the person calling, "$now" the time, anything else a fixed value. '
+    + 'update, delete and get find the row by its id. when = {column: value}: only if the row is in that state (a state machine: '
+    + 'accept only a requested ride, ship only a paid order), checked in the same statement, so two people can\'t both do it. '
+    + 'compute = {column: expression} for update and claim, over the row and :params ("stock - :quantity", "price * 1.1"). '
+    + 'list: filter, search {columns, query: ":q"}, near {lat: ":lat", lng: ":lng", lat_column, lng_column, within_km?} (nearest first, adds distance_km), order_by, limit. '
+    + 'claim: take the first row matching filter/when (or the nearest, with near; or by order_by) that no one else is taking at that moment, '
+    + 'and change it with set/compute: dispatch the nearest available driver, take the next ticket in a queue, book a free slot, pick stock. '
+    + 'You can call the action from your next turn.',
   params_schema: { type: 'object', required: ['name', 'description', 'entity', 'op'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. close_ticket' },
     description: { type: 'string', description: 'What it does, for whoever calls it' },
     entity: { type: 'string' },
-    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list'] },
-    set: { type: 'object', description: 'insert, update: {column: ":param" or a value}' },
-    filter: { type: 'object', description: 'list: {column: ":param" or a value}; an omitted parameter doesn\'t filter' },
-    order_by: { type: 'string', description: 'list: a column' }, descending: { type: 'boolean' },
+    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list', 'claim'] },
+    set: { type: 'object', description: 'insert, update, claim: {column: ":param", "$viewer", "$now" or a value}' },
+    compute: { type: 'object', description: 'update, claim: {column: expression}' },
+    when: { type: 'object', description: 'update, delete, get, claim: {column: value or ":param"}: the state the row must be in' },
+    filter: { type: 'object', description: 'list, claim: {column: ":param", "$viewer" or a value}; an omitted parameter doesn\'t filter' },
+    search: { type: 'object', description: 'list: {columns: [text columns], query: ":q"}' },
+    near: { type: 'object', description: 'list, claim: {lat: ":lat", lng: ":lng", lat_column, lng_column, within_km?: number or ":param"}' },
+    order_by: { type: 'string', description: 'list, claim: a column' }, descending: { type: 'boolean' },
     limit: { type: 'integer', description: 'list: at most this many rows (default 100)' },
     params: { type: 'array', description: 'Optional: parameters with descriptions (others are added for you)', items: { type: 'object',
       required: ['name'], properties: { name: { type: 'string' }, type: { type: 'string' }, required: { type: 'boolean' }, description: { type: 'string' } } } } } },
@@ -299,7 +417,7 @@ export class Executor {
       while (!this.stopped) {
         try {
           if (n++ % 10 === 0) await this.reap();
-          const did = await this.tick();
+          const did = (await this.startAutomations()) + await this.tick();
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
           const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
@@ -329,6 +447,17 @@ export class Executor {
     return r.rows[0].r;
   }
 
+  /** Start the automation jobs that are due (AgentSQL Apps): each becomes a run this or another executor processes. */
+  async startAutomations(): Promise<number> {
+    if (this.opts.automations === false) return 0;
+    try {
+      return (await this.db.query('SELECT agentsql.exec_start_automation_jobs($1) AS n', [this.id])).rows[0]?.n ?? 0;
+    } catch (e: any) {
+      if (/function agentsql\.exec_start_automation_jobs.* does not exist/.test(String(e?.message))) return 0;   // a database not yet migrated
+      throw e;
+    }
+  }
+
   /** Claim and process one batch. Returns the number of runs processed. */
   async tick(): Promise<number> {
     const claimed = await this.db.query<RunRow>('SELECT * FROM agentsql.exec_claim_runs($1, $2, $3)',
@@ -342,7 +471,7 @@ export class Executor {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await this.reap();
-      const did = await this.tick();
+      const did = (await this.startAutomations()) + await this.tick();
       if (did) continue;
       if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
       if (this.embeddings && await this.embeddings.drain(5)) continue;
@@ -385,7 +514,7 @@ export class Executor {
     }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
-    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL);
+    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
@@ -424,7 +553,7 @@ export class Executor {
       if (st.tool_name) shown.add(st.tool_name);                                    // used in this run: keep it
       if (st.status !== 'committed') continue;
       if (st.tool_name === 'search_tools') for (const l of st.result?.loaded ?? []) shown.add(l.name);
-      if ((st.tool_name === 'build_tool' || st.tool_name === 'create_agent' || st.tool_name === 'define_action') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
+      if (['build_tool', 'create_agent', 'define_action', 'define_connector'].includes(st.tool_name ?? '') && st.result?.name) shown.add(st.result.name);   // made in this run: in view
       if (st.tool_name === 'load_skill') for (const n of st.result?.unlocks_tools ?? []) shown.add(n);
     }
     // a remembered plan's tools: the model is about to follow it
@@ -462,11 +591,15 @@ export class Executor {
   }
 
   /** define_entity / define_action (agent option build_apps): the database checks and makes them (R__14). */
-  private async defineApp(what: 'define_entity' | 'define_action', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+  private async defineApp(what: 'define_entity' | 'define_action' | 'define_surface' | 'define_automation' | 'define_connector', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
     try {
       const r = (await this.db.query(`SELECT agentsql.exec_${what}($1, $2, $3) AS r`, [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
-      const note = what === 'define_entity'
-        ? `Defined ${r.table}. Define actions on it with define_action.`
+      const note = what === 'define_entity' ? `Defined ${r.table}. Define actions on it with define_action.`
+        : what === 'define_automation' ? `Defined. It runs when a ${r.entity} row enters its state, as the person who made the change.`
+        : what === 'define_connector' ? `Defined. Screens and automations can call ${r.name}; call it from your next turn to test it.`
+        : what === 'define_surface' ? (r.status === 'draft'
+          ? `Saved as draft version ${r.version}: the surface is pinned, so the person using it decides whether to switch to it.`
+          : `Saved. It is shown in Studio under Surfaces as ${r.name}.`)
         : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
@@ -790,6 +923,7 @@ export class Executor {
 
   /** One model turn; on a conversation thread the text is streamed to the thread as it is written. */
   private async callModel(ctx: RunContext) {
+    if (ctx.agent.options?.direct) return directTurn(ctx);
     const m = this.model(ctx);
     const thread = ctx.run.thread_id;
     if (!thread || this.opts.streaming === false) return m.call(ctx);
@@ -1162,7 +1296,7 @@ export class Executor {
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
-        : tool.name === 'define_entity' || tool.name === 'define_action' ? await this.defineApp(tool.name, ctx, s.args ?? {})
+        : ['define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector'].includes(tool.name) ? await this.defineApp(tool.name as any, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
       // follows a tried plan better than it makes one

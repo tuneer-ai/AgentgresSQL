@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
-  LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
+  LayoutGrid, LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
 import { BACKGROUNDS, useTheme } from './theme';
 import { MASCOT_NAME, Mascot } from './mascot';
 import { api, auth } from './api';
@@ -19,9 +19,11 @@ import { Policies } from './pages/Policies';
 import { SqlConsole } from './pages/Sql';
 import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
+import { AppDetail, Apps } from './pages/Apps';
+import { SurfaceView } from './surface';
 
 // pages laid out as a conversation (the default route is the home page)
-const KNOWN = new Set(['inbox', 'feed', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'evals', 'policies', 'sql', 'usage', 'settings']);
+const KNOWN = new Set(['inbox', 'feed', 'apps', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'evals', 'policies', 'sql', 'usage', 'settings']);
 
 export function App() {
   const [info, setInfo] = useState<any>();
@@ -33,7 +35,14 @@ export function App() {
   if (needToken) return <Login onDone={load} />;
   if (error) return <div className="login"><ErrorBox error={`Can't reach agentsql studio: ${error}`} /></div>;
   if (!info) return null;
-  return <ToastProvider><InfoContext.Provider value={info}><Shell /></InfoContext.Provider></ToastProvider>;
+  return <ToastProvider><InfoContext.Provider value={info}><Root /></InfoContext.Provider></ToastProvider>;
+}
+
+/** #/app/<name>: one app, full screen, without the studio around it (for phones and for sharing a screen). */
+function Root() {
+  const route = useRoute();
+  if (route[0] === 'app' && route[1]) return <div className="app-full"><SurfaceView name={route[1]} fullScreen /></div>;
+  return <Shell />;
 }
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -64,6 +73,7 @@ function Shell() {
     case 'chat': body = <Thread id={a} />; break;
     case 'inbox': body = <Inbox />; break;
     case 'feed': body = <Feed />; break;
+    case 'apps': body = a ? <AppDetail name={a} version={b} /> : <Apps />; break;
     case 'agents': body = a === 'new' ? <AgentBuilder /> : a ? (b === 'edit' ? <AgentBuilder name={a} /> : <AgentDetail name={a} />) : <Agents />; break;
     case 'templates': body = <Templates />; break;
     case 'tools': body = a === 'new' ? <ToolBuilder kind={b} /> : a ? <ToolBuilder name={a} /> : <Tools />; break;
@@ -119,6 +129,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
       <Item to="home" icon={<Mascot state="idle" size={20} animate={false} />} label={MASCOT_NAME} />
       <Item to="inbox" icon={<InboxIcon size={17} />} label="Inbox" count={inbox} warn />
       <Item to="feed" icon={<Rss size={17} />} label="Feed" />
+      <Item to="apps" icon={<LayoutGrid size={17} />} label="Apps" />
       <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Build</div>
       {explore && <>
         <Item to="agents" icon={<Building2 size={17} />} label="Agents" />
@@ -174,7 +185,7 @@ function ThemeButton() {
 }
 
 const TITLES: Record<string, string> = Object.fromEntries([
-  ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
+  ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['apps', 'Apps'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
   ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ]);
 const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };

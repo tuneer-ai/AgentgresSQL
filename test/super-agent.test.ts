@@ -93,9 +93,9 @@ describe('Atlas: built from AgentSQL primitives', () => {
 describe('skills', () => {
   const file = (k: string, f: string) => fs.readFileSync(new URL(`../examples/skills/${k}/${f}`, import.meta.url), 'utf8');
 
-  it('has research, data analysis and writing skills attached, with their files', async () => {
+  it('has research, data analysis, writing and app-building skills attached, with their files', async () => {
     const k = (await c.sql(`SELECT name, files, status FROM agentsql.skills WHERE is_current ORDER BY name`)).rows;
-    expect(k.map((x: any) => x.name)).toEqual(['data-analysis', 'research-report', 'write-document']);
+    expect(k.map((x: any) => x.name)).toEqual(['build-app', 'data-analysis', 'research-report', 'write-document']);
     expect(k.every((x: any) => x.status === 'active')).toBe(true);
     expect(Object.keys(k.find((x: any) => x.name === 'data-analysis').files)).toEqual(['scripts/profile.py']);
     expect(Object.keys(k.find((x: any) => x.name === 'research-report').files).sort()).toEqual(['references/source-quality.md', 'templates/report.md']);

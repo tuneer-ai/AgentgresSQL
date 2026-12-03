@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { SurfaceView } from '../surface';
 import { BookOpen, Brain, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Hand, ListChecks, LoaderCircle, ShieldAlert } from 'lucide-react';
 import { AgentAvatar, KindIcon, Markdown, Value, dur, href, useQuery } from '../ui';
 
@@ -181,4 +182,20 @@ function ChildRunSteps({ runId, tools }: { runId: string; tools: any[] }) {
     {!list.length && <div className="sub-wait">No steps.</div>}
     <div className="sub-wait">{r.agent_name} {r.status === 'succeeded' ? 'finished' : `ended: ${r.status}${r.status_reason ? ` (${r.status_reason})` : ''}`}</div>
   </div>;
+}
+
+/** Surfaces a finished run made (define_surface), shown in the conversation where they were asked for. */
+export function RunSurfaces({ runId }: { runId: string }) {
+  const full = useQuery<any>(runId ? 'run' : null, { id: runId, done: 1 }).data;
+  const made = (full?.steps ?? []).filter((s: any) => !s.depth && s.tool_name === 'define_surface' && s.status === 'committed' && s.result?.name);
+  // the last version made of each, once
+  const last = new Map<string, any>();
+  for (const s of made) last.set(s.result.name, s.result);
+  if (!last.size) return null;
+  return <>{[...last.values()].map((r) => <div key={r.name}>
+    <SurfaceView name={r.name} version={r.status === 'draft' ? r.version : undefined} compact />
+    <div className="small muted" style={{ margin: '-2px 0 8px' }}>
+      {r.status === 'draft' ? 'A new draft of a pinned surface: ' : ''}<a href={`#/apps/${r.name}${r.status === 'draft' ? `/${r.version}` : ''}`}>open in Apps</a>{r.status !== 'draft' ? ' to pin it' : ' to use it'}
+    </div>
+  </div>)}</>;
 }

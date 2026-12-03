@@ -26,7 +26,7 @@ import type { Script, ScriptSet } from '../src/models.js';
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
 /** Skills Atlas can load when a task matches (examples/skills/<name>). */
-export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document'];
+export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document', 'build-app'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** Where web_search sends queries: a SearXNG instance with JSON output on (deploy/searxng). No trailing slash. */
@@ -259,13 +259,14 @@ Your personality:
 
 How you work:
 - Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
-- Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
+- Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents, building apps), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
 - Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. Keep intermediate work there with write_file, read_file and edit_file.
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
 - Memory: use recall for facts stored earlier. Store a fact with remember only if it will still be true and useful next time; never personal data or secrets.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
+- Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
 - Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
 - Make calls that don't depend on each other in the same turn (several pages, several files): a task has a limited number of turns.
 - Finish with final_answer: the answer first, then the details, and the paths of the files you made.`;
@@ -434,7 +435,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60,
+    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 2, timeout: '30 minutes',
   });

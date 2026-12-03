@@ -50,6 +50,10 @@ async fn setup() -> Option<(Client, Client, String, String, u16)> {
     let db = format!("agentsql_proxy_{}_{}_{}", std::process::id(), n, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
     connect(&host, port, "postgres").await.batch_execute(&format!("CREATE DATABASE {db}")).await.unwrap();
     let direct = connect(&host, port, &db).await;
+    // The schema makes a cluster-wide role (agentsql_app) if it is missing: two tests creating it at the
+    // same moment would collide, so databases are set up one at a time.
+    static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = SETUP.lock().await;
     for f in schema_files() {
         direct.batch_execute(&std::fs::read_to_string(&f).unwrap()).await.unwrap_or_else(|e| panic!("{f:?}: {e}"));
     }

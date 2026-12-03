@@ -26,13 +26,13 @@ export function viewerOf(run: { acting_as?: string | null; invoker?: string | nu
 }
 
 /** Run `fn` in one transaction as agentsql_app, with the run's tenant and viewer. */
-export async function asApp<T>(db: Db, run: { tenant_id: string; acting_as?: string | null; invoker?: string | null },
+export async function asApp<T>(db: Db, run: { tenant_id: string; acting_as?: string | null; invoker?: string | null; input?: unknown },
                                readOnly: boolean, fn: (q: TxQuery) => Promise<T>): Promise<T> {
   if (!db.transaction) throw new EntityError('config', 'this database connection can\'t run entity tools (it has no transactions)');
   return db.transaction(async (q) => {
     // set before the role switch: these are what the entity's row-level security reads
-    await q(`SELECT set_config('agentsql.tenant_id', $1, true), set_config('agentsql_app.viewer', $2, true)`,
-            [run.tenant_id, viewerOf(run) ?? '']);
+    await q(`SELECT set_config('agentsql.tenant_id', $1, true), set_config('agentsql_app.viewer', $2, true), set_config('agentsql_app.depth', $3, true)`,
+            [run.tenant_id, viewerOf(run) ?? '', String(Number((run as any).input?.depth) || 0)]);
     await q('SET LOCAL ROLE agentsql_app');
     return fn(q);
   }, { readOnly });
@@ -74,18 +74,29 @@ export function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, un
   const cols = new Map(def.columns.map((c) => [c.name, c]));
   const params: unknown[] = [];
   const table = `${ident(def.schema)}.${ident(def.table)}`;
-  // a value from the definition: ":param" takes the argument (undefined when it wasn't given), anything else is a literal
+  const SPECIAL: Record<string, string> = { $viewer: 'agentsql_app.viewer()', $now: 'now()' };
+  // a value from the definition: ":param" takes the argument (undefined when it wasn't given), "$viewer" and
+  // "$now" are SQL of their own, anything else is a literal
   const valueOf = (v: unknown): unknown => (typeof v === 'string' && v.startsWith(':') ? args[v.slice(1)] : v);
+  const push = (v: unknown) => { params.push(v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null); return params.length; };
   const bind = (col: string, v: unknown) => {
     const c = cols.get(col);
     if (!c) throw new EntityError('definition', `${tool.name}: entity ${def.name} has no column ${col}`);
-    params.push(v !== null && typeof v === 'object' ? JSON.stringify(v) : v ?? null);
-    return placeholder(params.length, c.type);
+    if (typeof v === 'string' && v in SPECIAL) return `(${SPECIAL[v]})::${c.type}`;
+    return placeholder(push(v), c.type);
   };
-  const keyWhere = () => (t.key as string[]).map((k) => {
-    if (args[k] === undefined || args[k] === null) throw new EntityError('invalid_args', `${tool.name} needs ${k} (the key of the row)`);
-    return `${ident(k)} = ${bind(k, args[k])}`;
-  }).join(' AND ');
+  // :param inside an expression (compute): bound as a parameter
+  const expr = (e: string) => e.replace(/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)/g, (_m, n) => `$${push(args[n])}`);
+  const eq = (col: string, v: unknown) => (v === null ? `${ident(col)} IS NULL` : `${ident(col)} = ${bind(col, v)}`);
+  const keyWhere = () => {
+    const key = (t.key as string[]).map((k) => {
+      if (args[k] === undefined || args[k] === null) throw new EntityError('invalid_args', `${tool.name} needs ${k} (the key of the row)`);
+      return `${ident(k)} = ${bind(k, args[k])}`;
+    });
+    // when: only if the row is in this state
+    const when = Object.entries(t.when ?? {}).map(([c, v]) => eq(c, valueOf(v)));
+    return [...key, ...when].join(' AND ');
+  };
   // set: an omitted parameter leaves the column alone (its default on insert, its value on update)
   const setPairs = () => Object.entries(t.set ?? {}).map(([c, v]) => [c, valueOf(v)] as const).filter(([, v]) => v !== undefined);
 
@@ -97,20 +108,49 @@ export function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, un
     return { sql: `INSERT INTO ${table} (${names}) VALUES (${vals}) RETURNING *`, params, op };
   }
   if (op === 'update') {
-    const pairs = setPairs();
-    if (!pairs.length) throw new EntityError('invalid_args', `${tool.name}: nothing to change (give at least one of ${Object.keys(t.set ?? {}).join(', ')})`);
-    const sets = pairs.map(([c, v]) => `${ident(c)} = ${bind(c, v)}`).join(', ');
-    return { sql: `UPDATE ${table} SET ${sets} WHERE ${keyWhere()} RETURNING *`, params, op };
+    const sets = [...setPairs().map(([c, v]) => `${ident(c)} = ${bind(c, v)}`),
+      ...Object.entries<string>(t.compute ?? {}).map(([c, e]) => `${ident(c)} = (${expr(e)})::${cols.get(c)?.type ?? 'text'}`)];
+    if (!sets.length) throw new EntityError('invalid_args', `${tool.name}: nothing to change (give at least one of ${Object.keys(t.set ?? {}).join(', ')})`);
+    return { sql: `UPDATE ${table} SET ${sets.join(', ')} WHERE ${keyWhere()} RETURNING *`, params, op };
   }
   if (op === 'delete') return { sql: `DELETE FROM ${table} WHERE ${keyWhere()} RETURNING *`, params, op };
   if (op === 'get') return { sql: `SELECT * FROM ${table} WHERE ${keyWhere()} LIMIT 1`, params, op };
-  if (op === 'list') {
+  if (op === 'list' || op === 'claim') {
     // an omitted (or null) parameter doesn't filter
     const where = Object.entries(t.filter ?? {}).map(([c, v]) => [c, valueOf(v)] as const)
-      .filter(([, v]) => v !== undefined && v !== null).map(([c, v]) => `${ident(c)} = ${bind(c, v)}`);
-    const order = t.order_by ? ` ORDER BY ${ident(t.order_by)}${t.descending ? ' DESC' : ''}` : '';
+      .filter(([, v]) => v !== undefined && v !== null).map(([c, v]) => eq(c, v));
+    const q = t.search ? valueOf(t.search.query) : undefined;
+    if (typeof q === 'string' && q.trim()) {
+      const p = push(`%${q.trim().replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+      where.push(`(${(t.search.columns as string[]).map((c) => `${ident(c)}::text ILIKE $${p}`).join(' OR ')})`);
+    }
+    let dist = '';
+    if (t.near) {
+      const lat = valueOf(t.near.lat), lng = valueOf(t.near.lng), within = t.near.within_km === undefined ? undefined : valueOf(t.near.within_km);
+      if (lat === undefined || lat === null || lng === undefined || lng === null) throw new EntityError('invalid_args', `${tool.name} needs a location (${t.near.lat}, ${t.near.lng})`);
+      const a = `$${push(Number(lat))}::float8`, b = `$${push(Number(lng))}::float8`;
+      const la = `${ident(t.near.lat_column)}::float8`, lo = `${ident(t.near.lng_column)}::float8`;
+      // great-circle distance in km (haversine): no extension needed
+      dist = `(6371 * 2 * asin(sqrt(power(sin(radians(${la} - ${a}) / 2), 2) + cos(radians(${a})) * cos(radians(${la})) * power(sin(radians(${lo} - ${b}) / 2), 2))))`;
+      where.push(`${la} IS NOT NULL AND ${lo} IS NOT NULL`);
+      if (within !== undefined && within !== null) where.push(`${dist} <= $${push(Number(within))}::float8`);
+    }
+    const order = t.order_by ? ` ORDER BY ${ident(t.order_by)}${t.descending ? ' DESC' : ''}` : dist ? ` ORDER BY ${dist}` : '';
+    if (op === 'claim') {
+      // the row: the first that matches, skipping rows another call is taking at this moment; then change it
+      where.push(...Object.entries(t.when ?? {}).map(([c, v]) => eq(c, valueOf(v))));
+      const sets = [...setPairs().map(([c, v]) => `${ident(c)} = ${bind(c, v)}`),
+        ...Object.entries<string>(t.compute ?? {}).map(([c, e]) => `${ident(c)} = (${expr(e)})::${cols.get(c)?.type ?? 'text'}`)];
+      const key = (def.columns.filter((c) => c.primary_key).map((c) => c.name));
+      if (!key.length) throw new EntityError('definition', `${tool.name}: entity ${def.name} has no key to claim rows by`);
+      // the picked row's columns get names of their own, so compute expressions can't mistake them for the row's
+      const on = key.map((k, i) => `x.${ident(k)} = pick._pick_${i}`).join(' AND ');
+      return { sql: `WITH pick AS (SELECT ${key.map((k, i) => `${ident(k)} AS _pick_${i}`).join(', ')}${dist ? `, ${dist} AS _pick_d` : ''} FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order} LIMIT 1 FOR UPDATE SKIP LOCKED)
+        UPDATE ${table} x SET ${sets.join(', ')} FROM pick WHERE ${on} RETURNING x.*${dist ? ', round(pick._pick_d::numeric, 2) AS distance_km' : ''}`, params, op };
+    }
     const limit = Math.min(Math.max(Number(t.limit) || 100, 1), 1000);
-    return { sql: `SELECT * FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order} LIMIT ${limit}`, params, op };
+    const select = dist ? `*, round(${dist}::numeric, 2) AS distance_km` : '*';
+    return { sql: `SELECT ${select} FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order} LIMIT ${limit}`, params, op };
   }
   throw new EntityError('definition', `${tool.name}: unknown op ${op}`);
 }
@@ -123,10 +163,14 @@ export class EntityToolAdapter {
     try {
       const { sql, params, op } = entitySql(tool, def, args ?? {});
       const rows = await asApp(ctx.db, ctx.run, tool.side_effect !== 'write', async (q) => (await q(sql, params)).rows);
+      if (op === 'claim') {
+        if (!rows.length) return { ok: false, error: { class: 'not_found', retryable: false, message: `${tool.name}: no ${def.name} to take right now (none matches, or you may not change those that do)` } };
+        return { ok: true, result: rows[0] };
+      }
       if (op === 'get' || op === 'update' || op === 'delete') {
         if (!rows.length) {
           return { ok: false, error: { class: 'not_found', retryable: false,
-            message: `${tool.name}: no ${def.name} with that key${op === 'get' ? '' : ' that you may change'}` } };
+            message: `${tool.name}: no ${def.name} with that key${op === 'get' ? '' : ' that you may change'}${tool.target?.when ? ` in that state (${Object.entries(tool.target.when).map(([k, v]) => `${k} = ${v}`).join(', ')})` : ''}` } };
         }
         return { ok: true, result: rows[0] };
       }
@@ -145,7 +189,46 @@ export function entityError(e: unknown): { class: string; message: string; retry
     return { class: 'config', retryable: false,
       message: 'entity tools run as the agentsql_app role, and this connection\'s role may not switch to it: GRANT agentsql_app TO <the executor\'s role>' };
   }
+  // a column's allowed values or bounds
+  const chk = /violates check constraint "([^"]+)"/i.exec(msg);
+  if (chk) return { class: 'invalid_args', message: `not allowed: a value would be outside what its column allows (${chk[1].replace(/_check\d*$/, '')}: its allowed values, min or max)`, retryable: false };
+  if (/violates not-null constraint/i.test(msg)) return { class: 'invalid_args', message: `missing a value: ${/column "([^"]+)"/.exec(msg)?.[1] ?? ''} is required`, retryable: false };
   // what row-level security refused, said plainly
   if (/row-level security/i.test(msg)) return { class: 'not_allowed', message: `not allowed: ${msg}`, retryable: false };
   return { class: 'sql', message: msg, retryable: false };
+}
+
+// ---------------------------------------------------------------- surfaces (phase B)
+
+/** What a surface's action call came to. */
+export interface SurfaceCallResult {
+  run_id: string;
+  /** done: it ran (ok tells how); waiting: it needs an approval first; pending: no executor finished it in time */
+  state: 'done' | 'waiting' | 'pending';
+  ok?: boolean;
+  result?: unknown;
+  error?: string;
+  message?: string;
+}
+
+/**
+ * Call one of a surface's actions as the connection's principal: a direct run (no model) that passes the
+ * gate like any tool call. With an executor in this process the run is executed right away; otherwise
+ * this waits for another executor, up to timeoutMs.
+ */
+export async function callSurfaceAction(client: { sql: (q: string, p?: unknown[]) => Promise<{ rows: any[] }>; waitFor: (id: string, o: any) => Promise<any>; getRun: (id: string) => Promise<any> },
+                                        surface: string, action: string, args: Record<string, unknown>,
+                                        opts: { executor?: { runOne(id: string, o?: any): Promise<unknown> }; version?: number; timeoutMs?: number;
+                                                then?: { action: string; args?: Record<string, unknown> } } = {}): Promise<SurfaceCallResult> {
+  const id = (await client.sql('SELECT agentsql.call_surface_action($1, $2, $3, $4, $5) AS id',
+    [surface, action, JSON.stringify(args ?? {}), opts.version ?? null, opts.then ? JSON.stringify(opts.then) : null])).rows[0].id as string;
+  if (opts.executor) await opts.executor.runOne(id, { claimRetries: 20, retryDelayMs: 25 });
+  const r = opts.executor ? await client.getRun(id) : await client.waitFor(id, { timeoutMs: opts.timeoutMs ?? 15000, stopOnWaiting: true });
+  if (r.status === 'waiting') return { run_id: id, state: 'waiting', message: 'waiting for an approval' };
+  if (r.status === 'succeeded') {
+    const o = r.output ?? {};
+    return { run_id: id, state: 'done', ok: o.ok === true, result: o.result, error: o.error, message: o.message };
+  }
+  if (['failed', 'cancelled', 'budget_exceeded', 'timed_out'].includes(r.status)) return { run_id: id, state: 'done', ok: false, error: r.status, message: r.error ?? r.status };
+  return { run_id: id, state: 'pending' };
 }
