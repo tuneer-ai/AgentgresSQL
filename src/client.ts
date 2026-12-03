@@ -30,7 +30,7 @@ export class AgentSQL {
                           sandbox?: { language?: 'javascript' | 'python'; timeout_ms?: number; memory_mb?: number; shadow_result?: unknown;
                                        /** Python packages to load (approved for the tenant, fetched beforehand) */ packages?: string[];
                                        /** Python: SQL that lists the task's files ({path, content} rows) and saves one (:path, :content) */
-                                       files?: { read: string; write: string };
+                                       files?: { read: string; write: string; /** a file over 1 MB, its bytes in the file store: :path, :blob_key, :bytes, :sha256, :encoding, :preview */ write_ref?: string };
                                        /** Python packages loaded only when the code imports them (if approved and fetched) */ optional_packages?: string[];
                                        /** an argument naming a script to run instead of code: skill:<skill>/<path>, or a workspace path */ script_param?: string;
                                        /** an argument listing the packages a task needs: installed once into the run's Python environment */ requirements_param?: string };

@@ -491,6 +491,25 @@ SELECT agentsql.create_tool('run_js', 'code',
 
 Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages outside the [approved list](#python-packages), the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
 
+### Large files: the file store
+
+A workspace file over 1 MB keeps only its record in the database (path, size, SHA-256, a preview, and its key)
+and its bytes in a file store, so attachments, downloads and generated files can be large: up to 1 GB a file and
+10 GB a conversation. Everything that reads or writes files uses it: `run_python`, `web_fetch` with `save_as`
+(downloads are saved as their bytes), Studio's uploads, and Studio's downloads (with byte ranges, so videos play).
+`read_file` shows a large text file's start; `edit_file` sends the model to `run_python` for it.
+
+| `AGENTSQL_FILE_STORE` | Where the bytes go |
+|---|---|
+| unset | a folder: `~/.agentsql/files` |
+| `/some/dir` or `file:///some/dir` | that folder (a shared volume serves several machines) |
+| `s3://bucket/prefix` | S3, with credentials and region as the AWS SDK finds them; for MinIO or another S3-compatible store, also `AGENTSQL_S3_ENDPOINT=http://host:9000` |
+| `off` | none: files stay in the database, with its limits (1 MB text, 10 MB binary, 40 MB a conversation) |
+
+A folder serves one machine: with executors on several machines, use S3 (or one shared volume), and give Studio the
+same setting. Keys are content-addressed (`tenant/workspace/sha256`), so a retried write stores nothing twice.
+Workspace files are served by Studio as downloads (media and PDF inline), never as pages on its origin.
+
 ### Python packages
 
 Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more), and the libraries for working with files: openpyxl (Excel), xlsxwriter, python-docx (Word), python-pptx (PowerPoint) and pypdf (PDF). Pyodide doesn't build those, so AgentSQL pins their PyPI wheels by version and SHA-256 and checks them exactly like Pyodide's. A package is used once two things are true:

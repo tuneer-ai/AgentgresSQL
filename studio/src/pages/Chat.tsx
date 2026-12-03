@@ -132,28 +132,21 @@ export function Home() {
 }
 
 // ---------------------------------------------------------------- attachments
-/** A file picked in the composer, read in the browser: text as is, anything else as base64. */
-type Pending = { name: string; size: number; content: string; encoding: 'utf8' | 'base64' };
-const TEXT_EXT = /\.(csv|tsv|txt|md|markdown|json|jsonl|ndjson|html?|xml|ya?ml|sql|py|js|ts|tsx|jsx|css|log|ini|toml|svg)$/i;
-async function readForUpload(f: File): Promise<Pending> {
-  const buf = new Uint8Array(await f.arrayBuffer());
-  if (TEXT_EXT.test(f.name) || f.type.startsWith('text/')) {
-    try { return { name: f.name, size: f.size, content: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf8' }; } catch { /* not UTF-8: as bytes */ }
-  }
-  let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  return { name: f.name, size: f.size, content: btoa(bin), encoding: 'base64' };
-}
+/** A file picked in the composer: sent as its raw bytes when the message goes (the server decides text or binary,
+ *  and keeps one over 1 MB in the file store). */
+type Pending = { name: string; size: number; file: File };
+const readForUpload = (f: File): Pending => ({ name: f.name, size: f.size, file: f });
 /** Save the files to the conversation's workspace; the line the message carries so the agent knows they're there. */
 async function uploadAll(thread_id: string, files: Pending[]): Promise<string> {
   const paths: string[] = [];
   for (const f of files) {
-    const r = await api.a('attach_file', { thread_id, name: f.name, content: f.content, encoding: f.encoding });
+    const r = await api.upload(thread_id, f.file);
     paths.push(r.text_path ? `${r.path} (its text: ${r.text_path})` : r.path);
   }
   return paths.length ? `\n\n[Attached files, in the workspace: ${paths.join(', ')}]` : '';
 }
 const ATTACHED = /\n*\[Attached files, in the workspace: ([^\]]+)\]\s*$/;
-const MAX_ATTACH = 10_000_000;
+const MAX_ATTACH = 1_000_000_000;
 
 function AttachButton({ onPick }: { onPick: (f: Pending[]) => void }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -163,8 +156,8 @@ function AttachButton({ onPick }: { onPick: (f: Pending[]) => void }) {
     <input ref={ref} type="file" multiple hidden onChange={async (e) => {
       const picked = [...(e.target.files ?? [])]; e.target.value = '';
       const big = picked.filter((f) => f.size > MAX_ATTACH);
-      if (big.length) toast(`${big.map((f) => f.name).join(', ')}: files are limited to 10 MB`, 'bad');
-      onPick(await Promise.all(picked.filter((f) => f.size <= MAX_ATTACH).map(readForUpload)));
+      if (big.length) toast(`${big.map((f) => f.name).join(', ')}: files are limited to 1 GB`, 'bad');
+      onPick(picked.filter((f) => f.size <= MAX_ATTACH).map(readForUpload));
     }} />
   </>;
 }
@@ -350,7 +343,8 @@ export function Thread({ id }: { id: string }) {
 }
 
 /** truncated: the server sent only the start of the file (it cuts at 400,000 characters; bytes is the whole file's size). */
-type RunFile = { path: string; content: string; bytes: number; truncated?: boolean; encoding?: string };
+/** stored: a large file whose bytes are in the file store; content is then only its preview (text) or empty */
+type RunFile = { path: string; content: string; bytes: number; truncated?: boolean; encoding?: string; stored?: boolean; workspace?: string };
 
 function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
   if (m.role === 'user') {
@@ -404,6 +398,23 @@ const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 102
 const FILE_KIND_LABEL: Record<string, string> = { markdown: 'Markdown', html: 'HTML page', svg: 'SVG image', image: 'Image', pdf: 'PDF', binary: 'File', csv: 'CSV table', tsv: 'TSV table',
   json: 'JSON', jsonl: 'JSON lines', mermaid: 'Mermaid diagram', code: 'Code', text: 'Text' };
 
+const VIDEO_EXT = /\.(mp4|webm|mov|m4v|ogv)$/i;
+/** A large binary file in the file store: fetched for its preview when it's small enough to show, else a card. */
+function StoredPreview({ file, url }: { file: RunFile; url: string }) {
+  const [content, setContent] = useState<string | null>(null);
+  const big = file.bytes > 50_000_000;
+  useEffect(() => {
+    if (big) return;
+    let live = true;
+    fetch(url).then((r) => r.blob()).then((b) => new Promise<string>((ok) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1] ?? ''); fr.readAsDataURL(b); }))
+      .then((b64) => { if (live) setContent(b64); }, () => {});
+    return () => { live = false; };
+  }, [url, big]);
+  if (big) return <div className="fp-cut muted small">A large file ({fmtBytes(file.bytes)}): download it to open it.</div>;
+  if (content === null) return <div className="muted small" style={{ padding: 16 }}>Loading…</div>;
+  return <FilePreview path={file.path} content={content} encoding="base64" bytes={file.bytes} />;
+}
+
 /** A file the agent wrote, beside the conversation, shown by type: pages, images, tables, JSON, diagrams and Markdown
  *  have a preview (and their source); code and text are highlighted. */
 function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
@@ -414,7 +425,9 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => { setView('preview'); }, [file.path]);
   useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  const remote = file.stored && file.workspace ? api.fileUrl(file.workspace, file.path) : null;
   const download = () => {
+    if (remote) { const a = document.createElement('a'); a.href = remote; a.download = file.path.split('/').pop() || 'file'; a.click(); return; }
     const url = URL.createObjectURL(fileBlob(file.path, file.content, file.encoding, kind));
     const a = document.createElement('a'); a.href = url; a.download = file.path.split('/').pop() || 'file'; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -430,9 +443,11 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
       <button className="icon-btn" title="Close" onClick={onClose}><X size={17} /></button>
     </div>
     <div className={`fp-body kind-${kind} ${binary || (preview && view === 'preview') ? 'previewing' : ''}`}>
-      {binary || (preview && view === 'preview') ? <FilePreview path={file.path} content={file.content} encoding={file.encoding} bytes={file.bytes} />
+      {VIDEO_EXT.test(file.path) ? <video className="fp-video" controls src={remote ?? URL.createObjectURL(fileBlob(file.path, file.content, file.encoding, kind))} />
+        : remote && binary ? <StoredPreview file={file} url={remote} />
+        : binary || (preview && view === 'preview') ? <FilePreview path={file.path} content={file.content} encoding={file.encoding} bytes={file.bytes} />
         : <Source path={file.path} content={file.content} />}
-      {file.truncated && <div className="fp-cut muted small">Showing the start of the file: the first 400,000 characters of {fmtBytes(file.bytes)}. Download it for the rest.</div>}
+      {file.truncated && !binary && <div className="fp-cut muted small">Showing the start of the file ({fmtBytes(file.bytes)} in all). Download it for the rest.</div>}
     </div>
   </aside>;
 }
