@@ -54,6 +54,8 @@ export interface ScriptSet {
   extract?: (c: ScriptContext, job: any) => any;
   /** Reviewing a finished run for reuse: receives what the reviewer is shown, returns {make, reason, args}. */
   reuse?: (c: ScriptContext, view: any) => any;
+  /** Deciding whether two entities of the context graph are one: receives {a, b, similarity}, returns {same, reason}. */
+  same_entity?: (c: ScriptContext, view: any) => any;
 }
 
 /** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
@@ -196,7 +198,7 @@ export class ScriptedModel implements ModelProvider {
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     // extraction works without a script for the agent (falls back to the template wording)
-    const set = (purpose === 'extract' || purpose === 'reuse') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
+    const set = (purpose === 'extract' || purpose === 'reuse' || purpose === 'same_entity') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
@@ -205,6 +207,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
+    } else if (purpose === 'same_entity') {
+      text = JSON.stringify(set.same_entity?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? { same: false, reason: 'scripted: not sure' });
     } else if (purpose === 'reuse') {
       text = JSON.stringify(set.reuse?.(c, JSON.parse(input.slice(input.indexOf('{')))) ?? { make: 'none', reason: 'scripted: nothing to keep' });
     } else if (purpose === 'extract') {
@@ -385,6 +389,9 @@ export function buildMessages(ctx: RunContext): any[] {
     first += `\n\nYour to-do list ([ ] pending, [~] in progress, [x] done, [-] dropped).`
       + `${ctx.tools.some((t) => t.name === 'update_plan') ? ' Keep it current with update_plan as you work or when the plan changes.' : ''}\n${renderTodo(ownPlan.args.items)}`;
   } else if (ownPlan?.thought && ownPlan.args?.source !== 'memory') first += `\n\nYour plan for this task:\n${ownPlan.thought}`;
+  // what the context graph knows that bears on the task (the executor looked it up at the start: a note step)
+  const known = ctx.steps.find((s) => s.kind === 'note' && s.args?.source === 'context');
+  if (known?.thought) first += `\n\nWhat's known from earlier work (remembered facts, newest first where they conflict; check anything that matters before relying on it):\n${known.thought}`;
   if (ctx.run.summary && upto > 0) first += `\n\nSummary of earlier work (older steps were compacted):\n${ctx.run.summary}`;
   const msgs: any[] = [{ role: 'user', content: [{ type: 'text', text: first }] }];
 
@@ -401,6 +408,7 @@ export function buildMessages(ctx: RunContext): any[] {
       addUserText(`New message from the user: ${group[0].thought ?? ''}`);
       continue;
     }
+    if (group[0].kind === 'note' && group[0].args?.source === 'context') continue;   // shown in the first message
     if (group[0].kind === 'note' && group[0].args?.source === 'system') {   // the executor speaking, not the model
       addUserText(group[0].thought ?? '');
       continue;
@@ -456,6 +464,10 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
+  same_entity: 'You are keeping a knowledge graph tidy. Two names were recorded separately, and their meanings are close. Decide whether they '
+    + 'name the same thing (one entity, as with "billing" and "Billing Service", or an abbreviation and its full name), using the names and what '
+    + 'is known about each. Different things that are merely related (a team and its lead, a service and its database) are not the same. '
+    + 'When unsure, say not the same. Answer with JSON only: {"same": true or false, "reason": "<one short sentence>"}.',
   reuse: 'You are looking back at a task you just finished, to decide whether something in it is worth keeping so that you and other agents '
     + 'do it better next time. Decide by yourself; nobody asked. Most tasks are one-offs: make nothing unless a kind of request will clearly come up '
     + 'again (similar earlier requests, a learned plan that was reused, or the request itself says regularly, every month, again) or the work is '

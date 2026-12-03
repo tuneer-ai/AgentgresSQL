@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Activity, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
+import { Activity, GitBranch, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
   LayoutGrid, LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
 import { BACKGROUNDS, useTheme } from './theme';
 import { MASCOT_NAME, Mascot } from './mascot';
@@ -14,6 +14,7 @@ import { Skills } from './pages/Skills';
 import { ImportZip, Templates } from './pages/Templates';
 import { RunDetail, Runs } from './pages/Runs';
 import { Memory } from './pages/Memory';
+import { Graph } from './pages/Graph';
 import { Evals } from './pages/Evals';
 import { Policies } from './pages/Policies';
 import { SqlConsole } from './pages/Sql';
@@ -23,7 +24,7 @@ import { AppDetail, Apps } from './pages/Apps';
 import { SurfaceView } from './surface';
 
 // pages laid out as a conversation (the default route is the home page)
-const KNOWN = new Set(['inbox', 'feed', 'apps', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'evals', 'policies', 'sql', 'usage', 'settings']);
+const KNOWN = new Set(['inbox', 'feed', 'apps', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
 
 export function App() {
   const [info, setInfo] = useState<any>();
@@ -80,6 +81,7 @@ function Shell() {
     case 'skills': body = <Skills name={a} />; break;
     case 'runs': body = a ? <RunDetail id={a} /> : <Runs />; break;
     case 'memory': body = <Memory scope={a} />; break;
+    case 'graph': body = <Graph id={a} depth={b} />; break;
     case 'evals': body = <Evals view={a} name={b} />; break;
     case 'policies': body = <Policies name={a} />; break;
     case 'sql': body = <SqlConsole />; break;
@@ -142,6 +144,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
       {operate && <>
         <Item to="runs" icon={<History size={17} />} label="Runs" count={info?.counts?.active_runs} />
         <Item to="memory" icon={<Brain size={17} />} label="Memory" />
+        <Item to="graph" icon={<GitBranch size={17} />} label="Context graph" />
         <Item to="evals" icon={<FlaskConical size={17} />} label="Evals" />
         <Item to="policies" icon={<Shield size={17} />} label="Policies" />
         <Item to="sql" icon={<Terminal size={17} />} label="SQL console" />
@@ -186,9 +189,9 @@ function ThemeButton() {
 
 const TITLES: Record<string, string> = Object.fromEntries([
   ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['apps', 'Apps'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
-  ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
+  ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ]);
-const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };
+const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', graph: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };
 
 function Crumbs({ route }: { route: string[] }) {
   const [page, a, b] = route;
@@ -210,7 +213,7 @@ const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
 
 const PAGES = [
   ['home', MASCOT_NAME], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
-  ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['evals', 'Evals'],
+  ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'],
   ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ];
 

@@ -132,6 +132,9 @@ Every match is logged in `memory.match_log` (used to measure reuse and memory qu
 - Newer facts supersede older ones on the same (subject, predicate) by closing `valid_to`.
 - Facts are never used to bypass tools for writes; they're hints and grounding.
 
+## 8a. The context graph
+Facts, plans and traces are connected into one graph of entities, runs, steps, files and decisions, with provenance and validity on every edge: see [19 — Context Graph](19-context-graph.md).
+
 ## 9. External events and log mining
 - System logs and other events land in `agentsql.events` (topic, payload/payload_ref) via ingestion connectors.
 - A **log-miner agent** (scheduled) reads recent events, groups them into flows (e.g., "deploy → error spike → rollback"), and writes them to memory as plans/facts in a dedicated scope.

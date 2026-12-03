@@ -111,6 +111,7 @@ describe('every tool, called the way models call it', () => {
       { name: 'load_skill', args: { name: 'data-analysis' } },
       { name: 'remember', args: { subject: 'Denver', predicate: 'companies in the list', value: '2' } },
       { name: 'recall', args: { subject: 'Denver', question: 'companies' } },
+      { name: 'explore_context', args: { about: 'Denver', depth: 'null' } },
       { name: 'update_plan', args: { items: [{ task: 'Count companies per city', status: 'done' }] } },
     ]);
     ok(s);

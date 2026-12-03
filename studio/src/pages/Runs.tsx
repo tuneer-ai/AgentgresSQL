@@ -57,6 +57,7 @@ export function RunDetail({ id }: { id: string }) {
       sub={<>{r.status_reason && <span style={{ color: r.status === 'failed' ? 'var(--bad)' : undefined }}>{r.status_reason} · </span>}v{r.agent_version} · {r.model_calls} model calls · {r.step_count} turns · {money(r.cost_usd)}{r.tree_cost_usd > Number(r.cost_usd) ? ` (${money(r.tree_cost_usd)} with subagents)` : ''} · {dur(r.created_at, r.ended_at)}{r.plan_source ? ` · plan: ${r.plan_source}` : ''}</>}
       actions={<>{r.thread_id && <Btn icon={<MessageSquare size={15} />} onClick={() => go(`chat/${r.thread_id}`)}>Chat</Btn>}
         {r.parent_run_id && <Btn onClick={() => go(`runs/${r.parent_run_id}`)}>Parent run</Btn>}
+        <Btn icon={<GitBranch size={15} />} onClick={() => go(`graph/run:${r.run_id}`)}>Show in graph</Btn>
         {!active && <Btn icon={<RotateCcw size={15} />} onClick={() => setReplayOpen(true)}>Replay</Btn>}
         {!active && r.sandbox_mode === 'live' && <Btn icon={<ThumbsUp size={15} />} onClick={() => setOutcome(true)}>Feedback</Btn>}
         {active && <Btn kind="danger" icon={<Square size={14} />} disabled={busy} onClick={() => void run(() => api.a('cancel_run', { run_id: id }), 'Cancelled').then(reload)}>Cancel</Btn>}</>} />
