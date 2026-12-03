@@ -9,6 +9,13 @@
 | **4. Production beta** | ~3–4 months total | 4–5 engineers | Multi-tenancy + RLS; model gateway; payload store; outbox → Iceberg; MCP server; HTTP API + approvals UI (minimal); OTel; load tests (09 §10); hardening; `fork` sandboxes (Neon/Lakebase/Tiger/Postgres template/PGlite), `code` tools in isolated runtime, environments + shadow traffic (13); judge scorers, red-team suites, online monitors (14); 2–3 design partners | Design partners in production; SLOs met in load tests; release gated by eval suite |
 | **5. Enterprise-ready** | 6–9 months total | 6–8 engineers | SSO/SCIM; grant management UI; audit exports/SIEM; hybrid/on-prem packaging (Helm); credential broker; managed-Postgres certification (Lakebase, Snowflake Postgres, Aurora, AlloyDB, Neon, Supabase); L2 syntax front end; memory service mode | First paid enterprise deployments |
 
+### Context graph (19)
+| Step | Scope |
+|---|---|
+| 1. Structural graph | Nodes and edges over runs, steps, threads, tools, files, facts and the feed, written by triggers; traversal (`neighbors`, `path`, `lineage`); Studio Graph view |
+| 2. Entities and context | Entity resolution; `memory.context`; context at run start; `explore_context` tool |
+| 3. Decisions and extraction | Decision nodes linked to what informed them; background extraction of entities and relations |
+
 ## 2. Phase 1 demo spec (detailed)
 **Setup:** `npx agentsql demo` starts PGlite (file-backed), creates schema, seeds `orders`, `customers`, `support_tickets`.
 

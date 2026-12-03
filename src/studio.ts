@@ -255,6 +255,20 @@ export const QUERIES: Record<string, Handler> = {
     FROM agentsql.threads t WHERE t.${T} ORDER BY t.updated_at DESC LIMIT 100`),
   // Files a run wrote: a workspace table if the database has one (Atlas's workspace.files), else the
   // latest content each committed write step passed (args with a path and a content).
+  // the context graph (docs/design/19-context-graph.md): a node and its neighborhood, search, and lineage; the SQL
+  // functions apply the caller's tenant and run access
+  graph_search: async (a, c) => rows(c, `SELECT node_id, kind, ref, name, props, degree FROM memory.graph_search($1, NULL, 30)`, [String(a.q ?? '')]),
+  graph_node: async (a, c) => {
+    const id = a.id ? String(a.id) : (await rows(c, `SELECT memory.graph_node($1, $2) AS id`, [req(a, 'kind'), req(a, 'ref')]))[0]?.id;
+    const node = id && (await rows(c, `SELECT node_id, kind, ref, name, props FROM memory.nodes n WHERE n.node_id = $1 AND memory.graph_visible(n)`, [id]))[0];
+    if (!node) throw new HttpError(404, 'not in the graph (or not yours to see)');
+    const depth = Math.min(Math.max(Number(a.depth ?? 1) || 1, 1), 3);
+    const at = a.at ? String(a.at) : null;
+    const neighbors = await rows(c, `SELECT depth, edge_id, src, rel, dst, node_id, kind, ref, name, props, confidence, source_run_id,
+        valid_from, valid_to FROM memory.neighbors($1, $2, NULL, 'both', $3::timestamptz, 150)`, [id, depth, at]);
+    const lineage = await rows(c, `SELECT depth, rel, node_id, kind, ref, name FROM memory.lineage($1, 6)`, [id]);
+    return { node, neighbors, lineage };
+  },
   run_files: async (a, c) => {
     const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws
       FROM agentsql.runs WHERE ${T} AND run_id = $1`, [req(a, 'id')]))[0];

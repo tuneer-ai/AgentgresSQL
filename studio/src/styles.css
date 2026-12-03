@@ -731,3 +731,33 @@ button.ai-head:hover { background: var(--hover); }
 .attach-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px; border: 1px solid var(--border-2); border-radius: 999px; font-size: 12px; background: var(--panel-2); color: var(--text-2); }
 .attach-chip button { display: inline-flex; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px; border-radius: 50%; }
 .attach-chip button:hover { color: var(--text); background: var(--hover-2); }
+
+/* ---------------------------------------------------------------- the context graph */
+.graph-search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--panel); max-width: 620px; }
+.graph-search input { flex: 1; border: 0; background: transparent; outline: none; font: inherit; color: inherit; }
+.graph-results { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.graph-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--panel); color: inherit; border-radius: 999px;
+  padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; max-width: 100%; }
+.graph-chip:hover { border-color: var(--accent); }
+.graph-chip-kind { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.graph-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+.graph-explore { margin-top: 18px; }
+.graph-head { display: flex; align-items: center; gap: 12px; }
+.graph-head h2 { margin: 0; font-size: 20px; }
+.graph-head-kind { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.graph-head .spacer { flex: 1; }
+.graph-controls { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; flex-wrap: wrap; }
+.graph-controls input[type=datetime-local] { background: var(--panel); color: inherit; border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 13px; }
+.graph-radial { width: 100%; height: auto; max-height: 560px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.graph-edge { stroke: var(--border-strong, #64748b); stroke-width: 1.2; opacity: .7; }
+.graph-edge.closed { stroke-dasharray: 4 4; opacity: .45; }
+.graph-edge-label { font-size: 10px; fill: var(--muted); text-anchor: middle; pointer-events: none; }
+.graph-node-label { font-size: 11.5px; fill: var(--text, currentColor); pointer-events: none; }
+.graph-node-label.main { font-size: 13px; font-weight: 600; }
+.graph-node:hover circle { stroke: var(--accent); stroke-width: 3; }
+.graph-cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; margin-top: 22px; }
+@media (max-width: 900px) { .graph-cols { grid-template-columns: 1fr; } }
+.graph-table { width: 100%; border-collapse: collapse; }
+.graph-table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.graph-rel { white-space: nowrap; font-size: 13px; color: var(--muted); }
+.graph-lineage { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }

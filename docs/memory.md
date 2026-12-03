@@ -190,6 +190,41 @@ agentsql memory eval-extraction --provider bedrock --model <model-id> --region u
 
 Each case reports `coverage`, `tool_named`, `no_leaks`, `placeholders` and `rules` (does the wording carry the rule behind a step, like the 0.3 risk threshold). A case is **accepted** when it would pass the database's checks. The template wording scores about 0.94 with rules at 0.67; a good model should reach 1 on everything.
 
+## The context graph
+
+Everything agents do and learn is connected in one graph: conversations, runs, steps, the tools they called, the files
+they wrote, the facts they established, and the entities those facts are about. Each connection records the run and
+step that made it and when it held, so a superseded fact stays as history.
+
+```sql
+-- what is known about the billing service, and what it's connected to two hops out
+SELECT depth, rel, kind, name FROM memory.neighbors(memory.graph_node('entity', 'billing service'), 2);
+-- where a file came from: the step that wrote it, its run, the conversation
+SELECT depth, rel, kind, name FROM memory.lineage(memory.graph_node('file', '<thread_id>:reports/q3.md'));
+-- what the graph said last Tuesday
+SELECT name FROM memory.neighbors(memory.graph_node('entity', 'billing service'), 1, ARRAY['owner'], 'both', '2026-11-24');
+```
+
+Two names for one thing are linked `same_as`: automatically when their embeddings are nearly identical, after a
+model's check when they're close, or by hand. And an agent can be given what's known about its task before it starts:
+
+```sql
+-- what bears on a question: the entities it names, out along what connects them, best first
+SELECT line FROM memory.context('who should I ask about a billing outage?');
+--  billing service — owner: platform team (since 2026-12-02)
+--  Billing Service — depends on: Ledger DB (since 2026-12-02)
+--  Ledger DB — hosted on: Aurora us-east-1 (since 2026-12-02)
+SELECT memory.alias_entity('Ledger', 'Ledger DB');      -- one thing, two names
+SELECT memory.unalias_entity('Ledger', 'Ledger DB');    -- not the same, for good
+```
+
+With the agent option `context_graph: true`, a run's first turn includes those lines for its goal (and the trace
+keeps them as a note); Pingu also has an `explore_context` tool to look further.
+
+In Studio, **Context graph** (under Operate) searches the graph and draws a node's neighborhood; **Show in graph** on a
+run opens it there. Design and the next phases (context for runs, decisions, extraction):
+[19 — Context Graph](design/19-context-graph.md).
+
 ## Limits in v1
 
 - Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).
