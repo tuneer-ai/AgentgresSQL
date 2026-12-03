@@ -701,13 +701,23 @@ export class CodeToolAdapter implements ToolAdapter {
       // makes a tool's sandbox from its packages only).
       const fileSql = sb.files && ctx ? sb.files as { read?: string; write?: string } : undefined;
       let files: Record<string, SandboxFile> | undefined;
+      const leftOut: string[] = [];
       if (fileSql?.read && fileSql.write) {
         const loaded = await new SqlToolAdapter().execute({ ...tool, body: fileSql.read, params_schema: { properties: {} }, side_effect: 'read' } as ToolDef, {}, ctx!);
         if (!loaded.ok) return { ok: false, error: { class: 'config', retryable: false, message: `could not load the task's files: ${loaded.error?.message}` } };
+        // The whole workspace is copied in, up to FILES_IN_MAX characters. The files the call names (by path or file
+        // name, in its code, input or script) go first, then the rest smallest first, so a large file (an attached
+        // PDF is base64) never keeps the others out; only a file that doesn't fit is left out, and named if the code
+        // looks for it.
+        const named = `${req.code}\n${typeof args.input === 'string' ? args.input : JSON.stringify(args.input ?? '')}\n${sb.script_param ? String(args[sb.script_param] ?? '') : ''}`;
+        const rows = (loaded.result as { path: string; content: string; encoding?: string }[])
+          .map((f) => ({ ...f, named: named.includes(f.path) || named.includes(f.path.split('/').pop()!) }))
+          .sort((a, b) => Number(b.named) - Number(a.named) || (a.content?.length ?? 0) - (b.content?.length ?? 0));
         files = {}; let total = 0;
-        for (const f of loaded.result as { path: string; content: string; encoding?: string }[]) {
-          total += f.content?.length ?? 0;
-          if (total > FILES_IN_MAX) break;   // a very large workspace: the rest aren't loaded
+        for (const f of rows) {
+          const n = f.content?.length ?? 0;
+          if (total + n > FILES_IN_MAX) { leftOut.push(f.path); continue; }
+          total += n;
           files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
         }
       }
@@ -802,6 +812,11 @@ export class CodeToolAdapter implements ToolAdapter {
           if (use.includes(opt)) r = await exec(use);
         }
       }
+      // a workspace file the code looked for that was left out (the workspace's files didn't all fit): say so
+      const notFound = !r.ok && `${r.error?.message} ${(r.error as any)?.detail ?? ''}`.match(/No such file or directory: '([^']+)'/)?.[1];
+      const missingFile = notFound && leftOut.find((f) => f === notFound.replace(/^\.\//, '') || f.endsWith('/' + notFound));
+      if (missingFile) r = { ...r, error: { ...r.error!, message: `${missingFile} is in the workspace, but the workspace's files are too large to load all at once and this call `
+        + `didn't name it, so it was left out. Write its path in the code (open('${missingFile}')) and it is loaded first.` } };
       // a package the code needed that can't be loaded here: say which, and why
       const m2 = missingModule(r);
       if (m2) {
@@ -850,7 +865,7 @@ export class CodeToolAdapter implements ToolAdapter {
   close() { this.python.close?.(); }
 }
 
-const FILES_IN_MAX = 5_000_000;
+const FILES_IN_MAX = 30_000_000;
 
 /** Requirements as a model sends them: a list, or one string separated by commas, spaces or lines. */
 function requirementList(v: unknown): string[] {
