@@ -1025,9 +1025,9 @@ export class Executor {
       }
       const meaning = o.context_graph && this.embeddings ? await this.embeddings.query(goal) : null;
       const rows = o.context_graph ? (await this.db.query(
-        `SELECT line, fact_id, source_run_id FROM memory.context($1, $2::float8[], $3, $4, 5, $5, $6, $7)`,
+        `SELECT line, fact_id, source_run_id FROM memory.context($1, $2::float8[], $3, $4, 5, $5, $6, $7, $8)`,
         [goal, pgArray(meaning), meaning ? this.embeddings!.embedder.id : null, ctx.agent.memory_scope ?? null,
-         Number(o.context_hops ?? 2), Number(o.context_budget ?? 12), run.tenant_id])).rows : [];
+         Number(o.context_hops ?? 2), Number(o.context_budget ?? 12), run.tenant_id, run.invoker ?? null])).rows : [];   // as the person who started it
       if (!rows.length && !about.length) return;
       await this.note(ctx, 'note', rows.map((r: any) => `- ${r.line}`).join('\n'),
         { source: 'context', facts: rows.map((r: any) => r.fact_id), runs: [...new Set(rows.map((r: any) => r.source_run_id).filter(Boolean))],

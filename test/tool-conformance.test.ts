@@ -114,6 +114,8 @@ describe('every tool, called the way models call it', () => {
       { name: 'explore_context', args: { about: 'Denver', depth: 'null' } },
       { name: 'remember_about_user', args: { what: 'name', value: 'Sam' } },
       { name: 'forget_about_user', args: { what: 'name' } },
+      { name: 'remember', args: { subject: 'Denver office', predicate: 'opened', value: '2019', shared: 'null' } },
+      { name: 'share_memory', args: { subject: 'Denver office', predicate: 'opened' } },
       { name: 'update_plan', args: { items: [{ task: 'Count companies per city', status: 'done' }] } },
     ]);
     ok(s);

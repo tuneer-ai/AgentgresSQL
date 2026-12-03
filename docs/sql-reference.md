@@ -84,7 +84,7 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`,
 | `memory.record_feedback(run_id, success)` | Rescores plans built from that run |
 | `memory.promote_plan(plan_id)` / `memory.retire_plan(plan_id)` | Lifecycle overrides (a manual retirement sticks) |
 | `memory.forget_run(run_id)` → jsonb | Deletes the run's provenance, facts and extraction jobs, and plans left with no evidence |
-| `memory.upsert_fact(scope, subject, predicate, object, confidence, source)` → uuid | A different value for the same subject and predicate (matched however they're written: `memory.entity_key`) supersedes the current one. MEM201 for personal data or secrets |
+| `memory.upsert_fact(scope, subject, predicate, object, confidence, source, run, step, tenant, owner)` → uuid | A different value for the same subject and predicate (matched however they're written: `memory.entity_key`) and owner supersedes the current one. With an owner, the fact is that person's alone (MEM202 unless it's you, an executor for the run's invoker, or an ADMIN). MEM201 for personal data or secrets |
 | `memory.query_facts(scope, subject, predicate, as_of)` | Current facts, or as of a time |
 | `memory.claim_extraction(worker, lease_s)` / `memory.apply_extraction(job, worker, result, cost)` / `memory.fail_extraction(...)` | The extraction worker's protocol (the executor runs it) |
 | `memory.stats(scope)` | Plans by status, branching goals, reuse rate, runs, success rate, model calls and cost per success by plan source, extraction jobs, facts |
@@ -108,6 +108,8 @@ steps, facts, feed posts and workspace files are recorded; queries see the calle
 | `memory.graph_view(node, depth, at, limit)` | The knowledge view around a node: entities and how they relate, files, runs (steps folded in), conversations; rows like `neighbors`, with `noticed` for what extraction noticed. Center it with `memory.view_center(node)` |
 | `memory.graph_overview(limit)` | Where to start: the most connected entities, the latest facts, the latest files |
 | `memory.node_label(node)` | A node's name for people: a run by its goal, a conversation by its title |
+| `memory.share_fact(fact, run)` / `memory.share_edge(edge, run)` | Make a person's fact or noticed link shared (its owner, an executor for a run they started, or an ADMIN) |
+| `memory.sees(owner, viewer)` / `memory.viewer(p)` / `memory.require_owner(owner, run)` | Personal memory: whether a viewer sees an owner's fact or edge (shared, or theirs); who is looking; who may keep a fact as someone's |
 | `memory.why(node, limit)` | Why a step, file, fact, run or decision came about: each decision behind it (decision, what, decided_by, made_at) with what informed it (informed_by, informed_kind, seq, detail: the goal or a result excerpt) |
 | `memory.graph_decide(step)` / `memory.graph_backfill_decisions()` | Record a step's decisions (a policy's outcome, an action, a delegation, the answer, a plan change, the person's answer); triggers call it. The backfill adds those recorded before |
 | `memory.graph_extractions` / `claim_graph_extraction` / `apply_graph_extraction` / `fail_graph_extraction` | Background extraction (agent option `graph_extraction`): one job per succeeded run, its status and `found`; the worker's protocol (the executor runs it) |

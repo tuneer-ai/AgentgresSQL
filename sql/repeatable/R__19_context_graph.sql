@@ -25,13 +25,16 @@ BEGIN
 END $$;
 
 -- An edge, unless the same one already holds.
+DROP FUNCTION IF EXISTS memory.gedge(text, uuid, text, uuid, uuid, uuid, jsonb, numeric, timestamptz);   -- before owners
+-- p_owner: the person whose edge it is (theirs alone), or NULL for a shared one.
 CREATE OR REPLACE FUNCTION memory.gedge(p_tenant text, p_src uuid, p_rel text, p_dst uuid, p_run uuid DEFAULT NULL, p_step uuid DEFAULT NULL,
-                                        p_props jsonb DEFAULT '{}', p_confidence numeric DEFAULT 1, p_from timestamptz DEFAULT NULL) RETURNS void
+                                        p_props jsonb DEFAULT '{}', p_confidence numeric DEFAULT 1, p_from timestamptz DEFAULT NULL,
+                                        p_owner text DEFAULT NULL) RETURNS void
 LANGUAGE sql AS $$
-  INSERT INTO memory.edges (tenant_id, src, rel, dst, props, confidence, source_run_id, source_step_id, valid_from)
-  SELECT p_tenant, p_src, p_rel, p_dst, coalesce(p_props, '{}'), coalesce(p_confidence, 1), p_run, p_step, coalesce(p_from, clock_timestamp())
+  INSERT INTO memory.edges (tenant_id, src, rel, dst, props, confidence, source_run_id, source_step_id, valid_from, owner)
+  SELECT p_tenant, p_src, p_rel, p_dst, coalesce(p_props, '{}'), coalesce(p_confidence, 1), p_run, p_step, coalesce(p_from, clock_timestamp()), p_owner
   WHERE p_src IS NOT NULL AND p_dst IS NOT NULL AND p_src <> p_dst
-  ON CONFLICT (tenant_id, src, rel, dst) WHERE valid_to IS NULL DO NOTHING
+  ON CONFLICT (tenant_id, src, rel, dst, (coalesce(owner, ''))) WHERE valid_to IS NULL DO NOTHING
 $$;
 
 CREATE OR REPLACE FUNCTION memory.gnode_thread(p_thread uuid) RETURNS uuid LANGUAGE sql AS $$
@@ -84,22 +87,23 @@ BEGIN
   fn := memory.gnode(f.tenant_id, 'fact', f.fact_id::text, left(f.subject || ' ' || f.predicate || ' ' || obj, 300),
     jsonb_build_object('scope', f.scope, 'subject', f.subject, 'predicate', f.predicate, 'object', f.object, 'confidence', f.confidence));
   subj := memory.gnode(f.tenant_id, 'entity', memory.entity_key(f.subject), f.subject);
-  PERFORM memory.gedge(f.tenant_id, fn, 'about', subj, f.source_run_id, f.source_step_id, tag, f.confidence, f.valid_from);
+  PERFORM memory.gedge(f.tenant_id, fn, 'about', subj, f.source_run_id, f.source_step_id, tag, f.confidence, f.valid_from, f.owner);
   IF jsonb_typeof(f.object) = 'string' AND memory.entity_key(obj) <> '' AND length(obj) <= 200 THEN
     -- what extraction noticed about this subject and predicate (phase 3) gives way to what was stated: confirmed when
     -- the same, replaced when not
     IF f.valid_to IS NULL THEN
       UPDATE memory.edges x SET valid_to = clock_timestamp(), props = x.props || jsonb_build_object('settled_by_fact', f.fact_id)
        WHERE x.src = subj AND x.rel = replace(memory.entity_key(f.predicate), ' ', '_') AND x.valid_to IS NULL
-         AND x.props->>'method' = 'extraction' AND (x.props->>'scope') IS NOT DISTINCT FROM f.scope;
+         AND x.props->>'method' = 'extraction' AND (x.props->>'scope') IS NOT DISTINCT FROM f.scope
+         AND (f.owner IS NULL OR x.owner = f.owner);   -- a shared fact settles everyone's; a personal one, that person's
     END IF;
     PERFORM memory.gedge(f.tenant_id, subj, replace(memory.entity_key(f.predicate), ' ', '_'), memory.gnode(f.tenant_id, 'entity', memory.entity_key(obj), obj),
-      f.source_run_id, f.source_step_id, tag, f.confidence, f.valid_from);
+      f.source_run_id, f.source_step_id, tag, f.confidence, f.valid_from, f.owner);
   END IF;
   src := CASE WHEN f.source_step_id IS NOT NULL THEN memory.gnode_step(f.source_step_id)
               WHEN f.source_run_id IS NOT NULL THEN memory.gnode_run(f.source_run_id) END;
   -- that the step asserted it stays true when the fact is superseded (only what it claimed stops holding)
-  PERFORM memory.gedge(f.tenant_id, src, 'asserted', fn, f.source_run_id, f.source_step_id, '{}', 1, f.valid_from);
+  PERFORM memory.gedge(f.tenant_id, src, 'asserted', fn, f.source_run_id, f.source_step_id, '{}', 1, f.valid_from, f.owner);
   IF f.valid_to IS NOT NULL THEN
     UPDATE memory.edges SET valid_to = f.valid_to WHERE props->>'fact_id' = f.fact_id::text AND valid_to IS NULL;
   END IF;
@@ -233,6 +237,10 @@ CREATE OR REPLACE FUNCTION memory.graph_visible(n memory.nodes) RETURNS boolean 
     WHEN 'thread' THEN NOT agentsql.enforced(n.tenant_id)
       OR EXISTS (SELECT 1 FROM agentsql.threads t WHERE t.thread_id = n.ref::uuid AND t.created_by = agentsql.principal())
       OR agentsql.is_admin(n.tenant_id, agentsql.principal())
+    -- someone's own fact is theirs; a name is seen by those who see something about it (so a name said only in a
+    -- private conversation stays there)
+    WHEN 'fact' THEN EXISTS (SELECT 1 FROM memory.facts f WHERE f.fact_id = n.ref::uuid AND memory.sees(f.owner, agentsql.principal()))
+    WHEN 'entity' THEN EXISTS (SELECT 1 FROM memory.edges e WHERE (e.src = n.node_id OR e.dst = n.node_id) AND memory.sees(e.owner, agentsql.principal()))
     ELSE true END
 $$;
 
@@ -246,7 +254,7 @@ $$;
 CREATE OR REPLACE FUNCTION memory.graph_search(p_text text, p_kinds text[] DEFAULT NULL, p_limit int DEFAULT 20)
 RETURNS TABLE (node_id uuid, kind text, ref text, name text, props jsonb, degree bigint) LANGUAGE sql STABLE AS $$
   SELECT n.node_id, n.kind, n.ref, n.name, n.props,
-         (SELECT count(*) FROM memory.edges e WHERE (e.src = n.node_id OR e.dst = n.node_id) AND e.valid_to IS NULL) AS degree
+         (SELECT count(*) FROM memory.edges e WHERE (e.src = n.node_id OR e.dst = n.node_id) AND e.valid_to IS NULL AND memory.sees(e.owner, agentsql.principal())) AS degree
   FROM memory.nodes n
   WHERE n.tenant_id = agentsql.tenant() AND (p_kinds IS NULL OR n.kind = ANY (p_kinds))
     AND (n.name ILIKE '%' || p_text || '%' OR n.ref = p_text OR memory.entity_key(n.name) = memory.entity_key(p_text))
@@ -280,7 +288,7 @@ BEGIN
       JOIN memory.nodes nx ON nx.node_id = CASE WHEN e.src = cur.node_id THEN e.dst ELSE e.src END
       WHERE ((p_direction IN ('both', 'out') AND e.src = ANY (frontier)) OR (p_direction IN ('both', 'in') AND e.dst = ANY (frontier)))
         AND (cur.node_id = p_node OR cur.kind NOT IN ('tool', 'skill', 'agent'))
-        AND (p_rels IS NULL OR e.rel = ANY (p_rels)) AND (p_except IS NULL OR NOT e.rel = ANY (p_except))
+        AND (p_rels IS NULL OR e.rel = ANY (p_rels)) AND (p_except IS NULL OR NOT e.rel = ANY (p_except)) AND memory.sees(e.owner, agentsql.principal())
         AND CASE WHEN p_at IS NULL THEN e.valid_to IS NULL ELSE e.valid_from <= p_at AND (e.valid_to IS NULL OR e.valid_to > p_at) END
         AND NOT nx.node_id = ANY (seen)
         AND memory.graph_visible(nx)
@@ -313,7 +321,7 @@ BEGIN
       FROM memory.edges e2
       JOIN memory.nodes cur ON cur.node_id = CASE WHEN e2.src = ANY (frontier) THEN e2.src ELSE e2.dst END
       JOIN memory.nodes nx ON nx.node_id = CASE WHEN e2.src = cur.node_id THEN e2.dst ELSE e2.src END
-      WHERE (e2.src = ANY (frontier) OR e2.dst = ANY (frontier)) AND e2.valid_to IS NULL
+      WHERE (e2.src = ANY (frontier) OR e2.dst = ANY (frontier)) AND e2.valid_to IS NULL AND memory.sees(e2.owner, agentsql.principal())
         AND (cur.node_id = p_from OR cur.kind NOT IN ('tool', 'skill', 'agent'))
         AND NOT nx.node_id = ANY (seen) AND memory.graph_visible(nx)
       ORDER BY nx.node_id, e2.valid_from DESC
@@ -345,7 +353,7 @@ RETURNS TABLE (depth int, rel text, node_id uuid, kind text, ref text, name text
     JOIN memory.edges e ON (e.dst = u.node_id AND e.rel IN ('wrote', 'asserted', 'about', 'made', 'decided'))
                         OR (e.src = u.node_id AND e.rel IN ('step_of', 'in_thread', 'subrun_of', 'attached_to', 'informed_by'))
     JOIN memory.nodes nx ON nx.node_id = CASE WHEN e.dst = u.node_id THEN e.src ELSE e.dst END
-    WHERE u.depth < least(coalesce(p_max, 6), 10) AND NOT nx.node_id = ANY (u.seen) AND memory.graph_visible(nx)
+    WHERE u.depth < least(coalesce(p_max, 6), 10) AND NOT nx.node_id = ANY (u.seen) AND memory.graph_visible(nx) AND memory.sees(e.owner, agentsql.principal())
   )
   SELECT * FROM (
     SELECT DISTINCT ON (u.node_id) u.depth, u.rel, n.node_id, n.kind, n.ref, n.name, n.props, u.valid_from
@@ -379,6 +387,21 @@ $$;
 -- (agentsql.graph_same_as, default 0.93) is linked same_as, with the similarity as confidence; one in the band
 -- below it (from agentsql.graph_ask_from, default 0.85) is queued for a model to decide (memory.entity_checks).
 -- Facts are never rewritten: traversal follows same_as.
+-- Whose a name is: NULL when something shared is said about it; the one person who has said anything about it;
+-- '*' when only several people have, privately (then it isn't linked to anything: a link would show each of them
+-- that the others know the name).
+CREATE OR REPLACE FUNCTION memory.entity_owner(p_node uuid) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN bool_or(e.owner IS NULL) THEN NULL WHEN count(DISTINCT e.owner) = 1 THEN min(e.owner) ELSE '*' END
+  FROM memory.edges e WHERE (e.src = p_node OR e.dst = p_node) AND e.rel <> 'same_as'
+$$;
+
+-- Who a link between two names belongs to: shared when both are; the person whose name it is when one or both are
+-- theirs; '*' (no link) when they belong to different people.
+CREATE OR REPLACE FUNCTION memory.link_owner(p_a uuid, p_b uuid) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN oa IS NULL THEN ob WHEN ob IS NULL THEN oa WHEN oa = ob THEN oa ELSE '*' END
+  FROM (SELECT memory.entity_owner(p_a) AS oa, memory.entity_owner(p_b) AS ob) x
+$$;
+
 CREATE OR REPLACE FUNCTION memory.resolve_entity(p_node uuid, p_model text) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE v float8[]; t text; r record; n int := 0;
 BEGIN
@@ -386,10 +409,11 @@ BEGIN
   IF v IS NULL THEN RETURN 0; END IF;
   FOR r IN SELECT x.ref_id, x.similarity FROM memory.nearest(t, 'entity', p_model, v, 5, memory.graph_opt('ask_from', 0.85)) x
            WHERE x.ref_id <> p_node ORDER BY x.similarity DESC LOOP
-    CONTINUE WHEN memory.entities_settled(p_node, r.ref_id);
+    CONTINUE WHEN memory.entities_settled(p_node, r.ref_id) OR memory.link_owner(p_node, r.ref_id) IS NOT DISTINCT FROM '*';
     IF r.similarity >= memory.graph_opt('same_as', 0.93) THEN
       PERFORM memory.gedge(t, p_node, 'same_as', r.ref_id, NULL, NULL,
-        jsonb_build_object('method', 'embedding', 'similarity', round(r.similarity::numeric, 4)), round(r.similarity::numeric, 4));
+        jsonb_build_object('method', 'embedding', 'similarity', round(r.similarity::numeric, 4)), round(r.similarity::numeric, 4), NULL,
+        memory.link_owner(p_node, r.ref_id));
     ELSE
       INSERT INTO memory.entity_checks (tenant_id, a, b, similarity) VALUES (t, p_node, r.ref_id, r.similarity) ON CONFLICT (a, b) DO NOTHING;
     END IF;
@@ -475,9 +499,10 @@ BEGIN
   IF NOT FOUND THEN RETURN 'not_claimed'; END IF;
   UPDATE memory.entity_checks SET status = CASE WHEN p_same THEN 'same' ELSE 'different' END, reason = left(p_reason, 500),
          cost_usd = cost_usd + coalesce(p_cost, 0), decided_at = clock_timestamp(), lease_until = NULL WHERE check_id = p_check;
-  IF p_same THEN
+  IF p_same AND memory.link_owner(j.a, j.b) IS DISTINCT FROM '*' THEN
     PERFORM memory.gedge(j.tenant_id, j.a, 'same_as', j.b, NULL, NULL,
-      jsonb_build_object('method', 'model', 'similarity', round(j.similarity::numeric, 4), 'reason', left(p_reason, 300)), 0.9);
+      jsonb_build_object('method', 'model', 'similarity', round(j.similarity::numeric, 4), 'reason', left(p_reason, 300)), 0.9, NULL,
+      memory.link_owner(j.a, j.b));
   END IF;
   RETURN CASE WHEN p_same THEN 'same' ELSE 'different' END;
 END $$;
@@ -495,16 +520,20 @@ CREATE OR REPLACE FUNCTION memory.structural_rels() RETURNS text[] LANGUAGE sql 
 $$;
 
 DROP FUNCTION IF EXISTS memory.context(text, float8[], text, text, int, int, int);
+DROP FUNCTION IF EXISTS memory.context(text, float8[], text, text, int, int, int, text);   -- before owners
 -- What is known that bears on a question (19 §5, §7): the facts, best first, as short lines with when they were
 -- learned and the run that learned them. Starts from the entities the question names, and with a vector (the
 -- question embedded by p_model) from the entities and facts closest in meaning; walks what is known about them
 -- (fact relations and same_as, never what merely happened) up to p_hops; ranks by how directly each fact was
 -- reached, its confidence and how recent it is. Only facts that hold now, in p_scope when given.
 CREATE OR REPLACE FUNCTION memory.context(p_question text, p_vector float8[] DEFAULT NULL, p_model text DEFAULT NULL, p_scope text DEFAULT NULL,
-                                          p_k int DEFAULT 5, p_hops int DEFAULT 2, p_budget int DEFAULT 20, p_tenant text DEFAULT NULL)
+                                          p_k int DEFAULT 5, p_hops int DEFAULT 2, p_budget int DEFAULT 20, p_tenant text DEFAULT NULL,
+                                          p_viewer text DEFAULT NULL)
 RETURNS TABLE (line text, score float8, fact_id uuid, entity text, hops int, source_run_id uuid, valid_from timestamptz)
 LANGUAGE plpgsql STABLE AS $$
-DECLARE t text := coalesce(p_tenant, agentsql.tenant()); q text := ' ' || memory.entity_key(p_question) || ' ';
+-- p_viewer: whose personal memory counts besides what's shared (default the caller; a run's tools and its start
+-- pass the person who started it)
+DECLARE t text := coalesce(p_tenant, agentsql.tenant()); q text := ' ' || memory.entity_key(p_question) || ' '; v text := memory.viewer(p_viewer);
 BEGIN
   -- another tenant's only for executors (a run's tools and its start pass the run's tenant)
   IF t IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_unasserted('memory.context in another tenant'); END IF;
@@ -538,7 +567,7 @@ BEGIN
     -- facts close in meaning: their subjects
     SELECT e.dst, x.similarity FROM memory.nearest(t, 'fact', p_model, p_vector, greatest(p_k, 1), 0.5) x
       JOIN memory.nodes fn ON fn.tenant_id = t AND fn.kind = 'fact' AND fn.ref = x.ref_id::text
-      JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about' AND e.valid_to IS NULL
+      JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about' AND e.valid_to IS NULL AND memory.sees(e.owner, v)
   ),
   walk(node_id, s, hops, seen) AS (
     SELECT sd.node_id, max(sd.s), 0, ARRAY[sd.node_id] FROM seeds sd GROUP BY sd.node_id
@@ -549,6 +578,7 @@ BEGIN
     FROM walk w
     JOIN memory.edges e ON (e.src = w.node_id OR e.dst = w.node_id) AND e.valid_to IS NULL AND NOT e.rel = ANY (memory.structural_rels())
                         AND (e.props->>'method' IS DISTINCT FROM 'extraction' OR p_scope IS NULL OR e.props->>'scope' = p_scope)
+                        AND memory.sees(e.owner, v)
     CROSS JOIN LATERAL (SELECT CASE WHEN e.src = w.node_id THEN e.dst ELSE e.src END AS nx) z
     JOIN memory.nodes n2 ON n2.node_id = z.nx AND n2.kind = 'entity'
     WHERE (w.hops < least(greatest(coalesce(p_hops, 2), 0), 3) OR e.rel = 'same_as')
@@ -560,27 +590,29 @@ BEGIN
            r.s * f.confidence::float8 * (0.8 + 0.2 / (1 + extract(epoch FROM (now() - f.valid_from)) / 2592000.0)) AS sc
     FROM reached r
     JOIN memory.nodes n ON n.node_id = r.node_id
-    JOIN memory.edges a ON a.dst = r.node_id AND a.rel = 'about' AND a.valid_to IS NULL
+    JOIN memory.edges a ON a.dst = r.node_id AND a.rel = 'about' AND a.valid_to IS NULL AND memory.sees(a.owner, v)
     JOIN memory.nodes fn ON fn.node_id = a.src AND fn.kind = 'fact'
-    JOIN memory.facts f ON f.fact_id = fn.ref::uuid AND f.valid_to IS NULL AND (p_scope IS NULL OR f.scope = p_scope)
+    JOIN memory.facts f ON f.fact_id = fn.ref::uuid AND f.valid_to IS NULL AND (p_scope IS NULL OR f.scope = p_scope) AND memory.sees(f.owner, v)
   ),
   -- what background extraction noticed between reached entities (phase 3): weaker than what was stated, and said so
   noticed AS (
     SELECT e.edge_id, a.name || ' — ' || replace(e.rel, '_', ' ') || ': ' || b.name
-             || ' (noticed ' || to_char(e.valid_from, 'YYYY-MM-DD') || ', unconfirmed)' AS line,
+             || ' (noticed in your work ' || to_char(e.valid_from, 'YYYY-MM-DD') || ', unconfirmed)' AS line,
            r.s * e.confidence::float8 * (0.8 + 0.2 / (1 + extract(epoch FROM (now() - e.valid_from)) / 2592000.0)) AS sc,
            CASE WHEN e.src = r.node_id THEN a.name ELSE b.name END AS ename, r.h, e.source_run_id, e.valid_from
     FROM reached r
     JOIN memory.edges e ON (e.src = r.node_id OR e.dst = r.node_id) AND e.valid_to IS NULL AND e.props->>'method' = 'extraction'
-                        AND e.rel <> 'mentions' AND (p_scope IS NULL OR e.props->>'scope' = p_scope)
+                        AND e.rel <> 'mentions' AND (p_scope IS NULL OR e.props->>'scope' = p_scope) AND memory.sees(e.owner, v)
     JOIN memory.nodes a ON a.node_id = e.src AND a.kind = 'entity'
     JOIN memory.nodes b ON b.node_id = e.dst AND b.kind = 'entity'
   )
   SELECT x.line, x.sc, x.fact_id, x.ename, x.h, x.source_run_id, x.valid_from FROM (
-    SELECT DISTINCT ON (k.fact_id)
-           k.subject || ' — ' || replace(k.predicate, '_', ' ') || ': ' || (k.object #>> '{}') || ' (since ' || to_char(k.valid_from, 'YYYY-MM-DD') || ')' AS line,
+    -- one line per statement: the shared one when someone also has it as their own
+    SELECT DISTINCT ON (memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object)
+           k.subject || ' — ' || replace(k.predicate, '_', ' ') || ': ' || (k.object #>> '{}') || ' (since ' || to_char(k.valid_from, 'YYYY-MM-DD')
+             || CASE WHEN k.owner IS NOT NULL THEN ', yours' ELSE '' END || ')' AS line,
            k.sc, k.fact_id, k.ename, k.h, k.source_run_id, k.valid_from
-    FROM known k ORDER BY k.fact_id, k.sc DESC
+    FROM known k ORDER BY memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object, k.owner IS NULL DESC, k.sc DESC
   ) x
   UNION ALL
   SELECT y.line, y.sc, NULL::uuid, y.ename, y.h, y.source_run_id, y.valid_from FROM (
@@ -847,7 +879,7 @@ END $$;
 -- Names with personal data or secrets, made-up labels and the graph's own relations are skipped.
 CREATE OR REPLACE FUNCTION memory.apply_graph_extraction(p_id uuid, p_worker text, p jsonb, p_cost numeric DEFAULT 0) RETURNS jsonb
 LANGUAGE plpgsql AS $$
-DECLARE j memory.graph_extractions; e jsonb; x jsonb; nm text; ent uuid; a uuid; b uuid; lbl text; srcn uuid; v_rel text; conf numeric;
+DECLARE j memory.graph_extractions; e jsonb; x jsonb; nm text; ent uuid; a uuid; b uuid; lbl text; srcn uuid; v_rel text; conf numeric; who text;
   stp uuid; ents int := 0; rels int := 0; skipped int := 0; mentions int := 0; tag jsonb;
   reserved text[] := memory.structural_rels() || ARRAY['same_as'];
 BEGIN
@@ -855,6 +887,8 @@ BEGIN
   SELECT * INTO j FROM memory.graph_extractions WHERE extraction_id = p_id AND status = 'running' AND worker = p_worker FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   tag := jsonb_build_object('method', 'extraction', 'extraction_id', j.extraction_id, 'scope', j.scope);
+  -- what was noticed in someone's work is theirs: it came from their conversation, which only they see
+  SELECT r.invoker INTO who FROM agentsql.runs r WHERE r.run_id = j.run_id;
   FOR e IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'entities') = 'array' THEN p->'entities' ELSE '[]' END) LIMIT 40 LOOP
     nm := btrim(CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' ELSE e->>'name' END);
     IF nm IS NULL OR length(nm) < 2 OR length(nm) > 120 OR memory.entity_key(nm) = '' OR agentsql.contains_pii(nm) OR agentsql.contains_secret(nm) THEN
@@ -869,7 +903,7 @@ BEGIN
       srcn := (j.sources->>lbl)::uuid;
       IF srcn IS NULL THEN CONTINUE; END IF;
       stp := CASE WHEN lbl LIKE 'S%' OR lbl = 'answer' THEN (SELECT n.ref::uuid FROM memory.nodes n WHERE n.node_id = srcn AND n.kind = 'step') END;
-      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', ent, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7);
+      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', ent, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7, NULL, who);
     END LOOP;
   END LOOP;
   FOR x IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'relations') = 'array' THEN p->'relations' ELSE '[]' END) LIMIT 60 LOOP
@@ -886,14 +920,15 @@ BEGIN
     stp := CASE WHEN srcn IS NOT NULL AND (lbl LIKE 'S%' OR lbl = 'answer') THEN (SELECT n.ref::uuid FROM memory.nodes n WHERE n.node_id = srcn AND n.kind = 'step') END;
     -- a fact already states this subject and relation (in this scope): what was stated wins
     IF EXISTS (SELECT 1 FROM memory.edges y WHERE y.src = a AND y.rel = v_rel AND y.valid_to IS NULL AND y.props ? 'fact_id'
-                 AND EXISTS (SELECT 1 FROM memory.facts f WHERE f.fact_id = (y.props->>'fact_id')::uuid AND f.scope IS NOT DISTINCT FROM j.scope)) THEN
+                 AND EXISTS (SELECT 1 FROM memory.facts f WHERE f.fact_id = (y.props->>'fact_id')::uuid AND f.scope IS NOT DISTINCT FROM j.scope
+                                AND memory.sees(f.owner, who))) THEN
       skipped := skipped + 1; CONTINUE;
     END IF;
-    PERFORM memory.gedge(j.tenant_id, a, v_rel, b, j.run_id, stp, tag || jsonb_build_object('source', lbl), conf);
+    PERFORM memory.gedge(j.tenant_id, a, v_rel, b, j.run_id, stp, tag || jsonb_build_object('source', lbl), conf, NULL, who);
     rels := rels + 1;
     IF srcn IS NOT NULL THEN
-      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', a, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7);
-      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', b, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7);
+      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', a, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7, NULL, who);
+      PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', b, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7, NULL, who);
     END IF;
   END LOOP;
   SELECT count(*) INTO mentions FROM memory.edges y WHERE y.rel = 'mentions' AND y.props->>'extraction_id' = p_id::text;
@@ -923,8 +958,10 @@ CREATE OR REPLACE FUNCTION memory.node_label(n memory.nodes) RETURNS text LANGUA
     ELSE n.name END
 $$;
 
-CREATE OR REPLACE FUNCTION memory.edge_at(e memory.edges, p_at timestamptz) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+-- An edge in the knowledge view: current at p_at, and shared or the caller's own.
+CREATE OR REPLACE FUNCTION memory.edge_at(e memory.edges, p_at timestamptz) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT CASE WHEN p_at IS NULL THEN e.valid_to IS NULL ELSE e.valid_from <= p_at AND (e.valid_to IS NULL OR e.valid_to > p_at) END
+     AND memory.sees(e.owner, agentsql.principal())
 $$;
 
 -- A step stands for its run in the knowledge view.
@@ -949,50 +986,52 @@ $$;
 -- facts, what extraction noticed, same_as); a run made a file, learned about an entity, mentions one; a run is in
 -- a conversation or under another run; a file is attached to a conversation, mentions an entity.
 CREATE OR REPLACE FUNCTION memory.view_edges(p_node uuid, p_at timestamptz DEFAULT NULL)
-RETURNS TABLE (src uuid, rel text, dst uuid, confidence numeric, source_run_id uuid, valid_from timestamptz, valid_to timestamptz, noticed boolean)
+RETURNS TABLE (src uuid, rel text, dst uuid, confidence numeric, source_run_id uuid, valid_from timestamptz, valid_to timestamptz, noticed boolean, owner text, edge_id uuid)
 LANGUAGE sql STABLE AS $$
   WITH me AS (SELECT * FROM memory.nodes WHERE node_id = p_node),
   -- a run's steps (for a run), or nothing
   steps AS (SELECT e.src AS s FROM me JOIN memory.edges e ON e.dst = me.node_id AND e.rel = 'step_of' WHERE me.kind = 'run'),
   raw AS (
     -- entity: to other entities
-    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' AS noticed FROM me
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' AS noticed, e.owner, e.edge_id AS eid FROM me
       JOIN memory.edges e ON (e.src = me.node_id OR e.dst = me.node_id) AND memory.edge_at(e, p_at)
       JOIN memory.nodes o ON o.node_id = CASE WHEN e.src = me.node_id THEN e.dst ELSE e.src END AND o.kind = 'entity'
      WHERE me.kind = 'entity' AND NOT e.rel = ANY (memory.structural_rels())
     UNION ALL   -- entity: who mentions it (a step as its run)
-    SELECT memory.lift(e.src), 'mentions', me.node_id, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+    SELECT memory.lift(e.src), 'mentions', me.node_id, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me
       JOIN memory.edges e ON e.dst = me.node_id AND e.rel = 'mentions' AND memory.edge_at(e, p_at) WHERE me.kind = 'entity'
     UNION ALL   -- entity: the runs that learned something about it (a fact stated in one of its steps)
-    SELECT memory.lift(a.src), 'learned', me.node_id, ab.confidence, ab.source_run_id, ab.valid_from, ab.valid_to, false FROM me
+    SELECT memory.lift(a.src), 'learned', me.node_id, ab.confidence, ab.source_run_id, ab.valid_from, ab.valid_to, false, ab.owner, NULL::uuid FROM me
       JOIN memory.edges ab ON ab.dst = me.node_id AND ab.rel = 'about' AND memory.edge_at(ab, p_at)
       JOIN memory.edges a ON a.dst = ab.src AND a.rel = 'asserted' WHERE me.kind = 'entity'
     UNION ALL   -- file: the runs that made it
-    SELECT memory.lift(e.src), 'made', me.node_id, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+    SELECT memory.lift(e.src), 'made', me.node_id, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me
       JOIN memory.edges e ON e.dst = me.node_id AND e.rel = 'wrote' AND memory.edge_at(e, p_at) WHERE me.kind = 'file'
     UNION ALL   -- file: attached to a conversation; what it mentions
-    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me
       JOIN memory.edges e ON e.src = me.node_id AND e.rel IN ('attached_to', 'mentions') AND memory.edge_at(e, p_at) WHERE me.kind = 'file'
     UNION ALL   -- run: its conversation, parent and sub-runs
-    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me
       JOIN memory.edges e ON (e.src = me.node_id OR e.dst = me.node_id) AND e.rel IN ('in_thread', 'subrun_of') AND memory.edge_at(e, p_at) WHERE me.kind = 'run'
     UNION ALL   -- run: the files its steps made
-    SELECT me.node_id, 'made', e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me CROSS JOIN steps
+    SELECT me.node_id, 'made', e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me CROSS JOIN steps
       JOIN memory.edges e ON e.src = steps.s AND e.rel = 'wrote' AND memory.edge_at(e, p_at)
     UNION ALL   -- run: what its steps learned about
-    SELECT me.node_id, 'learned', ab.dst, ab.confidence, ab.source_run_id, ab.valid_from, ab.valid_to, false FROM me CROSS JOIN steps
+    SELECT me.node_id, 'learned', ab.dst, ab.confidence, ab.source_run_id, ab.valid_from, ab.valid_to, false, ab.owner, NULL::uuid FROM me CROSS JOIN steps
       JOIN memory.edges a ON a.src = steps.s AND a.rel = 'asserted'
       JOIN memory.edges ab ON ab.src = a.dst AND ab.rel = 'about' AND memory.edge_at(ab, p_at)
     UNION ALL   -- run: what it or its steps mention
-    SELECT me.node_id, 'mentions', e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+    SELECT me.node_id, 'mentions', e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me
       JOIN memory.edges e ON (e.src = me.node_id OR e.src IN (SELECT s FROM steps)) AND e.rel = 'mentions' AND memory.edge_at(e, p_at)
      WHERE me.kind = 'run'
     UNION ALL   -- conversation: its runs and attachments
-    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction' FROM me
+    SELECT e.src, e.rel, e.dst, e.confidence, e.source_run_id, e.valid_from, e.valid_to, e.props->>'method' = 'extraction', e.owner, e.edge_id FROM me
       JOIN memory.edges e ON e.dst = me.node_id AND e.rel IN ('in_thread', 'attached_to') AND memory.edge_at(e, p_at) WHERE me.kind = 'thread'
   )
   SELECT r.src, r.rel, r.dst, max(r.confidence), (array_agg(r.source_run_id ORDER BY r.valid_from DESC))[1], min(r.valid_from),
-         CASE WHEN bool_or(r.valid_to IS NULL) THEN NULL ELSE max(r.valid_to) END, bool_and(coalesce(r.noticed, false))
+         CASE WHEN bool_or(r.valid_to IS NULL) THEN NULL ELSE max(r.valid_to) END, bool_and(coalesce(r.noticed, false)),
+         CASE WHEN bool_or(r.owner IS NULL) THEN NULL ELSE min(r.owner) END,   -- yours only if nothing shared says it
+         CASE WHEN count(*) = 1 THEN min(r.eid::text)::uuid END                -- the edge itself, when the line is one edge
   FROM raw r WHERE r.src IS NOT NULL AND r.dst IS NOT NULL AND r.src <> r.dst
   GROUP BY r.src, r.rel, r.dst
 $$;
@@ -1001,7 +1040,7 @@ $$;
 -- nodes' labels for people. Center it with memory.view_center.
 CREATE OR REPLACE FUNCTION memory.graph_view(p_node uuid, p_depth int DEFAULT 1, p_at timestamptz DEFAULT NULL, p_limit int DEFAULT 80)
 RETURNS TABLE (depth int, edge_id uuid, src uuid, rel text, dst uuid, node_id uuid, kind text, ref text, name text, props jsonb,
-               confidence numeric, source_run_id uuid, valid_from timestamptz, valid_to timestamptz, noticed boolean)
+               confidence numeric, source_run_id uuid, valid_from timestamptz, valid_to timestamptz, noticed boolean, owner text)
 LANGUAGE plpgsql STABLE AS $$
 DECLARE seen uuid[]; frontier uuid[]; nxt uuid[]; d int := 0; got int := 0; lim int := least(coalesce(p_limit, 80), 300); f uuid; r record; nx memory.nodes;
 BEGIN
@@ -1014,9 +1053,9 @@ BEGIN
         EXIT WHEN got >= lim;
         SELECT * INTO nx FROM memory.nodes WHERE memory.nodes.node_id = CASE WHEN r.src = f THEN r.dst ELSE r.src END;
         CONTINUE WHEN nx.node_id IS NULL OR nx.node_id = ANY (seen) OR nx.kind NOT IN ('entity', 'file', 'run', 'thread') OR NOT memory.graph_visible(nx);
-        depth := d; edge_id := md5(r.src::text || r.rel || r.dst::text)::uuid; src := r.src; rel := r.rel; dst := r.dst;
+        depth := d; edge_id := coalesce(r.edge_id, md5(r.src::text || r.rel || r.dst::text)::uuid); src := r.src; rel := r.rel; dst := r.dst;
         node_id := nx.node_id; kind := nx.kind; ref := nx.ref; name := memory.node_label(nx); props := nx.props;
-        confidence := r.confidence; source_run_id := r.source_run_id; valid_from := r.valid_from; valid_to := r.valid_to; noticed := r.noticed;
+        confidence := r.confidence; source_run_id := r.source_run_id; valid_from := r.valid_from; valid_to := r.valid_to; noticed := r.noticed; owner := r.owner;
         RETURN NEXT;
         got := got + 1; seen := seen || nx.node_id; nxt := nxt || nx.node_id;
       END LOOP;
@@ -1032,13 +1071,15 @@ CREATE OR REPLACE FUNCTION memory.graph_overview(p_limit int DEFAULT 12) RETURNS
     'entities', coalesce((SELECT jsonb_agg(x ORDER BY x.degree DESC, x.name) FROM (
         SELECT n.node_id, n.kind, n.ref, n.name, count(e.edge_id)::int AS degree FROM memory.nodes n
         JOIN memory.edges e ON (e.src = n.node_id OR e.dst = n.node_id) AND e.valid_to IS NULL AND e.rel NOT IN ('same_as')
+         AND memory.sees(e.owner, agentsql.principal())
          AND (NOT e.rel = ANY (memory.structural_rels()) OR e.rel IN ('mentions', 'about'))
         WHERE n.tenant_id = agentsql.tenant() AND n.kind = 'entity' GROUP BY n.node_id ORDER BY count(e.edge_id) DESC, n.name LIMIT p_limit) x), '[]'),
     'facts', coalesce((SELECT jsonb_agg(x ORDER BY x.valid_from DESC) FROM (
-        SELECT f.fact_id, f.subject || ' — ' || replace(f.predicate, '_', ' ') || ': ' || (f.object #>> '{}') AS line, f.valid_from,
+        SELECT f.fact_id, f.subject || ' — ' || replace(f.predicate, '_', ' ') || ': ' || (f.object #>> '{}') AS line, f.valid_from, f.owner IS NOT NULL AS personal,
                (SELECT e.dst FROM memory.nodes fn JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about'
                  WHERE fn.tenant_id = f.tenant_id AND fn.kind = 'fact' AND fn.ref = f.fact_id::text LIMIT 1) AS node_id
-        FROM memory.facts f WHERE f.tenant_id = agentsql.tenant() AND f.valid_to IS NULL ORDER BY f.valid_from DESC LIMIT p_limit) x), '[]'),
+        FROM memory.facts f WHERE f.tenant_id = agentsql.tenant() AND f.valid_to IS NULL AND memory.sees(f.owner, agentsql.principal())
+        ORDER BY f.valid_from DESC LIMIT p_limit) x), '[]'),
     'files', coalesce((SELECT jsonb_agg(x ORDER BY x.created_at DESC) FROM (
         SELECT n.node_id, n.kind, n.ref, n.name, n.props, n.created_at FROM memory.nodes n
         WHERE n.tenant_id = agentsql.tenant() AND n.kind = 'file' AND memory.graph_visible(n) ORDER BY n.created_at DESC LIMIT p_limit) x), '[]'))
@@ -1050,4 +1091,26 @@ DO $$ DECLARE r record; BEGIN
             WHERE n.kind = 'decision' AND n.props->>'what' = 'act' AND NOT n.props ? 'target' LOOP
     BEGIN PERFORM memory.graph_decide(r.step_id); EXCEPTION WHEN OTHERS THEN NULL; END;
   END LOOP;
+END $$;
+
+
+-- Share a link someone has as their own (what extraction noticed in their work): it becomes shared, or, when the
+-- same link is already shared, theirs ends. Its owner, an executor for a run they started, or an ADMIN.
+CREATE OR REPLACE FUNCTION memory.share_edge(p_edge uuid, p_run uuid DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE e memory.edges; got uuid;
+BEGIN
+  SELECT * INTO e FROM memory.edges WHERE edge_id = p_edge AND valid_to IS NULL
+     AND (tenant_id = agentsql.tenant() OR (p_run IS NOT NULL AND agentsql.trusted()));
+  IF e.edge_id IS NULL THEN PERFORM agentsql.raise('MEM203', 'no current link with that id'); END IF;
+  IF e.owner IS NULL THEN RETURN e.edge_id; END IF;
+  PERFORM memory.require_owner(e.owner, p_run);
+  SELECT x.edge_id INTO got FROM memory.edges x
+   WHERE x.tenant_id = e.tenant_id AND x.src = e.src AND x.rel = e.rel AND x.dst = e.dst AND x.owner IS NULL AND x.valid_to IS NULL;
+  IF got IS NOT NULL THEN
+    UPDATE memory.edges SET valid_to = clock_timestamp() WHERE edge_id = e.edge_id;
+    RETURN got;
+  END IF;
+  UPDATE memory.edges SET owner = NULL, props = props || jsonb_build_object('shared_by', e.owner, 'shared_at', clock_timestamp())
+   WHERE edge_id = e.edge_id;
+  RETURN e.edge_id;
 END $$;

@@ -830,3 +830,5 @@ button.ai-head:hover { background: var(--hover); }
 .graph-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .graph-arrow { fill: var(--muted, #8b93a7); }
 .graph-edge.unsure { stroke-dasharray: 4 3; }
+
+.graph-edge.mine { stroke: var(--accent, #7c6cf0); }

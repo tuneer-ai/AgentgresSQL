@@ -42,7 +42,7 @@ describe('Pingu knows who it is working with', () => {
     const next = await say('who is Mahesh?', [{ name: 'recall', args: { question: 'who is Mahesh?' } }]);
     expect(next.first).toMatch(/About the person you're working with \(what they told you earlier\):\n- name: Mahesh\n- role: VP of AI Products\n- employer: Cloudera/);
     expect(next.results[0][0].memory.about_you).toEqual({ name: 'Mahesh', role: 'VP of AI Products', employer: 'Cloudera' });
-    expect((await rows(`SELECT principal FROM workspace.profile GROUP BY principal`)).map((x: any) => x.principal)).toEqual([me]);
+    expect((await rows(`SELECT owner FROM memory.facts WHERE subject = 'me' AND valid_to IS NULL GROUP BY owner`)).map((x: any) => x.owner)).toEqual([me]);
   }, 180000);
 
   it('saying it again replaces it; another person sees none of it; forgetting removes it', async () => {
@@ -53,13 +53,13 @@ describe('Pingu knows who it is working with', () => {
     const after = await say('hello', [{ name: 'forget_about_user', args: { what: 'employer' } }]);
     expect(after.first).toMatch(/- name: Mahesh\n- employer: Cloudera\n- Role: Platform lead/);   // as it stood when the task began, latest change last
     expect(after.results[0][0].result).toEqual({ forgotten: 1 });
-    expect((await rows(`SELECT label, value FROM workspace.profile ORDER BY updated_at`)).map((x: any) => `${x.label}: ${x.value}`))
+    expect((await rows(`SELECT predicate, object #>> '{}' AS value FROM memory.facts WHERE subject = 'me' AND valid_to IS NULL ORDER BY valid_from`)).map((x: any) => `${x.predicate}: ${x.value}`))
       .toEqual(['name: Mahesh', 'Role: Platform lead']);
   }, 180000);
 
   it('never keeps contact details, ID numbers or secrets', async () => {
     const r = await say('my email is mahesh@example.com', [{ name: 'remember_about_user', args: { what: 'email', value: 'mahesh@example.com' } }]);
     expect(r.results[0].error).toMatch(/never keeps/);
-    expect((await rows(`SELECT count(*)::int AS n FROM workspace.profile WHERE key = 'email'`))[0].n).toBe(0);
+    expect((await rows(`SELECT count(*)::int AS n FROM memory.facts WHERE subject = 'me' AND predicate = 'email'`))[0].n).toBe(0);
   }, 120000);
 });

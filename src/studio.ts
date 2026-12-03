@@ -284,9 +284,10 @@ export const QUERIES: Record<string, Handler> = {
       [view === 'knowledge' ? centerId : id]))[0];
     const neighbors = view === 'knowledge'
       ? await rows(c, `SELECT depth, edge_id, src, rel, dst, node_id, kind, ref, name, props, confidence, source_run_id, valid_from, valid_to
-          , noticed FROM memory.graph_view($1, $2, $3::timestamptz, 80)`, [centerId, depth, at])
+          , noticed, owner FROM memory.graph_view($1, $2, $3::timestamptz, 80)`, [centerId, depth, at])
       : await rows(c, `SELECT g.depth, g.edge_id, g.src, g.rel, g.dst, g.node_id, g.kind, g.ref, memory.node_label(n) AS name, g.props, g.confidence,
           g.source_run_id, g.valid_from, g.valid_to, false AS noticed
+          , (SELECT x.owner FROM memory.edges x WHERE x.edge_id = g.edge_id) AS owner
           FROM memory.neighbors($1, $2, NULL, 'both', $3::timestamptz, 120, ARRAY['informed_by']) g JOIN memory.nodes n ON n.node_id = g.node_id`, [id, depth, at]);
     const lineage = await rows(c, `SELECT l.depth, l.rel, l.node_id, l.kind, l.ref, memory.node_label(n) AS name FROM memory.lineage($1, 6) WITH ORDINALITY l
         JOIN memory.nodes n ON n.node_id = l.node_id ORDER BY l.ordinality`, [id]);
@@ -337,7 +338,8 @@ export const QUERIES: Record<string, Handler> = {
   memory_scopes: (_a, c) => rows(c, `SELECT x.name, x.options,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name) AS plans,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status = 'active') AS active,
-      (SELECT count(*)::int FROM memory.facts f WHERE f.tenant_id = x.tenant_id AND f.scope = x.name AND f.valid_to IS NULL) AS facts,
+      (SELECT count(*)::int FROM memory.facts f WHERE f.tenant_id = x.tenant_id AND f.scope = x.name AND f.valid_to IS NULL
+         AND memory.sees(f.owner, agentsql.principal())) AS facts,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status <> 'retired'
          AND coalesce(p.extracted_by, 'template') = 'template') AS template_plans,
       (SELECT count(*)::int FROM memory.extraction_jobs j WHERE j.tenant_id = x.tenant_id AND j.scope = x.name AND j.status IN ('pending', 'running')) AS pending_jobs,
@@ -363,8 +365,10 @@ export const QUERIES: Record<string, Handler> = {
   memory_graphs: (a, c) => rows(c, `SELECT goal_hash, paths, gherkin, graph, updated_at,
       (SELECT goal_text FROM memory.plans p WHERE p.tenant_id = g.tenant_id AND p.scope = g.scope AND p.goal_hash = g.goal_hash LIMIT 1) AS goal_text
     FROM memory.goal_graphs g WHERE g.${T} AND g.scope = $1 ORDER BY paths DESC, updated_at DESC LIMIT 100`, [req(a, 'scope')]),
-  memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to
-    FROM memory.facts WHERE ${T} AND scope = $1 ${a.subject ? 'AND subject ILIKE $2' : ''} ${a.history === 'true' ? '' : 'AND valid_to IS NULL'}
+  // shared facts and the viewer's own (marked personal); nobody else's
+  memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to, owner IS NOT NULL AS personal
+    FROM memory.facts WHERE ${T} AND scope = $1 AND memory.sees(owner, agentsql.principal())
+      ${a.subject ? 'AND subject ILIKE $2' : ''} ${a.history === 'true' ? '' : 'AND valid_to IS NULL'}
     ORDER BY valid_from DESC LIMIT 200`, a.subject ? [req(a, 'scope'), `%${a.subject}%`] : [req(a, 'scope')]),
   memory_jobs: (a, c) => rows(c, `SELECT job_id, run_id, plan_id, model, status, attempts, error, round(cost_usd, 5)::float8 AS cost_usd, created_at, finished_at
     FROM memory.extraction_jobs WHERE ${T} AND scope = $1 ORDER BY created_at DESC LIMIT 100`, [req(a, 'scope')]),
@@ -456,6 +460,9 @@ async function attachFile(c: Ctx, threadId: string, name: string, data: Buffer, 
 }
 
 export const ACTIONS: Record<string, Handler> = {
+  // personal memory: share one of your own facts, or a link noticed in your work, with everyone who uses the scope's agents
+  share_fact: async (a, c) => ({ fact_id: (await rows(c, 'SELECT memory.share_fact($1) AS id', [req(a, 'fact_id')]))[0].id }),
+  share_edge: async (a, c) => ({ edge_id: (await rows(c, 'SELECT memory.share_edge($1) AS id', [req(a, 'edge_id')]))[0].id }),
   create_model: async (a, c) => { await c.client.createModel(req(a, 'name'), req(a, 'provider'), a.options ?? {}, a.secret_ref || undefined); return { ok: true }; },
   delete_model: async (a, c) => {
     const used = await rows(c, `SELECT name FROM agentsql.agents WHERE ${T} AND is_current AND (model = $1 OR options->>'reviewer_model' = $1)`, [req(a, 'name')]);

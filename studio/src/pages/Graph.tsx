@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Brain, Database, FileText, GitBranch, History, Lightbulb, MessageCircle, Search, Sparkles, Workflow, Wrench, Zap } from 'lucide-react';
-import { Empty, ErrorBox, PageHead, Seg, Spinner, ago, go, useQuery } from '../ui';
+import { api } from '../api';
+import { Badge, Btn, Empty, ErrorBox, PageHead, Seg, Spinner, ago, go, useAction, useQuery } from '../ui';
 
 /**
  * The context graph (docs/design/19-context-graph.md): what agents did and learned, connected. Search for anything
@@ -9,7 +10,7 @@ import { Empty, ErrorBox, PageHead, Seg, Spinner, ago, go, useQuery } from '../u
  */
 type Node = { node_id: string; kind: string; ref: string; name: string; props?: Record<string, any>; degree?: number };
 type Edge = Node & { depth: number; edge_id: string; src: string; rel: string; dst: string; confidence: number; source_run_id?: string;
-  valid_from: string; valid_to?: string | null; noticed?: boolean };
+  valid_from: string; valid_to?: string | null; noticed?: boolean; owner?: string | null };
 
 const KIND: Record<string, { label: string; color: string; Icon: typeof Brain }> = {
   entity: { label: 'Entity', color: '#7c6cf2', Icon: Lightbulb }, fact: { label: 'Fact', color: '#a78bfa', Icon: Brain },
@@ -92,6 +93,7 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
   const setDepth = (d: '1' | '2' | '3') => go(`graph/${id}${d === '1' ? '' : `/${d}`}`);
   const [at, setAt] = useState('');
   const [activity, setActivity] = useState(false);   // the knowledge view by default; activity shows every step
+  const { run: act } = useAction();
   // a node by its id, or by kind:ref (graph/run:<run_id>, from a run's page)
   const m = /^(thread|run|step|tool|skill|agent|file|fact|entity|decision):(.+)$/.exec(id);
   const g = useQuery<{ node: Node & { label?: string }; center: Node; view: 'knowledge' | 'activity'; neighbors: Edge[];
@@ -99,6 +101,7 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
     { ...(m ? { kind: m[1], ref: m[2] } : { id }), depth, at: at ? new Date(at).toISOString() : undefined, view: activity ? 'activity' : 'knowledge' });
   if (g.loading && !g.data) return <Spinner />;
   if (g.error) return <ErrorBox error={g.error} />;
+  const shareEdge = async (edge: string) => { if (await act(() => api.a('share_edge', { edge_id: edge }), 'Shared: everyone who uses these agents sees it now')) void g.reload(); };
   const { node, center, view, neighbors, lineage, why = [] } = g.data!;
   const elsewhere = center && center.node_id !== node.node_id;
   // one entry per decision, with what informed it
@@ -143,6 +146,8 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
               <td><NodeChip n={e} onClick={() => go(`graph/${e.node_id}`)} /></td>
               <td className="muted small" title={e.valid_from}>{e.valid_to ? `until ${ago(e.valid_to)}` : `since ${ago(e.valid_from)}`}</td>
               <td>{e.source_run_id && <a className="small" href={`#/runs/${e.source_run_id}`}>run</a>}</td>
+              <td>{e.owner && <span className="row" style={{ gap: 6 }}><Badge kind="info">Yours</Badge>
+                {e.noticed && !e.valid_to && <Btn sm title="Everyone who uses these agents will see it" onClick={() => void shareEdge(e.edge_id)}>Share</Btn>}</span>}</td>
             </tr>;
           })}
         </tbody></table>
@@ -199,7 +204,7 @@ function Radial({ center, edges }: { center: Node; edges: Edge[] }) {
       const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, rb = (e.dst === center.node_id ? 13 : 8) + 3;
       const ex = b.x - (dx / len) * rb, ey = b.y - (dy / len) * rb;
       return <g key={e.edge_id}>
-        <line x1={a.x} y1={a.y} x2={ex} y2={ey} className={`graph-edge ${e.valid_to ? 'closed' : ''} ${e.noticed ? 'unsure' : ''}`} markerEnd="url(#graph-arrow)" />
+        <line x1={a.x} y1={a.y} x2={ex} y2={ey} className={`graph-edge ${e.valid_to ? 'closed' : ''} ${e.noticed ? 'unsure' : ''} ${e.owner ? 'mine' : ''}`} markerEnd="url(#graph-arrow)" />
         {edges.length <= 60 && <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 3} className="graph-edge-label" textAnchor="middle">{relText(e.rel)}</text>}
         <title>{`${relText(e.rel)}${e.noticed ? ` (noticed in the work, unconfirmed: ${Math.round(e.confidence * 100)}% sure)` : ''}`}</title>
       </g>;

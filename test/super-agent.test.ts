@@ -73,7 +73,7 @@ describe('Atlas: built from AgentSQL primitives', () => {
   it('uses only SQL, code and HTTP tools, policies with passing tests, and a personality', async () => {
     const t = (await c.sql(`SELECT name, kind, side_effect, idempotency FROM agentsql.tools WHERE is_current ORDER BY name`)).rows;
     expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'explore_context:sql', 'forget_about_user:sql', 'list_files:sql', 'read_chat:sql', 'read_file:sql', 'recall:sql', 'remember:sql', 'remember_about_user:sql',
-      'run_python:code', 'search_chats:sql', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
+      'run_python:code', 'search_chats:sql', 'share_memory:sql', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
     expect(t.find((x: any) => x.name === 'edit_file')).toMatchObject({ side_effect: 'write', idempotency: 'none' });
     expect(await c.testPolicies()).toMatchObject({ tests: SUPER_POLICY_TESTS.length, failed: 0, passed: true });
     const a = (await c.sql(`SELECT instructions, memory_scope, budget_usd::float8 AS budget, max_steps, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
