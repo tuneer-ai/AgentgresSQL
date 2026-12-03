@@ -262,7 +262,7 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 
 | Atlas can | Built from |
 |---|---|
-| Read, write, edit and list files for the task | SQL tools over a `workspace.files` table, keyed by the task's root run, so subagents share their parent's files |
+| Read, write, edit and list files for the task | SQL tools over a `workspace.files` table, keyed by the conversation (or the task's root run), so later messages and subagents share them. Attachments are under `uploads/` and are never changed; everything it makes goes under `outputs/`, and a file an earlier message made is never overwritten: the new one gets a name of its own (`report-2.docx`) |
 | Run Python | A code tool (standard library only, no network or files) |
 | Search the web and read pages | HTTP tools: [SearXNG](https://docs.searxng.org/), the free open-source search engine you run yourself (`deploy/searxng`, no API key), and a fetch that takes the URL as its argument |
 | Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`) |
@@ -490,6 +490,27 @@ SELECT agentsql.create_tool('run_js', 'code',
 ```
 
 Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages outside the [approved list](#python-packages), the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
+
+### Atlas's files: uploads and outputs
+
+Atlas's workspace keeps what you give it apart from what it makes:
+
+- **`uploads/`** holds attachments, each under a name of its own (`sales.csv`, then `sales-1.csv`). Agents never
+  change them: writing or editing one saves a copy under `outputs/`.
+- **`outputs/`** holds everything an agent writes, by any route: `write_file`, `edit_file`, `run_python`, the
+  `save_*` file makers, and downloads with `save_as`. A path without the folder is put there (`report.docx` becomes
+  `outputs/report.docx`).
+- **Unique names.** A file an earlier message made is never overwritten: the new file gets the next free name
+  (`report-2.docx`), and the tool's result says which. Within one task (a message and its sub-runs), writing a file
+  again updates the one that task made, under the name it got. So edits and repeated code runs don't pile up copies,
+  and each version a conversation produced is kept.
+- **Finding files.** `read_file`, `edit_file` and plan output checks find a file by the name the agent asked for
+  (`report.docx` finds `outputs/report.docx`, or this task's `report-2.docx`). In `run_python`, each output is also
+  visible under that name, so code that opens `data/sales.csv` after saving it finds it. Anything the code changes is
+  saved by the same rules.
+
+The rules are in the workspace's SQL (`workspace.place`, `workspace.resolve`, `workspace.sandbox_files`), so every
+tool that writes through `workspace.write` follows them. Studio's own writes (attachments) go where they say.
 
 ### Large files: the file store
 

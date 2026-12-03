@@ -418,7 +418,7 @@ export class HttpToolAdapter implements ToolAdapter {
         const data = binary ? raw : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body, null, 2), 'utf8');
         const w = await writeFile(save!, tool, ctx, to.trim(), data, binary ? 'base64' : 'utf8');
         if (!w.ok) return { ok: false, error: { class: 'bad_args', retryable: false, message: `fetched, but not saved to ${to}: ${w.error}` } };
-        return { ok: true, result: { saved: to.trim(), bytes: data.length, ...(w.cut ? { cut_at_bytes: w.cut } : {}),
+        return { ok: true, result: { saved: w.path ?? to.trim(), bytes: data.length, ...(w.cut ? { cut_at_bytes: w.cut } : {}),
           ...(binary ? { kind: ctype || 'binary', note: 'Open it in run_python, e.g. open(path, "rb").' }
             : { preview: data.subarray(0, 4000).toString('utf8').slice(0, 1500), note: 'The full text is in the file: read it in run_python (open(path)) or with read_file.' }) } };
       }
@@ -715,8 +715,8 @@ export class CodeToolAdapter implements ToolAdapter {
         const named = `${req.code}\n${typeof args.input === 'string' ? args.input : JSON.stringify(args.input ?? '')}\n${sb.script_param ? String(args[sb.script_param] ?? '') : ''}`;
         // A file whose bytes are in the file store (blob_key) is fetched from it only once picked. Named files may
         // use the larger budget (a 300 MB dataset the code opens by name), the others the smaller one.
-        const rows = (loaded.result as { path: string; content: string; encoding?: string; blob_key?: string | null; bytes?: number }[])
-          .map((f) => ({ ...f, named: named.includes(f.path) || named.includes(f.path.split('/').pop()!),
+        const rows = (loaded.result as { path: string; content: string; encoding?: string; blob_key?: string | null; bytes?: number; alias?: string | null }[])
+          .map((f) => ({ ...f, named: named.includes(f.path) || named.includes(f.path.split('/').pop()!) || (!!f.alias && named.includes(f.alias)),
             // its size in transfer characters (binary goes as base64)
             size: f.blob_key ? Math.ceil(Number(f.bytes ?? 0) * (f.encoding === 'base64' ? 4 / 3 : 1)) : (f.content?.length ?? 0) }))
           .sort((a, b) => Number(b.named) - Number(a.named) || a.size - b.size);
@@ -733,6 +733,8 @@ export class CodeToolAdapter implements ToolAdapter {
             } catch { leftOut.push(f.path); continue; }
           } else files[f.path] = f.encoding === 'base64' ? { base64: f.content ?? '' } : f.content ?? '';
           total += f.size;
+          // also under the name the agent gave it (the read SQL's alias: outputs/data/sales.csv as data/sales.csv)
+          if (f.alias && !(f.alias in files) && total + f.size <= (f.named ? FILES_NAMED_MAX : FILES_IN_MAX)) { files[f.alias] = files[f.path]; total += f.size; }
         }
       }
 
@@ -929,7 +931,7 @@ async function saveFiles(res: ToolResult, sql: { write: string; write_ref?: stri
     if (binary && !takesEncoding) { notSaved.push({ path, error: 'a binary file, and this workspace keeps text only' }); continue; }
     const data = binary ? Buffer.from(v.base64, 'base64') : Buffer.from(v, 'utf8');
     const w = await writeFile(sql, tool, ctx, path, data, binary ? 'base64' : 'utf8');
-    if (w.ok) saved.push({ path, bytes: data.length });
+    if (w.ok) saved.push({ path: w.path ?? path, bytes: data.length });
     else notSaved.push({ path, error: w.error ?? 'not saved' });
   }
   const { files: _files, ...rest } = out as any;
@@ -945,7 +947,9 @@ async function saveFiles(res: ToolResult, sql: { write: string; write_ref?: stri
  * is cut there (and the result says so).
  */
 async function writeFile(sql: { write?: string; write_ref?: string }, tool: ToolDef, ctx: ToolContext, path: string, data: Buffer,
-                         encoding: 'utf8' | 'base64'): Promise<{ ok: boolean; error?: string; cut?: number }> {
+                         encoding: 'utf8' | 'base64'): Promise<{ ok: boolean; error?: string; cut?: number; path?: string }> {
+  // the workspace may keep it under another name (Pingu: under outputs/, never over an earlier file): the write's path
+  const where = (w: ToolResult) => (Array.isArray(w.result) ? (w.result[0] as any)?.path : (w.result as any)?.path) ?? path;
   const { fileStore, fileKey, INLINE_MAX, previewOf } = await import('./filestore.js');
   const store = data.length > INLINE_MAX && sql.write_ref && ctx.run?.tenant_id ? fileStore() : null;
   const run = (body: string, args: Record<string, unknown>) => new SqlToolAdapter().execute({ ...tool, kind: 'sql', body, side_effect: 'write',
@@ -955,11 +959,11 @@ async function writeFile(sql: { write?: string; write_ref?: string }, tool: Tool
     const { key, sha256 } = fileKey(ctx.run.tenant_id, ws, data);
     try { await store.put(key, data); } catch (e: any) { return { ok: false, error: `the file store (${store.where}) refused it: ${e?.message ?? e}` }; }
     const w = await run(sql.write_ref!, { path, blob_key: key, bytes: data.length, sha256, encoding, preview: previewOf(data, encoding) });
-    return w.ok ? { ok: true } : { ok: false, error: w.error?.message };
+    return w.ok ? { ok: true, path: where(w) } : { ok: false, error: w.error?.message };
   }
   let content = encoding === 'base64' ? data.toString('base64') : data.toString('utf8');
   let cut: number | undefined;
   if (encoding === 'utf8' && data.length > 1_000_000) { content = data.subarray(0, 1_000_000).toString('utf8'); cut = 1_000_000; }
   const w = await run(sql.write!, { path, content, encoding });
-  return w.ok ? { ok: true, ...(cut ? { cut } : {}) } : { ok: false, error: w.error?.message };
+  return w.ok ? { ok: true, path: where(w), ...(cut ? { cut } : {}) } : { ok: false, error: w.error?.message };
 }

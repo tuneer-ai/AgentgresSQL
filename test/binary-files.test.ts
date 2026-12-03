@@ -35,12 +35,12 @@ describe('PDF, Excel and other binary files', () => {
       { name: 'run_python', args: { code: "import zipfile; [open('report.pdf','rb').read(5).decode(), sorted(zipfile.ZipFile('data.xlsx').namelist())[0]]" } },
     ]);
     const saved = Object.fromEntries(out[0].files_saved.map((f: any) => [f.path, f.bytes]));
-    expect(Object.keys(saved).sort()).toEqual(['data.xlsx', 'report.pdf']);
+    expect(Object.keys(saved).sort()).toEqual(['outputs/data.xlsx', 'outputs/report.pdf']);
     expect(out[1][0].content).toMatch(/^\(a binary file, \d+ bytes: open it in run_python/);
-    expect(out[2].error).toMatch(/report\.pdf is a binary file: change it with run_python/);
+    expect(out[2].error).toMatch(/outputs\/report\.pdf is a binary file: change it with run_python/);
     expect(out[3].value).toEqual(['%PDF-', '[Content_Types].xml']);
     const files = (await c.sql(`SELECT path, encoding, workspace.size(f) AS n FROM workspace.files f WHERE root_run_id = $1 ORDER BY path`, [th])).rows;
-    expect(files).toEqual([{ path: 'data.xlsx', encoding: 'base64', n: saved['data.xlsx'] }, { path: 'report.pdf', encoding: 'base64', n: saved['report.pdf'] }]);
+    expect(files).toEqual([{ path: 'outputs/data.xlsx', encoding: 'base64', n: saved['outputs/data.xlsx'] }, { path: 'outputs/report.pdf', encoding: 'base64', n: saved['outputs/report.pdf'] }]);
   }, 180000);
 
   it('code that imports a package that isn\'t set up says so', async () => {
@@ -58,8 +58,8 @@ describe('PDF, Excel and other binary files', () => {
       "filekit.save_pdf('report.pdf', '# Prices\\n\\n![Median new-home price](chart.png)', title='Housing')",
       "'ok'"].join('\n') } }]);
     expect(out[0]).toMatchObject({ value: 'ok' });
-    expect(out[0].files_saved.map((f: any) => f.path).sort()).toEqual(['chart.png', 'report.pdf']);
-    const pdf = Buffer.from((await c.sql(`SELECT content FROM workspace.files WHERE root_run_id = $1 AND path = 'report.pdf'`, [th])).rows[0].content, 'base64');
+    expect(out[0].files_saved.map((f: any) => f.path).sort()).toEqual(['outputs/chart.png', 'outputs/report.pdf']);
+    const pdf = Buffer.from((await c.sql(`SELECT content FROM workspace.files WHERE root_run_id = $1 AND path = 'outputs/report.pdf'`, [th])).rows[0].content, 'base64');
     expect(pdf.toString('latin1')).toMatch(/\/Subtype \/Image \/Width 600 \/Height 300/);
   }, 240000);
 });

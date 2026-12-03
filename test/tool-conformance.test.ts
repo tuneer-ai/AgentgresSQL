@@ -74,7 +74,7 @@ describe('every tool, called the way models call it', () => {
     ok(s);
     expect(s[0].result.value).toBe(3);
     expect(s[1].result.value.columns.city.top[0]).toEqual(['Denver', 2]);
-    expect(s[2].result.files_saved.map((f: any) => f.path).sort()).toEqual(['out/report.pdf', 'out/summary.xlsx']);
+    expect(s[2].result.files_saved.map((f: any) => f.path).sort()).toEqual(['outputs/out/report.pdf', 'outputs/out/summary.xlsx']);
     expect(s[3].result[0].content).toMatch(/^\(a binary file/);
   }, 180000);
 
@@ -88,7 +88,7 @@ describe('every tool, called the way models call it', () => {
     ], { name: 'data.csv', content: 'city,company\nDenver,Acme\nBoulder,Beta\nDenver,Gamma\n' });
     ok(s);
     expect(s[0].result.value).toEqual({ Boulder: 1, Denver: 2 });
-    expect(s[1].result.files_saved.map((f: any) => f.path)).toEqual(['chart.png']);
+    expect(s[1].result.files_saved.map((f: any) => f.path)).toEqual(['outputs/chart.png']);
     expect(s[2].result.value).toEqual([{ city: 'Denver', company: 'Acme' }]);
   }, 300000);
 
@@ -101,7 +101,7 @@ describe('every tool, called the way models call it', () => {
     ]);
     ok(s);
     expect(s[1].result).toMatch(/Median prices/);
-    expect(s[2].result).toMatchObject({ saved: 'data/prices.txt' });
+    expect(s[2].result).toMatchObject({ saved: 'outputs/data/prices.txt' });
     expect(s[3].result.value).toBe(1);
   }, 120000);
 
@@ -126,7 +126,7 @@ describe('every tool, called the way models call it', () => {
       "z.writestr('word/document.xml', '<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>Budget &amp; plan</w:t></w:r></w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:body></w:document>'); z.close()",
       "'ok'"].join('\n') } }]);
     ok(made);
-    const [pdf, docx] = (await c.sql(`SELECT content FROM workspace.files WHERE path IN ('paper.pdf', 'memo.docx') ORDER BY path DESC`)).rows.map((r: any) => r.content);
+    const [pdf, docx] = (await c.sql(`SELECT content FROM workspace.files WHERE path IN ('outputs/paper.pdf', 'outputs/memo.docx') ORDER BY path DESC`)).rows.map((r: any) => r.content);
     const th = await c.startThread(SUPER_AGENT);
     const ctx = { client: c, opts: {} } as any;
     expect(await ACTIONS.attach_file({ thread_id: th, name: 'paper.pdf', content: pdf, encoding: 'base64' }, ctx))

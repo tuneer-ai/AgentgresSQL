@@ -27,14 +27,16 @@ describe('a conversation\'s workspace', () => {
     const first = await say(th, 'make a dashboard');
     const second = await say(th, 'edit the dashboard title');
     expect(second.output).toEqual({ answer: 'committed' });
-    expect((await c.sql(`SELECT content FROM workspace.files WHERE path = 'dashboard.html'`)).rows).toEqual([{ content: '<h1>v2</h1>' }]);
+    // the edit is a new file: the first message's dashboard is kept
+    expect((await c.sql(`SELECT path, content FROM workspace.files ORDER BY path`)).rows).toEqual([
+      { path: 'outputs/dashboard-2.html', content: '<h1>v2</h1>' }, { path: 'outputs/dashboard.html', content: '<h1>v1</h1>' }]);
     // another conversation starts empty
     const other = await c.startThread(SUPER_AGENT);
     expect((await say(other, 'list files')).output).toEqual({ answer: [] });
-    // Studio: the edit was the last write, so the file shows under the second message's run, not the first's
+    // Studio: each message shows the file it made: the first its dashboard, the second the edited copy
     const files = async (run: string) => (await QUERIES.run_files({ id: run }, { client: c, opts: {} } as any)).map((f: any) => f.path);
-    expect(await files(second.run_id)).toEqual(['dashboard.html']);
-    expect(await files(first.run_id)).toEqual([]);
+    expect(await files(second.run_id)).toEqual(['outputs/dashboard-2.html']);
+    expect(await files(first.run_id)).toEqual(['outputs/dashboard.html']);
     await c.close();
   }, 120000);
 });

@@ -95,7 +95,7 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     await ex.stop();
     const run = (await rows(`SELECT run_id, status FROM agentsql.runs WHERE thread_id = $1`, [th]))[0];
     expect(run.status).toBe('succeeded');
-    const file = (await rows(`SELECT n.node_id FROM memory.nodes n WHERE n.kind = 'file' AND n.name = 'report.md'`))[0].node_id;
+    const file = (await rows(`SELECT n.node_id FROM memory.nodes n WHERE n.kind = 'file' AND n.name = 'outputs/report.md'`))[0].node_id;
     const why = await rows(`SELECT * FROM memory.why($1)`, [file]);
     expect(why[0].decision).toBe('called write_file');
     expect(why.map((w: any) => w.informed_by)).toEqual(expect.arrayContaining([expect.stringMatching(/^ask_user/), expect.stringMatching(/^update_plan/)]));
@@ -125,7 +125,7 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     // what the model was shown: the goal, the step, the file, labeled
     expect(seen).toMatch(/\[goal\] Find out what the Checkout API depends on/);
     expect(seen).toMatch(/\[S1\] write_file\(/);
-    expect(seen).toMatch(/\[F1\] the file notes\/checkout\.md:\nThe Checkout API calls/);
+    expect(seen).toMatch(/\[F1\] the file outputs\/notes\/checkout\.md:\nThe Checkout API calls/);
     expect(seen).toMatch(/\[answer\] done/);
     const job = (await rows(`SELECT status, found FROM memory.graph_extractions WHERE run_id = $1`, [run.run_id]))[0];
     expect(job).toEqual({ status: 'done', found: { entities: 3, relations: 3, mentions: 6, skipped: 3 } });

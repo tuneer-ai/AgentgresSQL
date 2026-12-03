@@ -38,13 +38,13 @@ describe('one call for each kind of output', () => {
       "[md.parse(p).documentElement.tagName for p in ('data/revenue.svg', 'board/flow.svg')]",
     ].join('\n')]);
     expect(out[0].value).toEqual(['svg', 'svg']);
-    expect(Object.keys(files).sort()).toEqual(['board/flow.svg', 'board/retro.html', 'data/revenue.svg', 'data/sales.html', 'design/landing.html', 'sheets/budget.xlsx']);
-    expect(files['data/revenue.svg'].content).toMatch(/<rect[^>]+fill="#2F6FDE"><title>2024 Q1: 12</);
-    expect(files['data/sales.html'].content).toMatch(/<div class="value">1\.2M<\/div><div class="note up">\+12% vs Q2/);
-    expect(files['data/sales.html'].content).not.toMatch(/<script/);
-    expect(files['design/landing.html'].content).toMatch(/<header class="hero"><h1>Acme<\/h1><p class="sub">For everyone<\/p><\/header>.*<section class="card"><h2>Fast<\/h2>/s);
-    expect(files['board/flow.svg'].content).toMatch(/stroke-dasharray="5 4"/);   // the loop back, routed around the boxes
-    expect(files['board/retro.html'].content).toMatch(/Flaky CI/);
+    expect(Object.keys(files).sort()).toEqual(['outputs/board/flow.svg', 'outputs/board/retro.html', 'outputs/data/revenue.svg', 'outputs/data/sales.html', 'outputs/design/landing.html', 'outputs/sheets/budget.xlsx']);
+    expect(files['outputs/data/revenue.svg'].content).toMatch(/<rect[^>]+fill="#2F6FDE"><title>2024 Q1: 12</);
+    expect(files['outputs/data/sales.html'].content).toMatch(/<div class="value">1\.2M<\/div><div class="note up">\+12% vs Q2/);
+    expect(files['outputs/data/sales.html'].content).not.toMatch(/<script/);
+    expect(files['outputs/design/landing.html'].content).toMatch(/<header class="hero"><h1>Acme<\/h1><p class="sub">For everyone<\/p><\/header>.*<section class="card"><h2>Fast<\/h2>/s);
+    expect(files['outputs/board/flow.svg'].content).toMatch(/stroke-dasharray="5 4"/);   // the loop back, routed around the boxes
+    expect(files['outputs/board/retro.html'].content).toMatch(/Flaky CI/);
   }, 240000);
 
   it('a formula cell stays a formula', async () => {

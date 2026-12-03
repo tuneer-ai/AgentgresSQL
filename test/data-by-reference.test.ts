@@ -47,9 +47,9 @@ describe('data by reference', () => {
     const fetchImpl = (async () => new Response(big, { status: 200, headers: { 'content-type': 'text/csv' } })) as any;
     const out = await turn(th, [{ name: 'web_fetch', args: { url: 'https://example.com/prices.csv', save_as: 'data/prices.csv' } },
       { name: 'read_file', args: { path: 'data/prices.csv' } }], fetchImpl);
-    expect(out[0]).toMatchObject({ saved: 'data/prices.csv', bytes: big.length });
+    expect(out[0]).toMatchObject({ saved: 'outputs/data/prices.csv', bytes: big.length });
     expect(out[0].preview).toHaveLength(1500);
     expect(out[1][0].content).toMatch(/\(the first 20,000 of \d+ characters: work on the whole file in run_python/);
-    expect((await c.sql(`SELECT length(content) AS n FROM workspace.files WHERE root_run_id = $1 AND path = 'data/prices.csv'`, [th])).rows[0].n).toBe(big.length);
+    expect((await c.sql(`SELECT length(content) AS n FROM workspace.files WHERE root_run_id = $1 AND path = 'outputs/data/prices.csv'`, [th])).rows[0].n).toBe(big.length);
   }, 120000);
 });

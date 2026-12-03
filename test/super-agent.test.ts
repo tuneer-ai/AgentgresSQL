@@ -138,17 +138,17 @@ describe('workspace and Python', () => {
     expect(step(r, 'run_python').result).toMatchObject({ value: { north: 150, south: 80 }, logs: ['rows read'] });
     expect(r.output.answer).toBe('North sold 150, south 80. The report is in reports/sales.md (2 files in the workspace).');
     expect(await files(r.run_id)).toEqual([
-      { path: 'data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n' },
-      { path: 'reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n' }]);
-    expect(step(r, 'list_files').result.map((f: any) => f.path)).toEqual(['data/sales.csv', 'reports/sales.md']);
+      { path: 'outputs/data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n' },
+      { path: 'outputs/reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n' }]);
+    expect(step(r, 'list_files').result.map((f: any) => f.path)).toEqual(['outputs/data/sales.csv', 'outputs/reports/sales.md']);
   }, 120000);
 
   it('shows Studio the files a task wrote, latest content, and none for another task', async () => {
     const r = await run('summarize sales');
     const studioFiles = (id: string) => QUERIES.run_files({ id }, { client: c, opts: {} } as any) as Promise<any[]>;
     expect((await studioFiles(r.run_id)).map((f) => ({ path: f.path, content: f.content, bytes: f.bytes }))).toEqual([
-      { path: 'data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n', bytes: 42 },
-      { path: 'reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n', bytes: 40 }]);   // after the edit, not as first written
+      { path: 'outputs/data/sales.csv', content: 'region,amount\nnorth,120\nsouth,80\nnorth,30\n', bytes: 42 },
+      { path: 'outputs/reports/sales.md', content: '# Sales by region\n\nnorth: 150\nsouth: 80\n', bytes: 40 }]);   // after the edit, not as first written
     expect(await studioFiles((await run('hello')).run_id)).toEqual([]);
     await expect(studioFiles('00000000-0000-0000-0000-000000000000')).rejects.toThrow(/run not found/);
   }, 120000);
@@ -181,12 +181,12 @@ describe('workspace and Python', () => {
   it('edits text that appears exactly once, and refuses ambiguous edits', async () => {
     const ok = await run('edit f.txt|beta|B');
     expect(step(ok, 'edit_file').status).toBe('committed');
-    expect(await files(ok.run_id)).toEqual([{ path: 'f.txt', content: 'alpha B alpha gamma' }]);
+    expect(await files(ok.run_id)).toEqual([{ path: 'outputs/f.txt', content: 'alpha B alpha gamma' }]);
     const twice = await run('edit g.txt|alpha|A');
-    expect(step(twice, 'edit_file')).toMatchObject({ status: 'failed', error: { message: 'old_text appears 2 times in g.txt; it must appear exactly once (add surrounding text to make it unique)' } });
+    expect(step(twice, 'edit_file')).toMatchObject({ status: 'failed', error: { message: 'old_text appears 2 times in outputs/g.txt; it must appear exactly once (add surrounding text to make it unique)' } });
     const none = await run('edit h.txt|zeta|Z');
     expect(step(none, 'edit_file').error.message).toMatch(/appears 0 times/);
-    expect(await files(twice.run_id)).toEqual([{ path: 'g.txt', content: 'alpha beta alpha gamma' }]);
+    expect(await files(twice.run_id)).toEqual([{ path: 'outputs/g.txt', content: 'alpha beta alpha gamma' }]);
   }, 120000);
 
   it('checks edits and sizes in the workspace functions too', async () => {
@@ -221,7 +221,7 @@ describe('workspace and Python', () => {
     const r = await c.getRun(id);
     expect(r.status).toBe('succeeded');
     expect(r.output.answer).toBe('from the child');
-    expect(await files(id)).toEqual([{ path: 'shared/note.txt', content: 'from the child' }]);
+    expect(await files(id)).toEqual([{ path: 'outputs/shared/note.txt', content: 'from the child' }]);
   }, 60000);
 
   it('runs Python without network access and reports the error', async () => {
@@ -421,11 +421,11 @@ describe('runs: asking, shadow mode, replay, crashes', () => {
     // write_file is safe to repeat: the retry succeeds and the file is written once
     const w = await recover('write crash.txt|survives', 'write_file');
     expect(step(w, 'write_file')).toMatchObject({ status: 'committed', attempt: 2 });
-    expect(await files(w.run_id)).toEqual([{ path: 'crash.txt', content: 'survives' }]);
+    expect(await files(w.run_id)).toEqual([{ path: 'outputs/crash.txt', content: 'survives' }]);
     // edit_file isn't: the agent is told the outcome is unknown, and the edit happened once
     const e = await recover('edit crash.txt|beta|B', 'edit_file');
     expect(step(e, 'edit_file')).toMatchObject({ status: 'failed', error: { class: 'uncertain_outcome', code: 'AS501' } });
-    expect(await files(e.run_id)).toEqual([{ path: 'crash.txt', content: 'alpha B alpha gamma' }]);
+    expect(await files(e.run_id)).toEqual([{ path: 'outputs/crash.txt', content: 'alpha B alpha gamma' }]);
     expect(e.output.answer).toMatch(/^Not edited. failed: .*uncertain_outcome/);
   }, 120000);
 });
