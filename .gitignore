@@ -5,3 +5,7 @@ proxy/target/
 
 # SearXNG secret made by run_server.sh
 deploy/searxng/.secret
+
+# the documentation site
+docs/.vitepress/dist
+docs/.vitepress/cache

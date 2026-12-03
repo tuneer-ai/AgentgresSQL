@@ -1,4 +1,4 @@
-# AgentSQL — Design-partner deck
+# Agentgres — Design-partner deck
 
 *For first conversations with platform, security and risk leaders. 12 slides, about 20 minutes plus a live demo. Every claim matches what is built as of Nov 2026. Measured numbers say how they were measured; future work is labeled.*
 
@@ -10,7 +10,7 @@
 
 The model proposes each action. Your database decides whether it runs.
 
-*Mahesh Mishra · AgentSQL · Design-partner preview*
+*Mahesh Mishra · Agentgres · Design-partner preview*
 
 > **Notes:** Don't open with SQL or architecture. Open with the problem they already have: agents that work in a demo but can't get approved for production.
 
@@ -44,7 +44,7 @@ The model proposes each action. Your database decides whether it runs.
 
 ---
 
-## 4. What AgentSQL does
+## 4. What Agentgres does
 
 **The model proposes. The database decides. Every decision is kept.**
 
@@ -75,7 +75,7 @@ It runs on Postgres you already operate, or embedded in an application with no s
 
 ## 6. What your security team gets
 
-| Their question | AgentSQL's answer |
+| Their question | Agentgres's answer |
 |---|---|
 | Can it do anything we didn't allow? | Every tool and agent call is checked before it runs. Agents and the people who start them hold grants; with security turned on, an action needs both. |
 | Who approved this? | Approvals are recorded with who decided and why. With security turned on, only people granted the right to approve under a rule can approve, and they can't record a decision in someone else's name. |
@@ -112,7 +112,7 @@ It runs on Postgres you already operate, or embedded in an application with no s
 
 ## 9. How it compares
 
-| | Cloud agent platforms (AWS, Databricks, Snowflake) | Durable workflow tools (Temporal, DBOS) | Memory libraries (Mem0, Letta) | **AgentSQL** |
+| | Cloud agent platforms (AWS, Databricks, Snowflake) | Durable workflow tools (Temporal, DBOS) | Memory libraries (Mem0, Letta) | **Agentgres** |
 |---|---|---|---|---|
 | Check before every action, incl. outside services | Some, inside their cloud | — | — | ✓ |
 | Approvals and spending limits in the same check | Varies | — | — | ✓ |
@@ -174,8 +174,8 @@ It runs on Postgres you already operate, or embedded in an application with no s
 
 | They say | You say |
 |---|---|
-| "We already use LangGraph / CrewAI." | Keep it for building. AgentSQL is where actions are checked and recorded. Agents can call it as a tool or run on it. |
-| "Our cloud vendor has agents." | Inside that cloud, yes. AgentSQL works the same on any Postgres, on-prem included, and checks calls to outside services too. |
+| "We already use LangGraph / CrewAI." | Keep it for building. Agentgres is where actions are checked and recorded. Agents can call it as a tool or run on it. |
+| "Our cloud vendor has agents." | Inside that cloud, yes. Agentgres works the same on any Postgres, on-prem included, and checks calls to outside services too. |
 | "SQL? Our developers use Python." | SQL is how the database enforces it. Developers use the TypeScript SDK or the HTTP gateway; a Python SDK is under consideration. Your DBAs get a language they already know. |
 | "Is it production-ready?" | The core is tested in CI on Postgres and PGlite. The design-partner program exists to get your use case to production with us, not alone. |
 | "What does it cost?" | Self-hosting is planned to be free and open source (Apache-2.0 proposed). A paid managed version, with lockdown, single sign-on and support, is in development. Design partners get preferred terms. |

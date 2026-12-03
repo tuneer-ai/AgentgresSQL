@@ -1,6 +1,6 @@
 # 12 — Appendix: Ideas Explored, Evaluations, Glossary
 
-This appendix records the path that led to AgentSQL so no reasoning is lost.
+This appendix records the path that led to Agentgres so no reasoning is lost.
 
 ## A. CSQL: cloud infrastructure as SQL (explored, deprioritized)
 **Idea:** a SQL dialect where cloud resources are typed, constrained relations; changes are transactions with a reviewable plan; governance is enforced by the database engine.
@@ -22,7 +22,7 @@ SELECT * FROM csql.drift WHERE provider = 'aws';
 
 **Prior art:** IaSQL (AWS-only, Postgres two-way sync, beta Feb 2023, development appears stalled), StackQL (multi-cloud SQL provisioning, MCP server), Steampipe/CloudQuery (read-only).
 
-**Assessment:** "Creating cloud resources with SQL" isn't a problem by itself; Terraform creates resources fine. The real problem candidate was **safe infrastructure provisioning for AI agents** (preview, constraints, approvals, audit). That governance insight carried over into AgentSQL, where it applies to *all* agent actions, not just infrastructure. Infrastructure provisioning can later become one AgentSQL tool domain (e.g., StackQL or Terraform as tools).
+**Assessment:** "Creating cloud resources with SQL" isn't a problem by itself; Terraform creates resources fine. The real problem candidate was **safe infrastructure provisioning for AI agents** (preview, constraints, approvals, audit). That governance insight carried over into Agentgres, where it applies to *all* agent actions, not just infrastructure. Infrastructure provisioning can later become one Agentgres tool domain (e.g., StackQL or Terraform as tools).
 
 **Validation test proposed:** interview ~10 platform/security leads: "Are you being asked to let agents make infra changes? What blocks you?" If the answer is trust/control/audit, the governance problem is real.
 
@@ -31,17 +31,17 @@ SELECT * FROM csql.drift WHERE provider = 'aws';
 
 **Real problem candidate:** governed apps on enterprise data built by AI or analysts (shadow IT on sensitive data). SQL-only apps can't leave the governed platform, and every screen is an inspectable query.
 
-**Assessment:** weak as a standalone startup; strong as a platform feature (fits Cloudera). Not pursued for AgentSQL v1; AgentSQL's approval UI and admin views may later use this pattern.
+**Assessment:** weak as a standalone startup; strong as a platform feature (fits Cloudera). Not pursued for Agentgres v1; Agentgres's approval UI and admin views may later use this pattern.
 
 ## C. "Agent as SQL": two meanings
 1. **AI/agents called from SQL** (Snowflake `CREATE AGENT` and AISQL operators `AI_COMPLETE/AI_FILTER/AI_JOIN/AI_CLASSIFY/AI_AGG`; MindsDB `CREATE AGENT` and `SELECT answer FROM my_agent WHERE question = …`; Databricks, BigQuery). Commoditizing, owned by warehouses. **Not the focus.**
-2. **SQL harness: SQL as the agent's runtime.** Plans, steps, tool calls, reasoning, memory and outcomes are rows; the loop runs as transactions. **This is AgentSQL.** It's also the natural query layer and execution model for the plan/trace memory DB.
+2. **SQL harness: SQL as the agent's runtime.** Plans, steps, tool calls, reasoning, memory and outcomes are rows; the loop runs as transactions. **This is Agentgres.** It's also the natural query layer and execution model for the plan/trace memory DB.
 
 ## D. MindsDB comparison (detail)
 - Today: federated data and context engine; MCP server; 200+ connectors; knowledge bases; agents mainly answer questions over connected data; Elastic License 2.0; hosted platform renamed MindsHub in 2026.
 - Overlap: `CREATE AGENT/SKILL`, knowledge bases, jobs/triggers, query agents as tables.
-- Missing vs AgentSQL: runs as data, pre-tool policies, plan learning, replay, eval gates, safe multi-step write actions.
-- Threat level: medium. Positioning: *MindsDB gives agents access to data; AgentSQL makes agents' actions governed, queryable data that improves over time.* MindsDB can be a tool source via MCP.
+- Missing vs Agentgres: runs as data, pre-tool policies, plan learning, replay, eval gates, safe multi-step write actions.
+- Threat level: medium. Positioning: *MindsDB gives agents access to data; Agentgres makes agents' actions governed, queryable data that improves over time.* MindsDB can be a tool source via MCP.
 
 ## E. DuckDB vs PGlite evaluation
 | Criterion | DuckDB | PGlite |
@@ -64,7 +64,7 @@ The runtime is a stateless executor next to the database. The database holds def
 
 ## G. Earlier spec drafts superseded by this packet
 - *CSQL concept brief + grammar sketch* → Appendix A.
-- *AgentSQL spec v0* (thesis, primitives, refund example, loop as data, debug/eval queries, governance, architecture, MVP) → expanded into 01–08.
+- *Agentgres spec v0* (thesis, primitives, refund example, loop as data, debug/eval queries, governance, architecture, MVP) → expanded into 01–08.
 - *Market survey* → 10.
 
 ## H. Glossary

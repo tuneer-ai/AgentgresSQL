@@ -3,7 +3,7 @@
 ## 1. Purpose
 Give agents **reusable, governed know-how** that is loaded only when needed, using the open **Agent Skills** format (a folder with a `SKILL.md`, now hosted by the Agentic AI Foundation), and close the loop between what agents **learn** (memory plans) and what teams **codify** (skills).
 
-| Layer | Standard | AgentSQL's role |
+| Layer | Standard | Agentgres's role |
 |---|---|---|
 | Tools | MCP | Calls them, governs every call |
 | Agent-to-agent | A2A | (Future) exposes agents as A2A agents |
@@ -19,7 +19,7 @@ Give agents **reusable, governed know-how** that is loaded only when needed, usi
 - **Learned skill:** a draft skill generated from a promoted memory plan, reviewed by a person, then published.
 
 ## 3. Format compatibility
-AgentSQL reads and writes the standard folder layout:
+Agentgres reads and writes the standard folder layout:
 
 ```
 refund-procedure/
@@ -38,7 +38,7 @@ refund-procedure/
 | `license` | | Kept as metadata |
 | `compatibility` | | Kept as metadata |
 | `metadata` | | Free-form map, kept |
-| `allowed-tools` | | Space-separated tool names. **AgentSQL meaning:** the AgentSQL tools this skill unlocks once loaded |
+| `allowed-tools` | | Space-separated tool names. **Agentgres meaning:** the Agentgres tools this skill unlocks once loaded |
 
 Anything else in the frontmatter is preserved in `frontmatter` and written back on export.
 
@@ -119,7 +119,7 @@ CLI: `agentsql skill import <dir>`, `agentsql skill export <name> <dir>`, `agent
 
 ## Addendum (0.2.4): skill scripts (planned)
 
-Skills can bundle `scripts/`, which AgentSQL stores but doesn't run yet. The plan reuses tool folders:
+Skills can bundle `scripts/`, which Agentgres stores but doesn't run yet. The plan reuses tool folders:
 - `agentsql skill deploy <dir>` turns each script into a tool the skill unlocks (`allowed-tools`);
 - scripts with no dependencies become sandbox `code` tools (JavaScript or Python);
 - the rest become `function` tools, deployed like `agentsql tool deploy`.

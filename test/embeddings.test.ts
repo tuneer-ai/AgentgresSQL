@@ -1,6 +1,6 @@
 // Semantic memory: embedders, the background worker, storage and nearest-neighbour search (pgvector
 // on Postgres when installed, plain SQL on PGlite), plan matching by meaning, :embed_ parameters in
-// SQL tools, and Atlas's recall and chat search by meaning.
+// SQL tools, and Pingu's recall and chat search by meaning.
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
@@ -120,7 +120,7 @@ describe('semantic memory', () => {
     expect(new Set(kinds)).toEqual(new Set(['user', 'agent']));
   }, 120000);
 
-  it("Atlas's recall finds a fact by meaning; with words only it doesn't", async () => {
+  it("Pingu's recall finds a fact by meaning; with words only it doesn't", async () => {
     const byMeaning = answer(await run('recall who handles invoices?'));
     expect(byMeaning.matched_by).toBe('meaning and words');
     expect(byMeaning.facts).toEqual([expect.objectContaining({ subject: 'billing service', predicate: 'owner', value: 'payments team' })]);
@@ -130,7 +130,7 @@ describe('semantic memory', () => {
     expect(answer(await run('recall anything?|billing', words)).facts).toHaveLength(1);
   }, 120000);
 
-  it("Atlas's chat search finds an earlier conversation by meaning", async () => {
+  it("Pingu's chat search finds an earlier conversation by meaning", async () => {
     const t = await c.startThread(SUPER_AGENT, 'Asking later');
     await c.sendMessage(t, 'chats portugal travel costs'); await ex.runUntilIdle();
     const m = (await c.threadMessages(t)).filter((x: any) => x.role === 'agent').at(-1);

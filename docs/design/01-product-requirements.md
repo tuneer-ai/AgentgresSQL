@@ -1,7 +1,7 @@
 # 01 — Product Requirements
 
 ## 1. Summary
-AgentSQL lets teams **build, run, govern and improve AI agents using SQL**, on any Postgres. An agent's definition (model, instructions, tools, policies), its execution (plans, steps, tool calls, waits), its history (traces, outcomes) and its learned memory (successful plans) are all relational data. The result: agents that are **governed before they act, auditable after, and cheaper and more reliable the more they run.**
+Agentgres lets teams **build, run, govern and improve AI agents using SQL**, on any Postgres. An agent's definition (model, instructions, tools, policies), its execution (plans, steps, tool calls, waits), its history (traces, outcomes) and its learned memory (successful plans) are all relational data. The result: agents that are **governed before they act, auditable after, and cheaper and more reliable the more they run.**
 
 ## 2. Problem
 
@@ -46,7 +46,7 @@ Enterprises want agents to take real actions (refunds, provisioning, ticket tria
 - G7. **Learning memory:** extract plans from successful runs; reuse via identical/closest/structural match.
 - G8. **Replay, diff and eval gates** for safe change management.
 - G9. **Runs on any Postgres**, from embedded PGlite to managed services, plus on-prem/hybrid.
-- G10. **MCP in and out:** consume MCP tools; expose AgentSQL as an MCP server.
+- G10. **MCP in and out:** consume MCP tools; expose Agentgres as an MCP server.
 
 ### Non-goals (v1)
 - Writing complex control flow in SQL (loops/branches are left to the model plus the plan DAG).

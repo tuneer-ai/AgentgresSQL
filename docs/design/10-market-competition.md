@@ -10,7 +10,7 @@
 ## 2. Market map
 
 ### 2.1 Platform agent stacks
-| Vendor | What they ship | Gap vs AgentSQL |
+| Vendor | What they ship | Gap vs Agentgres |
 |---|---|---|
 | **AWS Bedrock AgentCore** | Runtime, Gateway, Memory, Policy (GA Mar 2026; natural language → Cedar), Evaluations (GA Mar 2026); Memory fine-grained access control (Aug 2026); 10-year memory retention (Nov 2026) | AWS-only; policy at the gateway, not relational with run history; memory is conversational/episodic, not plan reuse |
 | **Databricks Agent Bricks + Lakebase** | 100K+ agents built (DAIS 2026); managed memory on Lakebase (Postgres, Neon lineage); Unity Catalog MCP; DBOS partnership | Databricks-only; agents not SQL-defined; no plan learning |
@@ -38,7 +38,7 @@
 | **MindsDB** | `CREATE AGENT/SKILL/KNOWLEDGE_BASE`; v26 (Feb 2026) repositioned as federated data and context engine/MCP server; hosted product renamed MindsHub; Elastic License 2.0 | Agents read data; no step policy, run-as-data, plan memory or replay |
 | **Snowflake AISQL, Databricks `ai_query`, BigQuery AI** | AI operators in SQL | Commodity; not runtimes |
 | **Flock (DuckDB extension)** | LLM functions, `CREATE MODEL/PROMPT` in DuckDB (experimental) | Not a runtime |
-| **StackQL** | SQL over 40+ cloud/SaaS APIs; MCP server | A tool surface (could be an AgentSQL tool source) |
+| **StackQL** | SQL over 40+ cloud/SaaS APIs; MCP server | A tool surface (could be an Agentgres tool source) |
 
 ### 2.5 Postgres for agents
 | Player | Notes | Relation |
@@ -51,10 +51,10 @@
 LangSmith, Langfuse, Arize, Braintrust, Pydantic Logfire. They record and evaluate after the fact; none execute or block. Risk: moving from watching to running.
 
 ### 2.7 Knowledge engineering (adjacent): Tuneer.AI / AuraSpace
-Tuneer.AI's knowledge engineering platform supplies structured enterprise knowledge and synthetic data that agents reason over. AgentSQL + the memory DB supply execution, governance and learned procedures. Together: **knowledge (what's true) + procedure (what worked) + control (what's allowed)**.
+Tuneer.AI's knowledge engineering platform supplies structured enterprise knowledge and synthetic data that agents reason over. Agentgres + the memory DB supply execution, governance and learned procedures. Together: **knowledge (what's true) + procedure (what worked) + control (what's allowed)**.
 
 ## 3. Capability comparison
-| Capability | AgentCore | Databricks | Snowflake | Temporal | DBOS | MindsDB | Mem0/Letta | **AgentSQL** |
+| Capability | AgentCore | Databricks | Snowflake | Temporal | DBOS | MindsDB | Mem0/Letta | **Agentgres** |
 |---|---|---|---|---|---|---|---|---|
 | Agents defined in SQL | ❌ | partial | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ |
 | Durable / long-running | ✅ | ✅ (DBOS) | partial | ✅ | ✅ | ❌ | partial | ✅ |

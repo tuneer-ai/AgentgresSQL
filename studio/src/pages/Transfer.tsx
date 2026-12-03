@@ -7,12 +7,12 @@ import { bundleZip, download } from '../bundle';
 type Format = 'sql' | 'native' | 'zip';
 const FORMATS: { value: Format; label: string }[] = [
   { value: 'sql', label: 'SQL' },
-  { value: 'native', label: 'AgentSQL' },
+  { value: 'native', label: 'Agentgres' },
   { value: 'zip', label: 'Bundle (.zip)' },
 ];
 const ABOUT: Record<Format, string> = {
-  sql: 'Plain Postgres: calls to the AgentSQL functions. Runs on any database with the AgentSQL schema: psql -f, the SQL console here, or agentsql import.',
-  native: 'AgentSQL statements (CREATE MODEL, CREATE SKILL, CREATE TOOL, CREATE AGENT, CREATE POLICY): easiest to read and edit. Run it through agentsql-proxy.',
+  sql: 'Plain Postgres: calls to the Agentgres functions. Runs on any database with the Agentgres schema: psql -f, the SQL console here, or agentsql import.',
+  native: 'Agentgres statements (CREATE MODEL, CREATE SKILL, CREATE TOOL, CREATE AGENT, CREATE POLICY): easiest to read and edit. Run it through agentsql-proxy.',
   zip: 'agentsql.json with each skill as a SKILL.md folder. Import it here with Import an agent, or with agentsql import.',
 };
 
@@ -76,8 +76,8 @@ export function SqlImport({ sql, file, onClose }: { sql: string; file: string; o
     ? <><Btn onClick={onClose}>Close</Btn>{done.agents?.length > 0 && <Btn kind="primary" onClick={() => { onClose(); go(`agents/${done.agents.at(-1)}`); }}>Open {done.agents.at(-1)}</Btn>}</>
     : <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" icon={<Upload size={15} />} disabled={busy || (native && !info?.native_sql)} onClick={() => void go2()}>{busy ? 'Importing…' : 'Run the script'}</Btn></>}>
     {done ? <div className="ok-box">Imported{done.agents?.length ? `: ${done.agents.join(', ')}` : ''}. Tools, agents, policies and skills that already existed got a new version; existing models and memory scopes were kept.</div> : <>
-      <div className="row mb">{agents.map((a) => <Badge key={a}>{a}</Badge>)}{native ? <Badge kind="info">AgentSQL statements</Badge> : <Badge>SQL</Badge>}</div>
-      {native && !info?.native_sql && <div className="err">This script uses AgentSQL statements, which need agentsql-proxy: start the studio with --proxy, or export it again as SQL.</div>}
+      <div className="row mb">{agents.map((a) => <Badge key={a}>{a}</Badge>)}{native ? <Badge kind="info">Agentgres statements</Badge> : <Badge>SQL</Badge>}</div>
+      {native && !info?.native_sql && <div className="err">This script uses Agentgres statements, which need agentsql-proxy: start the studio with --proxy, or export it again as SQL.</div>}
       <p className="muted small">The script runs as one transaction: if anything fails, nothing is changed. Read it first, it runs with the studio's database role.</p>
       <div style={{ maxHeight: '50vh', overflow: 'auto' }}><Code sql={sql} /></div>
     </>}

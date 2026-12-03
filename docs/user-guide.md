@@ -1,4 +1,4 @@
-# Building agents with AgentSQL: a user guide
+# Building agents with Agentgres: a user guide
 
 This guide walks you through building a real agent from an empty database to production. You define it in SQL, give it internal and external tools (SQL queries, sandboxed Python, HTTP APIs, your own functions, an MCP server, another agent), teach it a procedure with a skill, govern it with policies, run it, talk to it, test it, and operate it.
 
@@ -8,7 +8,7 @@ Everything in this guide was run end to end, through `agentsql-proxy` with a rea
 
 **Contents**
 
-1. [How AgentSQL works](#1-how-agentsql-works)
+1. [How Agentgres works](#1-how-agentgres-works)
 2. [Set up](#2-set-up)
 3. [The example and its files](#3-the-example-and-its-files)
 4. [Step 1: Data](#4-step-1-data)
@@ -30,9 +30,9 @@ Everything in this guide was run end to end, through `agentsql-proxy` with a rea
 
 ---
 
-## 1. How AgentSQL works
+## 1. How Agentgres works
 
-An agent in AgentSQL is not a program. It is a set of rows in Postgres: a **model**, some **tools**, an **agent** that uses them, and **policies** that govern what it may do. A **run** is a row too, and every action the agent takes during a run is a **step** row.
+An agent in Agentgres is not a program. It is a set of rows in Postgres: a **model**, some **tools**, an **agent** that uses them, and **policies** that govern what it may do. A **run** is a row too, and every action the agent takes during a run is a **step** row.
 
 ```
   you (psql, an app, a chat UI)
@@ -73,8 +73,8 @@ An agent in AgentSQL is not a program. It is a set of rows in Postgres: a **mode
 ### Install
 
 ```bash
-git clone https://github.com/mrmaheshdattamishra-crypto/AgentSQL.git
-cd AgentSQL
+git clone https://github.com/tuneer-ai/AgentgresSQL.git
+cd AgentgresSQL
 npm install
 (cd proxy && cargo build --release)
 ```
@@ -93,7 +93,7 @@ createdb oncall                       # or: psql -c "CREATE DATABASE oncall"
 ./proxy/target/release/agentsql-proxy --listen 127.0.0.1:6432 --upstream 127.0.0.1:5432
 ```
 
-The proxy speaks the Postgres protocol. Connect to it as you would to Postgres (same user, password and database), on port 6432. Ordinary SQL passes through untouched; AgentSQL statements are rewritten into calls to the `agentsql.*` functions.
+The proxy speaks the Postgres protocol. Connect to it as you would to Postgres (same user, password and database), on port 6432. Ordinary SQL passes through untouched; Agentgres statements are rewritten into calls to the `agentsql.*` functions.
 
 ```bash
 export PROXY=postgres://postgres:postgres@127.0.0.1:6432/oncall    # through the proxy
@@ -153,7 +153,7 @@ The four services in the data each lead somewhere different, so one agent exerci
 
 ## 4. Step 1: Data
 
-An agent works with your data through tools, so start with ordinary tables. Nothing here is AgentSQL-specific.
+An agent works with your data through tools, so start with ordinary tables. Nothing here is Agentgres-specific.
 
 ```sql
 -- examples/oncall/01_data.sql
@@ -222,7 +222,7 @@ Tools are how an agent sees and changes the world. Each tool has a name, typed p
 Two settings matter for any tool that changes something:
 
 - **`side_effect = write`** marks it as an action. Writes are never performed in `shadow` or `stub` runs, and are handled carefully after a crash.
-- **`idempotency = key`** says your tool de-duplicates on the idempotency key AgentSQL sends. The key stays the same across retries of the same step, so a retried call (after a timeout or an executor crash) acts once. Use it for anything you must not do twice.
+- **`idempotency = key`** says your tool de-duplicates on the idempotency key Agentgres sends. The key stays the same across retries of the same step, so a retried call (after a timeout or an executor crash) acts once. Use it for anything you must not do twice.
 
 ### 6.2 Internal tools: SQL
 
@@ -546,6 +546,10 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 | `reviewer_model` | same model | Another model row for reviews and self-checks |
 | `compact_at_tokens`, `history_window` | 60% of context, 4 | Summarize older turns when the prompt gets large |
 | `memory_scope`, `memory_mode` | none | Learn from finished runs and reuse plans (section 13) |
+| `context_graph`, `context_budget`, `context_hops` | off, 12, 2 | At the start of a run, give the model what's known that bears on the task: facts about the things it names and what they connect to (section 13) |
+| `graph_extraction` | off | After a run succeeds, a cheap model (the scope's `extractor_model`, else the agent's) records the things it mentioned and the relations it stated, unconfirmed and as the run's invoker's |
+| `about_user_sql` | none | SQL with the run's parameters (`:tenant_id`, `:invoker`) returning `line`s: what the person told the agent about themselves, shown at the start of each of their runs |
+| `plan_output_check` | none | SQL answering whether a plan step's output (`:path`) exists; a step marked done without it stays in progress |
 | `max_repeated_failures` | 3 | Stop calling a tool that keeps failing the same way |
 | `review_for_reuse` | on | With any of `build_tools`, `write_skills` or `create_agents`: after a run succeeds, the agent's model looks back at it and makes a tool, skill or agent if one is worth keeping (see below) |
 | `write_skills` | off | The agent can write skills with a built-in `write_skill`, posted to the feed for any agent to load (see below) |
@@ -894,6 +898,8 @@ SELECT * FROM memory.match_plan('search-api is throwing errors', 'oncall_memory'
 
 Only live runs teach memory, not shadow, stub or eval runs. `agentsql.record_outcome(run_id, success, score, feedback)` feeds your own judgment back into plan scores. Guide: [memory](memory.md).
 
+**What's known, connected.** With `context_graph` on, the next run also starts with the facts that bear on its task, from the context graph: what the request names, and what those things connect to (`memory.context`). Facts belong to a person, a group, or everyone who uses the agent, and each person's runs see what's shared, their own and their groups'. See [the context graph](memory.md#the-context-graph) and [personal and shared memory](memory.md#personal-and-shared).
+
 ---
 
 ## 14. Making agents reliable
@@ -959,7 +965,7 @@ You can join these with your own tables (`incidents`, `services`): agent activit
 
 ## 16. Going to production
 
-**Topology.** Postgres (self-hosted or managed, 15+), one or more executors next to it, the proxy for people and SQL clients, and your tool backends. Executors are stateless: run them as containers or processes, as many as you like, and autoscale on `SELECT count(*) FROM agentsql.runs WHERE status = 'runnable'`. [AgentSQL-managed](https://github.com/mrmaheshdattamishra-crypto/AgentSQL-managed) is a ready AWS stack: Lambda executors started by RDS, and the proxy on ECS.
+**Topology.** Postgres (self-hosted or managed, 15+), one or more executors next to it, the proxy for people and SQL clients, and your tool backends. Executors are stateless: run them as containers or processes, as many as you like, and autoscale on `SELECT count(*) FROM agentsql.runs WHERE status = 'runnable'`. [Agentgres-managed](https://github.com/tuneer-ai/AgentgresSQL-managed) is a ready AWS stack: Lambda executors started by RDS, and the proxy on ECS.
 
 **Schema upgrades.** Run `agentsql migrate --db …` as a deploy step, and open application clients with `migrate: false` so they don't race it (concurrent migrators are safe, but one step is clearer).
 

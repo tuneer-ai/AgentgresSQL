@@ -25,7 +25,7 @@ Related: `agentsql-managed/docs/identity-and-access.md` covers SSO, external ide
 
 ## Goal
 
-Every AgentSQL object gets owners and grants, and the database enforces them, so the rules hold for psql, the SDK, the proxy, the gateway and the studio alike. The model covers:
+Every Agentgres object gets owners and grants, and the database enforces them, so the rules hold for psql, the SDK, the proxy, the gateway and the studio alike. The model covers:
 
 - who can create, change and drop agents, tools, skills, policies, models, memory scopes, evals and connections;
 - who can invoke an agent, and which agents it may call;
@@ -36,11 +36,11 @@ Every AgentSQL object gets owners and grants, and the database enforces them, so
 
 Every decision is recorded. And "who can cause a refund, by any route through agents" is answerable with one query.
 
-The claim must stay honest. SQL tools run inside Postgres, so grants on them are enforced by the database itself. HTTP, MCP and function tools are called by the executor, outside Postgres. For those, phases 1–3 enforce grants on every call that goes *through AgentSQL*, and phase 3b (signed authorizations and a tool broker) makes the gate's decision something the tool side checks, so a compromised executor can't get around it either. See [Tools that run outside Postgres](#tools-that-run-outside-postgres).
+The claim must stay honest. SQL tools run inside Postgres, so grants on them are enforced by the database itself. HTTP, MCP and function tools are called by the executor, outside Postgres. For those, phases 1–3 enforce grants on every call that goes *through Agentgres*, and phase 3b (signed authorizations and a tool broker) makes the gate's decision something the tool side checks, so a compromised executor can't get around it either. See [Tools that run outside Postgres](#tools-that-run-outside-postgres).
 
 ## Open source and managed
 
-AgentSQL is a personal agent runtime; `agentsql-managed` is the enterprise product. So the open-source engine keeps the core that matters even with one person, and that managed builds on; everything that only makes sense with many people lives in managed (see its `docs/identity-and-access.md`).
+Agentgres is a personal agent runtime; `agentsql-managed` is the enterprise product. So the open-source engine keeps the core that matters even with one person, and that managed builds on; everything that only makes sense with many people lives in managed (see its `docs/identity-and-access.md`).
 
 | | Open source (`agentsql`) | Managed (`agentsql-managed`) |
 |---|---|---|
@@ -63,17 +63,17 @@ Grants and their enforcement never depend on the managed version: it changes whe
 
 ## Threat model (open source)
 
-What enforcement protects, and from whom, in AgentSQL without the managed version:
+What enforcement protects, and from whom, in Agentgres without the managed version:
 
-- **Trusted:** anyone with a database login that can write AgentSQL's tables, and the executors. Without lockdown (managed), such a login can write around any check, so it is the tenant's administrator in practice. The proxy's native statements and the studio are used with such logins.
-- **Not trusted:** callers who reach AgentSQL through a front that says who they are. That front is the gateway, acting as its own principal, or your application, which asserts a principal per request with `agentsql.principal`; only an ADMIN session may assert someone else. The database checks everything such a caller does through the client API and the gateway:
+- **Trusted:** anyone with a database login that can write Agentgres's tables, and the executors. Without lockdown (managed), such a login can write around any check, so it is the tenant's administrator in practice. The proxy's native statements and the studio are used with such logins.
+- **Not trusted:** callers who reach Agentgres through a front that says who they are. That front is the gateway, acting as its own principal, or your application, which asserts a principal per request with `agentsql.principal`; only an ADMIN session may assert someone else. The database checks everything such a caller does through the client API and the gateway:
   - what they create or change;
   - which agents they run, and with which options;
   - what each tool call, subagent and skill does on their behalf;
   - what they read: runs, steps, threads, memory, evals and grants;
   - what they approve, cancel, replay or answer.
 - **Builders' SQL.** Some definitions contain SQL their author writes, run with the executor's database rights:
-  - SQL tools (`CREATE TOOL:sql`) run read-only, ending in a rollback, so they can't leave session settings behind either. A SQL tool that writes (`side_effect: write`) is database write access, AgentSQL's own tables included, so only an ADMIN can make one.
+  - SQL tools (`CREATE TOOL:sql`) run read-only, ending in a rollback, so they can't leave session settings behind either. A SQL tool that writes (`side_effect: write`) is database write access, Agentgres's own tables included, so only an ADMIN can make one.
   - Policy checks, policy tests, output checks and SQL scorers run read-only. An agent's SQL checks need `CREATE TOOL:sql`.
   - Holders of `CREATE TOOL:sql` or `CREATE POLICY` can *read* what the executor can read: grant these only to people you'd give read access to the database. `CREATE TOOL` covers the other kinds but not `sql` or `function`, which need their own grant.
 - **The executor's secrets and powers.** In an enforced tenant, tool definitions come from people other than whoever runs the executor:
@@ -98,7 +98,7 @@ What enforcement protects, and from whom, in AgentSQL without the managed versio
 
 ## Where we are today
 
-This section describes AgentSQL before phase 1, the starting point of this design. Phases 1 and 2 have since changed the points about `principal()`, `invoker`, `approver_role` and `decided_by`: see the README's *Access* section.
+This section describes Agentgres before phase 1, the starting point of this design. Phases 1 and 2 have since changed the points about `principal()`, `invoker`, `approver_role` and `decided_by`: see the README's *Access* section.
 
 - `agentsql.tenant()` and `agentsql.principal()` read session settings that any client can set. Tenant isolation is a `WHERE tenant_id = agentsql.tenant()` in each query, not row-level security.
 - No function is `SECURITY DEFINER`. Every caller needs, and has, direct access to every table, so anyone who can connect can update `agentsql.runs` or delete a policy.
@@ -132,7 +132,7 @@ Grants are meaningless until identity can't be faked and the tables can't be wri
 **Hooks for identity from elsewhere** (implemented by the managed version, open for self-hosters):
 
 - `IdentityVerifier` in the gateway and studio: given a request, return a verified principal (and groups), or reject. The built-in one maps the studio token or the database role. The managed one checks the identity provider's tokens.
-- `agentsql.sync_principal(name, kind, source, attributes)`, `agentsql.sync_group(source, group, members[])` and `agentsql.disable_principal(name, reason)`. Groups with a `source` are read-only inside AgentSQL, so their membership comes only from the source.
+- `agentsql.sync_principal(name, kind, source, attributes)`, `agentsql.sync_group(source, group, members[])` and `agentsql.disable_principal(name, reason)`. Groups with a `source` are read-only inside Agentgres, so their membership comes only from the source.
 - Principal names carry their source (`okta:alice@acme.com`), so several identity providers can coexist without collisions.
 
 **D1 (settled): Where do end-user identities come from?** In open source, from database roles, `IMPERSONATE` and the `IdentityVerifier` hook. In the managed version, from external identity providers: OIDC sign-in, verified tokens, and SCIM.
@@ -209,7 +209,7 @@ The gate decides inside the database. HTTP, MCP and function tools are then call
 |---|---|---|
 | A user, or the model | Get a tool called without a grant | The gate: tool calls exist only as steps, and steps are checked (phases 1–3) |
 | A user with database access | Insert or update steps directly, or set another user's identity | Phase 1 (identity) and phase 3 (lockdown: only the API can change data) |
-| A user calling the external system directly with their own credentials | Anything their credentials allow | Out of scope: the external system's own access control governs that path. AgentSQL governs the agent path |
+| A user calling the external system directly with their own credentials | Anything their credentials allow | Out of scope: the external system's own access control governs that path. Agentgres governs the agent path |
 | A modified or compromised executor | Skip the gate, call tools that were denied, change arguments after approval, repeat a call | **Today: nothing.** Phase 3b: signed authorizations and the tool broker |
 | Someone who steals an executor's credentials | Call the external systems directly | Phase 3b: credentials move into the broker; the executor holds none |
 
@@ -223,7 +223,7 @@ Two rules hold already and stay true:
 The executor is trusted completely:
 
 - **It holds every credential** for HTTP, MCP and function tools.
-- **It holds the signing key for function tools.** Today's signature (`x-agentsql-signature: t=…,v1=…`, HMAC-SHA256 over the timestamp and body) proves "an AgentSQL executor sent this", not "the gate approved this step with these arguments".
+- **It holds the signing key for function tools.** Today's signature (`x-agentsql-signature: t=…,v1=…`, HMAC-SHA256 over the timestamp and body) proves "an Agentgres executor sent this", not "the gate approved this step with these arguments".
 - **Nothing outside the executor checks that a call matches an allowed step.**
 
 So an executor that skips the gate, or changes the arguments after an approval, can do anything its credentials allow.
@@ -263,8 +263,8 @@ Sent with each call:
 
 ### Who checks the authorization
 
-- **Endpoints you own** check it themselves: function tools, your own HTTP APIs and MCP servers. AgentSQL ships `verifyAuthorization(header, body, key)` for Node, Python and Go, next to the existing `verify()` for `v1`. It checks the signature, the expiry, the tool name, the argument hash against the body, and that the step hasn't been seen before.
-- **Third-party APIs and MCP servers** (Stripe, GitHub, a vendor's MCP server) won't check AgentSQL's authorizations. They go through the tool broker.
+- **Endpoints you own** check it themselves: function tools, your own HTTP APIs and MCP servers. Agentgres ships `verifyAuthorization(header, body, key)` for Node, Python and Go, next to the existing `verify()` for `v1`. It checks the signature, the expiry, the tool name, the argument hash against the body, and that the step hasn't been seen before.
+- **Third-party APIs and MCP servers** (Stripe, GitHub, a vendor's MCP server) won't check Agentgres's authorizations. They go through the tool broker.
 
 ### The tool broker
 
@@ -294,7 +294,7 @@ executor ──(tool call + authorization)──▶ broker ──(real credentia
 | + Signed authorizations | Your endpoints check the gate's authorization | The executor is compromised, for tools you own |
 | + Tool broker | The broker holds third-party credentials and checks every call | The executor is compromised, for third-party tools too |
 
-Until phase 3b ships, the docs say "enforced for every call that goes through AgentSQL", not "impossible to get around".
+Until phase 3b ships, the docs say "enforced for every call that goes through Agentgres", not "impossible to get around".
 
 ## Grammar
 
@@ -479,10 +479,10 @@ An approval is for the tool version it was requested for. If the tool changes wh
 
 ### Internal functions and the trusted context
 
-A caller acting as a principal can call any public function. So every function that is internal to AgentSQL checks that it runs in a **trusted context**. That means one of two things:
+A caller acting as a principal can call any public function. So every function that is internal to Agentgres checks that it runs in a **trusted context**. That means one of two things:
 
 - a connection that asserts no principal (the executor, a trusted login);
-- AgentSQL's own trigger code, which marks itself with `agentsql.internal` for as long as it runs.
+- Agentgres's own trigger code, which marks itself with `agentsql.internal` for as long as it runs.
 
 Callers can't set that marker, just as they can't set `agentsql.principal`.
 
@@ -493,7 +493,7 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
   - `cancel_run_tree`, `memory.extract_run` and `memory.record_feedback` need OPERATE;
   - `thread_history` and `memory.build_plan` need VIEW TRACE;
   - `memory.plan_json` needs READ on the scope;
-  - posting an agent or system message, `continue_thread` and `emit_event` are AgentSQL's own work;
+  - posting an agent or system message, `continue_thread` and `emit_event` are Agentgres's own work;
   - `sync_agent_grants` takes only agent versions as stored;
   - `eval_policies` takes only stored runs and their steps;
   - `grant_one` and `log_access` stay in the caller's tenant;
@@ -513,7 +513,7 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
   - The message insert trigger sets the author to the caller (and clears any run or meta the caller supplied) whenever the context isn't trusted.
   - A run started for waiting messages acts for the person who wrote them. Messages from different people wait for separate runs.
 - **No loop on runs that end at once.** Messages are marked as taken before their run starts. A thread run that ends at once, because of a budget or a policy, no longer makes the thread start another run for the same message, and so on.
-- **Another tenant's catalog is invisible.** Outside AgentSQL's own work, helpers asked about another tenant answer as if nothing were there. These are `has_privilege`, `backing_grant`, `object_owner`, `object_exists`, `agent_needs`, `owner_rights`, `skill_tools`, `memory.plan_signed_off`, `memory.scope_opt` and `memory.scope_text`. Helpers that write (`ensure_agent_principal`, `memory.refresh_goal_graph`) refuse.
+- **Another tenant's catalog is invisible.** Outside Agentgres's own work, helpers asked about another tenant answer as if nothing were there. These are `has_privilege`, `backing_grant`, `object_owner`, `object_exists`, `agent_needs`, `owner_rights`, `skill_tools`, `memory.plan_signed_off`, `memory.scope_opt` and `memory.scope_text`. Helpers that write (`ensure_agent_principal`, `memory.refresh_goal_graph`) refuse.
 - **The grant log is written only by the functions that grant, revoke, change owners or modes, and delete objects.** `log_access` is internal.
 - **A scope's runs and statistics** (`memory.scope_runs`, `memory.stats_json`) need READ on the scope.
 
@@ -521,7 +521,7 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 
 - **A thread's options are checked when they are given**, including `sandbox` and `priority`, not only when a later run starts with them.
 - **A next run that can't start** (its writer lost access, or the thread's options went stale) doesn't undo the status change that ended the run before it. Nor does it undo the reaper's status changes, which run for every tenant in one transaction. The waiting messages stay waiting, and the thread gets a system message saying why.
-- **Other tenants:** a plan is recomputed only from its own tenant (or by AgentSQL itself), so it is always judged by its own scope's settings. `regate_step` and `resolve_child_wait` ignore other tenants' steps.
+- **Other tenants:** a plan is recomputed only from its own tenant (or by Agentgres itself), so it is always judged by its own scope's settings. `regate_step` and `resolve_child_wait` ignore other tenants' steps.
 - **`set_run_as` checks ALTER (and RUN AS OWNER for `owner`) itself,** even when nothing changes, so its log entry comes only from someone allowed to make it.
 
 ### Backing for what a skill unlocks, evals and datasets, ownership
@@ -562,7 +562,7 @@ Callers can't set that marker, just as they can't set `agentsql.principal`.
 - **A replay is of a run in the caller's own tenant.** A run from another tenant, even an open one, is not found.
 - **An idempotency key returns the earlier run only for the same agent in the same conversation.** Otherwise it's refused, so an old run can't become another thread's active run.
 - **Granting a subagent WITH TOOLS** refreshes only the bundle granted for that subagent, never one it sits inside.
-- **`memory.extract_facts`** needs OPERATE on the run, unless AgentSQL itself calls it.
+- **`memory.extract_facts`** needs OPERATE on the run, unless Agentgres itself calls it.
 - **Changing a conversation's model** (`set_thread_model`) is for its starter, or someone who may MANAGE the agent. The next runs act for, and cost, the starter.
 
 ### From the fourteenth review

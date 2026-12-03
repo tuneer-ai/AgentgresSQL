@@ -1,6 +1,6 @@
-# AgentSQL statements: `CREATE AGENT`, `RUN AGENT` and friends
+# Agentgres statements: `CREATE AGENT`, `RUN AGENT` and friends
 
-`agentsql-proxy` lets any Postgres client (psql, DBeaver, JDBC, node-postgres, BI tools) use AgentSQL statements directly:
+`agentsql-proxy` lets any Postgres client (psql, DBeaver, JDBC, node-postgres, BI tools) use Agentgres statements directly:
 
 ```sql
 CREATE AGENT refund_agent MODEL claude TOOLS (get_order, fraud_check, issue_refund)
@@ -17,15 +17,15 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
 psql / any Postgres client
    │  Postgres wire protocol
 agentsql-proxy
-   ├─ AgentSQL statement  → parsed with DataFusion's SQL parser → SELECT agentsql.create_agent(…) → Postgres
+   ├─ Agentgres statement → parsed with DataFusion's SQL parser → SELECT agentsql.create_agent(…) → Postgres
    └─ anything else       → forwarded byte for byte → Postgres
 ```
 
 - The proxy rewrites the SQL text of simple queries and of `Parse` messages (extended protocol). Every other message, including authentication, results, errors, `COPY` and notifications, is forwarded unchanged.
 - Each client gets its own Postgres connection, so sessions and transactions behave as usual. `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is one transaction.
 - Agent statements become calls to the `agentsql.*` functions. They run in Postgres, so the policy gate, versioning and validation are exactly the same as when you call the functions yourself. The proxy never executes anything on its own.
-- Ordinary SQL is never reinterpreted. A statement is only translated when it starts with AgentSQL syntax. Postgres statements that share a keyword stay with Postgres: `CREATE POLICY p ON accounts …` (row-level security) and `SHOW search_path` are passed through.
-- A malformed AgentSQL statement produces a normal Postgres syntax error (SQLSTATE `42601`) with the position, and the session carries on.
+- Ordinary SQL is never reinterpreted. A statement is only translated when it starts with Agentgres syntax. Postgres statements that share a keyword stay with Postgres: `CREATE POLICY p ON accounts …` (row-level security) and `SHOW search_path` are passed through.
+- A malformed Agentgres statement produces a normal Postgres syntax error (SQLSTATE `42601`) with the position, and the session carries on.
 - Parsing uses DataFusion's `DFParser` (Apache DataFusion's SQL front end, built on sqlparser-rs) with the PostgreSQL dialect.
 
 ## Running it
@@ -49,7 +49,7 @@ psql "postgres://user:pass@127.0.0.1:6432/mydb"
 | `--upstream-ca` | `AGENTSQL_PROXY_UPSTREAM_CA` | system CAs. A PEM bundle for `verify-full`, such as the Amazon RDS global bundle |
 | `--upstream-tls-name` | `AGENTSQL_PROXY_UPSTREAM_TLS_NAME` | the upstream host. The certificate name to verify |
 
-Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the AgentSQL schema (`agentsql migrate`; see [migrations](migrations.md)). Migrations can go through the proxy too.
+Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the Agentgres schema (`agentsql migrate`; see [migrations](migrations.md)). Migrations can go through the proxy too.
 
 To see what a statement becomes, without a database:
 
@@ -194,6 +194,17 @@ CREATE [OR REPLACE] AGENT name
   [WITH (…)]
 ```
 
+For example:
+
+```sql
+CREATE AGENT refund_agent MODEL claude TOOLS (get_order, fraud_check, issue_refund)
+  INSTRUCTIONS 'You handle refund requests.'
+  OUTPUT (decision text CHECK IN ('approve', 'deny', 'escalate'), reason text, amount numeric OPTIONAL)
+  WITH (memory_scope = 'refund_memory', max_steps = 10, budget_usd = 0.5, plan_first, self_check);
+CREATE AGENT pingu_helper MODEL claude INSTRUCTIONS 'Answer briefly.'
+  WITH (context_graph, graph_extraction, todo, about_user_sql = 'SELECT line FROM workspace.profile_lines(:tenant_id, ''super_memory'', :invoker)');
+```
+
 `MODEL` and `INSTRUCTIONS` are required. Options are the agent options in the [SQL reference](sql-reference.md), for example: `memory_scope`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `plan_first`, `todo`, `plan_approval`, `self_check`, `review_on_error`, `review_every`, `reviewer_model`, `checks`, `compact_at_tokens`, `require_eval`, `max_repeated_failures` (see [recovery](recovery.md)).
 
 Every `CREATE` makes a new version, so `OR REPLACE` is accepted but changes nothing. If the agent has an eval gate, the new version is a candidate until it passes.
@@ -253,7 +264,12 @@ RUN AGENT triage INPUT (SELECT to_jsonb(t) FROM tickets t WHERE id = 7);
 RUN AGENT refund_agent INPUT $1;   -- prepared statement
 ```
 
-Each returns one row: `run_id`. Runs are executed by AgentSQL executors (`agentsql executor --db …`) as usual.
+Each returns one row: `run_id`. Runs are executed by Agentgres executors (`agentsql executor --db …`) as usual.
+
+```sql
+CANCEL RUN '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f' BECAUSE 'wrong order number';
+REPLAY RUN '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f' WITH (agent_version = 3, sandbox = stub);
+```
 
 ### Approvals
 
@@ -297,7 +313,7 @@ DETACH SKILL refund_procedure FROM AGENT refund_agent;
 
 A skill folder (SKILL.md and its files) can also be imported with `agentsql skill import <dir>`.
 
-### Entities and actions (AgentSQL Apps)
+### Entities and actions (Agentgres Apps)
 
 ```sql
 CREATE ENTITY name (column type [PRIMARY KEY] [NOT NULL] [DEFAULT value] [CHECK IN (…)] [DESCRIPTION 'text'], …)
@@ -328,11 +344,21 @@ UNPIN SURFACE name
 ACCEPT SURFACE name VERSION n
 ```
 
+```sql
+CREATE SURFACE triage_queue DESCRIPTION 'Open tickets' AS $${"title": "Triage", "data": {"t": {"action": "list_tickets"}},
+  "root": {"type": "table", "rows": "t", "columns": [{"field": "title"}]}}$$ WITH (draft);
+ACCEPT SURFACE triage_queue VERSION 2;   -- take a draft
+PIN SURFACE triage_queue VERSION 2;      -- people see version 2 until unpinned
+UNPIN SURFACE triage_queue;
+```
+
+→ `agentsql.create_surface(name, spec, description, options)`, `agentsql.pin_surface`, `agentsql.unpin_surface`, `agentsql.accept_surface`.
+
 → `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)` and `agentsql.create_action(name, entity, kind, params, description, body, target, requires, ensures, approval, options)`. What the clauses mean, and what conditions may contain: [apps.md](apps.md).
 
 ### Access
 
-Grants on AgentSQL objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `ENTITY`, `SURFACE`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
+Grants on Agentgres objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `ENTITY`, `SURFACE`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).
 
 ```sql
 SET SECURITY MODE enforced;                      -- SHOW SECURITY MODE; SHOW CURRENT PRINCIPAL

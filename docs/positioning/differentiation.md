@@ -1,6 +1,6 @@
-# AgentSQL — Differentiation
+# Agentgres — Differentiation
 
-*As of Nov 22, 2026. Competitor statements come from their public docs and repos (sources at the end). Where a source doesn't say, this doc says "not documented" rather than "doesn't have." AgentSQL statements describe what is built and tested today, not what is planned.*
+*As of Nov 22, 2026. Competitor statements come from their public docs and repos (sources at the end). Where a source doesn't say, this doc says "not documented" rather than "doesn't have." Agentgres statements describe what is built and tested today, not what is planned.*
 
 ## 1. The one-line difference
 
@@ -10,7 +10,7 @@
 
 ### Why that matters
 
-In most agent stacks, whether an agent follows a rule depends on the model obeying its instructions and on application code that each team writes. A different client, or a bug, can skip that code. In AgentSQL the check sits in the database that every client and executor has to go through. It runs before the action, and its decision is stored with the action.
+In most agent stacks, whether an agent follows a rule depends on the model obeying its instructions and on application code that each team writes. A different client, or a bug, can skip that code. In Agentgres the check sits in the database that every client and executor has to go through. It runs before the action, and its decision is stored with the action.
 
 Three more things follow from the database holding every run:
 - **Recovery:** after a crash, a run continues from its last recorded step without sending an action twice that can't safely be received twice.
@@ -19,7 +19,7 @@ Three more things follow from the database holding every run:
 
 Many products cover one or two of these, and many store their state in Postgres. We haven't found one that covers all of them in a single database.
 
-## 2. What doesn't set AgentSQL apart
+## 2. What doesn't set Agentgres apart
 
 Others already ship these. Don't lead with them.
 
@@ -34,7 +34,7 @@ Others already ship these. Don't lead with them.
 
 Putting agents in a database isn't the point. What matters is what the database decides and guarantees.
 
-## 3. What sets AgentSQL apart
+## 3. What sets Agentgres apart
 
 ### D1. A decision before every action, stored with the action
 - Every tool or agent call an agent proposes is allowed, blocked or held for a person to approve **before** it runs.
@@ -56,12 +56,12 @@ Putting agents in a database isn't the point. What matters is what the database 
 - **Rule changes are tested before they take effect:** a new version of a rule must pass its tests first.
 
 ### D3. Recovery that doesn't send an action twice
-- Tools for durable execution recover work whose steps are fixed in code. An agent's steps are chosen by a model as it runs, so AgentSQL records each choice and resumes from the last one recorded. Any executor can pick up a run that another executor dropped.
+- Tools for durable execution recover work whose steps are fixed in code. An agent's steps are chosen by a model as it runs, so Agentgres records each choice and resumes from the last one recorded. Any executor can pick up a run that another executor dropped.
 - After a crash, an action that may already have gone out is resent only if the tool can safely receive it twice, and with the same identifier, so a well-behaved service applies it once. If the tool can't safely receive it twice, it isn't resent. The agent is told the outcome is unknown.
 - DBOS also records model calls for agents built with its framework integrations. Neither its docs nor any other source we checked mention the rule for outcomes that can't be known.
 
 ### D4. Learned plans that record why a run went one way or another
-The least-matched difference. Other systems keep experience as text: routines (Mem0), rewritten instructions (LangMem), skill files (Letta), episode summaries and reflections (AWS AgentCore), distilled sessions (Databricks), or plan templates matched by keyword (Agentic Plan Caching). AgentSQL keeps structure:
+The least-matched difference. Other systems keep experience as text: routines (Mem0), rewritten instructions (LangMem), skill files (Letta), episode summaries and reflections (AWS AgentCore), distilled sessions (Databricks), or plan templates matched by keyword (Agentic Plan Caching). Agentgres keeps structure:
 - **Where each input came from:** the user's request, an earlier result, or a fixed value.
 - **What decided the branch:** for each goal, the observed values that led runs down different paths, e.g. refunds happened at risk ≤ 0.25 and escalations at risk ≥ 0.3. Values between the observed ranges are left undecided, not guessed.
 - **Matching:** a new request is matched to a stored plan when it's the same goal, a similar goal, or a goal that used the same sequence of tools.
@@ -99,7 +99,7 @@ The least-matched difference. Other systems keep experience as text: routines (M
 
 ✓ = documented · — = documented as absent, or clearly out of scope · ? = not documented in the sources we checked
 
-| | AWS AgentCore | Databricks Agent Bricks | Snowflake Cortex Agents | EDB Agent Factory | DBOS | pg_agent_policy | pg_synapse | Mem0 / Letta / LangMem | **AgentSQL** |
+| | AWS AgentCore | Databricks Agent Bricks | Snowflake Cortex Agents | EDB Agent Factory | DBOS | pg_agent_policy | pg_synapse | Mem0 / Letta / LangMem | **Agentgres** |
 |---|---|---|---|---|---|---|---|---|---|
 | Decision before each tool call, incl. outside services | ✓ (at its gateway) | ? | ? | ? | — | only when the app asks | spending caps only | — | ✓ |
 | Rules that use run history, spending, approvals | ? | ? | ? | — | — | session limits, spending limits | — | — | ✓ |
@@ -113,7 +113,7 @@ The least-matched difference. Other systems keep experience as text: routines (M
 ## 5. Closest threats (not in `10-market-competition.md`)
 
 1. **EDB Agent Factory.** Its own materials describe turning Postgres into an agent runtime, with models, agents and tools governed in Postgres. It has a runtime, purpose-based access control, memory of past conversations, and an audit app. Its docs don't mention approvals, spending limits or learned plans. **Most direct overlap in positioning.** Our answer: D1, D3, D4, D6.
-2. **pg_agent_policy** (v0.2, open source). Shows that "agent rules inside Postgres" is an idea others are pursuing. Its decision log is tamper-evident, which AgentSQL's isn't. A rules engine, not a runtime. Could be a partner.
+2. **pg_agent_policy** (v0.2, open source). Shows that "agent rules inside Postgres" is an idea others are pursuing. Its decision log is tamper-evident, which Agentgres's isn't. A rules engine, not a runtime. Could be a partner.
 3. **DBOS.** The closest building block, with broad framework support. Our answer: D1 and D4 on top of recovery. Consider using DBOS for recovery.
 4. **Databricks Agent Memory** (Beta). Keeps facts, preferences and workflows learned from sessions. Its public description doesn't mention input sources or branch conditions. Our answer: D4.
 5. **pg_synapse** (early, one star on GitHub). An agent loop started from SQL inside Postgres. Docs mention spending caps but no rules engine, approvals or crash recovery. Watch it.
@@ -121,8 +121,8 @@ The least-matched difference. Other systems keep experience as text: routines (M
 ## 6. Proof gaps (close before external use)
 
 - **Learning is measured only with a scripted test model.** With it, 96% of runs reused a plan and model calls fell 19%. A run with a real model is the first proof point.
-- **Someone with direct access to the database tables can still get around the checks.** Grants are enforced for everything that goes through AgentSQL, but locking the tables down so the checks are the only way in isn't built yet (planned for the managed version).
-- **For tools outside the database, the check happens in AgentSQL, not at the tool.** A compromised executor could call an outside service directly. Signed authorizations that the tool side verifies are planned for the managed version.
+- **Someone with direct access to the database tables can still get around the checks.** Grants are enforced for everything that goes through Agentgres, but locking the tables down so the checks are the only way in isn't built yet (planned for the managed version).
+- **For tools outside the database, the check happens in Agentgres, not at the tool.** A compromised executor could call an outside service directly. Signed authorizations that the tool side verifies are planned for the managed version.
 - **One person can approve their own run's action.** Requiring a different approver is planned for the managed version.
 - **Actions are checked only if they go through a declared tool.** A tool that does more than its inputs show, or an executor holding broad credentials, can act outside the checks.
 - **Agents don't yet see data as the person who started them would.** Grants decide which tools a run may use, but the data a tool returns isn't filtered by who asked, and connectors run with one shared credential.
@@ -136,7 +136,7 @@ Current: "Every action governed. Every run queryable. Every success reusable."
 
 Each phrase should claim no more than §3 supports. "Every action" holds only for actions taken through declared tools. "Reusable" claims less than "reused" and more than "remembered." A tighter version: **"Every tool call checked. Every run on record. Every success learned from."**
 
-Lead with D1 + D3 for security and compliance buyers, D4 for cost-focused and platform buyers, and D6 for anyone who can't adopt a single cloud's agent stack. Adjacent layer: Tuneer.AI / AuraSpace supplies knowledge (what's true). AgentSQL supplies procedure (what worked) and control (what's allowed).
+Lead with D1 + D3 for security and compliance buyers, D4 for cost-focused and platform buyers, and D6 for anyone who can't adopt a single cloud's agent stack. Adjacent layer: Tuneer.AI / AuraSpace supplies knowledge (what's true). Agentgres supplies procedure (what worked) and control (what's allowed).
 
 ## Sources
 - pg_synapse — https://github.com/yonk-labs/pg-synapse

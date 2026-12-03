@@ -1,5 +1,5 @@
 /**
- * Renders a surface (AgentSQL Apps, docs/apps.md): a screen stored as a spec over actions. Data comes from
+ * Renders a surface (Agentgres Apps, docs/apps.md): a screen stored as a spec over actions. Data comes from
  * the surface's read actions and buttons call its actions, all through the studio, which runs them as the
  * signed-in principal with no model (each is a run that passes the gate). Everything in a spec is shown as
  * text: no markup, no links, no scripts.

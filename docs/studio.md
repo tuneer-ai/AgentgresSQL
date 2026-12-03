@@ -1,8 +1,8 @@
-# AgentSQL Studio
+# Agentgres Studio
 
-A web console for building and running agents. It covers every AgentSQL primitive: models, tools, agents, skills, policies, approvals, runs, memory, evals, conversations and usage.
+A web console for building and running agents. It covers every Agentgres primitive: models, tools, agents, skills, policies, approvals, runs, memory, evals, conversations and usage.
 
-Every form shows the AgentSQL statement it stands for, so anything you click together you can also put in a migration or run from `psql`. A SQL console is included for everything else.
+Every form shows the Agentgres statement it stands for, so anything you click together you can also put in a migration or run from `psql`. A SQL console is included for everything else.
 
 The studio is a thin layer over the database. It shows only what the tables hold, and every action is a SQL function or client call that you could run yourself.
 
@@ -36,7 +36,7 @@ AgentSQL Studio on http://127.0.0.1:7700/?token=3f9c…
 
 Open the link. The browser keeps the token, so later visits to `http://127.0.0.1:7700/` sign straight in.
 
-To let the SQL console run AgentSQL statements such as `CREATE AGENT`, `CREATE TOOL` and `RUN AGENT`, start [agentsql-proxy](native-sql.md#running-it) and pass a connection through it:
+To let the SQL console run Agentgres statements such as `CREATE AGENT`, `CREATE TOOL` and `RUN AGENT`, start [agentsql-proxy](native-sql.md#running-it) and pass a connection through it:
 
 ```bash
 agentsql-proxy --listen 127.0.0.1:6432 &
@@ -88,15 +88,16 @@ Model keys stay on the machine that runs the executor. A model stores a referenc
 | **Workspace Agents** | Every agent with its model, tools, runs, success rate and cost, and Export for several agents at once. An agent's page has its instructions, answer schema, limits, policies, versions (switch the active one), runs and SQL, plus Run, Chat, Edit and Export. |
 | **New agent / Edit** | Name, model, instructions, tools grouped by kind, skills, the answer fields, behaviour (plan first, self-review, to-do list, plan sign-off), limits, budget and memory scope. The SQL preview updates as you type. Saving an existing agent makes a new version. |
 | **Tools & integrations** | Every tool by kind. New tool has a form per kind: SQL query, sandboxed code, your function (HTTP, Lambda or local command), HTTP API, MCP tool, and another agent. It also sets what the tool changes (read or write), the idempotency key, timeout, retries and result size cap. |
-| **Templates** | Bundles shipped with the studio (refund agent, on-call agent, Atlas) to import with one of your models, and **Import an agent** for your own files. |
+| **Templates** | Bundles shipped with the studio (refund agent, on-call agent, Pingu) to import with one of your models, and **Import an agent** for your own files. A template marked **New version** is installed in an older version: see below. |
 | **Skills** | Import a skill from a SKILL.md folder (zip or paste), read its files, attach it to agents, publish or retire it. |
 | **Runs** | Every run, filtered by agent, status, mode or text. A run page has the turn-by-turn timeline, subagent runs, approvals, input and output, plus Cancel, Replay and Feedback. Feedback records the outcome, which memory uses to score plans. |
 | **Memory** | Scope settings (the extractor model that writes readable plan wording, facts, how fast old evidence fades), and a button to write wording for plans that only have the template's. Per scope: runs that used memory, reuse rate over time, cost per successful run, plans (open one to see its steps, where each argument came from and the runs it learned from; retire it, make it active, or draft a skill from it), branches per goal, a lookup playground, facts, extraction jobs and the lookup log. |
+| **Context graph** | What your agents know and made, connected: the things they learned about and how those relate, the files they made, the runs and conversations each came from. Starts from the most connected things, recent facts and recent files; dashed lines were noticed in the work, not confirmed; your own and your groups' items are labelled, with Share. **Show activity** draws how a run worked (steps, tools, decisions); **Why** lists the decisions behind a step, file, fact or run and what informed each. From a run, **Show in graph** opens it here. |
 | **Evals** | Datasets and cases, scorers (exact, numeric, schema, trajectory, policy, cost, any SQL expression), eval definitions, and runs with per-scorer and per-case results. Each case links to its run. |
 | **Policies** | Every policy with what it applies to, when it is checked, what happens if it fails, how many tests it has and how often it ran in the last week. The builder covers all three phases (run start, before a tool call, before the answer) and all three outcomes (deny, require approval, warn). You can add tests and run them per policy or all at once. |
-| **SQL console** | Any SQL against the database, or AgentSQL statements through the proxy. ⌘/Ctrl + Enter runs the query, or only the selection if there is one. Includes examples. |
+| **SQL console** | Any SQL against the database, or Agentgres statements through the proxy. ⌘/Ctrl + Enter runs the query, or only the selection if there is one. Includes examples. |
 | **Usage** | Spend, runs, model calls and tokens per day, per agent, and by how runs started (from a remembered plan or from scratch). |
-| **Settings** | Connection details, whether an executor and AgentSQL statements are available, models (add, or delete if no agent uses one), and sign out. |
+| **Settings** | Connection details, whether an executor and Agentgres statements are available, models (add, or delete if no agent uses one), and sign out. |
 
 Press **⌘K** (Ctrl+K) anywhere to jump to an agent, tool, skill, policy, run or page.
 
@@ -104,7 +105,7 @@ Text from agents and people is rendered as Markdown: answers in chat and the fee
 
 ## Moving agents between databases
 
-Export an agent from one AgentSQL database and import it into another, such as from development to production. An export takes everything the agent needs:
+Export an agent from one Agentgres database and import it into another, such as from development to production. An export takes everything the agent needs:
 - the agents it calls (subagents);
 - every tool it or its skills use;
 - its skills with their files;
@@ -118,21 +119,22 @@ It doesn't take your data tables or past runs. The target needs its own tables f
 
 | Format | What it is | How to import it |
 |---|---|---|
-| **SQL** (`.sql`) | Plain Postgres: calls to the AgentSQL functions | Import an agent here, `agentsql import file.sql --db …`, `psql -v ON_ERROR_STOP=1 -o /dev/null -f file.sql`, or paste it in the SQL console |
-| **AgentSQL** (`.agentsql.sql`) | A statement for every object: `CREATE MODEL IF NOT EXISTS`, `CREATE MEMORY SCOPE IF NOT EXISTS`, `CREATE SKILL`, `CREATE TOOL`, `CREATE AGENT`, `CREATE POLICY` (the template's setup SQL, and policy tests added only if missing, stay plain SQL). Easiest to read, review and keep in git | Through agentsql-proxy: Import an agent here when the studio runs with `--proxy`, or `agentsql import file.agentsql.sql --db … --proxy …` |
+| **SQL** (`.sql`) | Plain Postgres: calls to the Agentgres functions | Import an agent here, `agentsql import file.sql --db …`, `psql -v ON_ERROR_STOP=1 -o /dev/null -f file.sql`, or paste it in the SQL console |
+| **Agentgres** (`.agentsql.sql`) | A statement for every object: `CREATE MODEL IF NOT EXISTS`, `CREATE MEMORY SCOPE IF NOT EXISTS`, `CREATE SKILL`, `CREATE TOOL`, `CREATE AGENT`, `CREATE POLICY` (the template's setup SQL, and policy tests added only if missing, stay plain SQL). Easiest to read, review and keep in git | Through agentsql-proxy: Import an agent here when the studio runs with `--proxy`, or `agentsql import file.agentsql.sql --db … --proxy …` |
 | **Bundle** (`.zip`) | `agentsql.json` plus each skill as a SKILL.md folder | Import an agent here, or `agentsql import agentsql.json --db …` |
 
 From the command line: `agentsql export refund_agent --db … [--format sql|agentsql|json] --out refund_agent.sql`.
 
 **Import.** Click **Import an agent** in the sidebar (or on Templates) and choose the file. A SQL script is shown before it runs. It runs as one transaction, so if anything fails, nothing changes.
 - Importing again is safe. Tools, agents, policies and skills get a new version, and running agents keep the version they started with.
+- **New versions.** Each import records the template's fingerprint (a hash of what it defines) and release date in `agentsql.bundle_installs`. When the Studio you run ships a newer version of a template you've installed (Pingu's, after an upgrade), every page shows **A new version of Pingu is available**, with **Update** (imports it again on the model the agent uses now; conversations, files and memory stay) and **Later** (hidden until the next version). Pingu installed before versions were recorded counts as older.
 - Models and memory scopes that already exist on the target are kept, so the target can point a model at its own key.
 - Policy tests are added only if they're missing.
 - A bundle's setup SQL is skipped if its tables are already there.
 
 When you import a template or bundle, choose one of your registered models: every agent in it runs on that model, and none of the bundle's own models are created. (With no models registered yet, the bundle's models are created as before.) New chats start on the model you picked last.
 
-**Templates** are bundles shipped in `studio/public/templates/`: the refund agent, the on-call agent, and Atlas, a general-purpose agent with files, Python, the web and memory (see the README). Add your own bundle JSON file there and it is listed on the next page load.
+**Templates** are bundles shipped in `studio/public/templates/`: the refund agent, the on-call agent, and Pingu, a general-purpose agent with files, Python, the web and memory (see the README). Add your own bundle JSON file there and it is listed on the next page load.
 
 From code, `exportBundle(client, ['refund_agent'], { name })`, `bundleToSql(bundle, { format })` and `importBundle(client, bundle, { overwrite, runSetup })` do the same.
 
@@ -150,7 +152,7 @@ The page uses a small JSON API. It is also usable from scripts. Send the token a
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/info` | Tenant, principal, schema version, and whether an executor and AgentSQL statements are available. |
+| `GET /api/info` | Tenant, principal, schema version, and whether an executor and Agentgres statements are available. |
 | `GET /api/q/<name>?…` | A named read, for example `agents`, `runs?agent=refund_agent`, `run?id=…`, `approvals`, `memory_plans?scope=…` or `eval_results?id=…`. The full list is `QUERIES` in [src/studio.ts](../src/studio.ts). |
 | `POST /api/a/<name>` | A named action with a JSON body, for example `create_agent`, `run_agent`, `decide_approval`, `send_message`, `create_policy`, `run_eval`, `export_bundle`, `export_sql`, `import_bundle` or `import_sql`. Surfaces: `surface_data {name, sources?}` and `surface_call {name, action, args}` run a surface's actions as the studio's principal; `create_surface`, `pin_surface`, `unpin_surface`, `accept_surface`. `GET /api/live?surface=<name>` is a server-sent event stream of which of a surface's sources changed (live screens). The full list is `ACTIONS` in the same file. |
 | `POST /api/sql` | `{"sql": "…"}` returns `{"rows": [...], "ms": 3, "native": true}`. |

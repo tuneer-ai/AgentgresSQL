@@ -175,9 +175,9 @@ def verify(body: bytes, header: str, secret: str, max_age=300) -> bool:
 
 You need:
 - AWS credentials;
-- an execution role for the function: `--role`, `lambda.role_arn` in `tool.yaml`, or `AGENTSQL_TOOL_ROLE_ARN`. In AgentSQL-managed, the stack output `ToolFunctionRoleArn` is ready to use.
+- an execution role for the function: `--role`, `lambda.role_arn` in `tool.yaml`, or `AGENTSQL_TOOL_ROLE_ARN`. In Agentgres-managed, the stack output `ToolFunctionRoleArn` is ready to use.
 
-The executor must be allowed to invoke the function. AgentSQL-managed grants `lambda:InvokeFunction` only on functions tagged `agentsql:tool=true`, so the tag is what makes a function usable as a tool.
+The executor must be allowed to invoke the function. Agentgres-managed grants `lambda:InvokeFunction` only on functions tagged `agentsql:tool=true`, so the tag is what makes a function usable as a tool.
 
 ## HTTP tools
 
@@ -196,7 +196,7 @@ SELECT agentsql.create_tool('github_releases', 'http',
 - **`select`** keeps only the listed fields of the result, or of each item when the result is a list. Dotted paths reach into nested objects. `list[].field` reaches into a list inside the result: `["results[].title", "results[].url"]` gives `{"results": [{"title": …, "url": …}, …]}`. It also works for `mcp` and `function` tools.
 - **`limit`** keeps that many items of a list result, or of each list directly inside an object result, after `select`. Give a number, or `"{{arg}}"` to take it from an argument. Use it for APIs that have no page-size parameter.
 - **`as_text: true`** returns an HTML response as its readable text: the title, then the main content (`<main>` or `<article>` when there is one) with headings, paragraphs, list items and table rows on their own lines; scripts, styles, navigation, headers, footers and forms are dropped. JSON and plain-text responses are unchanged. Use it for tools that read web pages: a page's raw HTML is mostly markup, it fills `max_result_bytes` before the content starts, and every later turn re-sends it.
-- **Bot walls** (Cloudflare's "Attention Required" or "Just a moment…", Akamai's "Access Denied", captchas) come back as one clear, non-retryable error: "403: www.census.gov blocks automated requests (Cloudflare bot protection). Its pages can't be read this way: use another source, or the site's own API if it has one." Other HTML error pages come back as their text, not their markup. AgentSQL doesn't try to get past these walls; the site has chosen not to serve programs.
+- **Bot walls** (Cloudflare's "Attention Required" or "Just a moment…", Akamai's "Access Denied", captchas) come back as one clear, non-retryable error: "403: www.census.gov blocks automated requests (Cloudflare bot protection). Its pages can't be read this way: use another source, or the site's own API if it has one." Other HTML error pages come back as their text, not their markup. Agentgres doesn't try to get past these walls; the site has chosen not to serve programs.
 - **Errors** name the reason a request failed: "fetch failed: connection refused by localhost:8080 (is the service running?)", not just "fetch failed".
 
 ### Web search with SearXNG
@@ -221,7 +221,7 @@ SELECT agentsql.create_tool('web_search', 'http',
     "limit": "{{count}}"}');
 ```
 
-The Atlas template (`examples/super.ts`) creates it this way; `SEARXNG_URL` at setup time points it at another instance. Notes:
+The Pingu template (`examples/super.ts`) creates it this way; `SEARXNG_URL` at setup time points it at another instance. Notes:
 - **Enforced tenants** keep tools off local and private addresses. Run SearXNG on a host name your executors resolve (for example `searxng` on a Docker network) and list it in `AGENTSQL_HTTP_ALLOW`, rather than allowing `localhost`.
 - **Public instances** mostly have the JSON API switched off and rate-limit hard; run your own.
 - **No instance running?** The step fails with "connection refused by localhost:8080 (is the service running?)", and the agent says it couldn't search.
@@ -246,7 +246,7 @@ Values written `env:VAR` come from the executor's environment. Nothing else is p
 
 ## Side effects and idempotency
 
-- **`side_effect: write`** tools change something outside AgentSQL, and they get extra care:
+- **`side_effect: write`** tools change something outside Agentgres, and they get extra care:
   - In `shadow` runs they don't run at all; the call is recorded as what would have happened.
   - In `stub` runs their results come from recordings or mocks.
   - After an executor crash, a non-idempotent write isn't retried blindly; the step fails with `AS501` (uncertain outcome).

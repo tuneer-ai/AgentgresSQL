@@ -48,7 +48,7 @@ describe('the basic path', () => {
       .toEqual([{ question: 'q' }, { name: 'r' }, { question: 'other' }]);
   });
 
-  it('Atlas makes no agents', () => {
+  it('Pingu makes no agents', () => {
     const setup = readFileSync(new URL('../examples/super.ts', import.meta.url), 'utf8');
     expect(setup.slice(setup.indexOf('name: SUPER_AGENT, model'))).not.toMatch(/create_agents: true/);
   });

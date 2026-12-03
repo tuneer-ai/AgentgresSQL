@@ -36,7 +36,7 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
   const section = (title: string) => out.push('', `-- ${'-'.repeat(4)} ${title}`);
   const names = (b.agents ?? []).map((a: any) => a.name).join(', ');
   out.push(
-    `-- AgentSQL export: ${b.name}${b.description ? ` (${b.description.replace(/\s+/g, ' ').slice(0, 200)})` : ''}`,
+    `-- Agentgres export: ${b.name}${b.description ? ` (${b.description.replace(/\s+/g, ' ').slice(0, 200)})` : ''}`,
     `-- Agents: ${names}. Exported ${(opts.exportedAt ?? new Date()).toISOString()}.`,
     native
       ? '-- AgentSQL statements (CREATE AGENT, CREATE SKILL, …): run it through agentsql-proxy: agentsql import this.sql --db … --proxy postgres://…@proxy-host:6432/db,\n--   or psql "postgres://…@proxy-host:6432/db" -v ON_ERROR_STOP=1 -o /dev/null -f this.sql'

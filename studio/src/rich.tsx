@@ -49,9 +49,9 @@ export function guessLang(s: string): string | undefined {
   return r.relevance >= 8 ? r.language : undefined;
 }
 
-// ---------------------------------------------------------------- AgentSQL's SQL (the dialect has its own statements)
+// ---------------------------------------------------------------- Agentgres's SQL (the dialect has its own statements)
 const SQL_UP = 'CREATE|TOOL|AGENT|AGENTS|MODEL|POLICY|PROVIDER|KIND|PARAMS|DESCRIPTION|AS|TARGET|HTTP|MCP|LAMBDA|COMMAND|WITH|TOOLS|SKILLS|SKILL|INSTRUCTIONS|OUTPUT|OPTIONAL|CHECK|IN|ON|ALL|BEFORE|CALL|OF|RUN|START|ELSE|DENY|WARN|REQUIRE|APPROVAL|FROM|WITHIN|MESSAGE|PRIORITY|SECRET|ADD|TEST|TO|CONTEXT|EXPECT|PASS|FAIL|INPUT|APPROVE|BECAUSE|BY|ATTACH|DETACH|CANCEL|REPLAY|SELECT|JSON|GET|POST|PUT|PATCH|DELETE|NOT|AND|OR|NULL|ARRAY|SHOW|RUNS|APPROVALS|WHERE|ORDER|LIMIT|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|HAVING|INSERT|INTO|VALUES|UPDATE|SET|RETURNING|TABLE|INDEX|UNIQUE|PRIMARY|KEY|REFERENCES|ALTER|DROP|IF|EXISTS|CASE|WHEN|THEN|END|DISTINCT|UNION|COALESCE|COUNT|SUM|AVG|MIN|MAX|BEGIN|COMMIT|ROLLBACK|GRANT|REVOKE|USING|IS|LIKE|ILIKE|BETWEEN|ASC|DESC|DEFAULT|TRUE|FALSE|INTERVAL|OVER|PARTITION|FUNCTION|RETURNS|LANGUAGE|TRIGGER|EXECUTE|SCHEMA|VIEW|EXPLAIN|ANALYZE|CONFLICT|NOTHING|LATERAL|FILTER';
-// lower case only for plain SQL keywords: AgentSQL's words (tool, run, input, …) are often column names
+// lower case only for plain SQL keywords: Agentgres's words (tool, run, input, …) are often column names
 const SQL_LOW = 'select|from|where|join|left|inner|outer|on|group|order|by|having|limit|offset|insert|into|values|update|set|delete|returning|with|as|and|or|not|null|is|in|like|ilike|between|exists|case|when|then|else|end|distinct|union|create|table|alter|drop|if|true|false|asc|desc|coalesce|count|sum|avg|min|max|interval|lateral|filter|over|partition|conflict|nothing|do';
 const SQL_KW = new RegExp(`\\b(${SQL_UP}|${SQL_LOW})\\b`, 'g');
 function sqlNodes(sql: string): ReactNode[] {

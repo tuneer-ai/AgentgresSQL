@@ -1,6 +1,6 @@
-# Review: why Atlas's tool calls failed so often
+# Review: why Pingu's tool calls failed so often
 
-*November 28, 2026. Scope: Atlas (`examples/super.ts`) in Studio chats on DeepSeek, Qwen and Claude, from November 27–28. Sources: one day of failed and blocked steps, live-run screenshots, a trace of what Atlas sends the model, the gate's rules, and scripted reproductions.*
+*November 28, 2026. Scope: Pingu (`examples/super.ts`) in Studio chats on DeepSeek, Qwen and Claude, from November 27–28. Sources: one day of failed and blocked steps, live-run screenshots, a trace of what Pingu sends the model, the gate's rules, and scripted reproductions.*
 
 ## Summary
 
@@ -28,7 +28,7 @@ chat message ─► run (one per message; sub-agents are child runs)
    └─ final_answer ─► reply posted to the chat; the plan is remembered if the run succeeded
 ```
 
-What Atlas sends today: a 2.8k-character system prompt, 16 tools (workspace, `run_python`, web, memory, past chats, skills, to-do list, `ask_user`) and the conversation. That is lean. The prompt and the tool count were not the problem.
+What Pingu sends today: a 2.8k-character system prompt, 16 tools (workspace, `run_python`, web, memory, past chats, skills, to-do list, `ask_user`) and the conversation. That is lean. The prompt and the tool count were not the problem.
 
 ## Failures by cause
 
@@ -36,7 +36,7 @@ What Atlas sends today: a 2.8k-character system prompt, 16 tools (workspace, `ru
 |---|---|---|---|
 | 267 | `max subagent depth reached` | agents made by agents called themselves and each other | #71: no calling yourself or the agent that asked you; sub-agents don't hand work on |
 | ~115 | `string`: NameError | DeepSeek built a tool by copying a parameter's type into its code; every run could call it | #72: built tools with a bad record are dropped; #66: placeholder arguments refused |
-| ~35 | `region_order_stats` errors | a sales tool picked for housing data | #72, #73 (Atlas doesn't use what other agents made) |
+| ~35 | `region_order_stats` errors | a sales tool picked for housing data | #72, #73 (Pingu doesn't use what other agents made) |
 | 38 | `…no longer exists` | the tool for a deleted agent stayed callable | #65, #66 |
 | ~30 | `edit_file`: no file … | (a) a follow-up in a chat: the workspace was per message; (b) a remembered plan named an old run's files; (c) edit before write | **this PR**: workspace per conversation; #73: plans without old files; #72: message says to create it with `write_file` |
 | ~10 | `missing required field` | the model left a field out, or sent its arguments as a JSON string | **this PR**: string arguments are unpacked |
@@ -54,11 +54,11 @@ Seen in screenshots rather than in the failure log:
 | The same sub-agent called ×12 | nothing stopped a repeated call that had succeeded | #75 → #76 |
 | `repeated_call` refusals, turn after turn (after #75) | the refusal said "use the result in your history", but compaction had removed it | #76: the repeat gets the earlier result back |
 | Answered the question 4 times, "stuck" | the chat page hid the resumed run's progress, and the question card stayed clickable | #74 |
-| Fetched the same pages again in long runs | compaction kept 800 characters per step, so the figures were lost | **this PR**: 3,000 characters, and the summary keeps figures, URLs and files; Atlas saves figures to a file |
+| Fetched the same pages again in long runs | compaction kept 800 characters per step, so the figures were lost | **this PR**: 3,000 characters, and the summary keeps figures, URLs and files; Pingu saves figures to a file |
 
 ## Design lessons
 
-1. **Self-improvement needs quality control.** Agents building tools, skills and agents for each other only helps if bad output drops out. The feed now counts a use as worked only when the whole request succeeded (#67). Things with a bad record drop out (#72). Atlas itself stays off the feed (`feed: false`, #73) and learns only through remembered plans. **Recommendation:** keep the feed off for chat agents until there's a way to judge what agents make (tests, or approval when something is published).
+1. **Self-improvement needs quality control.** Agents building tools, skills and agents for each other only helps if bad output drops out. The feed now counts a use as worked only when the whole request succeeded (#67). Things with a bad record drop out (#72). Pingu itself stays off the feed (`feed: false`, #73) and learns only through remembered plans. **Recommendation:** keep the feed off for chat agents until there's a way to judge what agents make (tests, or approval when something is published).
 2. **Reuse the approach, not the artifacts.** Plans cross runs; files, agents and literal values don't (#73). Within one conversation, files carry over (this PR).
 3. **Help the model move on; don't just refuse it.** Each refusal costs a turn and hands the model nothing new. Prefer:
    - handing back the result (#76);
@@ -78,7 +78,7 @@ Seen in screenshots rather than in the failure log:
 ## To apply on an existing database
 
 1. Merge #76 and this PR, pull, and restart.
-2. Re-import the Atlas template in Studio (Templates → Atlas), with "Run the setup SQL" ticked. It's safe to re-run: it updates Atlas, its tools and the workspace functions, and removes the workspace's link to runs. Existing files are kept.
+2. Re-import the Pingu template in Studio (Templates → Pingu (general-purpose agent)), with "Run the setup SQL" ticked. It's safe to re-run: it updates Pingu, its tools and the workspace functions, and removes the workspace's link to runs. Existing files are kept.
 3. Optionally, remove what agents made:
    ```sql
    DELETE FROM agentsql.agents WHERE built_by_agent IS NOT NULL;

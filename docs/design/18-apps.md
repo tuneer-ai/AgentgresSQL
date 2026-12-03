@@ -1,4 +1,4 @@
-# 18. AgentSQL Apps: a meta API and meta UI on AgentSQL
+# 18. Agentgres Apps: a meta API and meta UI on Agentgres
 
 **Status:** Proposal, draft v0.1, Dec 1, 2026. Nothing here is implemented yet.
 **Author:** Mahesh Mishra
@@ -40,15 +40,15 @@
 
 **An open registry of business apps that agents build, share and run on your own Postgres.**
 
-In AgentSQL Apps, an app is data rather than a product. It is a set of catalog objects: **entities** (data), **actions** (operations, which are AgentSQL tools bound to an entity) and **surfaces** (declarative screens). They are created with the same SQL, versions, policy gate, grants, feed and bundles that AgentSQL already uses for agents, tools and skills. Agents build apps, the database enforces their guarantees, and the feed and registry spread them.
+In Agentgres Apps, an app is data rather than a product. It is a set of catalog objects: **entities** (data), **actions** (operations, which are Agentgres tools bound to an entity) and **surfaces** (declarative screens). They are created with the same SQL, versions, policy gate, grants, feed and bundles that Agentgres already uses for agents, tools and skills. Agents build apps, the database enforces their guarantees, and the feed and registry spread them.
 
 ## 2. Thesis
 
 ### 2.1 What a SaaS app is
 A SaaS app is a fixed bundle of **data model + business logic + permissions + UI + API + audit trail**. It runs in the vendor's database and is sold per seat.
 
-### 2.2 What AgentSQL Apps turns it into
-| SaaS app component | In AgentSQL Apps |
+### 2.2 What Agentgres Apps turns it into
+| SaaS app component | In Agentgres Apps |
 |---|---|
 | Data model | `ENTITY`: a table (native or foreign) plus semantic descriptions |
 | Business logic | **Action**: a tool bound to an entity, guarded by policies (06) |
@@ -59,7 +59,7 @@ A SaaS app is a fixed bundle of **data model + business logic + permissions + UI
 | Audit and compliance | Runs, steps and provenance, already rows |
 | Vendor roadmap | Agents make tools, skills, agents and now apps; the feed spreads them |
 
-AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery, inspectability, learning) belong in the database, not in the LLM's judgment or harness code spread across separate systems. AgentSQL Apps applies that thesis to the whole application. When an app is rows in a catalog, a per-seat vendor has no lock-in left.
+Agentgres's thesis is that agents' guarantees (policy enforcement, safe recovery, inspectability, learning) belong in the database, not in the LLM's judgment or harness code spread across separate systems. Agentgres Apps applies that thesis to the whole application. When an app is rows in a catalog, a per-seat vendor has no lock-in left.
 
 ### 2.3 Why revisit appendix 12-B now
 12-B judged "SQL apps" weak as a standalone startup (prior art: SQLPage, Oracle APEX, PostgREST/Supabase, Evidence, Streamlit in Snowflake; AI app builders a bigger threat). Three things have changed:
@@ -70,7 +70,7 @@ AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery,
 ## 3. Goals and non-goals
 
 ### Goals
-1. **Agents are the main builders.** AgentSQL's own agents, working in Studio or through SQL, define working business apps. Outside agents can do the same later, through MCP (§9.1).
+1. **Agents are the main builders.** Agentgres's own agents, working in Studio or through SQL, define working business apps. Outside agents can do the same later, through MCP (§9.1).
 2. **Guarantees come from the database.** No generated app, action or surface can reach beyond the grants and policies of whoever made it or whoever uses it.
 3. **Reuse by default.** A builder searches the feed before making anything, so similar requests converge on shared objects.
 4. **The UI is data.** Surfaces are declarative specs: stored, versioned, pinnable, checked against policy and renderable anywhere.
@@ -86,17 +86,17 @@ AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery,
 ## 4. Design principles
 
 1. **Everything is a catalog object**, created with SQL, versioned on every `CREATE`, and queryable.
-2. **Reuse AgentSQL's machinery; add as few new kinds as possible.** An action is a tool, not a new object. Approval is a policy. Promotion is the existing candidate → eval → environment path (13 §5, 14). App packaging is the existing bundle format.
+2. **Reuse Agentgres's machinery; add as few new kinds as possible.** An action is a tool, not a new object. Approval is a policy. Promotion is the existing candidate → eval → environment path (13 §5, 14). App packaging is the existing bundle format.
 3. **Never more privilege than the maker or the caller.** Grants and row-level security decide; the LLM never does.
 4. **Search before making.** An agent's `CREATE` must cite a feed search.
 5. **Declarative, not generated code.** Specs are safe to store, diff, review and share; code is not.
 6. **Provenance on everything:** who made it, for what request, in which run, with which model.
-7. **Clients hold no state.** UIs render specs and call actions; all state lives in AgentSQL.
+7. **Clients hold no state.** UIs render specs and call actions; all state lives in Agentgres.
 8. **The public API never exposes storage details** (key decision 7 in 00).
 
 ## 5. What already exists and what is new
 
-| Need | Already in AgentSQL (0.3.0-alpha) | New in this proposal |
+| Need | Already in Agentgres (0.3.0-alpha) | New in this proposal |
 |---|---|---|
 | Typed operations with side-effect classes | `CREATE TOOL … WITH (side_effect, idempotency, …)` | Binding a tool to an entity; `ensures` checks on tools |
 | Preconditions and approvals | `CREATE POLICY … BEFORE CALL CHECK … ELSE REQUIRE APPROVAL FROM …` | Nothing; actions use it as is |
@@ -108,7 +108,7 @@ AgentSQL's thesis is that agents' guarantees (policy enforcement, safe recovery,
 | Reuse | `agentsql.feed_posts` (kind tool/skill/agent), `search_feed`, reuse reviews | Feed kinds `entity`, `surface`, `bundle`; a cross-tenant registry |
 | Triggers and schedules | `create_agent_trigger`, `create_schedule` (run an agent) | Triggers that call a tool directly, with no model (§18.5) |
 | HTTP and live events | `agentsql serve`: threads, approvals, SSE from NOTIFY | Entity, action and surface routes; live surface bindings |
-| MCP server | Designed in 08 §2, not built (AgentSQL has an MCP client only) | Later: action tools, `search_feed`, `define_*`. Not needed for phases A–B |
+| MCP server | Designed in 08 §2, not built (Agentgres has an MCP client only) | Later: action tools, `search_feed`, `define_*`. Not needed for phases A–B |
 | Native SQL | Proxy with DataFusion's parser; statements become `agentsql.*` calls | `ENTITY`, `ACTION`, `SURFACE`, `TRIGGER` statements |
 | Studio | React app: agents, runs, feed, chat | **The surface renderer**: React components for the A2UI kit, surface pages, surfaces inline in chat, approval inbox for app changes |
 
@@ -193,7 +193,7 @@ CREATE ENTITY jira_issue FROM FOREIGN TABLE jira.issues
   DESCRIPTION 'Jira issues in the SUPPORT project'
   WITH (sync = mirror);
 ```
-→ `agentsql.create_entity(name, columns, source, description, schema, policy, options)`: creates (or attaches) the table, enables row-level security and generates the RLS policies, then records the definition and a new version. Conditions may call only `agentsql_app.viewer()`, `agentsql_app.in_group(g)`, `agentsql_app.tenant()` and common functions (as built in phase A: no `set_config`, nothing in AgentSQL's schemas).
+→ `agentsql.create_entity(name, columns, source, description, schema, policy, options)`: creates (or attaches) the table, enables row-level security and generates the RLS policies, then records the definition and a new version. Conditions may call only `agentsql_app.viewer()`, `agentsql_app.in_group(g)`, `agentsql_app.tenant()` and common functions (as built in phase A: no `set_config`, nothing in Agentgres's schemas).
 
 ### 7.2 Actions
 ```sql
@@ -328,7 +328,7 @@ Surfaces store **A2UI** documents: Google's open, declarative protocol for agent
 - Agents may place only components registered in a catalog, so screens stay consistent with one design system.
 - The format is renderer-independent. Studio renders it with its own React components (§10.5), matching Studio's theme.
 
-AgentSQL adds **bindings**, resolved on the server as the viewer; the client never sees SQL or storage details:
+Agentgres adds **bindings**, resolved on the server as the viewer; the client never sees SQL or storage details:
 ```json
 {
   "bindings": {
@@ -420,7 +420,7 @@ PUBLISH APP support_desk
 
 #### 10.7.5 Sign-in for end users
 Today `agentsql serve` serves one tenant with one bearer token, which is fine for Studio and not for real users. Deployed apps need:
-- **OIDC sign-in** (Okta, Entra ID, Google Workspace, Auth0 and others) through 16's `IdentityVerifier` hook. Users map to principals (`okta:alice@acme.com`), and group claims map to AgentSQL groups.
+- **OIDC sign-in** (Okta, Entra ID, Google Workspace, Auth0 and others) through 16's `IdentityVerifier` hook. Users map to principals (`okta:alice@acme.com`), and group claims map to Agentgres groups.
 - **The gateway acts for the signed-in user**: it holds `IMPERSONATE` (16), limited to the app's audience, and sets `agentsql.principal` per request. Every read and action then runs as that user, under their grants and row-level security.
 - **Sessions:** short-lived, HTTP-only, same-site cookies for the shell; short-lived tokens for embeds, exchanged by the host page's backend. Refresh and revocation through the identity provider.
 - **The `studio_token` option** exists for development only and is refused for apps published from a prod tenant.
@@ -473,7 +473,7 @@ A change set groups the draft versions one run made, so related changes (an enti
 These defaults are themselves policies, so a tenant can change them.
 
 ### 11.4 Who can build
-- AgentSQL's own agents with `CREATE ENTITY` / `CREATE SURFACE` / `CREATE TOOL` grants
+- Agentgres's own agents with `CREATE ENTITY` / `CREATE SURFACE` / `CREATE TOOL` grants
 - Later: outside agents through MCP `define_*` tools, when an MCP server exists (08 §2 describes it; it isn't built yet) and is turned on for the deployment
 - Agent-made agents, maintaining what they made
 
@@ -484,13 +484,13 @@ These defaults are themselves policies, so a tenant can change them.
 
 ## 12. Where the data lives
 
-The rule: **AgentSQL always holds the app's definition (control plane). Holding the rows (data plane) is optional.** This keeps to the positioning that AgentSQL isn't sold on running agents in the same database as the business data.
+The rule: **Agentgres always holds the app's definition (control plane). Holding the rows (data plane) is optional.** This keeps to the positioning that Agentgres isn't sold on running agents in the same database as the business data.
 
 | `sync` | Where rows live | When |
 |---|---|---|
 | `mirror` | The existing system, read through FDW or a connector, cached | First day next to an incumbent; core business data |
 | `write_back` | The existing system; actions write to it through connectors (as external tools, with idempotency) | Taking over workflows while the incumbent is still the system of record |
-| `native` | A table in the customer's Postgres, owned by AgentSQL Apps | New apps that replace a SaaS product (that state was in a vendor's cloud anyway) |
+| `native` | A table in the customer's Postgres, owned by Agentgres Apps | New apps that replace a SaaS product (that state was in a vendor's cloud anyway) |
 
 An app moves `mirror → write_back → native` as bundle upgrades, not rewrites. Connectors to build first: Postgres (FDW), Jira, Salesforce, Zendesk, ServiceNow, Google Sheets/Airtable, Snowflake/Iceberg.
 
@@ -579,7 +579,7 @@ Deployment is unchanged from 02 and agentsql-managed: PGlite for development; an
 Builds on 09 §6–7 (SLOs, Postgres HA, lease fencing, PITR, chaos tests).
 
 ### 17.1 Principle
-All durable state (catalog, grants, provenance, runs and steps, leases, change sets, feed) lives in **Postgres**. Everything else holds no state or can be rebuilt. High availability is therefore **Postgres HA + idempotent, resumable execution**, which AgentSQL already has for agents. Apps inherit it.
+All durable state (catalog, grants, provenance, runs and steps, leases, change sets, feed) lives in **Postgres**. Everything else holds no state or can be rebuilt. High availability is therefore **Postgres HA + idempotent, resumable execution**, which Agentgres already has for agents. Apps inherit it.
 
 ### 17.2 Targets (managed version)
 | Data | RPO | RTO in a region | RTO across regions |
@@ -588,7 +588,7 @@ All durable state (catalog, grants, provenance, runs and steps, leases, change s
 | Memory's extracted structure | Rebuilt from events | Best effort | Best effort |
 | Feed embeddings | Rebuilt from the catalog | < 5 min | < 30 min |
 
-09 sets 99.9% for the control plane. Managed AgentSQL Apps targets **99.95%** monthly. Open source inherits the customer's own Postgres HA.
+09 sets 99.9% for the control plane. Managed Agentgres Apps targets **99.95%** monthly. Open source inherits the customer's own Postgres HA.
 
 ### 17.3 By component
 - **Postgres:** managed AWS uses RDS Multi-AZ or Aurora, with a replica in another region for disaster recovery. Self-hosted uses Patroni or CloudNativePG with a synchronous replica (09 §7 already recommends one for audit durability). PGlite is for development only, with no HA, and the docs say so. Surface reads and feed search may use read replicas; action calls always go to the primary.
@@ -608,7 +608,7 @@ All durable state (catalog, grants, provenance, runs and steps, leases, change s
 | One availability zone lost | Everything, after < 60 s failover | Requests in flight retry |
 | Primary region lost | Everything, after DR promotion (< 15 min) | Writes during the promotion |
 
-**Positioning:** apps built on AgentSQL keep working when the AI is down, because pinned surfaces and actions need no model.
+**Positioning:** apps built on Agentgres keep working when the AI is down, because pinned surfaces and actions need no model.
 
 ### 17.5 Backups and drills
 Continuous WAL archiving and daily snapshots, with point-in-time recovery for 35 days in the managed version. Change-set rollback covers logical mistakes; PITR covers physical loss. Quarterly drills: promote the replica, let executors reclaim runs, confirm no duplicate external effects.
@@ -681,11 +681,11 @@ A new principal kind, `public`, for end users who aren't members of the organiza
 - Columns can be tagged `pii` or `location`; tags drive masking, retention, export and deletion.
 
 ### 18.7 Mobile
-- A2UI's native renderers (iOS, Android/Flutter) in a thin **AgentSQL shell app**, configured per bundle (branding, component catalog, which surfaces).
+- A2UI's native renderers (iOS, Android/Flutter) in a thin **Agentgres shell app**, configured per bundle (branding, component catalog, which surfaces).
 - The shell adds what A2UI doesn't have: background location (into `storage = ingest` entities), push notifications (from triggers), queueing action calls offline with idempotency keys, and deep links to surfaces.
 
 ### 18.8 Payments
-Payment actions are `mcp`, `http` or `function` tools with `side_effect = write` and `idempotency = key`, so **a failover never charges twice** (§17.3). Refunds and reversals are their `compensate_tool`. No card data in AgentSQL: only the provider's tokens and references.
+Payment actions are `mcp`, `http` or `function` tools with `side_effect = write` and `idempotency = key`, so **a failover never charges twice** (§17.3). Refunds and reversals are their `compensate_tool`. No card data in Agentgres: only the provider's tokens and references.
 
 ### 18.9 Reference bundle: `fleet_dispatch`
 | Part | Objects |
@@ -704,7 +704,7 @@ Hyperscale (millions of concurrent drivers, active-active matching across region
 
 ## 19. Evaluation
 
-Extends 14 and the papers in `paper/`. Proposed benchmark: **AppBench-Agentic**, comparing AgentSQL Apps with (a) vibe-coded apps (Lovable/Supabase style), (b) AI app platforms (Airtable Omni, Retool AppGen, Power Apps), and (c) a hand-written agent harness.
+Extends 14 and the papers in `paper/`. Proposed benchmark: **AppBench-Agentic**, comparing Agentgres Apps with (a) vibe-coded apps (Lovable/Supabase style), (b) AI app platforms (Airtable Omni, Retool AppGen, Power Apps), and (c) a hand-written agent harness.
 
 | Measure | Metric |
 |---|---|
@@ -728,11 +728,11 @@ Durations are rough and assume the current team.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; proxy grammar; built-in `define_entity` / `define_action` tools for AgentSQL's own builder agents (entity and action routes in the gateway moved to B) | An AgentSQL agent, asked in Studio chat, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
+| **A. Entities and actions** (3–4 weeks) | `agentsql.entities`; `CREATE ENTITY` (native) with generated RLS; `entity` and `ensures` on tools; `CREATE ACTION` as shorthand; provenance columns; proxy grammar; built-in `define_entity` / `define_action` tools for Agentgres's own builder agents (entity and action routes in the gateway moved to B) | An Agentgres agent, asked in Studio chat, makes a ticket entity and three actions; a test shows the policy gate and RLS blocking a write outside the caller's team |
 | **B. Surfaces in Studio** (3–4 weeks) | `agentsql.surfaces`; A2UI storage and bindings resolved as the viewer; React component kit and renderer in Studio; surface pages and inline surfaces in Studio chat; surface builder from intent with feed search; draft, pin | A "triage queue" made from a request in Studio chat, pinned, and used in Studio with working actions, showing only the viewer's rows |
 | **B2. Deploying apps** (2–3 weeks) | Renderer extracted to `@agentsql/surfaces`; `agentsql.apps` and `PUBLISH APP` / `ROLLBACK APP`; `/apps/:name` shell in `agentsql serve`; OIDC sign-in through `IdentityVerifier`, with the gateway acting for each user; `<agentsql-surface>` embed; static shell build | The triage queue published as `support_desk`, signed into with OIDC by two users from different teams, each seeing only their team's tickets; the same surface embedded in a test portal; a rollback taking effect without a redeploy |
 | **C. Building safely** (3 weeks) | Change sets; promotion rules as policies; required feed search; reuse reviews that can make apps; approval inbox for app changes | An agent builds a support-desk app end to end, a person approves it, and it's promoted as one change set |
-| **D. Next to an incumbent** (3–4 weeks) | Jira (or Zendesk) connector; `mirror` then `write_back` | A team works only in AgentSQL surfaces while Jira stays the system of record |
+| **D. Next to an incumbent** (3–4 weeks) | Jira (or Zendesk) connector; `mirror` then `write_back` | A team works only in Agentgres surfaces while Jira stays the system of record |
 | **E. Bundles v2 and registry** (4 weeks) | Bundle v2; signing; import checks; org feed; public registry | The cross-organization demo in §21 |
 | **F. Learning and benchmark** (ongoing) | Proposed improvements from usage; AppBench-Agentic | Benchmark results in both papers |
 | **G. Real time and consumers** (6–8 weeks) | Live bindings; `storage = ingest`; `deterministic` tools; tool triggers; `public` principals; mobile shell; payments | `fleet_dispatch` meets §18.9's targets, built by an agent from the registry, on one managed Postgres primary |
@@ -764,7 +764,7 @@ Durations are rough and assume the current team.
 
 As of Dec 2026. Extends 10.
 
-| Category | Examples | Their model | What AgentSQL Apps does differently |
+| Category | Examples | Their model | What Agentgres Apps does differently |
 |---|---|---|---|
 | Vibe-coding tools | Lovable, Bolt, Replit, v0 | A request becomes code, per app | Apps as shared definitions, not codebases; reuse; database-enforced guarantees |
 | AI-native app platforms | Airtable (Omni), Retool (AppGen, MCP server), Power Apps + Dataverse, monday vibe, Kissflow, Softr | A request becomes configuration on the vendor's platform | No seats, customer-owned Postgres, reuse across organizations |
@@ -773,7 +773,7 @@ As of Dec 2026. Extends 10.
 | Schema → API | PostgREST, Hasura, Supabase | Automatic CRUD | Actions with guarantees, screens, agents |
 | SQL apps (12-B) | SQLPage, Oracle APEX, Evidence, Streamlit in Snowflake | Apps written in SQL by people | Agents build them; the feed and registry reuse them |
 | Generative UI formats | A2UI, MCP Apps | UI formats and transport | A2UI is **used**, not competed with |
-| Agent frameworks | LangGraph, AgentCore and others | Harness code | Guarantees in the database (the AgentSQL thesis) |
+| Agent frameworks | LangGraph, AgentCore and others | Harness code | Guarantees in the database (the Agentgres thesis) |
 | Knowledge engineering | Tuneer.AI | Knowledge graphs and synthetic data | Complementary: Tuneer knowledge can back entities and agents |
 
 ## 23. Risks and open questions
@@ -800,7 +800,7 @@ As of Dec 2026. Extends 10.
 3. May a bundle contain agents that can build (`CREATE` grants), or only agents that run?
 4. How close must a feed match be to reuse it without asking the user?
 5. Licensing of the core and of the registry service.
-6. The product name: AgentSQL, AgentgresSQL, or a new one (e.g., Kautilya) before the registry launches?
+6. The product name: Agentgres, AgentgresSQL, or a new one (e.g., Kautilya) before the registry launches?
 7. A branded shell app or only a white-label SDK?
 8. Is `fleet_dispatch` the right stress test, or is delivery or field service closer to the first customers?
 9. Should `CREATE ACTION` stay shorthand for tool + policies, or become a first-class object kind in the catalog and grants?
@@ -809,8 +809,8 @@ As of Dec 2026. Extends 10.
 
 Phase A is implemented (`docs/apps.md`). Where it differs from the proposal above:
 
-- **Two kinds of action.** Agents (and anyone without ADMIN) make *operation* actions, tools of a new kind `entity` whose SQL AgentSQL writes from a short target (`insert`, `update`, `delete`, `get`, `list`; values are parameters or literals). Hand-written SQL actions are `sql` tools bound to an entity and, like any SQL tool that writes, need ADMIN. One Postgres session can't confine arbitrary SQL from a non-admin (a role switch can be undone), so agent-authored SQL isn't offered.
-- **Identity for row-level security** comes from `agentsql_app.viewer()` and `agentsql_app.tenant()`, set per transaction by the executor, which runs every entity tool as the `agentsql_app` role. The role can reach entity tables and nothing in AgentSQL's schemas. Conditions in entities and `ensures` may call only a fixed list of functions.
+- **Two kinds of action.** Agents (and anyone without ADMIN) make *operation* actions, tools of a new kind `entity` whose SQL Agentgres writes from a short target (`insert`, `update`, `delete`, `get`, `list`; values are parameters or literals). Hand-written SQL actions are `sql` tools bound to an entity and, like any SQL tool that writes, need ADMIN. One Postgres session can't confine arbitrary SQL from a non-admin (a role switch can be undone), so agent-authored SQL isn't offered.
+- **Identity for row-level security** comes from `agentsql_app.viewer()` and `agentsql_app.tenant()`, set per transaction by the executor, which runs every entity tool as the `agentsql_app` role. The role can reach entity tables and nothing in Agentgres's schemas. Conditions in entities and `ensures` may call only a fixed list of functions.
 - **Every entity's policies include its tenant**, so a tool of another tenant sees none of its rows.
 - **Row-level security isn't forced on the table's owner**, so admin tools and the SQL console still see every row.
 - **Agent option `build_apps`** offers `define_entity` (with `access`: `owner`, `shared`, `read_only`) and `define_action`.
@@ -821,7 +821,7 @@ Phase A is implemented (`docs/apps.md`). Where it differs from the proposal abov
 Phase B is implemented (`docs/apps.md`, "Surfaces"). Where it differs from §10:
 
 - **Data comes from read actions, not entity filters.** A surface's sources are `get`/`list` actions (or read tools bound to an entity) with fixed arguments, so there is no binding language to secure: row-level security, policies, approvals, grants and audit all come from phase A. A screen adds no rights.
-- **The spec is AgentSQL's own, A2UI-style** (a tree of components from a fixed kit, checked on save), not A2UI documents. Studio renders it with its own React components. Converting to and from A2UI can come with other renderers.
+- **The spec is Agentgres's own, A2UI-style** (a tree of components from a fixed kit, checked on save), not A2UI documents. Studio renders it with its own React components. Converting to and from A2UI can come with other renderers.
 - **Calls from a screen are runs of a direct agent**, the tenant's `surface` agent (agent option `direct`): its executor calls the one tool its input names with no model. The gate lets a direct agent call any tool bound to an entity, only with its caller's rights (the caller needs `EXECUTE` when grants are enforced, and never with owner rights).
 - **Pinning**: a pinned surface's new versions are saved as drafts; `ACCEPT SURFACE … VERSION n` switches, and any older version can be made current again.
 - **Agents**: `define_surface` (with `build_apps`). Reuse search before making a surface, and surfaces in the feed, are not in phase B.

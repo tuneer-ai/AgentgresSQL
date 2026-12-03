@@ -300,7 +300,7 @@ def save_pdf(path, content, title=None):
         c = add(b'<< /Length %d /Filter /FlateDecode >>\nstream\n' % len(body) + body + b'\nendstream')
         kids.append(add(b'<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] /Resources %d 0 R /Contents %d 0 R >>' % (pages_id, _W, _H, res, c)))
     add(b'<< /Type /Pages /Kids [%s] /Count %d >>' % (b' '.join(b'%d 0 R' % k for k in kids), len(kids)))
-    info = add(b'<< /Producer (AgentSQL filekit) /Title %s >>' % _pdfstr(title or ''))
+    info = add(b'<< /Producer (Agentgres filekit) /Title %s >>' % _pdfstr(title or ''))
     cat = add(b'<< /Type /Catalog /Pages %d 0 R >>' % pages_id)
     out = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n'); offs = []
     for n, b in enumerate(objs, 1):

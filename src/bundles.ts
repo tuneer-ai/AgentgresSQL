@@ -9,6 +9,7 @@
  * skills, the policies that apply to any of those, their tests, the models and memory scopes.
  * Secrets are never included: models and tools hold only references (env:VAR).
  */
+import { createHash } from 'node:crypto';
 import type { AgentSQL } from './client.js';
 
 export interface Bundle {
@@ -27,6 +28,19 @@ export interface Bundle {
   policy_tests: { policy: string; context: any; expected: 'pass' | 'fail' }[];
   skills: { name: string; description: string; body: string; frontmatter: any; files: Record<string, string>; tools: string[]; status: string }[];
   memory_scopes: { name: string; options: any }[];
+  /** A hash of what the bundle defines (not its name, description or notes): the same content, the same fingerprint. */
+  fingerprint?: string;
+  /** When this content was published (a date), for "a new version is available". */
+  released?: string;
+}
+
+/** The fingerprint of a bundle's content: a SHA-256 over its definitions, in a stable order. */
+export function bundleFingerprint(b: Bundle): string {
+  // key order, and the order of a schema's `required` list, don't change what a bundle is
+  const sorted = (v: any, key = ''): any => Array.isArray(v) ? (key === 'required' && v.every((x) => typeof x === 'string') ? [...v].sort() : v.map((x) => sorted(x)))
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k], k)])) : v;
+  const { name: _n, description: _d, notes: _o, fingerprint: _f, released: _r, ...content } = b as any;
+  return createHash('sha256').update(JSON.stringify(sorted(content))).digest('hex');
 }
 
 const T = 'tenant_id = agentsql.tenant()';
@@ -74,7 +88,7 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
   };
   for (const n of agents.keys()) visit(n);
 
-  return {
+  const bundle: Bundle = {
     format: 'agentsql-bundle', version: 1,
     name: meta.name ?? agentNames.join('+'), description: meta.description, setup_sql: meta.setup_sql, notes: meta.notes,
     models: models.map((m) => ({ name: m.name, provider: m.provider, options: m.options ?? {}, secret_ref: m.secret_ref ?? null })),
@@ -92,6 +106,8 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
     skills: skills.map((s) => ({ name: s.name, description: s.description, body: s.body, frontmatter: s.frontmatter ?? {}, files: s.files ?? {}, tools: s.tools ?? [], status: s.status })),
     memory_scopes: scopes.map((s) => ({ name: s.name, options: s.options ?? {} })),
   };
+  bundle.fingerprint = bundleFingerprint(bundle);
+  return bundle;
 }
 
 function clean<T extends Record<string, any>>(o: T): T {
@@ -120,7 +136,8 @@ export interface ImportResult { created: { kind: string; name: string; version?:
  * skipping ones already present, so importing twice doesn't duplicate them.
  */
 export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrite?: boolean; runSetup?: boolean; model?: string } = {}): Promise<ImportResult> {
-  if (b?.format !== 'agentsql-bundle') throw new Error('not an AgentSQL bundle (format must be "agentsql-bundle")');
+  if (b?.format !== 'agentsql-bundle') throw new Error('not an Agentgres bundle (format must be "agentsql-bundle")');
+  const original = b;   // its fingerprint, before the model is swapped
   const out: ImportResult = { created: [], skipped: [], notes: b.notes };
   const exists = async (sql: string, p: unknown[]) => (await client.sql(sql, p)).rows.length > 0;
   if (opts.model) {
@@ -171,5 +188,8 @@ export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrit
   for (const t of b.policy_tests ?? []) {
     if (!have.has(`${t.policy}:${await md5(t.context)}:${t.expected}`)) await client.createPolicyTest(t.policy, t.context, t.expected);
   }
+  // which version was installed: Studio says when a newer one ships
+  await client.sql(`INSERT INTO agentsql.bundle_installs (name, fingerprint, released, agents, installed_by) VALUES ($1, $2, $3, $4, agentsql.principal())`,
+    [b.name, original.fingerprint ?? bundleFingerprint(original), original.released ?? null, (b.agents ?? []).map((a) => a.name)]).catch(() => undefined);
   return out;
 }

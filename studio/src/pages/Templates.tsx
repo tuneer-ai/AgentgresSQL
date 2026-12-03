@@ -6,9 +6,13 @@ import { readUpload, type ZipContent } from '../bundle';
 import { SkillImport } from './Skills';
 import { SqlImport } from './Transfer';
 import { lastModel } from './Chat';
+import { UPDATED } from '../update';
 
 export function Templates() {
   const { data, loading, error } = useQuery<any[]>('templates');
+  const upq = useQuery<any[]>('template_updates', {});
+  useEffect(() => { const f = () => void upq.reload(); window.addEventListener(UPDATED, f); return () => window.removeEventListener(UPDATED, f); }, [upq.reload]);
+  const updates = new Set((upq.data ?? []).map((u) => u.file));
   const [open, setOpen] = useState<string>();
   const [zip, setZip] = useState(false);
   return <div className="page wide">
@@ -17,7 +21,7 @@ export function Templates() {
     <ErrorBox error={error} />
     {loading && !data ? <Spinner /> : !data?.length ? <Empty title="No templates found">Templates ship with the studio build (studio/public/templates).</Empty> :
       <div className="grid g2">{data.map((t) => <div key={t.file} className="tile" onClick={() => setOpen(t.file)}>
-        <div className="t-head"><span className="ic-box"><LayoutTemplate size={17} /></span>{t.name}</div>
+        <div className="t-head"><span className="ic-box"><LayoutTemplate size={17} /></span>{t.name}{updates.has(t.file) && <Badge kind="info">New version</Badge>}</div>
         <div className="t-desc" style={{ WebkitLineClamp: 4 }}>{t.description}</div>
         <div className="t-foot">{t.agents.map((a: string) => <Badge key={a}><AgentAvatar name={a} size={14} />{a}</Badge>)}{t.skills.map((s: string) => <Badge key={s} kind="info"><Sparkles size={11} />{s}</Badge>)}
           <Badge><Shield size={11} />{t.policies} policies</Badge><span>{t.tools.length} tools</span></div>
@@ -79,7 +83,7 @@ export function ImportZip({ onClose }: { onClose: () => void }) {
   if (content?.kind === 'skill') return <SkillImport initial={content} onClose={onClose} onDone={(n) => { onClose(); go(`skills/${n}`); }} />;
   if (content?.kind === 'sql') return <SqlImport sql={content.sql} file={content.file} onClose={onClose} />;
   return <Modal title="Import an agent" onClose={onClose}>
-    <p className="muted">Any of these, exported from another AgentSQL database:</p>
+    <p className="muted">Any of these, exported from another Agentgres database:</p>
     <ul className="muted small" style={{ marginTop: 0 }}>
       <li>a <b>SQL script</b> (<span className="mono">.sql</span>), plain or native, from Export or <span className="mono">agentsql export</span>;</li>
       <li>a <b>bundle</b>: a <span className="mono">.zip</span> with <span className="mono">agentsql.json</span>, or the <span className="mono">.json</span> itself;</li>

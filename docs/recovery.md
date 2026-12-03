@@ -1,6 +1,6 @@
 # How runs recover
 
-An agent run meets failures: a tool call with the wrong arguments, a service that's down, a policy that says no, a model that's overloaded, an answer that gets cut off. AgentSQL turns each of these into something the model can act on, or retries it, so a run ends with an answer instead of an error whenever that's possible.
+An agent run meets failures: a tool call with the wrong arguments, a service that's down, a policy that says no, a model that's overloaded, an answer that gets cut off. Agentgres turns each of these into something the model can act on, or retries it, so a run ends with an answer instead of an error whenever that's possible.
 
 All of the cases below were tested with a real model (claude-haiku-5-5); `npm run test:live` repeats the main ones.
 

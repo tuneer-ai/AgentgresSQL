@@ -177,7 +177,7 @@ Context for each model call, in order:
 While waiting, the run holds **no lease and no compute**. A run may wait for days or weeks, bounded by `deadline_at` (agent `timeout`). Long runs rely on compaction to keep context bounded.
 
 ## 9. Sagas and compensation
-- AgentSQL does not provide ACID across tools. For multi-step writes, agents MAY declare `compensate_tool` per write tool.
+- Agentgres does not provide ACID across tools. For multi-step writes, agents MAY declare `compensate_tool` per write tool.
 - On run failure or cancellation with `compensate = true`, the executor walks committed write steps in reverse order and calls each `compensate_tool` with the original args + result, marking steps `compensated`.
 - Compensation steps are themselves steps (policy-checked, audited).
 

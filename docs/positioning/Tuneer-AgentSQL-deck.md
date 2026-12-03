@@ -1,11 +1,11 @@
-# Tuneer AgentSQL: Deck (text version)
+# Tuneer Agentgres: Deck (text version)
 
-*November 2026 · draft for discussion. Every number comes from benchmarks in the AgentSQL repository; sources and caveats are on each slide and in the appendix.*
+*November 2026 · draft for discussion. Every number comes from benchmarks in the Agentgres repository; sources and caveats are on each slide and in the appendix.*
 
 ---
 
 ## 1. Cover
-**Tuneer AgentSQL**
+**Tuneer Agentgres**
 # One control plane for every agent
 A shared Postgres control plane that governs every action, remembers every run, and turns what one agent learns into something every agent can use.
 *Tuneer.AI · Mahesh Mishra · November 2026*
@@ -54,7 +54,7 @@ A shared Postgres control plane that governs every action, remembers every run, 
 ## 5. Positioning
 - **For** platform, AI and data teams running many agents across teams and servers
 - **Who** need every agent governed the same way, and need what one agent learns to benefit all of them
-- **Tuneer AgentSQL is** a shared control plane for agents, built on Postgres
+- **Tuneer Agentgres is** a shared control plane for agents, built on Postgres
 - **That** checks every action before it runs, records every run as queryable data, and shares the tools, skills and agents that agents make through an evidence-ranked feed
 - **Unlike** agent frameworks that keep rules, state and learning inside each harness, or cloud agent stacks that lock all three into one vendor
 
@@ -74,7 +74,7 @@ A shared Postgres control plane that governs every action, remembers every run, 
 
 **The harness becomes cattle; the database is the brain.** Add a server and it joins the pool with no new configuration, and nothing to keep in step.
 
-> Notes: Durable-execution engines such as Temporal and DBOS proved the stateless-worker-plus-durable-state pattern. Tuneer AgentSQL applies it to agents and adds the agent-specific parts: model-chosen actions, policies, memory and shared learning.
+> Notes: Durable-execution engines such as Temporal and DBOS proved the stateless-worker-plus-durable-state pattern. Tuneer Agentgres applies it to agents and adds the agent-specific parts: model-chosen actions, policies, memory and shared learning.
 
 ---
 
@@ -245,7 +245,7 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 - **Conversations:** threads as tables; live streaming over `NOTIFY` (**0.08 ms** delivery); the first reply text reaches the client in **75 ms** at a 20 ms poll.
 - **Evals and eval gates:** a new agent version can't deploy unless it passes its eval set.
 - **Replay, shadow and stub modes:** re-run any run with another model, or record writes instead of performing them.
-- **Export:** any object as plain SQL or as AgentSQL statements; bundles move agents between environments.
+- **Export:** any object as plain SQL or as Agentgres statements; bundles move agents between environments.
 - **Native SQL proxy:** adds **0.07 ms** per extended-protocol query.
 
 *Source: bench/paper/e5-conversation.ts, e7-proxy.ts.*
@@ -291,8 +291,8 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 | Claude Code, fresh folder | $0.552 | 3.9 | 8.0 |
 | Claude Code, kept folder | $0.481 | 3.9 | 8.6 |
 | Claude Code, told to save scripts | $0.566 | 4.4 | 8.8 |
-| Tuneer AgentSQL, reuse off | $0.393 | 3.7 | 13.8 |
-| **Tuneer AgentSQL, reuse on** | **$0.342** | **3.0** | 11.5 |
+| Tuneer Agentgres, reuse off | $0.393 | 3.7 | 13.8 |
+| **Tuneer Agentgres, reuse on** | **$0.342** | **3.0** | 11.5 |
 
 **29–40% cheaper**, in two parts:
 - **−29% from a smaller harness:** about 7,300 input tokens per request against about 71,000.
@@ -309,7 +309,7 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 
 | | Correct | Total cost | Phase-2 cost per request | Legal hold |
 |---|---|---|---|---|
-| **Tuneer AgentSQL** (3 executors, 1 Postgres) | 10/10 | **$0.118** | **$0.0139** | **One policy**, enforced on A, B and C |
+| **Tuneer Agentgres** (3 executors, 1 Postgres) | 10/10 | **$0.118** | **$0.0139** | **One policy**, enforced on A, B and C |
 | Claude Code, disk per server | 10/10 | $0.319 | $0.0284 | A hook installed on each server |
 | Claude Code, shared folder | 10/10 | $0.320 | $0.0361 | A hook installed on each server |
 
@@ -340,15 +340,15 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 
 ## 24. Where it fits in Tuneer
 - **Tuneer** is a knowledge engineering platform: semantic discovery and planning over enterprise knowledge.
-- **Tuneer AgentSQL** is the governed execution and sharing layer underneath: where agents run, follow rules, remember and share what they make.
-- **Together:** knowledge tells agents what's true and what to do. AgentSQL makes sure they do it safely, records it, and turns it into reusable capability.
+- **Tuneer Agentgres** is the governed execution and sharing layer underneath: where agents run, follow rules, remember and share what they make.
+- **Together:** knowledge tells agents what's true and what to do. Agentgres makes sure they do it safely, records it, and turns it into reusable capability.
 
 *Proposed fit; to confirm against the Tuneer roadmap.*
 
 ---
 
 ## 25. The market: everyone owns a piece
-| Capability | Cloud agent stacks (AWS, Databricks, Snowflake) | Durable execution (Temporal, DBOS) | Memory (Mem0, Letta) | Coding agents (Claude Code) | **Tuneer AgentSQL** |
+| Capability | Cloud agent stacks (AWS, Databricks, Snowflake) | Durable execution (Temporal, DBOS) | Memory (Mem0, Letta) | Coding agents (Claude Code) | **Tuneer Agentgres** |
 |---|---|---|---|---|---|
 | Checked before every action | ✓ / partial | — | — | Hooks per machine | **✓ in the database** |
 | Durable, crash-safe runs | ✓ | ✓ | Partial | — | **✓** |
@@ -418,7 +418,7 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 
 ## Appendix A: Benchmark setup
 - **Model:** Claude Sonnet 5.5, priced at $2 / $10 per million input / output tokens, cache reads 0.05× and writes 1.25×. Reviews ran on Claude Haiku 5.5 ($0.10 / $0.50).
-- **Infrastructure:** PostgreSQL 16 with pgvector. Executors and Claude Code instances ran on one 2-vCPU VM, so "servers" are separate processes sharing only the database (AgentSQL) or a folder (Claude Code).
+- **Infrastructure:** PostgreSQL 16 with pgvector. Executors and Claude Code instances ran on one 2-vCPU VM, so "servers" are separate processes sharing only the database (Agentgres) or a folder (Claude Code).
 - **Workload:** 18 requests in a fixed order; data from fixed seeds; answers checked against independently computed ground truth (to 0.01 for statistics, exact sets for invoices).
 - **Claude Code:** version 2.1.332 in headless mode (`claude -p`), given the same two data tools over MCP. Its cost was computed from its reported token usage at the same prices, and matches the cost it reports.
 - **System benchmarks (slides 10–13 and 18):** scripted model, 2-vCPU VM, PostgreSQL 16.
@@ -426,7 +426,7 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 is broken';
 - **Reproduce:** `bench/reuse-workload.ts`, `bench/claude-code-workload.ts`, `bench/multi-server.ts`, `bench/paper/*`. Results are in `bench/results/` and `bench/paper/results/`.
 
 ## Appendix B: Papers
-- *AgentSQL: The Database as the Runtime for Governed, Durable, and Self-Improving AI Agents* (PVLDB submission): the gate, durability, learning memory and conversations.
+- *Agentgres: The Database as the Runtime for Governed, Durable, and Self-Improving AI Agents* (PVLDB submission): the gate, durability, learning memory and conversations.
 - *One Feed, Many Agents: Breaking Agent Silos and Tool Sprawl with Shared, Evidence-Ranked Reuse in the Database* (PVLDB draft): the feed, deciding what to keep, rules against sprawl, and benchmarks 1–3.
 
 ## Appendix C: Objections

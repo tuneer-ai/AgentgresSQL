@@ -18,7 +18,7 @@ afterAll(async () => { await env?.close(); });
 const bin = process.env.AGENTSQL_PROXY_BIN ?? new URL('../proxy/target/release/agentsql-proxy', import.meta.url).pathname;
 const haveProxy = fs.existsSync(bin);
 // ignore the bundle name, and the order of "required" lists (the native OUTPUT form lists them in field order)
-const strip = (b: any) => JSON.parse(JSON.stringify({ ...b, name: undefined }, (k, v) => (k === 'required' && Array.isArray(v) ? [...v].sort() : v)));
+const strip = (b: any) => JSON.parse(JSON.stringify({ ...b, name: undefined, fingerprint: undefined }, (k, v) => (k === 'required' && Array.isArray(v) ? [...v].sort() : v)));
 
 describe('SQL export', () => {
   it('quotes text so it survives quotes, newlines and dollar signs', () => {
@@ -43,6 +43,7 @@ describe('SQL export', () => {
       await target.db.exec(sql);
       const again = await exportBundle(target, ['refund_agent'], { name: 'x' });
       expect(strip(again)).toEqual(strip(source));
+      expect(again.fingerprint).toBe(source.fingerprint);   // same content, same fingerprint: no false "new version"
       const v = await target.sql(`SELECT max(version) AS v FROM agentsql.agents WHERE name = 'refund_agent'`);
       expect(v.rows[0].v).toBe(2);
       // the agent runs there: policy tests pass
@@ -74,12 +75,12 @@ describe('SQL export', () => {
     } finally { await target.close(); }
   }, 60000);
 
-  it.skipIf(!haveProxy)('writes every object as an AgentSQL statement: models, memory scopes and skills with their files too', async () => {
+  it.skipIf(!haveProxy)('writes every object as an Agentgres statement: models, memory scopes and skills with their files too', async () => {
     const src = await openTestDb();
     try {
       await src.createModel('scripted', 'scripted');
       await setupSuper(src, { model: 'scripted' });
-      const source = await exportBundle(src, [SUPER_AGENT], { name: 'atlas' });
+      const source = await exportBundle(src, [SUPER_AGENT], { name: 'pingu' });
       const sql = bundleToSql(source, { format: 'native' });
       expect(sql).toMatch(/^CREATE MODEL IF NOT EXISTS scripted PROVIDER scripted;$/m);
       expect(sql).toMatch(/^CREATE MEMORY SCOPE IF NOT EXISTS super_memory/m);

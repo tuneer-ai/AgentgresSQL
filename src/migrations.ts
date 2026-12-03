@@ -215,6 +215,6 @@ export function sqlDir(): string {
   for (const candidate of [path.join(here, '..', 'sql'), path.join(here, '..', '..', 'sql')]) {
     if (fs.existsSync(path.join(candidate, 'migrations'))) return candidate;
   }
-  throw new Error('AgentSQL SQL files not found');
+  throw new Error('Agentgres SQL files not found');
 }
 const defaultDir = sqlDir;

@@ -1,5 +1,5 @@
 # Market Survey: SQL-Native Agent Runtime + Governance + Learning Memory
-*Prepared Nov 20, 2026. Covers AgentSQL (runtime and policy) + the plan/trace memory DB.*
+*Prepared Nov 20, 2026. Covers Agentgres (runtime and policy) + the plan/trace memory DB.*
 
 ---
 
@@ -15,7 +15,7 @@
 
 ### A. Hyperscaler and data-platform agent stacks (biggest threat; closest in vision)
 
-| Vendor | What they ship | Overlap with AgentSQL | Gap |
+| Vendor | What they ship | Overlap with Agentgres | Gap |
 |---|---|---|---|
 | **AWS Bedrock AgentCore** | Runtime, Gateway, Memory, Policy (GA Mar 2026, natural language → Cedar), Evaluations (GA Mar 2026); Memory fine-grained access control (Aug 2026), up to 10-year retention (Nov 2026) | Policy enforced outside agent code, memory, evals | AWS-only; policy is gateway/Cedar, not relational; traces not joinable with business data; memory is conversational/episodic, not plan reuse |
 | **Databricks Agent Bricks + Lakebase** | Agent platform (100K+ agents built per DAIS 2026); managed memory on Lakebase (Postgres, Neon lineage); Unity Catalog MCP; DBOS partnership for durable agents on Lakebase | Postgres state, governance via Unity Catalog, durable execution | Databricks-only; runtime not SQL-defined; no plan-memory learning loop |
@@ -57,20 +57,20 @@
 | Player | Notes | Relation |
 |---|---|---|
 | **Tiger Data (Agentic Postgres, Ghost)** | Forkable Postgres, MCP server, vector + BM25 search; Ghost as an agent-focused DB service | Database *for* agents to use, not a runtime *of* agents. Possible host or partner |
-| **Neon (Databricks), Supabase, Snowflake Postgres** | Serverless/managed Postgres, heavily used by agent builders | Where AgentSQL would deploy |
+| **Neon (Databricks), Supabase, Snowflake Postgres** | Serverless/managed Postgres, heavily used by agent builders | Where Agentgres would deploy |
 | **PGlite (ElectricSQL)** | Embedded WASM Postgres | Embedded runtime target |
 
 ### F. Observability and evals
 LangSmith, Langfuse (ClickHouse), Arize, Braintrust, Pydantic Logfire. They record and evaluate runs after the fact; none *execute* runs or block actions. The risk is that they move from "watching" to "running."
 
 ### G. Knowledge engineering (adjacent: Tuneer.AI / AuraSpace)
-Tuneer.AI's knowledge engineering platform sits next to this stack. It supplies the structured enterprise knowledge and synthetic data agents reason over, while AgentSQL + the memory DB supply execution, governance and learned procedures. Together they cover **knowledge (what's true) + procedure (what worked) + control (what's allowed)**, a combination no single vendor above offers.
+Tuneer.AI's knowledge engineering platform sits next to this stack. It supplies the structured enterprise knowledge and synthetic data agents reason over, while Agentgres + the memory DB supply execution, governance and learned procedures. Together they cover **knowledge (what's true) + procedure (what worked) + control (what's allowed)**, a combination no single vendor above offers.
 
 ---
 
 ## 3. Capability comparison
 
-| Capability | AgentCore | Databricks | Snowflake | Temporal | DBOS | MindsDB | Mem0/Letta | **AgentSQL + memory DB** |
+| Capability | AgentCore | Databricks | Snowflake | Temporal | DBOS | MindsDB | Mem0/Letta | **Agentgres + memory DB** |
 |---|---|---|---|---|---|---|---|---|
 | Agents defined in SQL | ❌ | partial | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ |
 | Durable / long-running | ✅ | ✅ (DBOS) | partial | ✅ | ✅ | ❌ | partial (Letta) | ✅ |

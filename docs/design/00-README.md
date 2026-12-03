@@ -1,6 +1,6 @@
-# AgentSQL Design Packet
+# Agentgres Design Packet
 
-**Working name:** AgentSQL (rename before launch: "Cloud SQL", "SkySQL" and similar names are taken)
+**Working name:** Agentgres (rename before launch: "Cloud SQL", "SkySQL" and similar names are taken)
 **Author:** Mahesh Mishra
 **Status:** Draft v0.1, Nov 20, 2026
 **One-liner:** An open, Postgres-native control plane for enterprise agents: agents are defined in SQL, every action is governed by policies enforced in the database, every run is queryable data, and successful plans are learned and reused.
@@ -14,7 +14,7 @@
 | 00 | `00-README.md` | This index, conventions, key decisions |
 | 01 | `01-product-requirements.md` | Problem, users, goals, requirements, success metrics |
 | 02 | `02-architecture.md` | Components, data flow, deployment modes, technology choices |
-| 03 | `03-language-grammar.md` | The AgentSQL language: function surface (MVP) and native DDL/DML (EBNF) |
+| 03 | `03-language-grammar.md` | The Agentgres language: function surface (MVP) and native DDL/DML (EBNF) |
 | 04 | `04-data-model.md` | Full Postgres schema: catalog, runtime, memory, audit; indexes, partitioning, RLS |
 | 05 | `05-execution-semantics.md` | Run/step state machines, executor loop, leases, retries, subagents, waits, long-running runs, sagas |
 | 06 | `06-policy-governance.md` | Policy model, enforcement trigger, privileges, budgets, approvals, judge steps, audit |
@@ -29,7 +29,7 @@
 | 15 | `15-skills.md` | Skills in the Agent Skills format: on-demand loading, skill-unlocked tools, skill-scoped policies, learned skills from memory |
 | 16 | `16-grants.md` | GRANT and REVOKE: principals and identity, privileges per object, owner vs invoker rights, enforcement points, signed step authorizations and a tool broker for tools outside Postgres, grammar, phased plan (proposal) |
 | 17 | `17-builtin-tools-gap-analysis.md` | Built-in tools and skills compared with a general-purpose assistant's: what exists, what's missing, recommended order |
-| 18 | `18-apps.md` | AgentSQL Apps (proposal): a meta API and meta UI. Entities, actions (tools bound to entities) and A2UI surfaces that agents build, share through the feed and a registry, with HA, real-time and consumer-app extensions |
+| 18 | `18-apps.md` | Agentgres Apps (proposal): a meta API and meta UI. Entities, actions (tools bound to entities) and A2UI surfaces that agents build, share through the feed and a registry, with HA, real-time and consumer-app extensions |
 | 19 | `19-context-graph.md` | A context graph over runs, steps, facts, files and the feed: nodes and edges with provenance and validity, traversal in SQL, context for runs, decision traces, Studio view, phased plan |
 
 `AgentSQL-design-packet-combined.md` contains all documents in one file.
