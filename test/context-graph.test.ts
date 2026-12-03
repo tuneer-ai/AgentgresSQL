@@ -138,7 +138,7 @@ describe('who sees what', () => {
   it("a fact is kept only for yourself: nobody keeps or shares one as someone else's", async () => {
     await as('alice');
     await expect(c2.sql(`SELECT memory.require_owner('alice', NULL)`)).resolves.toBeTruthy();
-    await expect(c2.sql(`SELECT memory.require_owner('bob', NULL)`)).rejects.toThrow(/only for yourself, not for bob/);
+    await expect(c2.sql(`SELECT memory.require_owner('bob', NULL)`)).rejects.toThrow(/only for yourself or a group you're in, not for bob/);
     // nor look through someone else's eyes
     await expect(c2.sql(`SELECT * FROM memory.context('x', NULL, NULL, NULL, 5, 2, 20, NULL, 'bob')`)).rejects.toThrow();
     await as(null);
