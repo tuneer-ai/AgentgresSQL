@@ -348,3 +348,212 @@ DO $$ BEGIN
     PERFORM memory.graph_backfill();
   END IF;
 END $$;
+
+-- ================================================================ phase 2: entities and context (19 §6–7)
+
+-- A setting for the graph: agentsql.graph_<name> if set (SET or ALTER DATABASE), else the default.
+CREATE OR REPLACE FUNCTION memory.graph_opt(p_name text, p_default float8) RETURNS float8 LANGUAGE sql STABLE AS $$
+  SELECT coalesce(nullif(current_setting('agentsql.graph_' || p_name, true), '')::float8, p_default)
+$$;
+
+-- Whether two entities are already linked as one, or were found not to be.
+CREATE OR REPLACE FUNCTION memory.entities_settled(p_a uuid, p_b uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM memory.edges e WHERE e.rel = 'same_as' AND e.valid_to IS NULL
+                   AND ((e.src = p_a AND e.dst = p_b) OR (e.src = p_b AND e.dst = p_a)))
+      OR EXISTS (SELECT 1 FROM memory.entity_checks c WHERE ((c.a = p_a AND c.b = p_b) OR (c.a = p_b AND c.b = p_a)))
+$$;
+
+-- Entity resolution (19 §6), when an entity's name is embedded: an entity this close in meaning
+-- (agentsql.graph_same_as, default 0.93) is linked same_as, with the similarity as confidence; one in the band
+-- below it (from agentsql.graph_ask_from, default 0.85) is queued for a model to decide (memory.entity_checks).
+-- Facts are never rewritten: traversal follows same_as.
+CREATE OR REPLACE FUNCTION memory.resolve_entity(p_node uuid, p_model text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE v float8[]; t text; r record; n int := 0;
+BEGIN
+  SELECT e.embedding, e.tenant_id INTO v, t FROM memory.embeddings e WHERE e.kind = 'entity' AND e.ref_id = p_node AND e.model = p_model;
+  IF v IS NULL THEN RETURN 0; END IF;
+  FOR r IN SELECT x.ref_id, x.similarity FROM memory.nearest(t, 'entity', p_model, v, 5, memory.graph_opt('ask_from', 0.85)) x
+           WHERE x.ref_id <> p_node ORDER BY x.similarity DESC LOOP
+    CONTINUE WHEN memory.entities_settled(p_node, r.ref_id);
+    IF r.similarity >= memory.graph_opt('same_as', 0.93) THEN
+      PERFORM memory.gedge(t, p_node, 'same_as', r.ref_id, NULL, NULL,
+        jsonb_build_object('method', 'embedding', 'similarity', round(r.similarity::numeric, 4)), round(r.similarity::numeric, 4));
+    ELSE
+      INSERT INTO memory.entity_checks (tenant_id, a, b, similarity) VALUES (t, p_node, r.ref_id, r.similarity) ON CONFLICT (a, b) DO NOTHING;
+    END IF;
+    n := n + 1;
+  END LOOP;
+  RETURN n;
+END $$;
+
+-- Say yourself that two names are one thing (or, with unalias, that they aren't): a same_as edge with
+-- confidence 1, and each name kept among the other's aliases.
+CREATE OR REPLACE FUNCTION memory.alias_entity(p_a text, p_b text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE t text := agentsql.tenant(); na uuid; nb uuid;
+BEGIN
+  IF memory.entity_key(p_a) = '' OR memory.entity_key(p_b) = '' OR memory.entity_key(p_a) = memory.entity_key(p_b) THEN
+    RAISE EXCEPTION 'give two different names';
+  END IF;
+  na := memory.gnode(t, 'entity', memory.entity_key(p_a), p_a); nb := memory.gnode(t, 'entity', memory.entity_key(p_b), p_b);
+  DELETE FROM memory.entity_checks c WHERE (c.a = na AND c.b = nb) OR (c.a = nb AND c.b = na);
+  PERFORM memory.gedge(t, na, 'same_as', nb, NULL, NULL, jsonb_build_object('method', 'manual', 'by', agentsql.principal()), 1);
+  UPDATE memory.nodes SET aliases = (SELECT array_agg(DISTINCT x) FROM unnest(aliases || p_b) x) WHERE node_id = na;
+  UPDATE memory.nodes SET aliases = (SELECT array_agg(DISTINCT x) FROM unnest(aliases || p_a) x) WHERE node_id = nb;
+  RETURN jsonb_build_object('a', na, 'b', nb);
+END $$;
+
+CREATE OR REPLACE FUNCTION memory.unalias_entity(p_a text, p_b text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE t text := agentsql.tenant(); na uuid := memory.graph_node('entity', p_a); nb uuid := memory.graph_node('entity', p_b); n int;
+BEGIN
+  IF na IS NULL OR nb IS NULL THEN RETURN 0; END IF;
+  UPDATE memory.edges SET valid_to = clock_timestamp()
+   WHERE rel = 'same_as' AND valid_to IS NULL AND ((src = na AND dst = nb) OR (src = nb AND dst = na));
+  GET DIAGNOSTICS n = ROW_COUNT;
+  -- and never linked again by resolution
+  DELETE FROM memory.entity_checks c WHERE (c.a = na AND c.b = nb) OR (c.a = nb AND c.b = na);
+  INSERT INTO memory.entity_checks (tenant_id, a, b, similarity, status, reason, decided_at)
+  VALUES (t, na, nb, 0, 'different', 'unaliased by ' || coalesce(agentsql.principal(), 'na person'), clock_timestamp());
+  UPDATE memory.nodes SET aliases = array_remove(aliases, p_b) WHERE node_id = na;
+  UPDATE memory.nodes SET aliases = array_remove(aliases, p_a) WHERE node_id = nb;
+  RETURN n;
+END $$;
+
+-- What a node's facts say, for a model deciding whether two entities are the same (a few lines each).
+CREATE OR REPLACE FUNCTION memory.entity_facts(p_node uuid, p_limit int DEFAULT 6) RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT coalesce(jsonb_agg(x.line), '[]') FROM (
+    SELECT o.name AS line FROM memory.edges e JOIN memory.nodes o ON o.node_id = e.src
+     WHERE e.dst = p_node AND e.rel = 'about' AND e.valid_to IS NULL
+    UNION
+    SELECT n.name || ' ' || replace(e.rel, '_', ' ') || ' ' || m.name FROM memory.edges e
+      JOIN memory.nodes n ON n.node_id = e.src JOIN memory.nodes m ON m.node_id = e.dst
+     WHERE e.dst = p_node AND e.valid_to IS NULL AND e.rel NOT IN ('about', 'same_as') AND n.kind = 'entity'
+    LIMIT p_limit) x
+$$;
+
+-- The entity checks protocol (executors only): claim one, decide it with a model, apply the answer.
+-- The model is the one of the run that last said something about either entity.
+CREATE OR REPLACE FUNCTION memory.claim_entity_check(p_worker text, p_lease int DEFAULT 120) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE j memory.entity_checks; a memory.nodes; b memory.nodes; r agentsql.runs; ag agentsql.agents; m agentsql.models; run uuid;
+BEGIN
+  PERFORM agentsql.require_unasserted('claim_entity_check');
+  SELECT * INTO j FROM memory.entity_checks
+   WHERE (status = 'pending' OR (status = 'running' AND lease_until < now())) AND attempts < 3
+   ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  UPDATE memory.entity_checks SET status = 'running', worker = p_worker, attempts = attempts + 1,
+         lease_until = now() + make_interval(secs => p_lease) WHERE check_id = j.check_id;
+  SELECT * INTO a FROM memory.nodes WHERE node_id = j.a; SELECT * INTO b FROM memory.nodes WHERE node_id = j.b;
+  SELECT e.source_run_id INTO run FROM memory.edges e
+   WHERE (e.src IN (j.a, j.b) OR e.dst IN (j.a, j.b)) AND e.source_run_id IS NOT NULL ORDER BY e.valid_from DESC LIMIT 1;
+  SELECT * INTO r FROM agentsql.runs WHERE run_id = run;
+  SELECT * INTO ag FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND is_current;
+  SELECT * INTO m FROM agentsql.models WHERE tenant_id = r.tenant_id AND name = r.model_name;
+  RETURN jsonb_build_object('check_id', j.check_id, 'tenant_id', j.tenant_id, 'similarity', j.similarity, 'run_id', r.run_id,
+    'a', jsonb_build_object('name', a.name, 'facts', memory.entity_facts(a.node_id)),
+    'b', jsonb_build_object('name', b.name, 'facts', memory.entity_facts(b.node_id)),
+    'model', to_jsonb(m), 'agent', jsonb_build_object('name', ag.name, 'version', ag.version));
+END $$;
+
+CREATE OR REPLACE FUNCTION memory.apply_entity_check(p_check uuid, p_worker text, p_same boolean, p_reason text, p_cost numeric DEFAULT 0)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE j memory.entity_checks;
+BEGIN
+  PERFORM agentsql.require_unasserted('apply_entity_check');
+  SELECT * INTO j FROM memory.entity_checks WHERE check_id = p_check AND status = 'running' AND worker = p_worker FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'not_claimed'; END IF;
+  UPDATE memory.entity_checks SET status = CASE WHEN p_same THEN 'same' ELSE 'different' END, reason = left(p_reason, 500),
+         cost_usd = cost_usd + coalesce(p_cost, 0), decided_at = clock_timestamp(), lease_until = NULL WHERE check_id = p_check;
+  IF p_same THEN
+    PERFORM memory.gedge(j.tenant_id, j.a, 'same_as', j.b, NULL, NULL,
+      jsonb_build_object('method', 'model', 'similarity', round(j.similarity::numeric, 4), 'reason', left(p_reason, 300)), 0.9);
+  END IF;
+  RETURN CASE WHEN p_same THEN 'same' ELSE 'different' END;
+END $$;
+
+CREATE OR REPLACE FUNCTION memory.fail_entity_check(p_check uuid, p_worker text, p_error text, p_cost numeric DEFAULT 0) RETURNS void LANGUAGE sql AS $$
+  UPDATE memory.entity_checks SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, reason = left(p_error, 500),
+         cost_usd = cost_usd + coalesce(p_cost, 0), lease_until = NULL
+   WHERE check_id = p_check AND worker = p_worker AND status = 'running'
+$$;
+
+-- Relations that record what happened, not what is known: memory.context doesn't walk them.
+CREATE OR REPLACE FUNCTION memory.structural_rels() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT ARRAY['in_thread', 'subrun_of', 'step_of', 'called', 'delegated_to', 'wrote', 'attached_to', 'asserted', 'about', 'made', 'reused']
+$$;
+
+DROP FUNCTION IF EXISTS memory.context(text, float8[], text, text, int, int, int);
+-- What is known that bears on a question (19 §5, §7): the facts, best first, as short lines with when they were
+-- learned and the run that learned them. Starts from the entities the question names, and with a vector (the
+-- question embedded by p_model) from the entities and facts closest in meaning; walks what is known about them
+-- (fact relations and same_as, never what merely happened) up to p_hops; ranks by how directly each fact was
+-- reached, its confidence and how recent it is. Only facts that hold now, in p_scope when given.
+CREATE OR REPLACE FUNCTION memory.context(p_question text, p_vector float8[] DEFAULT NULL, p_model text DEFAULT NULL, p_scope text DEFAULT NULL,
+                                          p_k int DEFAULT 5, p_hops int DEFAULT 2, p_budget int DEFAULT 20, p_tenant text DEFAULT NULL)
+RETURNS TABLE (line text, score float8, fact_id uuid, entity text, hops int, source_run_id uuid, valid_from timestamptz)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE t text := coalesce(p_tenant, agentsql.tenant()); q text := ' ' || memory.entity_key(p_question) || ' ';
+BEGIN
+  -- another tenant's only for executors (a run's tools and its start pass the run's tenant)
+  IF t IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_unasserted('memory.context in another tenant'); END IF;
+  RETURN QUERY
+  WITH RECURSIVE named AS (
+    -- entities the question names (by name or alias)
+    SELECT n.node_id, n.ref FROM memory.nodes n
+     WHERE n.tenant_id = t AND n.kind = 'entity' AND length(n.ref) >= 3
+       AND (position(' ' || n.ref || ' ' IN q) > 0
+            OR EXISTS (SELECT 1 FROM unnest(n.aliases) al WHERE length(memory.entity_key(al)) >= 3 AND position(' ' || memory.entity_key(al) || ' ' IN q) > 0))
+  ),
+  -- the question's other distinctive words: in one or two entity names ("billing"), not common ones ("team")
+  words AS (
+    SELECT w.x FROM (SELECT DISTINCT x FROM unnest(string_to_array(trim(q), ' ')) x WHERE length(x) >= 4) w
+     WHERE NOT EXISTS (SELECT 1 FROM named nm WHERE position(' ' || w.x || ' ' IN ' ' || nm.ref || ' ') > 0)
+       AND (SELECT count(*) FROM memory.nodes n WHERE n.tenant_id = t AND n.kind = 'entity'
+             AND position(' ' || w.x || ' ' IN ' ' || n.ref || ' ') > 0) BETWEEN 1 AND 2
+  ),
+  seeds AS (
+    SELECT nm.node_id, 1.0::float8 AS s FROM named nm
+    UNION ALL
+    -- entities sharing a distinctive word with it, weaker the more of the name is missing
+    SELECT n.node_id, 0.5 * w.hit / w.total FROM memory.nodes n
+    CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE x IN (SELECT wd.x FROM words wd))::float8 AS hit,
+                               count(*)::float8 AS total FROM unnest(string_to_array(n.ref, ' ')) x) w
+     WHERE n.tenant_id = t AND n.kind = 'entity' AND w.hit > 0 AND NOT EXISTS (SELECT 1 FROM named nm WHERE nm.node_id = n.node_id)
+    UNION ALL
+    -- entities close in meaning
+    SELECT x.ref_id, x.similarity FROM memory.nearest(t, 'entity', p_model, p_vector, greatest(p_k, 1), 0.5) x
+    UNION ALL
+    -- facts close in meaning: their subjects
+    SELECT e.dst, x.similarity FROM memory.nearest(t, 'fact', p_model, p_vector, greatest(p_k, 1), 0.5) x
+      JOIN memory.nodes fn ON fn.tenant_id = t AND fn.kind = 'fact' AND fn.ref = x.ref_id::text
+      JOIN memory.edges e ON e.src = fn.node_id AND e.rel = 'about' AND e.valid_to IS NULL
+  ),
+  walk(node_id, s, hops, seen) AS (
+    SELECT sd.node_id, max(sd.s), 0, ARRAY[sd.node_id] FROM seeds sd GROUP BY sd.node_id
+    UNION ALL
+    SELECT z.nx, w.s * CASE WHEN e.rel = 'same_as' THEN e.confidence::float8 ELSE 0.6 END,
+           w.hops + CASE WHEN e.rel = 'same_as' THEN 0 ELSE 1 END, w.seen || z.nx
+    FROM walk w
+    JOIN memory.edges e ON (e.src = w.node_id OR e.dst = w.node_id) AND e.valid_to IS NULL AND NOT e.rel = ANY (memory.structural_rels())
+    CROSS JOIN LATERAL (SELECT CASE WHEN e.src = w.node_id THEN e.dst ELSE e.src END AS nx) z
+    JOIN memory.nodes n2 ON n2.node_id = z.nx AND n2.kind = 'entity'
+    WHERE (w.hops < least(greatest(coalesce(p_hops, 2), 0), 3) OR e.rel = 'same_as')
+      AND NOT z.nx = ANY (w.seen) AND cardinality(w.seen) < 8
+  ),
+  reached AS (SELECT w.node_id, max(w.s) AS s, min(w.hops) AS h FROM walk w GROUP BY w.node_id),
+  known AS (
+    SELECT f.*, r.h, n.name AS ename,
+           r.s * f.confidence::float8 * (0.8 + 0.2 / (1 + extract(epoch FROM (now() - f.valid_from)) / 2592000.0)) AS sc
+    FROM reached r
+    JOIN memory.nodes n ON n.node_id = r.node_id
+    JOIN memory.edges a ON a.dst = r.node_id AND a.rel = 'about' AND a.valid_to IS NULL
+    JOIN memory.nodes fn ON fn.node_id = a.src AND fn.kind = 'fact'
+    JOIN memory.facts f ON f.fact_id = fn.ref::uuid AND f.valid_to IS NULL AND (p_scope IS NULL OR f.scope = p_scope)
+  )
+  SELECT x.line, x.sc, x.fact_id, x.ename, x.h, x.source_run_id, x.valid_from FROM (
+    SELECT DISTINCT ON (k.fact_id)
+           k.subject || ' — ' || replace(k.predicate, '_', ' ') || ': ' || (k.object #>> '{}') || ' (since ' || to_char(k.valid_from, 'YYYY-MM-DD') || ')' AS line,
+           k.sc, k.fact_id, k.ename, k.h, k.source_run_id, k.valid_from
+    FROM known k ORDER BY k.fact_id, k.sc DESC
+  ) x ORDER BY x.sc DESC, x.valid_from DESC
+  LIMIT least(greatest(coalesce(p_budget, 20), 1), 100);
+END $$;

@@ -51,13 +51,18 @@ BEGIN
     UNION ALL
     (SELECT 'feed'::text, f.post_id, agentsql.feed_text(f) FROM agentsql.feed_posts f
       WHERE NOT EXISTS (SELECT 1 FROM memory.embeddings e WHERE e.kind = 'feed' AND e.ref_id = f.post_id AND e.model = p_model)
-      ORDER BY f.updated_at DESC LIMIT p_limit);
+      ORDER BY f.updated_at DESC LIMIT p_limit)
+    UNION ALL
+    -- the context graph's entities, by name (resolution links two names for one thing: memory.resolve_entity)
+    (SELECT 'entity'::text, n.node_id, n.name FROM memory.nodes n
+      WHERE n.kind = 'entity' AND NOT EXISTS (SELECT 1 FROM memory.embeddings e WHERE e.kind = 'entity' AND e.ref_id = n.node_id AND e.model = p_model)
+      ORDER BY n.created_at DESC LIMIT p_limit);
 END $$;
 
 -- Store vectors (executors only). The tenant comes from the item itself, never from the caller.
 -- items: [{kind, ref_id, embedding: [..]}]. Items deleted meanwhile are skipped. Returns how many were stored.
 CREATE OR REPLACE FUNCTION memory.store_embeddings(p_model text, p_items jsonb) RETURNS int LANGUAGE plpgsql AS $$
-DECLARE n int;
+DECLARE n int; ents uuid[];
 BEGIN
   PERFORM agentsql.require_unasserted('store_embeddings');
   WITH items AS (
@@ -65,18 +70,23 @@ BEGIN
            ARRAY(SELECT x::float8 FROM jsonb_array_elements_text(i->'embedding') x) AS v
     FROM jsonb_array_elements(p_items) i),
   owned AS (
-    SELECT i.kind, i.ref_id, i.v, coalesce(f.tenant_id, p.tenant_id, m.tenant_id, fp.tenant_id) AS tenant_id
+    SELECT i.kind, i.ref_id, i.v, coalesce(f.tenant_id, p.tenant_id, m.tenant_id, fp.tenant_id, gn.tenant_id) AS tenant_id
     FROM items i
     LEFT JOIN memory.facts f ON i.kind = 'fact' AND f.fact_id = i.ref_id
     LEFT JOIN memory.plans p ON i.kind = 'plan' AND p.plan_id = i.ref_id
     LEFT JOIN agentsql.messages m ON i.kind = 'message' AND m.message_id = i.ref_id
-    LEFT JOIN agentsql.feed_posts fp ON i.kind = 'feed' AND fp.post_id = i.ref_id),
+    LEFT JOIN agentsql.feed_posts fp ON i.kind = 'feed' AND fp.post_id = i.ref_id
+    LEFT JOIN memory.nodes gn ON i.kind = 'entity' AND gn.node_id = i.ref_id AND gn.kind = 'entity'),
   ins AS (
     INSERT INTO memory.embeddings (tenant_id, kind, ref_id, model, dims, embedding)
     SELECT o.tenant_id, o.kind, o.ref_id, p_model, cardinality(o.v), o.v FROM owned o
     WHERE o.tenant_id IS NOT NULL AND cardinality(o.v) > 0
-    ON CONFLICT (kind, ref_id, model) DO NOTHING RETURNING 1)
-  SELECT count(*) INTO n FROM ins;
+    ON CONFLICT (kind, ref_id, model) DO NOTHING RETURNING kind, ref_id)
+  SELECT count(*), array_agg(ref_id) FILTER (WHERE kind = 'entity') INTO n, ents FROM ins;
+  -- a newly embedded entity is compared with the others right away (memory.resolve_entity, in the context graph)
+  IF ents IS NOT NULL AND to_regprocedure('memory.resolve_entity(uuid,text)') IS NOT NULL THEN
+    PERFORM memory.resolve_entity(e, p_model) FROM unnest(ents) e;
+  END IF;
   RETURN n;
 END $$;
 

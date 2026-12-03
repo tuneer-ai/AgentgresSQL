@@ -155,7 +155,7 @@ export interface ModelTurn {
 }
 
 /** Side calls the executor makes besides acting: planning, self-review and summarizing history. */
-export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse';
+export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse' | 'same_entity';
 export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
 
 export interface ModelProvider {

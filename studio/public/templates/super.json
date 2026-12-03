@@ -47,6 +47,33 @@
       "max_result_bytes": 32768
     },
     {
+      "name": "explore_context",
+      "kind": "sql",
+      "description": "See what is known around a subject: the facts about it and about the things it is connected to (its owner, what it depends on, who leads that), best first, with when each was learned. Use it before work that depends on how things relate; recall finds a single fact.",
+      "params": [
+        {
+          "name": "about",
+          "type": "string",
+          "description": "A subject or a question, e.g. billing service, or who to ask about a billing outage"
+        },
+        {
+          "name": "depth",
+          "type": "integer",
+          "required": false,
+          "description": "How far to follow connections: 1 to 3 (default 2)"
+        }
+      ],
+      "body": "SELECT coalesce(jsonb_agg(jsonb_build_object('known', c.line, 'from_run', c.source_run_id) ORDER BY c.score DESC), '[]'::jsonb) AS known\n      FROM memory.context(:about, :embed_about, :embed_model, 'super_memory', 5, coalesce(:depth::int, 2), 25, workspace.need_run(:tenant_id, 'tenant_id')) c",
+      "side_effect": "read",
+      "idempotency": "natural",
+      "timeout_ms": 60000,
+      "retry": {
+        "base_ms": 200,
+        "max_attempts": 3
+      },
+      "max_result_bytes": 32768
+    },
+    {
       "name": "list_files",
       "kind": "sql",
       "description": "List the files in the workspace (this conversation's files, including attachments under uploads/), with their sizes.",
@@ -384,6 +411,7 @@
         "web_search",
         "recall",
         "remember",
+        "explore_context",
         "search_chats",
         "read_chat"
       ],
@@ -402,6 +430,7 @@
       "build_apps": true,
       "max_defined": 100,
       "memory_scope": "super_memory",
+      "context_graph": true,
       "plan_output_check": "SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done"
     }
   ],

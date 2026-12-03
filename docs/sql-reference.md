@@ -107,9 +107,13 @@ steps, facts, feed posts and workspace files are recorded; queries see the calle
 | `memory.lineage(node, max)` | Where a node came from: the steps that wrote or asserted it, their runs, parent runs and conversations; for an entity, its facts |
 | `memory.graph_backfill()` → jsonb | Adds what was recorded before the graph existed (runs automatically once on upgrade) |
 | `memory.entity_key(text)` | An entity's key: lower case, punctuation and spacing collapsed |
+| `memory.context(question, vector, model, scope, k, hops, budget, tenant)` | What is known that bears on a question: line ("subject — predicate: object (since date)"), score, fact_id, entity, hops, source_run_id, valid_from; best first. Seeds by name, distinctive words and (with a vector) meaning; walks up to `hops` (≤3) between entities |
+| `memory.alias_entity(a, b)` / `memory.unalias_entity(a, b)` | Two entity names are one thing (`same_as`, confidence 1) / are not, for good |
+| `memory.resolve_entity(node, model)` | Links an entity to near-identical ones (similarity ≥ `agentsql.graph_same_as`, default 0.93) and queues checks for close ones (≥ `agentsql.graph_ask_from`, 0.85); called when its embedding is stored |
+| `memory.entity_checks` / `claim_entity_check` / `apply_entity_check` / `fail_entity_check` | Close pairs waiting for a model's verdict (`pending`, `running`, `same`, `different`, `failed`) and the worker's protocol (the executor runs it) |
 
 Relations: `in_thread`, `subrun_of`, `step_of`, `called`, `delegated_to`, `wrote`, `attached_to`, `asserted`, `about`,
-`made`, `reused`, and each fact's predicate (subject → object, while the fact holds).
+`made`, `reused`, `same_as`, and each fact's predicate (subject → object, while the fact holds).
 
 ## Feed and reuse reviews
 | Object | Notes |

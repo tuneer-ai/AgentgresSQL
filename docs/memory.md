@@ -205,6 +205,22 @@ SELECT depth, rel, kind, name FROM memory.lineage(memory.graph_node('file', '<th
 SELECT name FROM memory.neighbors(memory.graph_node('entity', 'billing service'), 1, ARRAY['owner'], 'both', '2026-11-24');
 ```
 
+Two names for one thing are linked `same_as`: automatically when their embeddings are nearly identical, after a
+model's check when they're close, or by hand. And an agent can be given what's known about its task before it starts:
+
+```sql
+-- what bears on a question: the entities it names, out along what connects them, best first
+SELECT line FROM memory.context('who should I ask about a billing outage?');
+--  billing service — owner: platform team (since 2026-12-02)
+--  Billing Service — depends on: Ledger DB (since 2026-12-02)
+--  Ledger DB — hosted on: Aurora us-east-1 (since 2026-12-02)
+SELECT memory.alias_entity('Ledger', 'Ledger DB');      -- one thing, two names
+SELECT memory.unalias_entity('Ledger', 'Ledger DB');    -- not the same, for good
+```
+
+With the agent option `context_graph: true`, a run's first turn includes those lines for its goal (and the trace
+keeps them as a note); Pingu also has an `explore_context` tool to look further.
+
 In Studio, **Context graph** (under Operate) searches the graph and draws a node's neighborhood; **Show in graph** on a
 run opens it there. Design and the next phases (context for runs, decisions, extraction):
 [19 — Context Graph](design/19-context-graph.md).
