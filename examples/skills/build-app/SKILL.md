@@ -32,6 +32,8 @@ An app here is four kinds of definitions, all stored in the database and all enf
 | Surface | `define_surface` | A screen: data from read actions, buttons and forms that call actions |
 | Automation | `define_automation` | What happens on its own when a record reaches a state, now or later |
 | Connector | `define_connector` | A call to an outside API (maps, payments, messages, a CRM) |
+| View | `define_entity` with `view` | Read-only joins and totals over entities: an order with its product names, revenue per seller |
+| Workflow | `define_action` with op `steps` | Several actions in one transaction, all or nothing: checkout |
 
 Everything runs **as the person using the app**: a screen's data is what they may see, a button can only do what they may do, and an automation acts as the person whose change started it. You never write SQL, and you never check permissions in a screen: the access rules on the entity are the permissions.
 
@@ -82,6 +84,10 @@ Custom conditions use the row's columns and `agentsql_app.viewer()`. The same co
 
 Name actions as verbs a user would say: *request_ride*, *accept_ride*, *my_rides*, *open_requests*.
 
+**Views** for anything a screen shows from more than one entity, or totals: `define_entity` with `view` instead of `columns`: `from`, `join` (`on: {"l.product_id": "p.id"}`), `fields` (`{name, column: "p.name"}`, `{name, agg: "sum", of: "l.total"}`, `{name, expr, type}`). With totals, rows group by the other fields. Define `list`/`get` actions on views like on entities; access rules of the entities underneath still apply to whoever reads.
+
+**Workflows** when one press must change several rows together (checkout, transfer stock, close a month): `define_action` op `steps`, each step `{name, action, args, foreach}`. Pass values with `"$steps.<name>.<field>"`, loop with `foreach: "$steps.<list step>"` and `"$item.<field>"`. If any step fails (a `when` guard, `min: 0` on stock), nothing is kept. Steps call actions without policies; put approvals on the workflow itself.
+
 ## 4. Automations and connectors
 
 An automation is: when a row of an entity enters a state (`match`), on `insert`, `update` or either, optionally after `after_seconds`, call an action or connector with values from the row (`"$row.<column>"`), and optionally `then` call another with the result (`"$result.<path>"`). Patterns:
@@ -108,6 +114,34 @@ Each surface's `data` names read actions; components show them; buttons, forms a
 - Screens update live when the records change; for connector data, add `"every": 30` to the source.
 - Row actions whose action needs more parameters than the row gives are asked for inline (a rating, a reason), so don't make separate forms for them.
 - Tell the user they can open each screen full screen on a phone at `#/app/<name>`.
+
+### Apps with pages, and how they look
+
+For more than one screen's worth, make an **app of pages** instead of one root: `{title, theme, nav, home, data, pages: {key: {title, icon, data, root, params}}}`.
+
+- One page per thing a user does: browse, item detail, cart, orders, dashboard. Shared sources (the cart) go in the app's `data`; a page's own in its `data`.
+- **Detail pages** take `params: ["id"]`; open them from a list with `row_open: {page: "order", args: {id: "$row.id"}}`, and read with `args: {"id": "$param.id"}`. After an action, `open` + `open_args: {"id": "$result.id"}` goes to the new record.
+- **Search and filters**: an `input` component (`name: "q"`), and a source arg `"$input.q"`.
+- `nav`: `tabs` (default), `sidebar` for back offices, `bottom` for phone apps; `menu` lists the pages in the order the navigation shows them.
+- **Theme**: pick an `accent` colour that suits the business, `mode` (light/dark), `radius`, `density`, `font`, a `logo` (an emoji or initials) and a `subtitle`. Don't leave everything default: a good first impression matters.
+- Choose the component for the job: `cards` with `image` and `value` for products, `kanban` with `move` for work moving through states, `detail` for one record, `chart` for trends and breakdowns, `stat` rows for headline numbers (`format: "currency"`), `table` with `format` per column for back offices, `tabs` to keep a page short.
+- Format numbers and dates (`format: currency|number|percent|date|relative`), and colour statuses (`badge: true` on a column, `colors: {"overdue": "bad"}`).
+
+### The spec, examples, and checking before you save
+
+You have the exact spec and a checker; use them instead of guessing:
+
+- **The spec**: `read_skill_file` with `reference/surface.schema.json` is the whole surface format as JSON Schema: every component, its props, the theme, pages, calls and fields. Read it before writing your first surface.
+- **Examples that pass the checker** (adapt one; don't start from nothing): `reference/examples/crm.json` (pages, detail page, kanban, dashboard), `store.json` (catalog, cart, checkout that opens the new order, order steps), `help-desk.json` (sidebar, filters, show_if, board by status, charts), `board-game.json` (a board of squares).
+- **check_app**: checks a definition exactly as saving would, and saves nothing. `{kind: "surface", definition: {name, description, spec}}` (add `shape_only: true` to check the structure before the actions exist), `{kind: "entity", definition: <define_entity args>}`, `{kind: "action", ...}`, `{kind: "automation", ...}`. It returns every problem at once. Fix them all, check again, then save with the define_ tool. Saving something check_app hasn't passed wastes turns.
+
+Order: model → entities (check, define) → actions (check, define) → automations → surface (check with shape_only while drafting, check fully, define once).
+
+Rules that trip people up: `theme` goes at the top, never in a page; a page has only `title`, `icon`, `data`, `root`, `params`, `nav`; `root` is one component (wrap several in a `column`); every `rows` names a source in the app's or that page's `data`; every `action` must already exist (define actions before the surface). If `define_surface` refuses, it lists every page's problem at once: fix them all, then save again.
+
+### Changing an app
+
+People will ask to change how an app looks or works: "make it dark", "add a page for each order", "show revenue as a chart". Read the app with `read_app`, change only what was asked, and save the whole spec with `define_surface` under the same name. If they want to try it first, or the app isn't yours, add `draft: true`: they preview the draft and choose whether to use it. If the change needs new data, define the view or action first.
 
 ## 6. Try it before you answer
 

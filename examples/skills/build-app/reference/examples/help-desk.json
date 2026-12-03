@@ -1,0 +1,146 @@
+{
+ "title": "Help desk",
+ "theme": {
+  "accent": "#dc2626",
+  "mode": "light",
+  "density": "compact"
+ },
+ "nav": "sidebar",
+ "menu": [
+  "queue",
+  "board",
+  "stats"
+ ],
+ "pages": {
+  "queue": {
+   "title": "Queue",
+   "data": {
+    "open": {
+     "action": "open_tickets",
+     "args": {
+      "priority": "$input.priority"
+     }
+    }
+   },
+   "root": {
+    "type": "column",
+    "children": [
+     {
+      "type": "input",
+      "name": "priority",
+      "input": "select",
+      "options": [
+       "p0",
+       "p1",
+       "p2"
+      ],
+      "label": "Priority"
+     },
+     {
+      "type": "table",
+      "rows": "open",
+      "columns": [
+       {
+        "field": "title"
+       },
+       {
+        "field": "priority",
+        "badge": true,
+        "colors": {
+         "p0": "bad",
+         "p1": "warn"
+        }
+       },
+       {
+        "field": "created_at",
+        "format": "relative"
+       }
+      ],
+      "row_actions": [
+       {
+        "label": "Take",
+        "action": "take_ticket",
+        "args": {
+         "id": "$row.id"
+        },
+        "show_if": {
+         "status": "open"
+        }
+       },
+       {
+        "label": "Close",
+        "action": "close_ticket",
+        "args": {
+         "id": "$row.id"
+        },
+        "show_if": {
+         "status": [
+          "open",
+          "in_progress"
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "board": {
+   "title": "Board",
+   "data": {
+    "all": {
+     "action": "all_tickets"
+    }
+   },
+   "root": {
+    "type": "kanban",
+    "rows": "all",
+    "group": "status",
+    "columns": [
+     "open",
+     "in_progress",
+     "closed"
+    ],
+    "title": "title",
+    "move": {
+     "action": "set_ticket_status",
+     "args": {
+      "id": "$row.id",
+      "status": "$to"
+     }
+    }
+   }
+  },
+  "stats": {
+   "title": "Stats",
+   "data": {
+    "by_day": {
+     "action": "tickets_by_day"
+    }
+   },
+   "root": {
+    "type": "grid",
+    "columns": 2,
+    "children": [
+     {
+      "type": "stat",
+      "label": "Opened (30 days)",
+      "rows": "by_day",
+      "agg": "sum",
+      "field": "opened"
+     },
+     {
+      "type": "chart",
+      "rows": "by_day",
+      "x": "day",
+      "y": [
+       "opened",
+       "closed"
+      ],
+      "kind": "line"
+     }
+    ]
+   }
+  }
+ }
+}

@@ -221,7 +221,8 @@ export const DEFINE_ENTITY_TOOL: ToolDef = {
     + 'owner (default: each person their own rows; an owner column is added), shared, read_only, or custom with who_can_see and who_can_change, '
     + 'conditions over the row\'s columns and agentsql_app.viewer() (the person using the app), e.g. '
     + '"rider = agentsql_app.viewer() OR driver = agentsql_app.viewer() OR status = \'requested\'". '
-    + 'Defining one with the name of an entity you defined before adds the new columns. Then define actions on it (define_action).',
+    + 'Defining one with the name of an entity you defined before adds the new columns. Then define actions on it (define_action). '
+    + 'For joins and totals (an order with its lines, sales per product), define a view instead of columns.',
   params_schema: { type: 'object', required: ['name', 'description', 'columns'], properties: {
     name: { type: 'string', description: 'snake_case, singular, e.g. ticket' },
     description: { type: 'string', description: 'What one row is' },
@@ -237,32 +238,44 @@ export const DEFINE_ENTITY_TOOL: ToolDef = {
     access: { type: 'string', enum: ['owner', 'shared', 'read_only', 'custom'],
       description: 'owner: each person their own rows (default); shared: everyone every row; read_only: everyone reads, nobody changes; custom: who_can_see / who_can_change' },
     who_can_see: { type: 'string', description: 'custom: the condition a row meets for the viewer to see it' },
-    who_can_change: { type: 'string', description: 'custom: the condition for the viewer to change it (and for new rows); omit: nobody changes rows' } } },
+    who_can_change: { type: 'string', description: 'custom: the condition for the viewer to change it (and for new rows); omit: nobody changes rows' },
+    view: { type: 'object', description: 'Instead of columns: a read-only view over entities, for joins and totals. {from: entity or {entity, as}, '
+      + 'join?: [{entity, as?, on: {"a.column": "b.column"}, type?: left|inner}], fields: [{name, column: "alias.column"} | {name, agg: count|sum|avg|min|max, of?: "alias.column"} | {name, expr, type}], filter?}. '
+      + 'Rows are keyed by the from entity\'s id, or with totals by the other fields. Each entity\'s access rules still apply to whoever reads it. Define list or get actions on it.' } } },
 };
 
-/** Built-in (agent option build_apps): define a surface, a screen over actions, shown in Studio. */
+/** Built-in (agent option build_apps): define a surface, a screen or an app of pages over actions, shown in Studio. */
 export const DEFINE_SURFACE_TOOL: ToolDef = {
   name: 'define_surface', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define a surface: a screen people use in Studio (and full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
-    + 'spec = {title, data, root}. data names read actions (get or list, or read connectors) as sources: {"rides": {"action": "my_rides", "args": {}}}; '
-    + 'screens update live when rows of those entities change; add "every": seconds to reload a connector source on a timer. '
-    + 'root is a component: column/row/card {children, title?}; heading/text/badge {text}; '
-    + 'table {rows: source, columns: [{field, label}], row_actions?}; list {rows, title: field, subtitle?, badge?, row_actions?}; '
-    + 'cards {rows, title: field, subtitle?, badge?, fields?: [{field, label}], steps?: {field, steps: [values in order]}, row_actions?} (best on phones); '
-    + 'steps {rows, field, steps: [values in order]} (a status stepper for the first row); '
-    + 'map {rows, lat?: field, lng?: field, label?: field, color?: field, also?: [{rows, lat?, lng?, label?, color?}], row_actions?, height?}; '
-    + 'stat {label, rows, agg?: count|sum|avg|min|max, field?}; '
-    + 'form {action, fields?: [{name, label?, input?: text|textarea|number|checkbox|date|select, options?}], args?, submit?, refresh?}; '
-    + 'button {label, action, args?, refresh?, confirm?, kind?: danger}. '
-    + 'A row action is {label, action, args: {"id": "$row.id"}, show_if?: {field: value or [values]}, refresh?, confirm?, then?} (show_if: only on rows in those states); parameters the action requires that args don\'t give are asked for inline. '
-    + 'Arg values: a value, "$row.<field>", or "$here.lat" / "$here.lng" (where the person is, from their device). '
-    + 'then: {action, args} called with the first call\'s result ("$result.<path>"), e.g. a connector, then save what it returned. '
-    + 'Text is shown as plain text. Everything runs as the person using the screen, on the rows they may see. '
-    + 'A surface someone pinned isn\'t replaced: your new version waits for them to accept it.',
+  description: 'Define a surface: an app people use in Studio (full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
+    + 'A spec is one screen {title, theme?, data, root} or an app of pages {title, theme?, nav?: tabs|sidebar|bottom|none, menu?: [page keys in order], home?, data?, pages: {key: {title, icon?, data?, root, params?: [names]}}}. '
+    + 'theme: {accent, background, surface, text, muted, border (#rrggbb), mode: light|dark|auto, radius: none|sm|md|lg|xl, density: compact|comfortable|spacious, '
+    + 'font: system|sans|serif|mono|rounded, width: narrow|medium|wide|full, header: bool, logo: up to 4 characters, subtitle}. '
+    + 'data names read actions (get, list, or read connectors) as sources: {"orders": {"action": "my_orders", "args": {"q": "$input.q", "id": "$param.id"}, "every"?: seconds}}; '
+    + '"$input.<name>" is an input on the screen, "$param.<name>" a parameter of the page (set when it is opened). App data is on every page; a page\'s data only there. Screens update live when rows change. '
+    + 'Components: column/row/card {children, title?}; grid {columns: 1-6, children}; tabs {tabs: [{label, children}]}; heading/text/badge {text}; divider; '
+    + 'image {src: https URL} or {rows, field}; link {label, open: page, args?}; input {name, input: text|search|number|date|select|checkbox, label?, options?, placeholder?, default?}; '
+    + 'table {rows, columns: [{field, label?, format?, badge?, colors?}], row_actions?, row_open?}; list {rows, title, subtitle?, badge?, value?, image?, row_actions?, row_open?}; '
+    + 'cards {rows, title, subtitle?, badge?, value?, image?, fields?, steps?: {field, steps}, columns?, row_actions?, row_open?}; '
+    + 'kanban {rows, group: field, columns: [values], title, fields?, move?: {action, args: {"id": "$row.id", "status": "$to"}}, row_actions?}; '
+    + 'detail {rows, title?, image?, fields?, row_actions?} (the first row); chart {rows, x, y: field or [fields], kind: bar|line|area|pie, agg?: count, format?}; '
+    + 'board {rows, label: field, cell?: field, columns, click: {action, args: {"id": "$row.id"}}, colors?, empty_label?}: one square per row, clicked to call click '
+    + '(for a game board, seats, bins: an entity with a row per square); or {rows, cells: [fields of the first row], click} with "$cell" (the field\'s name) and "$value"; '
+    + + 'steps {rows, field, steps}; map {rows, lat?, lng?, label?, color?, also?, row_actions?}; stat {label, rows, agg?: count|sum|avg|min|max, field?, format?}; '
+    + 'form {action, fields?, args?, submit?, layout?: row, open?}; button {label, action?, args?, open?, confirm?, kind?: primary|secondary|ghost|danger}. '
+    + 'Every component may have tone (default|muted|accent|good|warn|bad|info), size (sm|md|lg|xl), align, variant (plain|outline|filled|elevated), width (auto|full|half|third|quarter|narrow), gap. '
+    + 'format: currency (currency: USD…)|number|percent|date|datetime|time|relative|boolean; badge colours: {value: tone or #hex}. '
+    + 'A call (button, form, row action) is {label, action, args, show_if?: {field: value or [values]}, confirm?, refresh?, then?, open?, open_args?}: args may use "$row.<field>", '
+    + '"$here.lat"/"$here.lng" (where the person is); open goes to a page after it succeeds, with open_args from "$result.<field>"; without action it just opens the page. '
+    + 'row_open: {page, args: {"id": "$row.id"}} opens a page when a row is clicked. Required parameters the args don\'t give are asked for inline. '
+    + 'Text is shown as plain text. Everything runs as the person using the app, on the rows they may see. '
+    + 'Changing a surface someone else made, or one that is pinned: your version is saved as a draft for them to preview and accept (draft: true makes any version a draft). '
+    + 'The full spec as JSON Schema, and examples that pass, are in the build-app skill (reference/); check a spec with check_app before saving it, if you have it.',
   params_schema: { type: 'object', required: ['name', 'description', 'spec'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. triage_queue' },
     description: { type: 'string', description: 'What it is for' },
-    spec: { type: 'object', description: '{title, data, root}' } } },
+    spec: { type: 'object', description: '{title, theme?, data, root} or {title, theme?, nav?, home?, data?, pages}' },
+    draft: { type: 'boolean', description: 'Save as a draft to be previewed and accepted, not used at once' } } },
 };
 
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
@@ -277,12 +290,16 @@ export const DEFINE_ACTION_TOOL: ToolDef = {
     + 'list: filter, search {columns, query: ":q"}, near {lat: ":lat", lng: ":lng", lat_column, lng_column, within_km?} (nearest first, adds distance_km), order_by, limit. '
     + 'claim: take the first row matching filter/when (or the nearest, with near; or by order_by) that no one else is taking at that moment, '
     + 'and change it with set/compute: dispatch the nearest available driver, take the next ticket in a queue, book a free slot, pick stock. '
+    + 'steps: a workflow of other actions in one transaction, all or nothing (checkout: make the order, take each item\'s stock, add its line, empty the cart): '
+    + 'steps = [{name?, action, args?, foreach?}], args from ":param", "$steps.<name>.<field>" (an earlier step\'s row), "$item.<field>" (with foreach: ":list param" or "$steps.<earlier list step>"), "$viewer", "$now"; result?: the step to return. '
     + 'You can call the action from your next turn.',
   params_schema: { type: 'object', required: ['name', 'description', 'entity', 'op'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. close_ticket' },
     description: { type: 'string', description: 'What it does, for whoever calls it' },
     entity: { type: 'string' },
-    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list', 'claim'] },
+    op: { type: 'string', enum: ['insert', 'update', 'delete', 'get', 'list', 'claim', 'steps'] },
+    steps: { type: 'array', description: 'steps: [{name?, action, args?, foreach?}]', items: { type: 'object' } },
+    result: { type: 'string', description: 'steps: the step whose result the workflow returns (default: all)' },
     set: { type: 'object', description: 'insert, update, claim: {column: ":param", "$viewer", "$now" or a value}' },
     compute: { type: 'object', description: 'update, claim: {column: expression}' },
     when: { type: 'object', description: 'update, delete, get, claim: {column: value or ":param"}: the state the row must be in' },

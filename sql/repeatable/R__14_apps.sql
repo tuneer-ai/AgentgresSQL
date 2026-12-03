@@ -377,6 +377,14 @@ BEGIN
 
   -- entity tools
   op := lower(coalesce(p_target->>'op', ''));
+  -- steps: a workflow of other actions, in one transaction (R__17)
+  IF op = 'steps' THEN
+    tgt := agentsql.check_workflow(p_name, p_target, p_params);
+    IF (tgt->>'writes')::boolean AND p_side_effect <> 'write' THEN
+      PERFORM agentsql.raise('AS103', format('workflow %s changes rows: side_effect = write', p_name));
+    END IF;
+    RETURN tgt - 'writes';
+  END IF;
   -- claim: take the first matching row (by order_by, or the nearest with near) that nobody else is taking,
   -- and change it in the same statement: dispatch, queues, booking a slot, picking stock
   IF op NOT IN ('insert', 'update', 'delete', 'get', 'list', 'claim') THEN
@@ -535,8 +543,11 @@ BEGIN
   END IF;
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what it is for'; END IF;
   IF p_tool = 'define_entity' THEN
-    IF jsonb_typeof(args->'columns') IS DISTINCT FROM 'array' OR jsonb_array_length(args->'columns') = 0 THEN
-      RETURN 'columns: a list of {name, type}';
+    IF args ? 'view' THEN
+      IF jsonb_typeof(args->'view') <> 'object' THEN RETURN 'view: {from, join?, fields, filter?}'; END IF;
+      IF args ? 'columns' THEN RETURN 'an entity has columns or is a view, not both'; END IF;
+    ELSIF jsonb_typeof(args->'columns') IS DISTINCT FROM 'array' OR jsonb_array_length(args->'columns') = 0 THEN
+      RETURN 'columns: a list of {name, type} (or view, for joins and totals over entities)';
     END IF;
     IF args ? 'access' AND args->>'access' NOT IN ('owner', 'shared', 'read_only', 'custom') THEN
       RETURN 'access: owner (each person sees and changes their own rows), shared (everyone sees and changes every row), read_only (everyone sees, nobody changes) or custom (who_can_see, who_can_change)';
@@ -554,8 +565,8 @@ BEGIN
   ELSE
     e := agentsql.entity_def(r.tenant_id, args->>'entity');
     IF e IS NULL THEN RETURN format('entity: no entity "%s" (define it first with define_entity)', coalesce(args->>'entity', '')); END IF;
-    IF lower(coalesce(args->>'op', '')) NOT IN ('insert', 'update', 'delete', 'get', 'list', 'claim') THEN
-      RETURN 'op: insert, update, delete, get, list or claim';
+    IF lower(coalesce(args->>'op', '')) NOT IN ('insert', 'update', 'delete', 'get', 'list', 'claim', 'steps') THEN
+      RETURN 'op: insert, update, delete, get, list, claim or steps';
     END IF;
     IF EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.built_by_agent IS DISTINCT FROM a.name) THEN
       RETURN format('a tool named %s already exists and isn''t one you defined; choose another name', nm);
@@ -583,6 +594,21 @@ BEGIN
   err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_entity', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
+  IF p_args ? 'view' THEN
+    PERFORM agentsql.making_as(r, a, true, prev);
+    PERFORM set_config('agentsql.building_for', left(memory.goal_text(r.input), 1000), true);
+    BEGIN
+      v := agentsql.create_view(nm, p_args->'view', p_args->>'description', coalesce(p_args->>'schema', 'apps'));
+    EXCEPTION WHEN OTHERS THEN
+      PERFORM agentsql.making_as(r, a, false, prev);
+      PERFORM set_config('agentsql.building_for', '', true);
+      RAISE;
+    END;
+    PERFORM agentsql.making_as(r, a, false, prev);
+    PERFORM set_config('agentsql.building_for', '', true);
+    RETURN jsonb_build_object('name', nm, 'version', v, 'view', true,
+      'columns', (SELECT jsonb_agg(cc->>'name') FROM agentsql.entities x, jsonb_array_elements(x.columns) cc WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.is_current));
+  END IF;
   -- the columns as the model gives them: {name, type, required?, default?, allowed?, primary_key?, description?}
   FOR c IN SELECT * FROM jsonb_array_elements(p_args->'columns') LOOP
     cols := cols || jsonb_strip_nulls(jsonb_build_object('name', c->>'name', 'type', c->>'type',
@@ -636,22 +662,18 @@ END $$;
 -- Define (or redefine) an action (an entity tool) as the run's agent. Parameters it needs and doesn't
 -- declare are added, typed from the entity's columns: the key for update, delete and get, and every
 -- ":param" in set and filter. Executor-only.
-CREATE OR REPLACE FUNCTION agentsql.make_defined_action(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
-  e jsonb; op text := lower(p_args->>'op'); params jsonb := coalesce(p_args->'params', '[]'); target jsonb; k text; val jsonb; col jsonb;
+-- What define_action makes of its arguments: the target, and the parameters (declared, or found in
+-- set, when, filter, compute, search, near and a workflow's steps). make_defined_action and validate_app use it.
+CREATE OR REPLACE FUNCTION agentsql.defined_action_parts(p_tenant text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE e jsonb; op text := lower(p_args->>'op'); params jsonb := coalesce(p_args->'params', '[]'); target jsonb; k text; val jsonb; col jsonb;
 BEGIN
-  PERFORM agentsql.require_unasserted('make_defined_action');   -- executor-only
-  err := agentsql.define_app_error(r, a, 'define_action', p_args);
-  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
-  err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
-           jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_action', 'args', p_args)));
-  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
-  e := agentsql.entity_def(r.tenant_id, p_args->>'entity');
+  e := agentsql.entity_def(p_tenant, p_args->>'entity');
   IF jsonb_typeof(params) <> 'array' THEN PERFORM agentsql.raise('AS103', 'params: a list of {name, type}'); END IF;
   -- (only the top level loses its nulls: set {"claimed_by": null} clears a column)
   SELECT coalesce(jsonb_object_agg(k2, v2), '{}') INTO target FROM jsonb_each(jsonb_build_object('op', op, 'set', p_args->'set', 'compute', p_args->'compute', 'when', p_args->'when',
                                                  'filter', p_args->'filter', 'search', p_args->'search', 'near', p_args->'near',
-                                                 'order_by', p_args->'order_by', 'descending', p_args->'descending', 'limit', p_args->'limit')) x(k2, v2)
+                                                 'order_by', p_args->'order_by', 'descending', p_args->'descending', 'limit', p_args->'limit',
+                                                 'steps', p_args->'steps', 'result', p_args->'result')) x(k2, v2)
   WHERE v2 IS NOT NULL AND jsonb_typeof(v2) <> 'null';
   -- the key, for the operations that find one row
   IF op IN ('update', 'delete', 'get') THEN
@@ -662,7 +684,9 @@ BEGIN
     END LOOP;
   END IF;
   -- ":param" values in set, when and filter, and in compute, search and near
-  FOR k, val IN SELECT * FROM jsonb_each(coalesce(p_args->'set', '{}') || coalesce(p_args->'when', '{}') || coalesce(p_args->'filter', '{}')) LOOP
+  -- (each separately: the same column can be in when and set, e.g. when {mark: null}, set {mark: ":mark"})
+  FOR k, val IN SELECT * FROM jsonb_each(coalesce(p_args->'set', '{}')) UNION ALL SELECT * FROM jsonb_each(coalesce(p_args->'when', '{}'))
+                UNION ALL SELECT * FROM jsonb_each(coalesce(p_args->'filter', '{}')) LOOP
     IF jsonb_typeof(val) = 'string' AND left(val #>> '{}', 1) = ':'
        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(params) p WHERE p->>'name' = substr(val #>> '{}', 2)) THEN
       SELECT x INTO col FROM jsonb_array_elements(e->'columns') x WHERE x->>'name' = k;
@@ -681,6 +705,36 @@ BEGIN
                                              'required', p_args->'search'->>'query' IS DISTINCT FROM ':' || k);
     END IF;
   END LOOP;
+  -- a workflow's ":param" values: typed from the parameter of the step's action they feed; foreach lists are arrays
+  IF op = 'steps' THEN
+    FOR col IN SELECT x FROM jsonb_array_elements(coalesce(p_args->'steps', '[]')) x LOOP
+      IF left(coalesce(col->>'foreach', ''), 1) = ':' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(params) p WHERE p->>'name' = substr(col->>'foreach', 2)) THEN
+        params := params || jsonb_build_object('name', substr(col->>'foreach', 2), 'type', 'array', 'description', 'A list: the step runs once for each item');
+      END IF;
+      FOR k, val IN SELECT * FROM jsonb_each(coalesce(col->'args', '{}')) LOOP
+        IF jsonb_typeof(val) = 'string' AND left(val #>> '{}', 1) = ':'
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(params) p WHERE p->>'name' = substr(val #>> '{}', 2)) THEN
+          params := params || jsonb_build_object('name', substr(val #>> '{}', 2),
+                      'type', coalesce((SELECT t.params_schema->'properties'->k->>'type' FROM agentsql.tools t WHERE t.tenant_id = p_tenant AND t.name = col->>'action' AND t.is_current), 'string'));
+        END IF;
+      END LOOP;
+    END LOOP;
+  END IF;
+  RETURN jsonb_build_object('target', target, 'params', params);
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.make_defined_action(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE err text; v int; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name';
+  op text := lower(p_args->>'op'); params jsonb; target jsonb; parts jsonb;
+BEGIN
+  PERFORM agentsql.require_unasserted('make_defined_action');   -- executor-only
+  err := agentsql.define_app_error(r, a, 'define_action', p_args);
+  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS103', err); END IF;
+  err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
+           jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_action', 'args', p_args)));
+  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
+  parts := agentsql.defined_action_parts(r.tenant_id, p_args);
+  target := parts->'target'; params := parts->'params';
   PERFORM agentsql.making_as(r, a, true, prev);
   BEGIN
     v := agentsql.create_action(nm, p_args->>'entity', 'entity', params, p_args->>'description', NULL, target);

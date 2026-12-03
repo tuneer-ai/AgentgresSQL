@@ -499,10 +499,26 @@ export const ACTIONS: Record<string, Handler> = {
   surface_data: async (a, c) => {
     const s = (await rows(c, 'SELECT agentsql.get_surface($1, $2) AS s', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].s;
     const wanted: string[] | undefined = Array.isArray(a.sources) ? a.sources : undefined;
-    const sources = Object.entries<any>(s.spec?.data ?? {}).filter(([k]) => !wanted || wanted.includes(k));
+    // the app's sources, and the page's (an app of pages)
+    const page = a.page && s.spec?.pages ? s.spec.pages[a.page] : undefined;
+    if (a.page && s.spec?.pages && !page) throw new HttpError(404, `no page ${a.page}`);
+    const sources = Object.entries<any>({ ...(s.spec?.data ?? {}), ...(page?.data ?? {}) }).filter(([k]) => !wanted || wanted.includes(k));
+    // "$param.<name>" (the page's parameters) and "$input.<name>" (inputs on the screen) in the spec's args
+    // take the values the screen sends; nothing else in the args can be changed from outside
+    const bind = { param: (a.params ?? {}) as Record<string, unknown>, input: (a.inputs ?? {}) as Record<string, unknown> };
+    const resolve = (args: Record<string, unknown>) => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(args)) {
+        const m = typeof v === 'string' ? /^\$(param|input)\.([a-z_][a-z0-9_]*)$/.exec(v) : null;
+        if (!m) { out[k] = v; continue; }
+        const x = bind[m[1] as 'param' | 'input'][m[2]];
+        if (x !== undefined && x !== null && x !== '') out[k] = typeof x === 'object' ? undefined : x;   // empty: the parameter isn't given
+      }
+      return out;
+    };
     const out: Record<string, unknown> = {};
     for (const [k, d] of sources) {
-      out[k] = await callSurfaceAction(c.client, s.name, d.action, d.args ?? {}, { executor: c.opts.executor, version: s.version });
+      out[k] = await callSurfaceAction(c.client, s.name, d.action, resolve(d.args ?? {}), { executor: c.opts.executor, version: s.version });
     }
     return { version: s.version, data: out };
   },
@@ -512,6 +528,32 @@ export const ACTIONS: Record<string, Handler> = {
     [req(a, 'name'), j(req(a, 'spec')), req(a, 'description'), j(a.draft ? { draft: true } : {})]))[0].r,
   accept_surface: async (a, c) => { await c.client.sql('SELECT agentsql.accept_surface($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
   pin_surface: async (a, c) => ({ version: (await rows(c, 'SELECT agentsql.pin_surface($1, $2) AS v', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].v }),
+  discard_surface: async (a, c) => { await c.client.sql('SELECT agentsql.discard_surface($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
+  // Ask an agent that builds apps to change one: a message in a conversation (so it can be followed and
+  // continued), with the app's current spec and what it calls. The agent saves its change as a draft, which
+  // waits for the person to preview and accept.
+  customize_app: async (a, c) => {
+    const name = String(req(a, 'name')), request = String(req(a, 'request')).trim();
+    if (!request) throw new HttpError(400, 'say what to change');
+    const agent = a.agent ? String(a.agent) : (await rows(c, `SELECT name FROM agentsql.agents WHERE ${T} AND is_current AND coalesce((options->>'build_apps')::boolean, false)
+        ORDER BY (name = 'super_agent') DESC, created_at DESC LIMIT 1`))[0]?.name;
+    if (!agent) throw new HttpError(409, 'no agent here can build apps: give one the build_apps option (Pingu has it)');
+    const s = (await rows(c, 'SELECT agentsql.get_surface($1) AS s', [name]))[0].s;
+    const acts = await rows(c, `SELECT t.name, t.description, t.entity, t.side_effect, t.params_schema->'properties' AS params FROM agentsql.tools t
+        WHERE ${T.replace('tenant_id', 't.tenant_id')} AND t.is_current AND (t.kind = 'entity' OR t.app) ORDER BY t.name`);
+    const ents = await rows(c, `SELECT e.name, e.description, (SELECT jsonb_agg(x->>'name') FROM jsonb_array_elements(e.columns) x) AS columns, e.options ? 'view' AS view
+        FROM agentsql.entities e WHERE ${T.replace('tenant_id', 'e.tenant_id')} AND e.is_current ORDER BY e.name`);
+    const text = [`Change the app "${s.title || name}" (surface \`${name}\`, version ${s.version}): ${request}`, '',
+      `Save the change with define_surface under the same name with draft: true, so I can preview it before using it; keep what I didn't ask to change. `
+      + `If it needs data or actions the app doesn't have yet, define them first (define_entity, define_action). Then tell me in a sentence what you changed.`, '',
+      'The current spec:', '```json', JSON.stringify(s.spec, null, 1), '```', '',
+      'Actions and connectors it can use (name, entity, read/write, parameters):',
+      ...acts.map((t: any) => `- ${t.name} (${t.entity ?? 'connector'}, ${t.side_effect}): ${Object.keys(t.params ?? {}).join(', ') || 'no parameters'}. ${String(t.description ?? '').slice(0, 120)}`), '',
+      'Entities and views:', ...ents.map((e: any) => `- ${e.name}${e.view ? ' (view)' : ''}: ${(e.columns ?? []).join(', ')}`)].join('\n');
+    const thread = a.thread_id ? String(a.thread_id) : await c.client.startThread(agent, `Customize ${s.title || name}`);
+    const m = await c.client.sendMessage(thread, text);
+    return { thread_id: thread, run_id: m.run_id, agent };
+  },
   unpin_surface: async (a, c) => { await c.client.sql('SELECT agentsql.unpin_surface($1)', [req(a, 'name')]); return { ok: true }; },
 
   run_eval: async (a, c) => {
@@ -532,11 +574,15 @@ async function live(name: string, rq: http.IncomingMessage, res: http.ServerResp
   if (!c.client.db.listen) throw new HttpError(501, 'this database connection cannot listen for changes');
   const s = (await rows(c, 'SELECT agentsql.get_surface($1) AS s', [name]))[0].s;
   const tenant = (await rows(c, 'SELECT agentsql.tenant() AS t', []))[0].t as string;
-  const data = Object.entries<any>(s.spec?.data ?? {});
-  const ent = new Map((await rows(c, `SELECT name, entity FROM agentsql.tools WHERE tenant_id = agentsql.tenant() AND is_current AND entity IS NOT NULL AND name = ANY ($1)`,
-    [data.map(([, d]) => d.action)])).map((r: any) => [r.name as string, r.entity as string]));
+  // the app's sources and every page's (a screen reloads the ones it shows)
+  const data: [string, any][] = [...Object.entries<any>(s.spec?.data ?? {}),
+    ...Object.values<any>(s.spec?.pages ?? {}).flatMap((p) => Object.entries<any>(p?.data ?? {}))];
+  // the entities each source reads (a view's: those it is built on)
+  const ent = new Map((await rows(c, `SELECT name, agentsql.entity_reads(tenant_id, entity) AS reads FROM agentsql.tools
+      WHERE tenant_id = agentsql.tenant() AND is_current AND entity IS NOT NULL AND name = ANY ($1)`,
+    [data.map(([, d]) => d.action)])).map((r: any) => [r.name as string, (r.reads ?? []) as string[]]));
   const byEntity = new Map<string, string[]>();
-  for (const [src, d] of data) { const e = ent.get(d.action); if (e) byEntity.set(e, [...(byEntity.get(e) ?? []), src]); }
+  for (const [src, d] of data) for (const e of ent.get(d.action) ?? []) byEntity.set(e, [...(byEntity.get(e) ?? []), src]);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
   res.write(`event: ready\ndata: ${JSON.stringify({ entities: [...byEntity.keys()] })}\n\n`);
   let pending = new Set<string>(); let timer: NodeJS.Timeout | undefined;

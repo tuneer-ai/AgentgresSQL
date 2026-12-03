@@ -1,0 +1,66 @@
+{
+ "title": "Tic-tac-toe",
+ "theme": {
+  "accent": "#8b5cf6",
+  "mode": "dark",
+  "radius": "xl",
+  "logo": "XO",
+  "width": "narrow"
+ },
+ "data": {
+  "game": {
+   "action": "current_game"
+  },
+  "squares": {
+   "action": "board_squares"
+  }
+ },
+ "root": {
+  "type": "column",
+  "children": [
+   {
+    "type": "row",
+    "align": "between",
+    "children": [
+     {
+      "type": "heading",
+      "text": "Tic-tac-toe",
+      "size": "xl"
+     },
+     {
+      "type": "button",
+      "label": "New game",
+      "action": "new_game"
+     }
+    ]
+   },
+   {
+    "type": "cards",
+    "rows": "game",
+    "title": "status",
+    "fields": [
+     {
+      "field": "turn",
+      "label": "Next"
+     }
+    ]
+   },
+   {
+    "type": "board",
+    "rows": "squares",
+    "label": "mark",
+    "columns": 3,
+    "click": {
+     "action": "play",
+     "args": {
+      "id": "$row.id"
+     }
+    },
+    "colors": {
+     "X": "#8b5cf6",
+     "O": "#f59e0b"
+    }
+   }
+  ]
+ }
+}

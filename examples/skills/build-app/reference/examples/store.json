@@ -1,0 +1,255 @@
+{
+ "title": "Corner Shop",
+ "theme": {
+  "accent": "#0f766e",
+  "mode": "light",
+  "radius": "lg",
+  "font": "rounded",
+  "logo": "CS",
+  "subtitle": "Local goods"
+ },
+ "nav": "tabs",
+ "menu": [
+  "browse",
+  "cart",
+  "orders"
+ ],
+ "home": "browse",
+ "data": {
+  "cart": {
+   "action": "my_cart"
+  }
+ },
+ "pages": {
+  "browse": {
+   "title": "Browse",
+   "icon": "🛍️",
+   "data": {
+    "products": {
+     "action": "catalog",
+     "args": {
+      "q": "$input.q"
+     }
+    }
+   },
+   "root": {
+    "type": "column",
+    "children": [
+     {
+      "type": "input",
+      "name": "q",
+      "input": "search",
+      "placeholder": "Search products"
+     },
+     {
+      "type": "cards",
+      "rows": "products",
+      "title": "name",
+      "image": "photo",
+      "value": {
+       "field": "price",
+       "format": "currency"
+      },
+      "columns": 3,
+      "row_open": {
+       "page": "product",
+       "args": {
+        "id": "$row.id"
+       }
+      },
+      "row_actions": [
+       {
+        "label": "Add to cart",
+        "action": "add_to_cart",
+        "args": {
+         "product_id": "$row.id",
+         "quantity": 1
+        },
+        "kind": "primary"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "product": {
+   "title": "Product",
+   "params": [
+    "id"
+   ],
+   "data": {
+    "one": {
+     "action": "get_product",
+     "args": {
+      "id": "$param.id"
+     }
+    }
+   },
+   "root": {
+    "type": "detail",
+    "rows": "one",
+    "title": "name",
+    "image": "photo",
+    "fields": [
+     {
+      "field": "price",
+      "format": "currency"
+     },
+     {
+      "field": "stock",
+      "format": "number"
+     }
+    ],
+    "row_actions": [
+     {
+      "label": "Add to cart",
+      "action": "add_to_cart",
+      "args": {
+       "product_id": "$row.id",
+       "quantity": 1
+      }
+     }
+    ]
+   }
+  },
+  "cart": {
+   "title": "Cart",
+   "icon": "🛒",
+   "root": {
+    "type": "column",
+    "children": [
+     {
+      "type": "table",
+      "rows": "cart",
+      "columns": [
+       {
+        "field": "name"
+       },
+       {
+        "field": "quantity",
+        "format": "number"
+       },
+       {
+        "field": "line_total",
+        "format": "currency"
+       }
+      ],
+      "row_actions": [
+       {
+        "label": "Remove",
+        "action": "remove_from_cart",
+        "args": {
+         "id": "$row.id"
+        }
+       }
+      ]
+     },
+     {
+      "type": "stat",
+      "label": "Total",
+      "rows": "cart",
+      "agg": "sum",
+      "field": "line_total",
+      "format": "currency",
+      "size": "lg"
+     },
+     {
+      "type": "button",
+      "label": "Check out",
+      "action": "checkout",
+      "open": "order",
+      "open_args": {
+       "id": "$result.id"
+      },
+      "width": "full"
+     }
+    ]
+   }
+  },
+  "orders": {
+   "title": "Orders",
+   "icon": "📦",
+   "data": {
+    "orders": {
+     "action": "my_orders"
+    }
+   },
+   "root": {
+    "type": "table",
+    "rows": "orders",
+    "columns": [
+     {
+      "field": "placed_at",
+      "format": "datetime"
+     },
+     {
+      "field": "total",
+      "format": "currency"
+     },
+     {
+      "field": "status",
+      "badge": true
+     }
+    ],
+    "row_open": {
+     "page": "order",
+     "args": {
+      "id": "$row.id"
+     }
+    }
+   }
+  },
+  "order": {
+   "title": "Order",
+   "params": [
+    "id"
+   ],
+   "data": {
+    "order": {
+     "action": "get_order",
+     "args": {
+      "id": "$param.id"
+     }
+    },
+    "lines": {
+     "action": "order_lines",
+     "args": {
+      "order_id": "$param.id"
+     }
+    }
+   },
+   "root": {
+    "type": "column",
+    "children": [
+     {
+      "type": "steps",
+      "rows": "order",
+      "field": "status",
+      "steps": [
+       "placed",
+       "paid",
+       "shipped",
+       "delivered"
+      ]
+     },
+     {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+       {
+        "field": "name"
+       },
+       {
+        "field": "quantity"
+       },
+       {
+        "field": "total",
+        "format": "currency"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}
