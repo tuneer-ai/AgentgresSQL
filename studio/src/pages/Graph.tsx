@@ -9,7 +9,7 @@ import { Empty, ErrorBox, PageHead, Seg, Spinner, ago, go, useQuery } from '../u
  */
 type Node = { node_id: string; kind: string; ref: string; name: string; props?: Record<string, any>; degree?: number };
 type Edge = Node & { depth: number; edge_id: string; src: string; rel: string; dst: string; confidence: number; source_run_id?: string;
-  valid_from: string; valid_to?: string | null };
+  valid_from: string; valid_to?: string | null; noticed?: boolean };
 
 const KIND: Record<string, { label: string; color: string; Icon: typeof Brain }> = {
   entity: { label: 'Entity', color: '#7c6cf2', Icon: Lightbulb }, fact: { label: 'Fact', color: '#a78bfa', Icon: Brain },
@@ -21,7 +21,7 @@ const KIND: Record<string, { label: string; color: string; Icon: typeof Brain }>
 const kindOf = (k: string) => KIND[k] ?? { label: k, color: '#94a3b8', Icon: Database };
 const REL: Record<string, string> = { in_thread: 'in conversation', subrun_of: 'sub-run of', step_of: 'step of', called: 'called', delegated_to: 'delegated to',
   wrote: 'wrote', asserted: 'asserted', about: 'about', made: 'made', reused: 'reused', attached_to: 'attached to',
-  decided: 'decided', informed_by: 'informed by', mentions: 'mentions', same_as: 'same as' };
+  decided: 'decided', informed_by: 'informed by', mentions: 'mentions', same_as: 'same as', learned: 'learned about' };
 type Why = { decision_id: string; decision: string; what: string; decided_by: string | null; made_at: string;
   informed_by: string | null; informed_kind: string | null; seq: number | null; detail: string | null };
 const relText = (r: string) => REL[r] ?? r.replace(/_/g, ' ');
@@ -42,7 +42,7 @@ export function Graph({ id, depth }: { id?: string; depth?: string }) {
   const [q, setQ] = useState('');
   const found = useQuery<Node[]>(q.trim().length >= 2 ? 'graph_search' : null, { q: q.trim() });
   return <div className="page graph-page">
-    <PageHead title="Context graph" sub="What your agents did and learned, connected: conversations, runs, steps, tools, files, and the facts they established, each traced to where it came from." />
+    <PageHead title="Context graph" sub="What your agents know and what they made, connected: the things they learned about and how those relate, the files they made, and the runs and conversations each came from. Dashed lines were noticed in their work but not confirmed. Show activity to see how a run worked, step by step." />
     <div className="graph-search">
       <Search size={16} />
       <input autoFocus={!id} placeholder="Search for an entity, a file, a tool, an agent…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -52,8 +52,30 @@ export function Graph({ id, depth }: { id?: string; depth?: string }) {
         : !found.data?.length ? <div className="muted small">Nothing by that name.</div>
         : found.data.map((n) => <NodeChip key={n.node_id} n={n} onClick={() => { setQ(''); go(`graph/${n.node_id}`); }} extra={n.degree ? `${n.degree}` : undefined} />)}
     </div>}
-    {id ? <Explore id={id} depth={depth === '2' || depth === '3' ? depth : '1'} /> : !q && <Empty title="Start from anything">
-      Search above, or open a run and choose Show in graph. Facts your agents remember become entities here, linked to the step that learned them.</Empty>}
+    {id ? <Explore id={id} depth={depth === '2' || depth === '3' ? depth : '1'} /> : !q && <Overview />}
+  </div>;
+}
+
+/** Where to start: the things your agents know most about, what they learned lately, what they made lately. */
+function Overview() {
+  const o = useQuery<{ entities: Node[]; facts: { fact_id: string; line: string; valid_from: string; node_id: string | null }[]; files: Node[] }>('graph_overview', {});
+  if (o.loading && !o.data) return <Spinner />;
+  if (o.error) return <ErrorBox error={o.error} />;
+  const { entities, facts, files } = o.data!;
+  if (!entities.length && !facts.length && !files.length) return <Empty title="Nothing here yet">
+    When your agents remember facts, notice things in their work, or make files, they show up here, connected. Open a run and choose Show in graph to see what it made and learned.</Empty>;
+  return <div className="graph-overview">
+    <section><h3>Most connected</h3><div className="muted small">The things your agents know most about.</div>
+      <div className="graph-chips">{entities.map((n) => <NodeChip key={n.node_id} n={n} onClick={() => go(`graph/${n.node_id}/2`)} extra={n.degree ? `${n.degree}` : undefined} />)}</div>
+      {!entities.length && <div className="muted small">None yet.</div>}</section>
+    <section><h3>Learned lately</h3>
+      <ul className="graph-facts">{facts.map((f) => <li key={f.fact_id}>
+        {f.node_id ? <button className="link-btn" onClick={() => go(`graph/${f.node_id}/2`)}>{f.line}</button> : f.line}
+        <span className="muted small"> · {ago(f.valid_from)}</span></li>)}</ul>
+      {!facts.length && <div className="muted small">No facts yet.</div>}</section>
+    <section><h3>Made lately</h3>
+      <div className="graph-chips">{files.map((n) => <NodeChip key={n.node_id} n={n} onClick={() => go(`graph/${n.node_id}`)} />)}</div>
+      {!files.length && <div className="muted small">No files yet.</div>}</section>
   </div>;
 }
 
@@ -69,13 +91,16 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
   // the depth is in the address (graph/<node>/2), so a view can be shared
   const setDepth = (d: '1' | '2' | '3') => go(`graph/${id}${d === '1' ? '' : `/${d}`}`);
   const [at, setAt] = useState('');
+  const [activity, setActivity] = useState(false);   // the knowledge view by default; activity shows every step
   // a node by its id, or by kind:ref (graph/run:<run_id>, from a run's page)
   const m = /^(thread|run|step|tool|skill|agent|file|fact|entity|decision):(.+)$/.exec(id);
-  const g = useQuery<{ node: Node; neighbors: Edge[]; lineage: (Node & { depth: number; rel: string | null })[]; why?: Why[] }>('graph_node',
-    { ...(m ? { kind: m[1], ref: m[2] } : { id }), depth, at: at ? new Date(at).toISOString() : undefined });
+  const g = useQuery<{ node: Node & { label?: string }; center: Node; view: 'knowledge' | 'activity'; neighbors: Edge[];
+    lineage: (Node & { depth: number; rel: string | null })[]; why?: Why[] }>('graph_node',
+    { ...(m ? { kind: m[1], ref: m[2] } : { id }), depth, at: at ? new Date(at).toISOString() : undefined, view: activity ? 'activity' : 'knowledge' });
   if (g.loading && !g.data) return <Spinner />;
   if (g.error) return <ErrorBox error={g.error} />;
-  const { node, neighbors, lineage, why = [] } = g.data!;
+  const { node, center, view, neighbors, lineage, why = [] } = g.data!;
+  const elsewhere = center && center.node_id !== node.node_id;
   // one entry per decision, with what informed it
   const decisions = [...why.reduce((m, w) => {
     const d = m.get(w.decision_id) ?? { ...w, inputs: [] as Why[] };
@@ -86,7 +111,8 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
   return <div className="graph-explore">
     <div className="graph-head">
       <k.Icon size={20} color={k.color} />
-      <div><div className="graph-head-kind" style={{ color: k.color }}>{k.label}</div><h2>{node.name}</h2></div>
+      <div><div className="graph-head-kind" style={{ color: k.color }}>{k.label}</div><h2>{node.label ?? node.name}</h2>
+        {elsewhere && view === 'knowledge' && <div className="muted small">Shown with what it belongs to: <NodeChip n={center} onClick={() => go(`graph/${center.node_id}`)} /></div>}</div>
       <div className="spacer" />
       {src && <button className="btn" onClick={() => go(src)}>Open</button>}
     </div>
@@ -96,8 +122,15 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
       <span className="muted small" style={{ marginLeft: 12 }}>As of</span>
       <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
       {at && <button className="btn ghost small" onClick={() => setAt('')}>Now</button>}
+      <div className="spacer" />
+      <label className="graph-toggle" title="Every step, tool and decision of the runs, not only what they knew and made">
+        <input type="checkbox" checked={activity || view === 'activity'} disabled={view === 'activity' && !activity} onChange={(e) => setActivity(e.target.checked)} /> Show activity
+      </label>
     </div>
-    {neighbors.length ? <Radial center={node} edges={neighbors} /> : <div className="muted" style={{ padding: 24 }}>No connections{at ? ' at that time' : ''}.</div>}
+    {neighbors.length ? <Radial center={view === 'knowledge' ? center : node} edges={neighbors} />
+      : <div className="muted" style={{ padding: 24 }}>{view === 'knowledge' && !at
+          ? <>Nothing known or made around it yet. <button className="link-btn" onClick={() => setActivity(true)}>Show activity</button> to see how its run worked.</>
+          : `No connections${at ? ' at that time' : ''}.`}</div>}
     <div className="graph-cols">
       <section>
         <h3>Connections</h3>
@@ -157,12 +190,18 @@ function Radial({ center, edges }: { center: Node; edges: Edge[] }) {
   }, [center.node_id, edges]);
   const label = (s: string) => s.length > 26 ? s.slice(0, 25) + '…' : s;
   return <svg className="graph-radial" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`The neighborhood of ${center.name}`}>
+    <defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" className="graph-arrow" /></marker></defs>
     {edges.map((e) => {
       const a = layout.get(e.src), b = layout.get(e.dst);
       if (!a || !b) return null;
+      // stop the line at the node's edge, so the arrow shows which way it points
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, rb = (e.dst === center.node_id ? 13 : 8) + 3;
+      const ex = b.x - (dx / len) * rb, ey = b.y - (dy / len) * rb;
       return <g key={e.edge_id}>
-        <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} className={`graph-edge ${e.valid_to ? 'closed' : ''}`} />
-        {edges.length <= 40 && <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 3} className="graph-edge-label">{relText(e.rel)}</text>}
+        <line x1={a.x} y1={a.y} x2={ex} y2={ey} className={`graph-edge ${e.valid_to ? 'closed' : ''} ${e.noticed ? 'unsure' : ''}`} markerEnd="url(#graph-arrow)" />
+        {edges.length <= 60 && <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 3} className="graph-edge-label" textAnchor="middle">{relText(e.rel)}</text>}
+        <title>{`${relText(e.rel)}${e.noticed ? ` (noticed in the work, unconfirmed: ${Math.round(e.confidence * 100)}% sure)` : ''}`}</title>
       </g>;
     })}
     {[center as Node, ...edges].map((n) => {

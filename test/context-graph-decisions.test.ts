@@ -97,7 +97,7 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     expect(run.status).toBe('succeeded');
     const file = (await rows(`SELECT n.node_id FROM memory.nodes n WHERE n.kind = 'file' AND n.name = 'outputs/report.md'`))[0].node_id;
     const why = await rows(`SELECT * FROM memory.why($1)`, [file]);
-    expect(why[0].decision).toBe('called write_file');
+    expect(why[0].decision).toBe('wrote outputs/report.md');
     expect(why.map((w: any) => w.informed_by)).toEqual(expect.arrayContaining([expect.stringMatching(/^ask_user/), expect.stringMatching(/^update_plan/)]));
     expect(why.find((w: any) => /^ask_user/.test(w.informed_by)).detail).toMatch(/The West, please/);
     const answer = (await rows(`SELECT name, props FROM memory.nodes WHERE kind = 'decision' AND props->>'what' = 'answer'`))[0];

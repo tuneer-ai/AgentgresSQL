@@ -216,6 +216,26 @@ A **Graph** view: search for a node, see its neighborhood drawn as a diagram (me
 depth and time, and open any node's source (a run's trace, a file, a fact's step). From a run's trace, "Show in
 graph" opens the run's node.
 
+As built:
+
+- **The knowledge view (default)** shows what agents know and made, not how they worked (`memory.graph_view`,
+  breadth-first over `memory.view_edges`):
+  - between entities: stated facts, relations extraction noticed (drawn dashed, "unconfirmed"), and `same_as`;
+  - a run `made` a file, `learned` about an entity (a fact one of its steps stated), and `mentions` one;
+  - a run is `in_thread` of a conversation or under another run; a file is attached to a conversation or mentions
+    an entity.
+
+  Steps are folded into their run. Tools, skills, agents, decisions and fact nodes aren't drawn: a fact is its edge.
+  Runs are labeled by their goal and conversations by their title (`memory.node_label`).
+- **Centering.** Opening a step or decision centers the view on its run, and a fact on its subject
+  (`memory.view_center`); the page says what it's shown with. A tool, skill or agent has only the activity view.
+- **Show activity** draws every step, tool and decision, as `memory.neighbors` sees them, except `informed_by`: what
+  informed a decision is read as text in **Why** (`memory.why`), never drawn. Decisions say what they acted on
+  ("wrote outputs/docs/billing.md", "edited …", "ran Python, saving …", "remembered Billing Service — owner").
+- **Lines.** Lines have arrows (subject to object, maker to made) and their relation as a label, up to 60 lines.
+- **Where to start.** With nothing chosen, the page shows the most connected entities, the latest facts (each opens
+  its subject) and the latest files (`memory.graph_overview`).
+
 ## 11. Governance
 
 - Tenant: every node and edge has `tenant_id`; the query functions read only the caller's tenant unless trusted.

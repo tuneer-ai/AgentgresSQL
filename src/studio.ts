@@ -275,14 +275,28 @@ export const QUERIES: Record<string, Handler> = {
     if (!node) throw new HttpError(404, 'not in the graph (or not yours to see)');
     const depth = Math.min(Math.max(Number(a.depth ?? 1) || 1, 1), 3);
     const at = a.at ? String(a.at) : null;
-    const neighbors = await rows(c, `SELECT depth, edge_id, src, rel, dst, node_id, kind, ref, name, props, confidence, source_run_id,
-        valid_from, valid_to FROM memory.neighbors($1, $2, NULL, 'both', $3::timestamptz, 150)`, [id, depth, at]);
-    const lineage = await rows(c, `SELECT depth, rel, node_id, kind, ref, name FROM memory.lineage($1, 6)`, [id]);
+    // the knowledge view (default): what's known and made around the node, steps folded into their runs; centered
+    // on the run for a step or decision, on the subject for a fact. The activity view: every step, tool and
+    // decision, without "informed by" (read in why). Tools, skills and agents have only the activity view.
+    const centerId = a.view === 'activity' ? null : (await rows(c, `SELECT memory.view_center($1) AS id`, [id]))[0]?.id;
+    const view = centerId ? 'knowledge' : 'activity';
+    const center = (await rows(c, `SELECT node_id, kind, ref, name, props, memory.node_label(n) AS label FROM memory.nodes n WHERE n.node_id = $1`,
+      [view === 'knowledge' ? centerId : id]))[0];
+    const neighbors = view === 'knowledge'
+      ? await rows(c, `SELECT depth, edge_id, src, rel, dst, node_id, kind, ref, name, props, confidence, source_run_id, valid_from, valid_to
+          , noticed FROM memory.graph_view($1, $2, $3::timestamptz, 80)`, [centerId, depth, at])
+      : await rows(c, `SELECT g.depth, g.edge_id, g.src, g.rel, g.dst, g.node_id, g.kind, g.ref, memory.node_label(n) AS name, g.props, g.confidence,
+          g.source_run_id, g.valid_from, g.valid_to, false AS noticed
+          FROM memory.neighbors($1, $2, NULL, 'both', $3::timestamptz, 120, ARRAY['informed_by']) g JOIN memory.nodes n ON n.node_id = g.node_id`, [id, depth, at]);
+    const lineage = await rows(c, `SELECT l.depth, l.rel, l.node_id, l.kind, l.ref, memory.node_label(n) AS name FROM memory.lineage($1, 6) WITH ORDINALITY l
+        JOIN memory.nodes n ON n.node_id = l.node_id ORDER BY l.ordinality`, [id]);
     // why it was done: the decisions behind a step, file, fact, run or decision, and what informed each
     const why = ['step', 'file', 'fact', 'run', 'decision'].includes(node.kind)
       ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail FROM memory.why($1, 20)`, [id]) : [];
-    return { node, neighbors, lineage, why };
+    return { node: { ...node, label: (await rows(c, `SELECT memory.node_label(n) AS l FROM memory.nodes n WHERE n.node_id = $1`, [id]))[0]?.l ?? node.name },
+             center: { ...center, name: center.label ?? center.name }, view, neighbors, lineage, why };
   },
+  graph_overview: async (_a, c) => (await rows(c, `SELECT memory.graph_overview(12) AS o`))[0].o,
   run_files: async (a, c) => {
     const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws
       FROM agentsql.runs WHERE ${T} AND run_id = $1`, [req(a, 'id')]))[0];
