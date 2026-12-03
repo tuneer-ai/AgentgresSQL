@@ -1,14 +1,14 @@
 # Built-in tools and skills: gap analysis
 
-*Nov 23, 2026. Compares what an AgentSQL agent can use out of the box with the tool set of a general-purpose assistant (Claude in claude.ai, Nov 2026). Based on the code at `ec6c66f`.*
+*Nov 23, 2026. Compares what an Agentgres agent can use out of the box with the tool set of a general-purpose assistant (Claude in claude.ai, Nov 2026). Based on the code at `ec6c66f`.*
 
 ## How to read this
 
-The reference list mixes three layers. They don't map onto AgentSQL the same way:
+The reference list mixes three layers. They don't map onto Agentgres the same way:
 
 1. **Tools the agent calls itself** (shell, files, web, memory, subagents, questions). Comparable.
-2. **The host app's display surfaces** (artifacts, widgets, charts, file cards, the task-list panel). In AgentSQL these belong to whoever builds the app on top, or to AgentSQL Studio. Mostly not applicable.
-3. **Skills** (packaged instructions). Comparable. AgentSQL supports the same Agent Skills format.
+2. **The host app's display surfaces** (artifacts, widgets, charts, file cards, the task-list panel). In Agentgres these belong to whoever builds the app on top, or to Agentgres Studio. Mostly not applicable.
+3. **Skills** (packaged instructions). Comparable. Agentgres supports the same Agent Skills format.
 
 Status key:
 - **Have**: built in and works without setup.
@@ -17,7 +17,7 @@ Status key:
 - **Missing**: no reasonable way today.
 - **N/A**: belongs to the host app, not the runtime.
 
-## What AgentSQL ships today
+## What Agentgres ships today
 
 **Built-in tools (4):**
 - `ask_user`: a question with optional suggested answers. The run waits without using compute.
@@ -38,7 +38,7 @@ Status key:
 
 ## Gap table
 
-| Reference capability | AgentSQL status | What exists / what's missing | Priority |
+| Reference capability | Agentgres status | What exists / what's missing | Priority |
 |---|---|---|---|
 | **Shell with Python, Node, data/document tools, package installs** | Partial | Code tools run JavaScript or Python in a locked sandbox: standard library only, no packages, no network, no shell, nothing kept between calls. Missing: data libraries (pandas, numpy, openpyxl, pypdf), a file workspace that lasts through the run, and an optional heavier sandbox (container or microVM) for real shell work. | **High** |
 | **Read / write / edit files** (incl. images, PDFs) | Missing | No file store for a run. Agents can't take in an uploaded file, read a PDF or image, or edit a document. Needs a per-run file workspace and readers for PDF, image and Office files. | **High** |
@@ -47,7 +47,7 @@ Status key:
 | **Image search** | N/A / bring your own | Low value for back-office agents. | Low |
 | **Search past conversations** | Partial | Conversations are stored and queryable in SQL, but agents have no built-in tool to search them. You'd write a SQL tool yourself. A built-in limited to what the invoker may see is small to add. | Medium |
 | **Memory: read, write, edit** | Partial, and a different model | Plans are learned and recalled **automatically**. Facts are extracted and stored, but **agents never see them**: they aren't put into prompts and there's no tool to look them up. Agents also can't save something deliberately ("remember that this customer prefers email"). Needs `recall` and `remember` built-ins, with the same personal-data and secrets checks that stored facts already go through. | **High** |
-| **Artifacts / typed documents / dashboards** | N/A | The host app's job. AgentSQL checks outputs against a schema. Studio shows runs, not deliverables. | Low |
+| **Artifacts / typed documents / dashboards** | N/A | The host app's job. Agentgres checks outputs against a schema. Studio shows runs, not deliverables. | Low |
 | **Inline charts, diagrams, widgets** | N/A | Host app's job. | Low |
 | **Connected apps (e.g. Google Drive)** | Bring your own | Any MCP server can be registered, but there's no catalog of ready connectors and no way to act **as the user** with their own sign-in (per-user OAuth). Every connector runs with one shared credential. Same root cause as the identity gap in the differentiation doc. | **High** (enterprise) |
 | **Browser control** | Bring your own | Possible with a browser MCP server (e.g. Playwright). No built-in. | Low–Medium |
@@ -63,7 +63,7 @@ Status key:
 | **Skill: skill creation** | Partial, **ahead in one way** | Skills can be drafted from learned plans (memory → skill). That's something the reference list doesn't do. There's no guided skill-writing skill for authors. | Low |
 | **Skills: plugin authoring, Google Workspace editing** | Missing | Depends on connectors with per-user sign-in. | Low |
 
-## What AgentSQL has that the reference list doesn't
+## What Agentgres has that the reference list doesn't
 
 None of these show up as tools in the reference list, because a chat assistant isn't held to them:
 - a decision before every tool call
@@ -88,4 +88,4 @@ Every gap below should be closed **as a declared tool**, so it goes through thos
 7. **Tool search** for agents with large tool sets.
 8. **Non-blocking progress messages.**
 
-Leave out: image search, widgets, artifacts, charts, computer use. Those belong to the app built on AgentSQL, not to the runtime.
+Leave out: image search, widgets, artifacts, charts, computer use. Those belong to the app built on Agentgres, not to the runtime.

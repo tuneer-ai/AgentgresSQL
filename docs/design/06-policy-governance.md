@@ -179,6 +179,6 @@ WHERE a.policy_name = 'refund_cap' AND a.status = 'approved'
 - Exports: outbox → Iceberg for long-term retention and SIEM integration.
 
 ## 13. Limits of enforcement (stated plainly)
-- Policies govern what AgentSQL can see: the tool, its declared arguments and recorded history. A tool whose real effect exceeds its declared arguments (e.g., a "send_email" that also changes CRM records) cannot be fully governed. Mitigation: narrow tools, declared side effects, idempotency, and review of tool definitions as part of change control.
+- Policies govern what Agentgres can see: the tool, its declared arguments and recorded history. A tool whose real effect exceeds its declared arguments (e.g., a "send_email" that also changes CRM records) cannot be fully governed. Mitigation: narrow tools, declared side effects, idempotency, and review of tool definitions as part of change control.
 - Model outputs inside `thought` are recorded but not policy-gated (they cause no side effects).
 - Compromised executor hosts can call external APIs directly with any credentials they hold. Mitigation: executors fetch scoped credentials per step from a broker that checks the step is `allowed` (optional hardened mode).

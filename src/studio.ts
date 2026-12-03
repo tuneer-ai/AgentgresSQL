@@ -264,7 +264,7 @@ export const QUERIES: Record<string, Handler> = {
       (SELECT left(m.content, 160) FROM agentsql.messages m WHERE m.thread_id = t.thread_id ORDER BY m.seq DESC LIMIT 1) AS last_message,
       (SELECT count(*)::int FROM agentsql.messages m WHERE m.thread_id = t.thread_id) AS messages
     FROM agentsql.threads t WHERE t.${T} ORDER BY t.updated_at DESC LIMIT 100`),
-  // Files a run wrote: a workspace table if the database has one (Atlas's workspace.files), else the
+  // Files a run wrote: a workspace table if the database has one (Pingu's workspace.files), else the
   // latest content each committed write step passed (args with a path and a content).
   // the context graph (docs/design/19-context-graph.md): a node and its neighborhood, search, and lineage; the SQL
   // functions apply the caller's tenant and run access
@@ -388,6 +388,28 @@ export const QUERIES: Record<string, Handler> = {
         tools: (b.tools ?? []).map((x: any) => ({ name: x.name, kind: x.kind })), skills: (b.skills ?? []).map((x: any) => x.name),
         policies: (b.policies ?? []).length, has_setup: !!b.setup_sql };
     });
+  },
+  // Installed templates with a newer version shipped in this Studio (a new version of Pingu): a template counts as
+  // installed when its main agent exists; it's out of date when the last import recorded another fingerprint, or
+  // none (installed before versions were recorded).
+  template_updates: async (_a, c) => {
+    const dir = c.opts.staticDir ?? studioDir();
+    const tdir = dir ? path.join(dir, 'templates') : undefined;
+    if (!tdir || !fs.existsSync(tdir)) return [];
+    const out: any[] = [];
+    for (const f of fs.readdirSync(tdir).filter((f) => f.endsWith('.json'))) {
+      const b = JSON.parse(fs.readFileSync(path.join(tdir, f), 'utf8'));
+      if (!b.fingerprint || !b.agents?.length) continue;
+      const main = b.agents[b.agents.length - 1].name;
+      const r = (await rows(c, `SELECT a.version, a.model,
+          (SELECT row_to_json(i) FROM (SELECT fingerprint, released, installed_at FROM agentsql.bundle_installs
+            WHERE tenant_id = agentsql.tenant() AND name = $2 ORDER BY installed_at DESC LIMIT 1) i) AS installed
+        FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = $1 AND a.is_current`, [main, b.name]))[0];
+      if (!r || r.installed?.fingerprint === b.fingerprint) continue;
+      out.push({ file: f, name: b.name, agent: main, model: r.model, released: b.released ?? null,
+        installed_released: r.installed?.released ?? null, installed_at: r.installed?.installed_at ?? null, fingerprint: b.fingerprint });
+    }
+    return out;
   },
   template: async (a, c) => {
     const dir = c.opts.staticDir ?? studioDir();
@@ -545,12 +567,24 @@ export const ACTIONS: Record<string, Handler> = {
   import_sql: async (a, c) => {
     const sql = String(req(a, 'sql'));
     const native = usesNativeSql(sql);
-    if (native && !c.opts.consoleDb) throw new HttpError(400, 'this script uses AgentSQL statements (CREATE AGENT …): start the studio with --proxy, or export it as SQL');
+    if (native && !c.opts.consoleDb) throw new HttpError(400, 'this script uses Agentgres statements (CREATE AGENT …): start the studio with --proxy, or export it as SQL');
     const db = native ? c.opts.consoleDb! : c.client.db;
     try { await db.exec(sql); }
     catch (e: any) { throw new HttpError(400, `the script failed and was rolled back: ${String(e.message).replace(/^error: /, '')}`); }
     const agents = /^-- Agents: (.*?)\. Exported/m.exec(sql)?.[1]?.split(', ').filter(Boolean) ?? [];
     return { ok: true, native, agents };
+  },
+  // Update an installed template to the version this Studio ships: import it again (new versions of its agents,
+  // tools and policies; its setup SQL, which is safe to run again), on the model its main agent uses now.
+  update_template: async (a, c) => {
+    const dir = c.opts.staticDir ?? studioDir();
+    const file = dir ? path.join(dir, 'templates', path.basename(String(req(a, 'file')))) : '';
+    if (!file || !fs.existsSync(file)) throw new HttpError(404, 'template not found');
+    const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const main = b.agents?.[b.agents.length - 1]?.name;
+    const model = main ? (await rows(c, `SELECT model FROM agentsql.agents WHERE tenant_id = agentsql.tenant() AND name = $1 AND is_current`, [main]))[0]?.model : undefined;
+    try { return await importBundle(c.client, b, { model: model ?? undefined }); }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
   },
   import_bundle: async (a, c) => {
     try { return await importBundle(c.client, req(a, 'bundle'), { overwrite: !!a.overwrite, runSetup: a.run_setup !== false, model: a.model || undefined }); }

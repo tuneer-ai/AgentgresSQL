@@ -1,11 +1,11 @@
 # 03 — Language and Grammar
 
-AgentSQL has **two surfaces over one semantics**:
+Agentgres has **two surfaces over one semantics**:
 
 | Level | Surface | Ships | Works on |
 |---|---|---|---|
 | **L1** | SQL functions in `agentsql.*` / `memory.*` (plain Postgres) | MVP | PGlite, any Postgres, managed services that restrict extensions |
-| **L2** | Native statements (`CREATE AGENT`, `RUN`, …) | Later | AgentSQL front end (proxy/CLI that rewrites L2 to L1), optional parser extension |
+| **L2** | Native statements (`CREATE AGENT`, `RUN`, …) | Later | Agentgres front end (proxy/CLI that rewrites L2 to L1), optional parser extension |
 
 **Rule:** every L2 statement MUST have an exact L1 equivalent. L2 is syntax sugar; behaviour is defined by L1.
 
@@ -22,7 +22,7 @@ AgentSQL has **two surfaces over one semantics**:
 ## 2. Type system for tool parameters and outputs
 Tool parameters and agent outputs use a small type set that maps to both Postgres types and JSON Schema (sent to the model):
 
-| AgentSQL type | Postgres | JSON Schema |
+| Agentgres type | Postgres | JSON Schema |
 |---|---|---|
 | `TEXT` | `text` | `string` |
 | `INT` / `BIGINT` | `integer` / `bigint` | `integer` |

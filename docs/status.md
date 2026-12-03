@@ -87,7 +87,7 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Extraction eval set | ✅ 6 cases in `evals/extraction/cases.json`; `agentsql memory eval-extraction` |
 | Reuse-rate and cost-per-success chart on a fixed workload | ✅ `npm run bench:memory` → [memory-benchmark.md](memory-benchmark.md) (scripted model; real-model run not done yet) |
 | pgvector / model embeddings | ✅ executors embed facts, plans and messages with an embedding model (local by default; Ollama, OpenAI-compatible, Bedrock); pgvector when the database has it. Without a model, the 128-dim hashing embedding |
-| Facts used by agents during runs | Through SQL tools (Atlas's `recall` and `remember`); no built-in recall step |
+| Facts used by agents during runs | ✅ at the start of a run, what's known that bears on the task (agent option `context_graph`), and through SQL tools (Pingu's `recall`, `remember`, `explore_context`) |
 | Log-mining agent for external events | ❌ |
 | Memory as a separate service | ❌ Phase 5 |
 
@@ -99,7 +99,8 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Live events over LISTEN/NOTIFY (message, step, run, delta) | ✅ PGlite and Postgres; `client.subscribe` |
 | Streamed replies | ✅ Anthropic (`stream: true`) and Bedrock (`ConverseStream`), tested with recorded streams; batched NOTIFY, not stored |
 | `agentsql chat` (terminal) and `agentsql chat --demo` | ✅ |
-| HTTP gateway with Server-Sent Events (`agentsql serve`) | ✅ one bearer token, one tenant per gateway |
+| HTTP gateway with Server-Sent Events (`agentsql serve`): the `/v1` REST API for conversations, answers and approvals | ✅ one bearer token, one tenant per gateway |
+| REST endpoints beyond conversations (runs, files, memory, graph), OpenAPI spec, per-user identity in the gateway | ❌ next |
 | Web chat page | ✅ in Studio |
 | Per-user auth, waits for time/events, scheduled runs | ❌ |
 
@@ -109,7 +110,8 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Owners, principals, `GRANT`/`REVOKE` with grant option and `CASCADE`, `WITH TOOLS` bundles | ✅ `agentsql.grant_privilege`, `revoke_privilege`; native statements in the proxy; `agentsql grant/revoke/access` |
 | Caller rights in the gate, `RUN AS OWNER`, `APPROVE` / `APPROVE PLAN` | ✅ |
 | Security mode per tenant (`open` by default, `enforced`) | ✅ `agentsql.set_security_mode` |
-| Groups, sign-in per person, lockdown (database roles, row-level security), signed tool authorizations | ❌ managed version |
+| Groups | The hook (`agentsql.principal_groups()`) is used by grants and by group memory; the directory that fills it is in the managed version |
+| Sign-in per person, lockdown (database roles, row-level security), signed tool authorizations | ❌ managed version |
 
 ## Agents that make things
 | Item | Status |
@@ -121,14 +123,41 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 ## Studio
 | Item | Status |
 |---|---|
-| Web console: chat, inbox (approvals, questions), feed, agents, tools, skills, runs, memory, evals, policies, SQL console, usage, templates, export/import | ✅ [studio.md](studio.md) |
+| Web console: chat, inbox (approvals, questions), feed, agents, tools, skills, runs, memory, context graph, evals, policies, SQL console, usage, templates, export/import | ✅ [studio.md](studio.md) |
+| "A new version of Pingu is available": shipped templates compared with what's installed (`agentsql.bundle_installs`), one-click update on the model in use | ✅ |
+| Previews of Word and PowerPoint files, media and PDFs; files served with byte ranges | ✅ |
 
-## AgentSQL Apps, phase A (docs/design/18-apps.md)
+## Context graph (docs/design/19-context-graph.md)
+| Item | Status |
+|---|---|
+| Structural graph written by triggers: threads, runs, steps, tools, files, facts, agents; provenance and validity on every edge; as-of queries, `neighbors`, `path`, `lineage` | ✅ phase 1 |
+| Entities resolved by embeddings (`same_as`), uncertain pairs checked by a model, `alias_entity` / `unalias_entity` | ✅ phase 2 |
+| `memory.context`: what's known that bears on a question; given to runs at their start (`context_graph`); Pingu's `explore_context` | ✅ phase 2 |
+| Decisions (actions, policy outcomes, approvals, answers, plan changes) with what informed them; `memory.why` | ✅ phase 3 |
+| Background extraction of entities and relations from finished runs (`graph_extraction`), below full confidence | ✅ phase 3 |
+| Studio: knowledge view by default, activity view, Why panel, starting page | ✅ |
+
+## Personal, group and shared memory
+| Item | Status |
+|---|---|
+| Owners on facts and graph edges: a person, a group, or shared; every read is "shared, mine or my groups'" | ✅ |
+| Supersession per owner; clashes shown and labelled, the more specific first | ✅ |
+| Sharing step by step (`share_fact`, `share_edge`); Pingu's `remember` (personal by default), `share_memory` | ✅ |
+| What extraction notices is the run invoker's; names visible only to those who see something about them | ✅ |
+| An organization layer shared across agents' memory scopes | ❌ later |
+
+## Files
+| Item | Status |
+|---|---|
+| A workspace per conversation; attachments under `uploads/` (never changed), everything agents make under `outputs/`, names that never overwrite an earlier message's file | ✅ Pingu |
+| Large files in a file store: a folder or S3 (`AGENTSQL_FILE_STORE`), content-addressed; 1 GB a file, 10 GB a workspace | ✅ |
+
+## Agentgres Apps, phase A (docs/design/18-apps.md)
 | Item | Status |
 |---|---|
 | Entities: tables with row-level security from a definition (fixed types, checked conditions), versions that add columns | ✅ [apps.md](apps.md) |
 | Entity tools run as `agentsql_app` for the run's caller and tenant; SQL tools bound to an entity, with `ensures` | ✅ |
-| Actions: operations AgentSQL writes the SQL for (insert, update, delete, get, list), `REQUIRES` and `APPROVAL` as policies | ✅ |
+| Actions: operations Agentgres writes the SQL for (insert, update, delete, get, list), `REQUIRES` and `APPROVAL` as policies | ✅ |
 | Native SQL: `CREATE ENTITY`, `CREATE ACTION`, grants on entities | ✅ |
 | Agents defining apps (`build_apps`: `define_entity`, `define_action`) | ✅ |
 | Surfaces: specs over actions, checked on save; versions, pinning, drafts; `define_surface` for agents | ✅ phase B |
@@ -152,5 +181,5 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 - **Compaction estimates tokens** (≈4 chars/token) and doesn't verify summaries. Reviews use the agent's model unless `reviewer_model` is set.
 - **Executors poll** (200 ms default). NOTIFY carries conversation events but doesn't wake executors yet.
 - **No built-in timer tool** for agents (`exec_sleep` exists at the executor level).
-- **Code tools:** JavaScript (QuickJS, in-process) and Python (Pyodide, separate locked-down process); no packages beyond Python's standard library; Python has no memory limit yet. **Not yet:** `fork` sandboxes, container-job tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export (all Phase 4+).
+- **Code tools:** JavaScript (QuickJS, in-process) and Python (Pyodide, separate locked-down process). Python installs the packages a task needs (pure-Python wheels from PyPI, pinned for the file libraries) before it locks down; packages with native code that Pyodide doesn't ship can't be installed. **Not yet:** `fork` sandboxes, container-job tools, judge scorers, online monitors, multi-tenant RLS, model gateway, Iceberg export (all Phase 4+).
 - **Demo costs** come from a scripted model that estimates tokens from request size. They show relative effort, not real spend.

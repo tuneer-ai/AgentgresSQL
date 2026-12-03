@@ -30,8 +30,8 @@ export function SqlConsole() {
   };
   const cols = res?.rows.length ? Object.keys(res.rows[0]) : [];
   return <div className="page wide">
-    <PageHead title="SQL" sub={info?.native_sql ? 'Through agentsql-proxy: AgentSQL statements (CREATE AGENT, CREATE SKILL, CREATE TOOL, RUN AGENT …) and plain SQL both work.'
-      : 'Plain SQL against the database. Start the studio with --proxy to also use AgentSQL statements like CREATE AGENT.'}
+    <PageHead title="SQL" sub={info?.native_sql ? 'Through agentsql-proxy: Agentgres statements (CREATE AGENT, CREATE SKILL, CREATE TOOL, RUN AGENT …) and plain SQL both work.'
+      : 'Plain SQL against the database. Start the studio with --proxy to also use Agentgres statements like CREATE AGENT.'}
       actions={<select className="select" style={{ width: 220 }} value="" onChange={(e) => e.target.value && setSql(EXAMPLES[Number(e.target.value)][1])}>
         <option value="">Examples…</option>{EXAMPLES.map(([l], i) => <option key={l} value={i}>{l}</option>)}</select>} />
     <div className="card">

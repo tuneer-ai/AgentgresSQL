@@ -1,12 +1,16 @@
-# AgentSQL
+# Agentgres
 
 **Build, run, govern and improve AI agents with SQL — on embedded PGlite or any PostgreSQL.**
 
-AgentSQL treats an agent as *data plus a loop*. Models, tools, agents and policies are rows you create with SQL. Running an agent is a function call. Every step the agent takes is a row that a database trigger checks against your policies *before* anything happens. Runs are durable, queryable and replayable, and successful runs become plans that make the next similar request cheaper.
+Agentgres treats an agent as *data plus a loop*. Models, tools, agents and policies are rows you create with SQL. Running an agent is a function call. Every step the agent takes is a row that a database trigger checks against your policies *before* anything happens. Runs are durable, queryable and replayable, and successful runs become plans that make the next similar request cheaper.
 
 ```sql
 SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 ```
+
+> **Names.** Agentgres was called AgentSQL. The project, docs and Studio now say Agentgres; the npm package and CLI (`agentsql`), the Postgres schemas (`agentsql`, `memory`), the proxy (`agentsql-proxy`) and the TypeScript class (`AgentSQL`) keep their names, so existing databases, scripts and code keep working. The super agent is **Pingu** (called Atlas before; its agent is still named `super_agent`).
+>
+> **Documentation site:** [tuneer-ai.github.io/AgentgresSQL](https://tuneer-ai.github.io/AgentgresSQL/), with the full native SQL reference.
 
 > **Status: 0.3.0-alpha.** Phase 1 (demo), Phase 2 (open-source alpha) and Phase 3 (learning memory v1) of the [design packet](docs/design/00-README.md). Tested on PGlite 0.5 (Postgres 18 in WebAssembly) and PostgreSQL 16. See [docs/status.md](docs/status.md) for exactly what is and isn't built.
 
@@ -14,11 +18,11 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 
 ## Contents
 
-- [Why AgentSQL](#why-agentsql)
+- [Why Agentgres](#why-agentgres)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
 - [Tutorial: a governed refund agent](#tutorial-a-governed-refund-agent)
-- [Atlas, the super agent](#atlas-the-super-agent)
+- [Pingu, the super agent](#pingu-the-super-agent)
 - [Concepts](#concepts)
   - [Models, tools and agents](#models-tools-and-agents)
   - [Runs and steps](#runs-and-steps)
@@ -33,6 +37,8 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
   - [Durability, leases and idempotency](#durability-leases-and-idempotency)
   - [Sandboxes and replay](#sandboxes-and-replay)
   - [Learning memory](#learning-memory)
+  - [The context graph](#the-context-graph)
+  - [Personal, group and shared memory](#personal-group-and-shared-memory)
   - [Evals and policy tests](#evals-and-policy-tests)
   - [Skills](#skills)
   - [Conversations](#conversations)
@@ -52,11 +58,11 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 
 ---
 
-## Why AgentSQL
+## Why Agentgres
 
 Agents are moving from answering questions to taking actions: issuing refunds, changing records, routing tickets, touching infrastructure. That changes what the infrastructure underneath has to guarantee.
 
-| Problem today | AgentSQL's answer |
+| Problem today | Agentgres's answer |
 |---|---|
 | Tool calls go straight to APIs; guardrails live in framework code | Every action is a `proposed` row; a database trigger allows, blocks or pauses it before it runs |
 | Agent state is scattered across memory, logs, vector stores and tracing tools | Runs, steps, tool calls, reasoning, costs and approvals are tables you can join with business data |
@@ -105,15 +111,15 @@ If the executor dies at any point, the lease expires and any other executor cont
 **Requirements:** Node.js 20+. Postgres is optional — the default is embedded PGlite.
 
 ```bash
-git clone https://github.com/mrmaheshdattamishra-crypto/AgentSQL.git
-cd AgentSQL
+git clone https://github.com/tuneer-ai/AgentgresSQL.git
+cd AgentgresSQL
 npm install
 
 npm run demo          # end-to-end demo in one process: PGlite + scripted model + MCP payments server
 npm test              # tests on PGlite
 ```
 
-**A web console:** `npx agentsql studio --db … --executor` opens AgentSQL Studio, where you build agents, chat with them, approve actions, and inspect runs, memory, evals and policies. Every form shows the SQL it runs. See [docs/studio.md](docs/studio.md).
+**A web console:** `npx agentsql studio --db … --executor` opens Agentgres Studio, where you build agents, chat with them, approve actions, and inspect runs, memory, evals and policies. Every form shows the SQL it runs. See [docs/studio.md](docs/studio.md).
 
 **Building your first agent:** the [user guide](docs/user-guide.md) walks through a complete on-call agent with SQL, code, HTTP, function, MCP and agent tools, a skill, policies and approvals.
 
@@ -256,17 +262,18 @@ FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
 
 ---
 
-## Atlas, the super agent
+## Pingu, the super agent
 
-Atlas is a general-purpose agent with a personality, built only from AgentSQL tools, policies and options. It shows that the primitives are enough for an agent that can do a lot out of the box, with every action still checked. Import it from Studio (**Templates → Atlas (super agent)**, choosing one of your registered models) or in code with `setupSuper(client)` from [examples/super.ts](examples/super.ts).
+Pingu is a general-purpose agent with a personality, built only from Agentgres tools, policies and options. It shows that the primitives are enough for an agent that can do a lot out of the box, with every action still checked. Import it from Studio (**Templates → Pingu (general-purpose agent)**, choosing one of your registered models) or in code with `setupSuper(client)` from [examples/super.ts](examples/super.ts).
 
-| Atlas can | Built from |
+| Pingu can | Built from |
 |---|---|
 | Read, write, edit and list files for the task | SQL tools over a `workspace.files` table, keyed by the conversation (or the task's root run), so later messages and subagents share them. Attachments are under `uploads/` and are never changed; everything it makes goes under `outputs/`, and a file an earlier message made is never overwritten: the new one gets a name of its own (`report-2.docx`) |
-| Run Python | A code tool (standard library only, no network or files) |
+| Run Python and make files | A code tool in a sandbox (Pyodide in its own process): it reads and writes the task's files, installs the packages the task needs (openpyxl, python-docx, python-pptx, pypdf, xlsxwriter, pinned wheels) and then locks down; `filekit` makes Word, PDF, Excel, PowerPoint, charts, dashboards, diagrams and boards in one call |
 | Search the web and read pages | HTTP tools: [SearXNG](https://docs.searxng.org/), the free open-source search engine you run yourself (`deploy/searxng`, no API key), and a fetch that takes the URL as its argument |
-| Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`), shared by everyone who uses it |
-| Know who it's working with | `remember_about_user` / `forget_about_user` over `workspace.profile`, kept per person (the run's invoker) and shown at the start of each of their tasks (the agent option `about_user_sql`); never contact details, ID numbers or secrets |
+| Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`): `remember` keeps a fact as yours, your group's, or (for facts about the work) everyone's; `recall` and `share_memory` |
+| Know who it's working with | `remember_about_user` / `forget_about_user`: what you tell it about yourself, kept as your personal facts and shown at the start of each of your tasks (agent option `about_user_sql`), with the groups you're in; never contact details, ID numbers or secrets |
+| Know what's been learned before | The context graph: at the start of a task, what's known about the things it names and what they connect to (agent option `context_graph`); `explore_context` to look further; each finished run read for what it mentions (`graph_extraction`) |
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
 | Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |
 | Write tools when it needs the same calculation again, and reuse ones other agents wrote | The `build_tools` option: Python or JavaScript tools in the sandbox, registered in the tools catalog and posted to the feed with how they were used. Any agent's run finds them by meaning with `search_feed`, under the same gate, policies and grants |
@@ -274,7 +281,9 @@ Atlas is a general-purpose agent with a personality, built only from AgentSQL to
 | Write down how to do a task, or hand a kind of work to a new agent, for every agent to reuse | The `write_skills` and `create_agents` options: skills and agents posted to the feed like built tools; any run finds one, loads the skill or calls the agent |
 | Follow a method for research reports, data analysis and writing documents | Three skills ([research-report](examples/skills/research-report), [data-analysis](examples/skills/data-analysis), [write-document](examples/skills/write-document)) it loads when a task matches: steps, a report and outline template, a guide to judging sources, and a Python script that profiles a CSV |
 
-**Guardrails:** policies (with 16 tests) let `web_fetch` reach only public `https://` addresses, keep search to 10 results, cap files at 1 MB, and keep personal data and secrets out of memory. A task's files are capped at 20 MB, and the agent's spending at $2 a task. Writing a file is safe to repeat after a crash; an edit isn't, so after a crash the agent is told its outcome is unknown.
+**Updates:** Pingu ships as a Studio template. When a newer Pingu ships with Studio than the one installed, Studio shows "A new version of Pingu is available" with an **Update** button, which imports it again on the model Pingu uses now (new versions of its agent, tools and policies; your conversations, files and memory stay). Developers regenerate the template with `npm run build:pingu`.
+
+**Guardrails:** policies (with 16 tests) let `web_fetch` reach only public `https://` addresses, keep search to 10 results, cap text files it writes at 1 MB, and keep personal data and secrets out of memory. A conversation's files are capped at 40 MB in the database and 10 GB in all, with larger files (up to 1 GB each) in the file store (a folder or S3); the agent's spending is capped at $2 a task. Writing a file is safe to repeat after a crash; an edit isn't, so after a crash the agent is told its outcome is unknown.
 
 **Its personality:** curious and practical, plain-spoken, honest about what it knows, and calm when a rule blocks something: it says which rule and why, then takes the allowed path. It's all in the agent's instructions (`SUPER_INSTRUCTIONS`), so you can change it.
 
@@ -294,7 +303,7 @@ The URL policy blocks the local, private and cloud-metadata addresses it can see
 
 | Kind | Runs where | Definition |
 |---|---|---|
-| `sql` | Inside Postgres | `body` is a query with `:param` placeholders. It can also use `:run_id`, `:root_run_id`, `:step_id`, `:tenant_id` and `:invoker` for the run that called it; AgentSQL fills these in, and the model can't set them (unless the tool declares a parameter with that name) |
+| `sql` | Inside Postgres | `body` is a query with `:param` placeholders. It can also use `:run_id`, `:root_run_id`, `:step_id`, `:tenant_id` and `:invoker` for the run that called it; Agentgres fills these in, and the model can't set them (unless the tool declares a parameter with that name) |
 | `mcp` | Executor → MCP server | `target: {"server", "tool", "idempotency_arg"}`; stdio or streamable HTTP |
 | `http` | Executor → HTTP API | `target: {"method", "url", "headers", "body"}` with `{{param}}` templating; sends `Idempotency-Key` |
 | `agent` | A child run | `target: {"agent": "fraud_agent"}` |
@@ -399,7 +408,7 @@ Through agentsql-proxy the same is native SQL: `GRANT INVOKE ON AGENT support_bo
 - **Approvals.** Deciding needs `APPROVE` on the policy, and `decided_by` is the caller.
 - **Revokes take effect at the next step.** Revoking a grant others were given through it fails (`AS451`) unless `cascade => true`. A failed check raises `AS450`; in the gate it blocks the step and the agent sees why.
 - **Open by default.** A new or upgraded database is in `open` mode: owners and grants are recorded but nothing is refused.
-- **Who it protects against.** Callers who come through the gateway or your app (which sets who they are) are checked on everything, including what they read. A database login that can write AgentSQL's tables is trusted; people allowed to write SQL tools or policy checks can read the database, and only ADMINs can make SQL tools that write; see the [threat model](docs/design/16-grants.md#threat-model-open-source).
+- **Who it protects against.** Callers who come through the gateway or your app (which sets who they are) are checked on everything, including what they read. A database login that can write Agentgres's tables is trusted; people allowed to write SQL tools or policy checks can read the database, and only ADMINs can make SQL tools that write; see the [threat model](docs/design/16-grants.md#threat-model-open-source).
 - **Teams and companies** (groups, directory sync, sign-in per person, Access screens, lockdown) are in the managed version.
 
 ### Subagents
@@ -492,9 +501,9 @@ SELECT agentsql.create_tool('run_js', 'code',
 
 Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages outside the [approved list](#python-packages), the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
 
-### Atlas's files: uploads and outputs
+### Pingu's files: uploads and outputs
 
-Atlas's workspace keeps what you give it apart from what it makes:
+Pingu's workspace keeps what you give it apart from what it makes:
 
 - **`uploads/`** holds attachments, each under a name of its own (`sales.csv`, then `sales-1.csv`). Agents never
   change them: writing or editing one saves a copy under `outputs/`.
@@ -534,10 +543,10 @@ Workspace files are served by Studio as downloads (media and PDF inline), never 
 
 ### Python packages
 
-Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more), and the libraries for working with files: openpyxl (Excel), xlsxwriter, python-docx (Word), python-pptx (PowerPoint) and pypdf (PDF). Pyodide doesn't build those, so AgentSQL pins their PyPI wheels by version and SHA-256 and checks them exactly like Pyodide's. A package is used once two things are true:
+Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more), and the libraries for working with files: openpyxl (Excel), xlsxwriter, python-docx (Word), python-pptx (PowerPoint) and pypdf (PDF). Pyodide doesn't build those, so Agentgres pins their PyPI wheels by version and SHA-256 and checks them exactly like Pyodide's. A package is used once two things are true:
 
 1. **The tenant allows them.** An ADMIN keeps the list: `SELECT agentsql.allow_python_package('pandas')`, `disallow_python_package`, `python_packages_allowed()`, or `agentsql python-packages allow pandas --db …`. The file libraries (and Pillow and lxml, which they use) are on it unless an ADMIN disallows one. The executor checks the list before every call, so taking a package off it stops the tools that use it.
-2. **The executor has them.** On each executor's machine, `agentsql python-packages fetch pandas` downloads the wheels, and everything they depend on, into `~/.agentsql/python-packages/<pyodide version>` (or `AGENTSQL_PYTHON_PACKAGES`). Every file is checked against the SHA-256 in the lockfile of the Pyodide release AgentSQL ships with. `--from` takes another URL, a folder of wheels, or a Pyodide release archive, for machines without internet access.
+2. **The executor has them.** On each executor's machine, `agentsql python-packages fetch pandas` downloads the wheels, and everything they depend on, into `~/.agentsql/python-packages/<pyodide version>` (or `AGENTSQL_PYTHON_PACKAGES`). Every file is checked against the SHA-256 in the lockfile of the Pyodide release Agentgres ships with. `--from` takes another URL, a folder of wheels, or a Pyodide release archive, for machines without internet access.
 
 **A task's environment.** A code tool with `sandbox.requirements_param` (Pingu's `run_python` has `requirements`) takes the packages a task needs on its first call, like creating a virtual environment and installing into it: the executor resolves them, fetches them, and every later call of the run runs with them. Besides Pyodide's packages and the file libraries, any pure-Python package on PyPI works: the executor takes its `py3-none-any` wheel and its dependencies (by their markers, for the sandbox's Python), and pins each in the package folder (`resolved.json`) on first use, with PyPI's SHA-256. A package that needs compiled code and isn't one of Pyodide's can't run in the sandbox, and the result says so. Packages still have to be allowed: `allow_python_package('*')` allows any, and `disallow_python_package` then takes one off.
 
@@ -637,6 +646,27 @@ SELECT * FROM memory.stats_series('refund_memory', 10);   -- the same, per batch
 
 On a fixed workload of 48 refund requests, memory reuses a plan in 96% of runs ([benchmark](docs/memory-benchmark.md)). The extractor model can be scored on the bundled extraction eval set: `agentsql memory eval-extraction --provider anthropic --model <id>`. Full guide: [docs/memory.md](docs/memory.md).
 
+### The context graph
+
+Everything agents learn and do is also a graph: runs, steps, files, facts, the things facts are about (entities), and decisions, linked with where each came from and when it held. Agents use it, and so can you:
+
+- **At the start of a task** (agent option `context_graph`), the agent gets what's known that bears on it: facts about the things the request names and what they connect to, best first (`memory.context`).
+- **Names are resolved**: "billing" and "Billing Service" are linked as the same thing, by meaning or after a model checks; you can link or separate names yourself (`memory.alias_entity`, `memory.unalias_entity`).
+- **Decisions are recorded**: each action, policy outcome, approval and answer, with what the agent had in view at the time. `memory.why(node)` answers "why did it do that?".
+- **Extraction** (agent option `graph_extraction`): after a run, a cheap model records what it mentioned and the relations it stated, marked unconfirmed; a fact stated later replaces what was noticed.
+- **In Studio**, the Context graph page shows what's known and made around anything, with a Why panel; "Show activity" shows how a run worked.
+
+```sql
+SELECT line FROM memory.context('who should I ask about a billing outage?');
+SELECT decision, decided_by, informed_by, detail FROM memory.why(memory.graph_node('step', '<step_id>'));
+```
+
+See [docs/memory.md](docs/memory.md#the-context-graph) and the design, [docs/design/19-context-graph.md](docs/design/19-context-graph.md).
+
+### Personal, group and shared memory
+
+A fact or graph link belongs to a person, a group, or everyone who uses the agent. Each person sees what's shared, their own, and their groups' (groups come from `agentsql.principal_groups()`: your directory, with agentsql-managed). What someone tells an agent about themselves, and what's noticed in their conversations, is theirs; sharing widens step by step (`memory.share_fact(fact, run, to)`), and when a group's fact differs from everyone's, both are shown, labelled, the more specific first. See [docs/memory.md](docs/memory.md#personal-and-shared).
+
 ### Evals and policy tests
 
 **Policy tests** pin a policy's intended behaviour. A new version of a policy is refused (`AS212`) if any of its tests fail.
@@ -675,7 +705,7 @@ SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden',
 
 ### Skills
 
-Skills package reusable know-how in the open **Agent Skills** format: a folder with a `SKILL.md` (YAML frontmatter plus Markdown instructions) and optional bundled files. AgentSQL stores them as governed, versioned objects. Design: [docs/design/15-skills.md](docs/design/15-skills.md).
+Skills package reusable know-how in the open **Agent Skills** format: a folder with a `SKILL.md` (YAML frontmatter plus Markdown instructions) and optional bundled files. Agentgres stores them as governed, versioned objects. Design: [docs/design/15-skills.md](docs/design/15-skills.md).
 
 ```
 refund-procedure/
@@ -703,7 +733,7 @@ SELECT agentsql.create_policy('refund_skill_limit', '{"kind":"skill","name":"ref
   ':amount <= 800', 'deny', '{"phase_tool":"issue_refund"}');
 ```
 
-**Learned skills.** A plan that memory has learned can be turned into a draft skill for a person to review, then published and shared — including outside AgentSQL, since export writes a standard `SKILL.md` folder:
+**Learned skills.** A plan that memory has learned can be turned into a draft skill for a person to review, then published and shared — including outside Agentgres, since export writes a standard `SKILL.md` folder:
 
 ```sql
 SELECT memory.draft_skill_from_plan('<plan_id>', 'learned-refund');   -- status 'draft', invisible to agents
@@ -747,7 +777,7 @@ The full guide is in [docs/tools.md](docs/tools.md): the sandbox's isolation, th
 
 ## Native SQL (agentsql-proxy)
 
-Everything above uses SQL functions, which work on PGlite and any Postgres. With **agentsql-proxy** (Rust, in `proxy/`) you can also write AgentSQL as statements, from psql or any Postgres client or driver:
+Everything above uses SQL functions, which work on PGlite and any Postgres. With **agentsql-proxy** (Rust, in `proxy/`) you can also write Agentgres as statements, from psql or any Postgres client or driver:
 
 ```sql
 CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5') SECRET 'env:ANTHROPIC_API_KEY';
@@ -780,7 +810,7 @@ cd proxy && cargo build --release
 psql "postgres://user:pass@127.0.0.1:6432/mydb"
 ```
 
-The proxy speaks the Postgres wire protocol. It parses AgentSQL statements with **Apache DataFusion's SQL parser** and rewrites each into a call to the matching `agentsql.*` function. Everything else, including ordinary queries, transactions, prepared statements, `COPY`, authentication and errors, goes to Postgres untouched. Agent statements still run inside Postgres, so the policy gate applies exactly as before. Each client keeps its own Postgres connection, so `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is atomic. A malformed statement returns a normal syntax error (`42601`) with its position. `agentsql-proxy translate "<sql>"` prints a translation without a database.
+The proxy speaks the Postgres wire protocol. It parses Agentgres statements with **Apache DataFusion's SQL parser** and rewrites each into a call to the matching `agentsql.*` function. Everything else, including ordinary queries, transactions, prepared statements, `COPY`, authentication and errors, goes to Postgres untouched. Agent statements still run inside Postgres, so the policy gate applies exactly as before. Each client keeps its own Postgres connection, so `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is atomic. A malformed statement returns a normal syntax error (`42601`) with its position. `agentsql-proxy translate "<sql>"` prints a translation without a database.
 
 The full grammar is in [docs/native-sql.md](docs/native-sql.md). The proxy supports TLS for clients and for its connection to Postgres (`--tls-cert`, `--require-tls`, `--upstream-tls verify-full`). The embedded PGlite mode can't use the proxy.
 
@@ -1040,7 +1070,7 @@ sql/                       schema as SQL-first migrations (docs/migrations.md)
     R__13_reuse_review.sql   reviewing finished runs for something worth keeping
 proxy/                     agentsql-proxy (Rust): native SQL translator (DataFusion parser) + Postgres wire proxy
 src/
-  client.ts                AgentSQL client (thin wrapper over the SQL functions)
+  client.ts                Agentgres client (thin wrapper over the SQL functions)
   executor.ts              the agent loop: claim, model call, propose, execute, recover
   models.ts                ScriptedModel, AnthropicModel, BedrockModel (Converse API), message building
   tools.ts                 SQL, HTTP, MCP and code (QuickJS, Pyodide) adapters; stub resolution
@@ -1063,7 +1093,7 @@ src/
   bundles.ts               export and import agents as portable bundles
   native-sql.ts            native SQL generator for the studio's previews
   sql-export.ts            an exported agent as a SQL script (plain or native)
-studio/                    AgentSQL Studio: React + Vite web console (docs/studio.md)
+studio/                    Agentgres Studio: React + Vite web console (docs/studio.md)
 examples/
   refund.ts                refund_agent, hasty_refund_agent, fraud_agent, policies, eval dataset
   triage.ts                triage_agent with an approval policy
@@ -1076,7 +1106,7 @@ demo/demo.ts               the end-to-end demo
 test/                      TypeScript tests, run on PGlite and Postgres (proxy end-to-end test on Postgres)
 docs/
   user-guide.md            building an agent step by step
-  studio.md                AgentSQL Studio
+  studio.md                Agentgres Studio
   sql-reference.md         every SQL function, view and error code
   native-sql.md            native statement grammar (CREATE AGENT, RUN AGENT, …) and the proxy
   tools.md                 writing tools: sandboxed JS/Python, function tools (Lambda, HTTP, local), tool folders and the CLI
@@ -1156,10 +1186,12 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 | Document | What's in it |
 |---|---|
 | [docs/user-guide.md](docs/user-guide.md) | **Start here:** building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
-| [docs/studio.md](docs/studio.md) | AgentSQL Studio, the web console: starting it, every page, templates and bundles, security, its HTTP API |
+| [docs/studio.md](docs/studio.md) | Agentgres Studio, the web console: starting it, every page, templates and bundles, security, its HTTP API |
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
-| [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse |
+| [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse; the context graph; personal, group and shared memory |
+| [docs/native-sql.md](docs/native-sql.md) | Native SQL: `CREATE AGENT`, `RUN AGENT` and every other statement, through `agentsql-proxy` |
+| [docs/apps.md](docs/apps.md) | Agentgres Apps: entities, actions, surfaces, automations and connectors |
 | [docs/conversations.md](docs/conversations.md) | Threads, ask_user, live events, streaming, `agentsql chat` and the HTTP gateway |
 | [docs/recovery.md](docs/recovery.md) | How runs recover from bad tool calls, failing services, cut-off answers and model outages |
 | [docs/tools.md](docs/tools.md) | Writing tools: HTTP, code, function and MCP tools, secrets, rate limits, result size |

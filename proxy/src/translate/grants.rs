@@ -136,7 +136,7 @@ impl<'a> P<'a> {
             }
             "ADMIN" | "INVOKE" | "OPERATE" | "ALTER" | "DROP" | "MANAGE" | "EXECUTE" | "USE" | "READ" | "WRITE"
             | "VIEW" | "APPROVE" | "RUN" => first,
-            _ => return Err(format!("AgentSQL: unknown privilege {first}")),
+            _ => return Err(format!("Agentgres: unknown privilege {first}")),
         };
         Ok(vec![one])
     }
@@ -221,7 +221,7 @@ impl<'a> P<'a> {
             }
         }
         if tools && kind != "agent" {
-            return Err("AgentSQL: WITH TOOLS applies to an agent".into());
+            return Err("Agentgres: WITH TOOLS applies to an agent".into());
         }
         let arr = format!("ARRAY[{}]::text[]", privs.iter().map(|p| lit(p)).collect::<Vec<_>>().join(", "));
         let calls: Vec<String> = who
@@ -246,7 +246,7 @@ impl<'a> P<'a> {
             if self.eat("KIND") {
                 kind = self.ident("user or service")?;
                 if !matches!(kind.as_str(), "user" | "service") {
-                    return Err(format!("AgentSQL: a principal is a user or a service, not {kind}"));
+                    return Err(format!("Agentgres: a principal is a user or a service, not {kind}"));
                 }
             } else if self.eat("FOR") {
                 self.expect("ROLE")?;
@@ -303,7 +303,7 @@ impl<'a> P<'a> {
             _ => self.ident("open or enforced")?,
         };
         if !matches!(mode.as_str(), "open" | "enforced") {
-            return Err(format!("AgentSQL: security mode is open or enforced, not {mode}"));
+            return Err(format!("Agentgres: security mode is open or enforced, not {mode}"));
         }
         Ok(format!("SELECT agentsql.set_security_mode({}) AS result", lit(&mode)))
     }

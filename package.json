@@ -12,6 +12,11 @@
     "bench:memory": "tsx bench/memory-workload.ts",
     "bench:basic": "tsx bench/basic-tasks.ts",
     "build:studio": "vite build -c studio/vite.config.ts",
+    "build:pingu": "tsx scripts/build-pingu-template.ts",
+    "docs:catalog": "tsx scripts/native-sql-catalog.ts",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs",
     "dev:studio": "vite -c studio/vite.config.ts"
   },
   "keywords": [],
@@ -51,6 +56,7 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
+    "vitepress": "^1.6.4",
     "vitest": "^5.1.1"
   },
   "type": "module",

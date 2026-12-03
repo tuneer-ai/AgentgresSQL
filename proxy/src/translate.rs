@@ -210,7 +210,7 @@ impl<'a> P<'a> {
     fn err<T>(&self, what: &str) -> R<T> {
         let t = self.p.peek_token();
         let near = if t.token == Token::EOF { "end of statement".to_string() } else { format!("\"{}\"", t.token) };
-        Err(format!("AgentSQL syntax error: expected {what} near {near} (line {}, column {})", t.span.start.line, t.span.start.column))
+        Err(format!("Agentgres syntax error: expected {what} near {near} (line {}, column {})", t.span.start.line, t.span.start.column))
     }
     fn expect(&mut self, kw: &str) -> R<()> {
         if self.eat(kw) { Ok(()) } else { self.err(kw) }
@@ -276,7 +276,7 @@ impl<'a> P<'a> {
     fn literal(&mut self, what: &str) -> R<String> {
         match self.text(what)? {
             Text::Lit(s) => Ok(s),
-            Text::Param(_) => Err(format!("AgentSQL: {what} must be a literal here, not a bind parameter")),
+            Text::Param(_) => Err(format!("Agentgres: {what} must be a literal here, not a bind parameter")),
         }
     }
     fn number(&mut self, what: &str) -> R<Value> {
@@ -288,7 +288,7 @@ impl<'a> P<'a> {
                 if let Ok(i) = n.parse::<i64>() {
                     Ok(json!(i))
                 } else {
-                    n.parse::<f64>().map(|f| json!(f)).map_err(|_| format!("AgentSQL: bad number {n}"))
+                    n.parse::<f64>().map(|f| json!(f)).map_err(|_| format!("Agentgres: bad number {n}"))
                 }
             }
             _ => self.err(what),
@@ -307,7 +307,7 @@ impl<'a> P<'a> {
         loop {
             let t = self.p.next_token();
             match t.token {
-                Token::EOF => return Err("AgentSQL syntax error: unclosed parenthesis".into()),
+                Token::EOF => return Err("Agentgres syntax error: unclosed parenthesis".into()),
                 Token::LParen => depth += 1,
                 Token::RParen if depth == 0 => break,
                 Token::RParen => depth -= 1,
@@ -318,7 +318,7 @@ impl<'a> P<'a> {
         }
         match (first, last) {
             (Some(a), Some(b)) => Ok(self.src[self.index.offset(a)..self.index.offset(b)].trim().to_string()),
-            _ => Err("AgentSQL syntax error: empty expression".into()),
+            _ => Err("Agentgres syntax error: empty expression".into()),
         }
     }
     /// Source text of everything until a top-level `WITH (` or the end of the statement.
@@ -365,7 +365,7 @@ impl<'a> P<'a> {
     fn value(&mut self) -> R<Value> {
         if self.eat("JSON") {
             let s = self.literal("a JSON string")?;
-            return serde_json::from_str(&s).map_err(|e| format!("AgentSQL: invalid JSON: {e}"));
+            return serde_json::from_str(&s).map_err(|e| format!("Agentgres: invalid JSON: {e}"));
         }
         match self.peek() {
             Token::Number(..) | Token::Minus => self.number("a number"),
@@ -424,7 +424,7 @@ impl<'a> P<'a> {
             "bool" | "boolean" => "boolean",
             "json" | "jsonb" | "object" => "object",
             "array" => "array",
-            other => return Err(format!("AgentSQL: unknown type \"{other}\" (use text, integer, numeric, boolean, jsonb or a type with [])")),
+            other => return Err(format!("Agentgres: unknown type \"{other}\" (use text, integer, numeric, boolean, jsonb or a type with [])")),
         };
         // text[] and the like: an array of that type ("array:string"; fields() splits it into type and items)
         if self.eat_tok(Token::LBracket) {
@@ -559,7 +559,7 @@ impl<'a> P<'a> {
                     "PIN" => format!("SELECT agentsql.pin_surface({}, {}) AS version", lit(&name), version.map(|v| v.to_string()).unwrap_or_else(|| "NULL".into())),
                     "UNPIN" => format!("SELECT agentsql.unpin_surface({})", lit(&name)),
                     _ => format!("SELECT agentsql.accept_surface({}, {})", lit(&name),
-                                 version.ok_or("AgentSQL: ACCEPT SURFACE needs VERSION n")?),
+                                 version.ok_or("Agentgres: ACCEPT SURFACE needs VERSION n")?),
                 }
             }
             "ADD" => {
@@ -572,12 +572,12 @@ impl<'a> P<'a> {
                 self.expect("CONTEXT")?;
                 self.eat("JSON");
                 let s = self.literal("a JSON context")?;
-                let ctx: Value = serde_json::from_str(&s).map_err(|e| format!("AgentSQL: invalid JSON context: {e}"))?;
+                let ctx: Value = serde_json::from_str(&s).map_err(|e| format!("Agentgres: invalid JSON context: {e}"))?;
                 self.expect("EXPECT")?;
                 let expected = if self.eat("PASS") { "pass" } else if self.eat("FAIL") { "fail" } else { return self.err("PASS or FAIL") };
                 format!("SELECT agentsql.create_policy_test({}, {}, {}) AS test_id", lit(&name), jsonb(&ctx), lit(expected))
             }
-            _ => return self.err("an AgentSQL statement"),
+            _ => return self.err("an Agentgres statement"),
         };
         self.end()?;
         Ok(sql)
@@ -612,7 +612,7 @@ impl<'a> P<'a> {
                 return self.err("PROVIDER, WITH or SECRET");
             }
         }
-        let provider = provider.ok_or("AgentSQL: CREATE MODEL needs PROVIDER")?;
+        let provider = provider.ok_or("Agentgres: CREATE MODEL needs PROVIDER")?;
         let call = format!("SELECT agentsql.create_model({}, {}, {}, {})", lit(&name), lit(&provider), jsonb(&Value::Object(opts)), opt_text(&secret));
         Ok(if keep {
             format!("{call} WHERE NOT EXISTS (SELECT 1 FROM agentsql.models WHERE tenant_id = agentsql.tenant() AND name = {})", lit(&name))
@@ -664,8 +664,8 @@ impl<'a> P<'a> {
                 return self.err("DESCRIPTION, TOOLS, FILE, FRONTMATTER, WITH or AS");
             }
         }
-        let desc = desc.ok_or("AgentSQL: CREATE SKILL needs DESCRIPTION")?;
-        let body = body.ok_or("AgentSQL: CREATE SKILL needs AS $$instructions$$")?;
+        let desc = desc.ok_or("Agentgres: CREATE SKILL needs DESCRIPTION")?;
+        let body = body.ok_or("Agentgres: CREATE SKILL needs AS $$instructions$$")?;
         let files_sql = if files.is_empty() {
             "'{}'::jsonb".to_string()
         } else {
@@ -704,7 +704,7 @@ impl<'a> P<'a> {
                 return self.err("KIND, PARAMS, DESCRIPTION, AS, TARGET or WITH");
             }
         }
-        let kind = kind.ok_or("AgentSQL: CREATE TOOL needs KIND (sql, http, mcp, agent or code)")?;
+        let kind = kind.ok_or("Agentgres: CREATE TOOL needs KIND (sql, http, mcp, agent or code)")?;
         // a function tool's HTTP target is an endpoint that receives the standard function request
         if kind == "function" {
             if let Some(Value::Object(t)) = target.as_mut() {
@@ -795,7 +795,7 @@ impl<'a> P<'a> {
         }
         self.eat("JSON");
         let s = self.literal("AGENT, MCP, HTTP or a JSON target")?;
-        serde_json::from_str(&s).map_err(|e| format!("AgentSQL: invalid TARGET JSON: {e}"))
+        serde_json::from_str(&s).map_err(|e| format!("Agentgres: invalid TARGET JSON: {e}"))
     }
 
     // ------------------------------------------------------------ AgentSQL Apps: entities and actions
@@ -924,7 +924,7 @@ impl<'a> P<'a> {
                 return self.err("DESCRIPTION, IN SCHEMA, WITH POLICY or WITH");
             }
         }
-        let read = read.ok_or("AgentSQL: CREATE ENTITY needs WITH POLICY (READ USING (…)): which rows each viewer can see")?;
+        let read = read.ok_or("Agentgres: CREATE ENTITY needs WITH POLICY (READ USING (…)): which rows each viewer can see")?;
         Ok(format!(
             "SELECT agentsql.create_entity({}, {}, {}, {}, {}, {}, {}) AS version",
             lit(&name),
@@ -949,7 +949,7 @@ impl<'a> P<'a> {
                 self.eat("JSON");
                 self.eat("A2UI");
                 let s = self.literal("the surface's spec as a JSON string or $$…$$")?;
-                let v: Value = serde_json::from_str(&s).map_err(|e| format!("AgentSQL: the surface's spec is not valid JSON: {e}"))?;
+                let v: Value = serde_json::from_str(&s).map_err(|e| format!("Agentgres: the surface's spec is not valid JSON: {e}"))?;
                 spec = Some(v);
             } else if self.eat("WITH") {
                 opts.extend(self.options()?);
@@ -957,7 +957,7 @@ impl<'a> P<'a> {
                 return self.err("DESCRIPTION, AS or WITH");
             }
         }
-        let spec = spec.ok_or("AgentSQL: CREATE SURFACE needs AS '{…}' (its spec)")?;
+        let spec = spec.ok_or("Agentgres: CREATE SURFACE needs AS '{…}' (its spec)")?;
         Ok(format!(
             "SELECT agentsql.create_surface({}, {}, {}, {}) AS surface",
             lit(&name),
@@ -1074,8 +1074,8 @@ impl<'a> P<'a> {
             (Some(k), _, _) => k,
             (None, Some(_), None) => "sql".into(),
             (None, None, Some(_)) => "entity".into(),
-            (None, Some(_), Some(_)) => return Err("AgentSQL: an action has either AS (its own SQL) or an operation (INSERT, UPDATE, …), not both".into()),
-            (None, None, None) => return Err("AgentSQL: CREATE ACTION needs AS $$…$$ or an operation (INSERT, UPDATE, DELETE, GET or LIST)".into()),
+            (None, Some(_), Some(_)) => return Err("Agentgres: an action has either AS (its own SQL) or an operation (INSERT, UPDATE, …), not both".into()),
+            (None, None, None) => return Err("Agentgres: CREATE ACTION needs AS $$…$$ or an operation (INSERT, UPDATE, DELETE, GET or LIST)".into()),
         };
         let params: Vec<Value> = params.into_iter().map(Value::Object).collect();
         let opt = |v: Option<String>| v.map(|s| lit(&s)).unwrap_or_else(|| "NULL".into());
@@ -1126,8 +1126,8 @@ impl<'a> P<'a> {
                 return self.err("MODEL, TOOLS, SKILLS, INSTRUCTIONS, OUTPUT or WITH");
             }
         }
-        let model = model.ok_or("AgentSQL: CREATE AGENT needs MODEL")?;
-        let instr = instr.ok_or("AgentSQL: CREATE AGENT needs INSTRUCTIONS")?;
+        let model = model.ok_or("Agentgres: CREATE AGENT needs MODEL")?;
+        let instr = instr.ok_or("Agentgres: CREATE AGENT needs INSTRUCTIONS")?;
         let tools_sql = format!("ARRAY[{}]::text[]", tools.iter().map(|t| lit(t)).collect::<Vec<_>>().join(", "));
         Ok(format!(
             "SELECT agentsql.create_agent({}, {}, {}, {}, {}, {}) AS version",
@@ -1218,12 +1218,12 @@ impl<'a> P<'a> {
         let phase = match (phase, target["kind"].as_str()) {
             (Some(p), _) => p,
             (None, Some("tool")) => "before_tool",
-            _ => return Err("AgentSQL: CREATE POLICY needs a phase: BEFORE CALL, BEFORE OUTPUT or ON RUN START".into()),
+            _ => return Err("Agentgres: CREATE POLICY needs a phase: BEFORE CALL, BEFORE OUTPUT or ON RUN START".into()),
         };
         if phase != "before_tool" {
             opts.remove("phase_tool");
         }
-        let check = check.ok_or("AgentSQL: CREATE POLICY needs CHECK (condition)")?;
+        let check = check.ok_or("Agentgres: CREATE POLICY needs CHECK (condition)")?;
         Ok(format!(
             "SELECT agentsql.create_policy({}, {}, {}, {}, {}, {}) AS version",
             lit(&name),

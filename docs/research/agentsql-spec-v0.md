@@ -1,4 +1,4 @@
-# AgentSQL: Build Agents From Just SQL
+# Agentgres: Build Agents From Just SQL
 *Concept spec + grammar sketch (working name)*
 
 ---
@@ -14,7 +14,7 @@ No Python framework, no separate tracing tool, no separate vector store and no s
 
 ## 2. How this differs from what exists
 
-| | MindsDB / Snowflake `CREATE AGENT` | LangGraph / CrewAI + LangSmith | **AgentSQL** |
+| | MindsDB / Snowflake `CREATE AGENT` | LangGraph / CrewAI + LangSmith | **Agentgres** |
 |---|---|---|---|
 | Agent defined in SQL | ✅ (config only) | ❌ (code) | ✅ |
 | Loop / plan visible as data | ❌ opaque | partial (graph in code) | ✅ rows |
@@ -24,7 +24,7 @@ No Python framework, no separate tracing tool, no separate vector store and no s
 | Learns from past runs | ❌ | ❌ | ✅ plan memory |
 | Replay / diff runs | ❌ | partial | ✅ |
 
-**In short:** others let you *declare* an agent in SQL. AgentSQL makes the agent's **execution** SQL.
+**In short:** others let you *declare* an agent in SQL. Agentgres makes the agent's **execution** SQL.
 
 ---
 

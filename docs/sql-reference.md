@@ -32,6 +32,14 @@ Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count
 
 Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
 
+### Bundles and updates
+
+A bundle (`agentsql export` / `agentsql import`, Studio templates such as Pingu's) carries a `fingerprint` (sha256 of its content, without prose) and a `released` date. Every import records a row:
+
+| Table | Columns | Notes |
+|---|---|---|
+| `agentsql.bundle_installs` | install_id, tenant_id, name, fingerprint, released, agents text[], installed_by, installed_at | One row per import. Studio compares the newest row for a template's main agent with the template's fingerprint; when they differ, it shows *A new version of Pingu is available* and **Update Pingu** re-imports the template on the agent's current model |
+
 ## Running
 | Function | Notes |
 |---|---|

@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-AgentSQL already records everything an agent does and learns: runs and steps (what was done and on what basis),
+Agentgres already records everything an agent does and learns: runs and steps (what was done and on what basis),
 facts (what was learned), plans (how goals were reached), conversations, workspace files, and the feed of tools,
 skills and agents. Each sits in its own table. A **context graph** connects them, so that the database can answer
 questions that cross those stores:

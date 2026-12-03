@@ -1,14 +1,14 @@
-# AgentSQL — Positioning Deck (text version)
+# Agentgres — Positioning Deck (text version)
 
 ---
 
 ## 1. Cover
-**AgentSQL · Positioning · November 2026**
+**Agentgres · Positioning · November 2026**
 # The open control plane for enterprise agents
 Every action governed. Every run queryable. Every success reusable.
 *Mahesh Mishra · Draft for discussion*
 
-> Notes: AgentSQL is a working name. One line to remember: agents are data plus a loop, and AgentSQL makes that data governed, queryable and self-improving on any Postgres.
+> Notes: Agentgres is a working name. One line to remember: agents are data plus a loop, and Agentgres makes that data governed, queryable and self-improving on any Postgres.
 
 ---
 
@@ -47,7 +47,7 @@ Every action governed. Every run queryable. Every success reusable.
 ## 5. Positioning statement
 - **For** platform, security and data teams in regulated and hybrid enterprises
 - **Who** need agents to take real actions without losing control
-- **AgentSQL is** an open, Postgres-native control plane for agents
+- **Agentgres is** an open, Postgres-native control plane for agents
 - **That** checks every action before it happens, records every run as queryable data, and learns which plans work
 - **Unlike** cloud-locked agent stacks and stitched-together point tools
 
@@ -103,14 +103,14 @@ Every finished run teaches the next one. The metric we will prove first: cost pe
 - Open + executes: DBOS, Temporal; MindsDB (mostly read agents)
 - Open + remembers: Mem0, Letta
 - Observes: LangSmith, Langfuse
-- **AgentSQL: open, portable and in the path of every action**
+- **Agentgres: open, portable and in the path of every action**
 
 *Positioning view from public announcements, Nov 2026. Not a measured ranking.*
 
 ---
 
 ## 11. What each option covers
-| Capability | AWS AgentCore | Databricks | Snowflake | Temporal / DBOS | Mem0 / Letta | AgentSQL |
+| Capability | AWS AgentCore | Databricks | Snowflake | Temporal / DBOS | Mem0 / Letta | Agentgres |
 |---|---|---|---|---|---|---|
 | Agents defined in SQL | — | Partial | ✓ | — | — | ✓ |
 | Checked before every action | ✓ | Partial | Partial | — | — | ✓ |

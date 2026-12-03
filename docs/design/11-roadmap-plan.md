@@ -69,14 +69,14 @@
 3. Build durability in-house or adopt DBOS?
 4. Cedar import for AWS interoperability?
 5. Should promoted plans compile to deterministic workflows (no model calls)?
-6. Name: AgentSQL is a working name; check trademarks.
+6. Name: Agentgres is a working name; check trademarks.
 7. Python SDK timing (data teams prefer Python)?
 8. First design partners: which 3 accounts (regulated, hybrid, existing Cloudera relationships)?
 
 ## 7. Decision log
 | # | Decision | Alternatives | Reason |
 |---|---|---|---|
-| D1 | Focus on agents (AgentSQL), not infrastructure-as-SQL (CSQL) | CSQL, SQL apps | Stronger problem (governed agent actions), bigger market, fits memory DB |
+| D1 | Focus on agents (Agentgres), not infrastructure-as-SQL (CSQL) | CSQL, SQL apps | Stronger problem (governed agent actions), bigger market, fits memory DB |
 | D2 | Runtime outside the DB; DB holds state and enforces policy | Loop inside Postgres (pg_cron/pg_net) | Long model calls would hold transactions/connections |
 | D3 | Postgres/PGlite as control plane | DuckDB | Triggers, RLS, constraints, pgvector, embedded-to-cloud path |
 | D4 | DuckDB/Spark for analytics on Iceberg | ClickHouse | Lakehouse-native; Cloudera fit |
@@ -103,7 +103,7 @@
 | Living to-do lists, plan sign-off, progress reviews, output checks, reviewer model | ✅ 0.2.2 |
 | Native SQL via agentsql-proxy (DataFusion parser, Postgres wire protocol, TLS) | ✅ 0.2.3 |
 | Amazon Bedrock provider (Converse API) | ✅ |
-| Managed AWS deployment (AgentSQL-managed: RDS starts Lambda executors, proxy on ECS, CDK) | ✅ built and tested locally; not yet deployed to a real account |
+| Managed AWS deployment (Agentgres-managed: RDS starts Lambda executors, proxy on ECS, CDK) | ✅ built and tested locally; not yet deployed to a real account |
 | Writing tools: Python sandbox, function tools, tool folders and CLI | ✅ 0.2.4 |
 | Phase 3 learning memory v1: plan graphs with argument sources, goal graphs with observed branch conditions, cheap-model Gherkin extraction (validated, background), structural matching, time-decayed scores, procedures, facts, extraction eval set, reuse/cost benchmark | ✅ 0.3.0 |
 | Conversations: threads, `ask_user`, live events over LISTEN/NOTIFY, streamed replies, `agentsql chat`, HTTP/SSE gateway | ✅ 0.3.1 |

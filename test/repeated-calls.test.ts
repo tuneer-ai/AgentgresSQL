@@ -1,4 +1,4 @@
-// Atlas asked the same sub-agent the same task a dozen times in a row, each call succeeding. Refusing such a
+// Pingu asked the same sub-agent the same task a dozen times in a row, each call succeeding. Refusing such a
 // call made things worse: after compaction the model no longer had the result and kept asking. Now a call
 // identical to one that already succeeded, with nothing changed since, isn't made again: the earlier result is
 // handed back. After a call that writes, the same read runs again.

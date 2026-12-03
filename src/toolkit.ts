@@ -243,7 +243,7 @@ export async function deployLambda(spec: ToolSpec, zip: string, o: LambdaDeployO
     Handler: spec.runtime === 'python' ? 'agentsql_entry.lambda_handler' : 'agentsql_entry.handler',
     Timeout: Math.min(900, Math.max(3, Math.ceil(spec.timeout_ms / 1000) + 2)),
     MemorySize: spec.lambda.memory_mb ?? 512,
-    Description: `AgentSQL tool ${spec.name}: ${spec.description}`.slice(0, 256),
+    Description: `Agentgres tool ${spec.name}: ${spec.description}`.slice(0, 256),
     Environment: { Variables: spec.lambda.environment ?? {} },
     ...(o.vpc ? { VpcConfig: { SubnetIds: o.vpc.subnetIds, SecurityGroupIds: o.vpc.securityGroupIds } } : {}),
   };

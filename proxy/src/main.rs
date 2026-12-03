@@ -4,7 +4,7 @@ use agentsql_proxy::proxy::{serve, ProxyConfig};
 use agentsql_proxy::tls::{self, UpstreamTls};
 use agentsql_proxy::translate::{translate, Translation};
 
-const HELP: &str = "agentsql-proxy — native AgentSQL syntax over the Postgres wire protocol
+const HELP: &str = "agentsql-proxy — native Agentgres syntax over the Postgres wire protocol
 
 Usage:
   agentsql-proxy [options]

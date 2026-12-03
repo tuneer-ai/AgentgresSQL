@@ -1,7 +1,7 @@
 # 07 — Learning Memory (Plan/Trace Memory DB)
 
 ## 1. Purpose
-Make agents **cheaper, faster and more reliable with use** by learning which plans work and reusing them. This is the integration of the self-learning agentic memory database (plans as DAGs of Gherkin scenarios, serialized traces, closest/identical match) into AgentSQL.
+Make agents **cheaper, faster and more reliable with use** by learning which plans work and reusing them. This is the integration of the self-learning agentic memory database (plans as DAGs of Gherkin scenarios, serialized traces, closest/identical match) into Agentgres.
 
 ## 2. Principles (carried from the memory DB design)
 1. **Events-first.** Raw events (runs, steps, external events/logs) are searchable immediately; structure is extracted in the background. (Middle ground between synchronous extraction and async-only designs.)

@@ -1,6 +1,6 @@
 ---
 name: build-app
-description: How to build a working app inside AgentSQL - records (entities), what people can do (actions), screens (surfaces), follow-ups that run on their own (automations) and calls to outside services (connectors). Use when asked to build, make or set up an app, tracker, portal, marketplace, booking or dispatch system, queue, inventory, approvals, CRM or any tool people will use again.
+description: How to build a working app inside Agentgres - records (entities), what people can do (actions), screens (surfaces), follow-ups that run on their own (automations) and calls to outside services (connectors). Use when asked to build, make or set up an app, tracker, portal, marketplace, booking or dispatch system, queue, inventory, approvals, CRM or any tool people will use again.
 license: Apache-2.0
 metadata:
   owner: pingu

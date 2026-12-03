@@ -1,5 +1,5 @@
 /**
- * Pingu (Atlas in earlier versions), the super agent: a general-purpose agent built only from AgentSQL primitives.
+ * Pingu (called Atlas in earlier versions), the super agent: a general-purpose agent built only from Agentgres primitives.
  *
  *   workspace files   SQL tools over a workspace table, one set of files per conversation (or task)
  *   Python            a code tool (standard library, no network or files)
@@ -25,7 +25,7 @@ import type { Script, ScriptSet } from '../src/models.js';
 
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
-/** Skills Atlas can load when a task matches (examples/skills/<name>). */
+/** Skills Pingu can load when a task matches (examples/skills/<name>). */
 export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document', 'build-app'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -83,12 +83,12 @@ CREATE OR REPLACE FUNCTION workspace.size(f workspace.files) RETURNS int LANGUAG
               WHEN f.encoding = 'base64' THEN octet_length(decode(f.content, 'base64')) ELSE octet_length(f.content) END
 $$;
 
--- SQL tools get the calling run's IDs from the executor (AgentSQL after Nov 23, 2026). An older
+-- SQL tools get the calling run's IDs from the executor (Agentgres after Nov 23, 2026). An older
 -- executor leaves them empty; say so instead of failing on a NOT NULL column.
 CREATE OR REPLACE FUNCTION workspace.need_run(p_value text, p_name text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
 BEGIN
   IF p_value IS NULL THEN
-    RAISE EXCEPTION 'the executor running this agent is out of date: it did not pass :% to SQL tools. Update AgentSQL where the executor runs (git pull && npm run build) and restart it.', p_name;
+    RAISE EXCEPTION 'the executor running this agent is out of date: it did not pass :% to SQL tools. Update Agentgres where the executor runs (git pull && npm run build) and restart it.', p_name;
   END IF;
   RETURN p_value;
 END $$;
@@ -344,7 +344,7 @@ BEGIN
   RETURN jsonb_build_object('shared', f.subject || ' — ' || f.predicate || ': ' || (f.object #>> '{}'), 'seen_by', 'everyone who uses this agent');
 END $$;
 
--- Atlas's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
+-- Pingu's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
 -- meaning (p_meaning, a vector of the question from the executor's embedding model), and by words:
 -- the subject given, or a subject the question names.
 DROP FUNCTION IF EXISTS workspace.recall(text, text, text, text, float8[], text);   -- before personal memory
@@ -374,7 +374,7 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
     'matched_by', CASE WHEN p_meaning IS NULL THEN 'words' ELSE 'meaning and words' END)
 $$;
 
--- Past conversations: the caller's own threads with this tenant's agents (AgentSQL stores every
+-- Past conversations: the caller's own threads with this tenant's agents (Agentgres stores every
 -- message). A query matches by meaning (with an embedding model) and by words (full-text search,
 -- English stemming: "budgets" finds "budget"), the best first, in other conversations. No query lists
 -- recent conversations, this one included and marked.
@@ -439,8 +439,8 @@ BEGIN
 END $$;
 `;
 
-/** Atlas's personality and working habits. */
-export const SUPER_INSTRUCTIONS = `You are Pingu, a general-purpose agent built on AgentSQL. If asked, that's your name.
+/** Pingu's personality and working habits. */
+export const SUPER_INSTRUCTIONS = `You are Pingu, a general-purpose agent built on Agentgres. If asked, that's your name.
 
 Your personality:
 - Curious and practical. You like getting to the bottom of a question, and you stop when it's answered.
@@ -459,7 +459,7 @@ How you work:
 - Memory: what's already known that bears on the task is in its first message ("yours" marks the person's own). Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time. It is the person's own unless you set shared: share only facts about the work that everyone who uses you should know; when unsure, keep it theirs and ask whether to share it (share_memory, once they agree). Never contact details or secrets.
 - Before saying you don't know something the person may have told you, or about a person or earlier work they mention, check recall and search their earlier conversations with search_chats.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
-- Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
+- Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in Agentgres itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
 - Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
 - Make calls that don't depend on each other in the same turn (several pages, several files): a task has a limited number of turns.
 - Finish with final_answer: the answer first, then the details, and the paths of the files you made.`;
@@ -511,7 +511,7 @@ export const SUPER_POLICY_TESTS: { policy: string; context: unknown; expected: '
   { policy: 'remember_no_personal_data', context: { args: { subject: 'customer', predicate: 'email', value: 'jane.doe@example.com' } }, expected: 'fail' },
 ];
 
-/** Create Atlas and everything it uses. `model` names a model row (default: claude_sonnet, Anthropic). */
+/** Create Pingu and everything it uses. `model` names a model row (default: claude_sonnet, Anthropic). */
 export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}) {
   const model = opts.model ?? 'claude_sonnet';
   await client.db.exec(SUPER_SETUP_SQL);
@@ -588,7 +588,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'save_as', type: 'string', required: false, description: 'A workspace path to save the response to, under outputs/ (e.g. outputs/data/prices.csv)' }],
     // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens.
     // save: with save_as, the response goes to the workspace, not into the model's context
-    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' }, as_text: true,
+    target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'Agentgres-Pingu/1.0' }, as_text: true,
       save: { param: 'save_as', write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)',
         write_ref: 'SELECT * FROM workspace.write_ref(:tenant_id, :workspace_id, :step_id, :path, :blob_key, :bytes, :sha256, :encoding, :preview)' } },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 30000 });
@@ -599,7 +599,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     params: [{ name: 'query', type: 'string', description: 'Search words, as you would type them into a search engine' },
       { name: 'count', type: 'integer', required: false, description: 'How many results, 1 to 10 (default 5)' }],
     target: { url: `${searxngUrl()}/search?q={{query}}&format=json&safesearch=1`, method: 'GET',
-      headers: { accept: 'application/json', 'user-agent': 'AgentSQL-Atlas/1.0' },
+      headers: { accept: 'application/json', 'user-agent': 'Agentgres-Pingu/1.0' },
       select: ['results[].title', 'results[].url', 'results[].content', 'results[].publishedDate', 'results[].engine'], limit: '{{count|5}}' },
     timeout_ms: 20000, retry: { max_attempts: 2, base_ms: 500 }, max_result_bytes: 24000 });
 
@@ -816,7 +816,7 @@ export function superScripts(): Record<string, Script | ScriptSet> {
       return answer(`Focusing on ${c.done('ask_user')!.result.answer}.`);
     }
 
-    return answer('Hello. I\'m Atlas. What should we work on?');
+    return answer('Hello. I\'m Pingu. What should we work on?');
   };
   return { [SUPER_AGENT]: { act } };
 }
@@ -827,7 +827,7 @@ export const SUPER_TEMPLATE_NOTES = 'Runs on the model you pick when importing; 
   + 'addresses it can see in the URL; it can\'t see redirects or DNS, so run executors on a network that can\'t reach internal services.';
 
 /**
- * The Studio template: Atlas set up in a fresh database and exported as a bundle.
+ * The Studio template: Pingu set up in a fresh database and exported as a bundle.
  * studio/public/templates/super.json is this output; a test checks they match.
  */
 export async function superTemplate(client: AgentSQL) {
@@ -836,7 +836,7 @@ export async function superTemplate(client: AgentSQL) {
   return exportBundle(client, [SUPER_AGENT], {
     name: 'Pingu (general-purpose agent)',
     description: 'A general-purpose agent with a personality: files, Python, web search and fetch, memory and a to-do list, '
-      + 'all built from AgentSQL tools and policies.',
+      + 'all built from Agentgres tools and policies.',
     setup_sql: SUPER_SETUP_SQL,
     notes: SUPER_TEMPLATE_NOTES,
   });

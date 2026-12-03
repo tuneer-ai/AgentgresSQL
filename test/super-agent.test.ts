@@ -1,5 +1,5 @@
 /**
- * Atlas, the super agent (examples/super.ts): every tool's success and failure paths, its policies,
+ * Pingu, the super agent (examples/super.ts): every tool's success and failure paths, its policies,
  * workspace isolation and sharing, crash recovery, replay, shadow mode, asking the user, enforced
  * grants, and the shipped Studio template. The model is scripted; the web is a fake fetch.
  */
@@ -69,7 +69,7 @@ beforeAll(async () => {
 }, 60000);
 afterAll(async () => { await ex?.stop(); await c?.close(); });
 
-describe('Atlas: built from AgentSQL primitives', () => {
+describe('Pingu: built from Agentgres primitives', () => {
   it('uses only SQL, code and HTTP tools, policies with passing tests, and a personality', async () => {
     const t = (await c.sql(`SELECT name, kind, side_effect, idempotency FROM agentsql.tools WHERE is_current ORDER BY name`)).rows;
     expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'explore_context:sql', 'forget_about_user:sql', 'list_files:sql', 'read_chat:sql', 'read_file:sql', 'recall:sql', 'remember:sql', 'remember_about_user:sql',
@@ -86,7 +86,7 @@ describe('Atlas: built from AgentSQL primitives', () => {
   it('greets in character when there is nothing to do', async () => {
     const r = await run('hi');
     expect(r.status).toBe('succeeded');
-    expect(r.output.answer).toMatch(/I'm Atlas/);
+    expect(r.output.answer).toMatch(/I'm Pingu/);
   }, 60000);
 });
 
@@ -443,7 +443,7 @@ describe('on an out-of-date executor', () => {
     for (const [name, args, missing] of cases) {
       const r: any = await adapter.execute(await tool(name), args, ctx);
       expect(r.ok, name).toBe(false);
-      expect(r.error.message, name).toBe(`the executor running this agent is out of date: it did not pass :${missing} to SQL tools. Update AgentSQL where the executor runs (git pull && npm run build) and restart it.`);
+      expect(r.error.message, name).toBe(`the executor running this agent is out of date: it did not pass :${missing} to SQL tools. Update Agentgres where the executor runs (git pull && npm run build) and restart it.`);
     }
   });
 });
@@ -515,7 +515,9 @@ describe('the Studio template', () => {
     const fresh = await openTestDb();
     try {
       const shipped = JSON.parse(fs.readFileSync(new URL('../studio/public/templates/super.json', import.meta.url), 'utf8'));
-      expect(shipped).toEqual(JSON.parse(JSON.stringify(await superTemplate(fresh))));
+      // (the release date is the generator's: npm run build:pingu)
+      expect(shipped.released).toMatch(/^\d{4}-\d\d-\d\d$/);
+      expect({ ...shipped, released: undefined }).toEqual(JSON.parse(JSON.stringify({ ...(await superTemplate(fresh)), released: undefined })));
     } finally { await fresh.close(); }
   }, 60000);
 

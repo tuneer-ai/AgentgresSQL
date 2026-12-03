@@ -26,7 +26,7 @@ export function download(blob: Blob, name: string) {
 export type ZipContent = { kind: 'bundle'; bundle: any } | { kind: 'skill'; skillMd: string; files: Record<string, string>; folder: string }
   | { kind: 'sql'; sql: string; file: string };
 
-/** Read an upload: an exported SQL script (.sql), an AgentSQL bundle (.json, or a .zip with agentsql.json), or an Agent Skills folder (SKILL.md and its files). */
+/** Read an upload: an exported SQL script (.sql), an Agentgres bundle (.json, or a .zip with agentsql.json), or an Agent Skills folder (SKILL.md and its files). */
 export async function readUpload(file: File): Promise<ZipContent> {
   const buf = new Uint8Array(await file.arrayBuffer());
   if (file.name.endsWith('.sql')) return { kind: 'sql', sql: strFromU8(buf), file: file.name };

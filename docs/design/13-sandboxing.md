@@ -244,7 +244,7 @@ All targets use one protocol:
 
 Function tools follow the same sandbox-mode rules as other external tools: shadow writes are simulated, stub runs need recordings, and a non-idempotent write that may have run before a crash fails with `AS501`.
 
-**Where code runs.** The rule is that uploaded code never runs natively inside the executor. It runs in a WebAssembly sandbox (QuickJS in-process, Pyodide in a locked-down child process) or in its own function (Lambda, an HTTP service, a local process during development). In AgentSQL-managed, the executor role may invoke only Lambda functions tagged `agentsql:tool=true`.
+**Where code runs.** The rule is that uploaded code never runs natively inside the executor. It runs in a WebAssembly sandbox (QuickJS in-process, Pyodide in a locked-down child process) or in its own function (Lambda, an HTTP service, a local process during development). In Agentgres-managed, the executor role may invoke only Lambda functions tagged `agentsql:tool=true`.
 
 ## Python packages
 

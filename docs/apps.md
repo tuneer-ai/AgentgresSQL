@@ -1,8 +1,8 @@
 # Apps: entities, actions, screens, automations and connectors
 
-AgentSQL Apps (design: [design/18-apps.md](design/18-apps.md)) lets you, or an agent, define the records an app keeps, the operations on them and the screens people use, in the same catalog as agents and tools: **entities**, **actions**, **surfaces**, **automations** and **connectors**. The blocks are generic: the same ones make a ride-hailing app, clinic bookings, inventory with orders and expense approvals (test/apps-build.test.ts builds all four through an agent's define_* tools).
+Agentgres Apps (design: [design/18-apps.md](design/18-apps.md)) lets you, or an agent, define the records an app keeps, the operations on them and the screens people use, in the same catalog as agents and tools: **entities**, **actions**, **surfaces**, **automations** and **connectors**. The blocks are generic: the same ones make a ride-hailing app, clinic bookings, inventory with orders and expense approvals (test/apps-build.test.ts builds all four through an agent's define_* tools).
 
-- An **entity** is a table that AgentSQL makes from a definition, with row-level security that says which rows each person can read and write.
+- An **entity** is a table that Agentgres makes from a definition, with row-level security that says which rows each person can read and write.
 - An **action** is a tool bound to an entity. It runs for whoever calls it, on the rows they may see, so an agent working for Alice can't read or change Bob's rows whatever the model is told.
 
 ## Entities
@@ -26,7 +26,7 @@ WITH POLICY (
 
 - **Columns** use a fixed set of types: `text`, `varchar(n)`, `uuid`, `integer`, `bigint`, `smallint`, `numeric[(p,s)]`, `real`, `double precision`, `boolean`, `date`, `timestamp`, `timestamptz`, `jsonb`, or an array of one (`text[]`). A column may be `PRIMARY KEY`, `NOT NULL`, have a `DEFAULT` (a value, or `now()`, `current_date`, `gen_random_uuid()` or `agentsql_app.viewer()`) and a list of allowed values (`CHECK IN (…)`). Without a primary key, an `id uuid` key is added.
 - A number column may have `min` and `max` (`stock` never below 0, a rating from 1 to 5). A column may be **computed** from the row's other columns (`"computed": "quantity * unit_price"`, `GENERATED ALWAYS AS … STORED`): nobody sets it, and it can't use `now()`, the viewer or queries.
-- **READ USING** says which rows a viewer sees; **WRITE USING** which rows they may insert, change or delete. Without WRITE USING, nobody can write the entity's rows through actions. Both are conditions on the row's columns that may use `agentsql_app.viewer()` (who is calling), `agentsql_app.in_group(g)` and common functions (`lower`, `coalesce`, `now`, …). They can't call anything else: no `set_config`, nothing in AgentSQL's own schemas, no comments, `;` or `$`.
+- **READ USING** says which rows a viewer sees; **WRITE USING** which rows they may insert, change or delete. Without WRITE USING, nobody can write the entity's rows through actions. Both are conditions on the row's columns that may use `agentsql_app.viewer()` (who is calling), `agentsql_app.in_group(g)` and common functions (`lower`, `coalesce`, `now`, …). They can't call anything else: no `set_config`, nothing in Agentgres's own schemas, no comments, `;` or `$`.
 - The schema defaults to `apps`. `agentsql`, `agentsql_app`, `memory`, `public` and `pg_*` aren't allowed. A table that already exists, or belongs to another entity, isn't taken over.
 - **New versions** (`CREATE ENTITY` again) may add columns and change the conditions. Removing or changing a column needs a migration, which isn't supported yet.
 - The table's owner (the role that made it) still sees every row, as with any table it owns, so the SQL console and admin tools work as usual. Row-level security applies to the `agentsql_app` role that actions run as.
@@ -35,7 +35,7 @@ WITH POLICY (
 
 An action is a tool bound to an entity. There are two kinds.
 
-**Operations**: AgentSQL writes the SQL. Values are parameters (`:name`) or fixed values, nothing else.
+**Operations**: Agentgres writes the SQL. Values are parameters (`:name`) or fixed values, nothing else.
 
 ```sql
 CREATE ACTION open_ticket ON ticket PARAMS (title text, priority text OPTIONAL) DESCRIPTION 'Open a ticket'
@@ -97,7 +97,7 @@ Every call to an action (or any tool bound to an entity) runs in one transaction
 - `agentsql_app.viewer()` = the run's caller (its invoker, or the agent's owner for `RUN AS OWNER` agents);
 - `agentsql_app.tenant()` = the run's tenant. Each entity's row-level security also checks the tenant, so another tenant's tools see none of its rows.
 
-`agentsql_app` can reach entity tables and nothing else: a statement that tries to read AgentSQL's tables fails with a permission error.
+`agentsql_app` can reach entity tables and nothing else: a statement that tries to read Agentgres's tables fails with a permission error.
 
 **Setting up Postgres:** migrations create the `agentsql_app` role and grant it to the role that migrates. If the executor connects with a different role, grant it the role too: `GRANT agentsql_app TO <executor role>`. Without it, entity tools fail with a `config` error that says so.
 

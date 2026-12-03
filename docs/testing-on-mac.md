@@ -1,20 +1,20 @@
-# Testing AgentSQL on a Mac
+# Testing Agentgres on a Mac
 
-This guide sets up AgentSQL on macOS and walks through a full test of the native SQL syntax (`CREATE AGENT`, `RUN AGENT`, …) from psql, with Claude via the Anthropic API or via Amazon Bedrock. Every command is meant to be copied as-is.
+This guide sets up Agentgres on macOS and walks through a full test of the native SQL syntax (`CREATE AGENT`, `RUN AGENT`, …) from psql, with Claude via the Anthropic API or via Amazon Bedrock. Every command is meant to be copied as-is.
 
 You will end up with **three terminal windows**:
 
 | Terminal | Folder | Runs | Leave it running? |
 |---|---|---|---|
-| 1 — proxy | `~/AgentSQL/proxy` | `agentsql-proxy`, which understands `CREATE AGENT` and friends | Yes |
-| 2 — executor | `~/AgentSQL` | the executor, which calls the model and runs tools | Yes |
+| 1 — proxy | `~/AgentgresSQL/proxy` | `agentsql-proxy`, which understands `CREATE AGENT` and friends | Yes |
+| 2 — executor | `~/AgentgresSQL` | the executor, which calls the model and runs tools | Yes |
 | 3 — psql | anywhere | your SQL session, connected to the proxy on port **6432** | — |
 
 ```
 psql ──6432──▶ agentsql-proxy ──5432──▶ Postgres ◀──5432── executor ──▶ Claude / Bedrock
 ```
 
-The proxy translates AgentSQL statements into calls to the `agentsql.*` functions in Postgres. The executor picks up runs from Postgres and does the work. psql must connect to the **proxy (6432)**: connecting to Postgres directly (5432) gives `syntax error at or near "TOOL"`.
+The proxy translates Agentgres statements into calls to the `agentsql.*` functions in Postgres. The executor picks up runs from Postgres and does the work. psql must connect to the **proxy (6432)**: connecting to Postgres directly (5432) gives `syntax error at or near "TOOL"`.
 
 > **Paste commands without trailing `# comments`.** zsh, the default shell on macOS, passes them to the command as arguments when you paste. That's why `npm run build # …` fails with `TS5042`.
 
@@ -77,15 +77,15 @@ If your user or password is different (Postgres.app often uses your Mac username
 
 ```bash
 cd ~
-git clone https://github.com/mrmaheshdattamishra-crypto/AgentSQL.git
-cd ~/AgentSQL
+git clone https://github.com/tuneer-ai/AgentgresSQL.git
+cd ~/AgentgresSQL
 git pull
 npm ci
 npm run build
 ```
 Run `npm run build` on its own line. It finishes with no output when it works.
 
-Install the AgentSQL schema into your database:
+Install the Agentgres schema into your database:
 ```bash
 node dist/src/cli.js migrate --db postgres://postgres:postgres@127.0.0.1:5432/postgres
 ```
@@ -96,7 +96,7 @@ This should print `25 file(s) applied` (the count grows with new versions). It's
 ## 3. Terminal 1: start the proxy
 
 ```bash
-cd ~/AgentSQL/proxy
+cd ~/AgentgresSQL/proxy
 source "$HOME/.cargo/env"
 cargo run --release -- --upstream 127.0.0.1:5432 --verbose
 ```
@@ -104,7 +104,7 @@ The first build compiles DataFusion's SQL parser and takes several minutes. Late
 ```
 agentsql-proxy listening on 127.0.0.1:6432, forwarding to 127.0.0.1:5432
 ```
-Leave this terminal open. With `--verbose`, it prints the SQL each AgentSQL statement becomes, which is useful when something goes wrong.
+Leave this terminal open. With `--verbose`, it prints the SQL each Agentgres statement becomes, which is useful when something goes wrong.
 
 ---
 
@@ -114,7 +114,7 @@ Open a new terminal. Pick the section for your model provider.
 
 ### Option A: Claude via the Anthropic API
 ```bash
-cd ~/AgentSQL
+cd ~/AgentgresSQL
 export ANTHROPIC_API_KEY=sk-ant-...
 node dist/src/cli.js executor --db postgres://postgres:postgres@127.0.0.1:5432/postgres
 ```
@@ -122,7 +122,7 @@ node dist/src/cli.js executor --db postgres://postgres:postgres@127.0.0.1:5432/p
 ### Option B: Claude (or another model) via Amazon Bedrock
 1. Sign in to AWS in this terminal:
    ```bash
-   cd ~/AgentSQL
+   cd ~/AgentgresSQL
    export AWS_PROFILE=<your-profile>
    export AWS_REGION=us-east-1
    aws sso login --profile $AWS_PROFILE
@@ -137,7 +137,7 @@ node dist/src/cli.js executor --db postgres://postgres:postgres@127.0.0.1:5432/p
    ```bash
    aws bedrock-runtime converse --region $AWS_REGION --model-id <ID-FROM-THE-LIST> --messages '[{"role":"user","content":[{"text":"Say hi"}]}]'
    ```
-   If `converse` answers, AgentSQL can use that model. Keep the ID for step 5.
+   If `converse` answers, Agentgres can use that model. Keep the ID for step 5.
 4. Start the executor in the same terminal:
    ```bash
    node dist/src/cli.js executor --db postgres://postgres:postgres@127.0.0.1:5432/postgres
@@ -334,7 +334,7 @@ ROLLBACK;
 ```
 No new run should appear in `SHOW RUNS`.
 
-**Errors in AgentSQL statements:**
+**Errors in Agentgres statements:**
 ```sql
 CREATE AGENT broken TOOLS (get_order) INSTRUCTIONS 'x';
 ```
@@ -365,7 +365,7 @@ Every `CREATE AGENT` makes a new version, and new runs use it. In `SHOW RUN`, th
 
 **See what the proxy sends to Postgres, without a database:**
 ```bash
-cd ~/AgentSQL/proxy
+cd ~/AgentgresSQL/proxy
 cargo run --release -- translate "RUN AGENT refund_agent WITH INPUT 'hi'"
 ```
 
@@ -374,7 +374,7 @@ cargo run --release -- translate "RUN AGENT refund_agent WITH INPUT 'hi'"
 ## 10b. Write your own tool (optional)
 
 ```bash
-cd ~/AgentSQL
+cd ~/AgentgresSQL
 node dist/src/cli.js tool init ./my_tool --runtime python
 node dist/src/cli.js tool test ./my_tool
 node dist/src/cli.js tool deploy ./my_tool --db postgres://postgres:postgres@127.0.0.1:5432/postgres
@@ -391,7 +391,7 @@ If a handler needs packages or the network, it becomes a function tool. `node di
 ## 11. Run the automated tests (optional)
 
 ```bash
-cd ~/AgentSQL
+cd ~/AgentgresSQL
 npm test
 ```
 This runs on embedded PGlite and needs no database. To run against your Postgres:
@@ -401,7 +401,7 @@ AGENTSQL_TEST_PG=postgres://postgres:postgres@127.0.0.1:5432/postgres npm test
 
 Proxy tests:
 ```bash
-cd ~/AgentSQL/proxy
+cd ~/AgentgresSQL/proxy
 cargo test
 ```
 For the full set against your Postgres:
@@ -411,7 +411,7 @@ AGENTSQL_TEST_PG_ADDR=127.0.0.1:5432 AGENTSQL_TEST_PG_PASSWORD=postgres cargo te
 
 Live model tests (a few cents per run):
 ```bash
-cd ~/AgentSQL
+cd ~/AgentgresSQL
 ANTHROPIC_API_KEY=sk-ant-... npm run test:live
 ```
 ```bash
@@ -428,7 +428,7 @@ AWS_PROFILE=<profile> AWS_REGION=us-east-1 AGENTSQL_LIVE_BEDROCK_MODEL=<ID> npm 
 | `connection to server at "127.0.0.1", port 6432 failed: Connection refused` | The proxy isn't running | Start it in terminal 1 (step 3) and wait for `listening on 127.0.0.1:6432` |
 | `invalid integer value "postgres:5432" for connection option "port"` | The `@host` part is missing from the URL | Use `postgres://postgres:postgres@127.0.0.1:6432/postgres?sslmode=disable` |
 | `cargo: command not found` | Rust isn't installed or not on PATH | Install Rust (step 1), or run `source "$HOME/.cargo/env"` |
-| `Cannot find module '…/proxy/dist/src/cli.js'` | Executor started from the `proxy` folder | `cd ~/AgentSQL`, then start it |
+| `Cannot find module '…/proxy/dist/src/cli.js'` | Executor started from the `proxy` folder | `cd ~/AgentgresSQL`, then start it |
 | `error TS5042: Option 'project' cannot be mixed with source files` | A `# comment` was pasted after `npm run build` | Run `npm run build` on its own line |
 | `function agentsql.to_input(…) does not exist` or `agentsql.… does not exist` | The schema is missing or out of date | `node dist/src/cli.js migrate --db postgres://…@127.0.0.1:5432/postgres` |
 | `no model provider registered for "bedrock"` | Executor started from an old build | `git pull`, `npm run build`, then restart the executor |
@@ -450,7 +450,7 @@ SELECT status, status_reason FROM agentsql.runs WHERE run_id = :'run';
 
 **The executor's view.** Terminal 2 prints one JSON line per event for each run.
 
-**What the proxy sent.** With `--verbose`, terminal 1 prints `statement => translation` for each AgentSQL statement.
+**What the proxy sent.** With `--verbose`, terminal 1 prints `statement => translation` for each Agentgres statement.
 
 ---
 
@@ -463,7 +463,7 @@ DROP TABLE IF EXISTS orders;
 ```
 Then reinstall the schema:
 ```bash
-cd ~/AgentSQL
+cd ~/AgentgresSQL
 node dist/src/cli.js migrate --db postgres://postgres:postgres@127.0.0.1:5432/postgres
 ```
 

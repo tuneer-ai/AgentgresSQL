@@ -1,4 +1,4 @@
-/* AgentSQL Studio: one set of design tokens, a dark theme (default) and a light theme.
+/* Agentgres Studio: one set of design tokens, a dark theme (default) and a light theme.
    The theme is set on <html data-theme="dark|light"> (see theme.ts). */
 
 :root, [data-theme='dark'] {
@@ -732,7 +732,7 @@ button.ai-head:hover { background: var(--hover); }
 .attach-chip button { display: inline-flex; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px; border-radius: 50%; }
 .attach-chip button:hover { color: var(--text); background: var(--hover-2); }
 
-/* ---------------------------------------------------------------- surfaces (AgentSQL Apps) */
+/* ---------------------------------------------------------------- surfaces (Agentgres Apps) */
 .surface { display: flex; flex-direction: column; gap: 14px; }
 .surface.compact { border: 1px solid var(--border); border-radius: var(--r); padding: 14px; background: var(--panel); margin: 8px 0; }
 .sf-head { display: flex; align-items: center; gap: 10px; }
@@ -832,3 +832,9 @@ button.ai-head:hover { background: var(--hover); }
 .graph-edge.unsure { stroke-dasharray: 4 3; }
 
 .graph-edge.mine { stroke: var(--accent, #7c6cf0); }
+
+/* "a new version of Pingu is available" */
+.update-banner { display: flex; align-items: center; gap: 10px; margin: 8px 16px 0; padding: 9px 12px; border-radius: var(--r-sm);
+  background: var(--info-bg); border: 1px solid var(--info-line); color: var(--text); font-size: 13px; }
+.update-banner .spacer { flex: 1; }
+.update-banner.ok { background: var(--good-bg, var(--info-bg)); border-color: var(--good-line, var(--info-line)); }

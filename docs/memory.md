@@ -50,7 +50,7 @@ The goal is normalized ("Order A-1042 arrived broken" → `order <id> arrived br
 
 ### 2. A goal graph with branches
 
-All remembered paths for one goal are merged into a graph. Where they diverge, AgentSQL looks at the results the runs got at the branch point and finds a value that separates them:
+All remembered paths for one goal are merged into a graph. Where they diverge, Agentgres looks at the results the runs got at the branch point and finds a value that separates them:
 
 ```sql
 SELECT graph, gherkin FROM memory.goal_graphs WHERE scope = 'refund_memory';
@@ -128,7 +128,7 @@ Out of the box, goals and facts are compared by their words (a hashing embedding
 
 - **In the background,** each executor embeds what memory holds and has no vector yet from its model: current facts, learned plans' goals, and conversation messages from users and agents, newest first. Vectors live in `memory.embeddings`, one row per item and model.
 - **Learned plans** are matched by meaning at run start (`closest` and `structural`), for plans that have a vector from the executor's model; others still match by words.
-- **SQL tools** can search by meaning: in a tool's body, `:embed_<param>` is the vector of argument `<param>` (a `float8[]`) and `:embed_model` the model's name; both are null without an embedder, so the SQL can fall back to words. `memory.nearest(tenant, kind, model, vector, k, min_similarity)` returns the closest items. Atlas's `recall` and `search_chats` use both meaning and words, so names and codes still match exactly.
+- **SQL tools** can search by meaning: in a tool's body, `:embed_<param>` is the vector of argument `<param>` (a `float8[]`) and `:embed_model` the model's name; both are null without an embedder, so the SQL can fall back to words. `memory.nearest(tenant, kind, model, vector, k, min_similarity)` returns the closest items. Pingu's `recall` and `search_chats` use both meaning and words, so names and codes still match exactly.
 
 Choose the model with `--embedder` (or `AGENTSQL_EMBEDDER`) on `agentsql executor` and `agentsql studio --executor`:
 
@@ -143,7 +143,7 @@ Choose the model with `--embedder` (or `AGENTSQL_EMBEDDER`) on `agentsql executo
 
 The local model needs the optional dependency `@huggingface/transformers` (installed by `npm install`; `--omit=optional` leaves it out). `AGENTSQL_EMBED_MODEL_DIR` points at models already on disk (no download); `AGENTSQL_EMBED_CACHE_DIR` sets where downloads go, and `AGENTSQL_EMBED_DTYPE` the local model's precision (default `q8`).
 
-**pgvector** is used when the database has it: AgentSQL creates the extension if the server offers it, keeps a `vector` copy of each embedding and compares in C. Without it the same search runs in plain SQL, which is fine for thousands of items. PGlite always uses plain SQL.
+**pgvector** is used when the database has it: Agentgres creates the extension if the server offers it, keeps a `vector` copy of each embedding and compares in C. Without it the same search runs in plain SQL, which is fine for thousands of items. PGlite always uses plain SQL.
 
 **Changing model** embeds everything again in the background; vectors from different models (or of different sizes) are never compared. Delete the old ones when you're done: `DELETE FROM memory.embeddings WHERE model = '<old model>'`. A deleted fact, plan or message takes its vectors with it.
 
@@ -261,5 +261,5 @@ about the work (then shared). What it notices in your conversations is yours. In
 - Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).
 - pgvector search is exact (no approximate index yet): fast enough for agent memory up to hundreds of thousands of items.
 - Branch conditions are only looked for in the branch point's own results.
-- Facts are a SQL API. There is no built-in recall step: agents read and write them through SQL tools you give them, as Atlas's `recall` and `remember` do.
+- Facts are a SQL API. There is no built-in recall step: agents read and write them through SQL tools you give them, as Pingu's `recall` and `remember` do.
 - The log-mining agent and memory as a separate service are later phases.

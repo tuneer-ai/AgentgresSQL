@@ -1,6 +1,6 @@
 # Schema migrations
 
-The AgentSQL schema is plain SQL, managed with versioned and repeatable migrations in Flyway's file naming convention. The runner is built into AgentSQL (`src/migrations.ts`) so the same files apply to embedded PGlite and to Postgres.
+The Agentgres schema is plain SQL, managed with versioned and repeatable migrations in Flyway's file naming convention. The runner is built into Agentgres (`src/migrations.ts`) so the same files apply to embedded PGlite and to Postgres.
 
 ```
 sql/

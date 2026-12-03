@@ -1,4 +1,4 @@
-/** AgentSQL Apps (docs/apps.md): surfaces people use, and the entities and actions under them. */
+/** Agentgres Apps (docs/apps.md): surfaces people use, and the entities and actions under them. */
 import { useState } from 'react';
 import { api } from '../api';
 import { Badge, Btn, Code, Empty, ErrorBox, PageHead, Spinner, Tabs, ago, go, useAction, useQuery } from '../ui';

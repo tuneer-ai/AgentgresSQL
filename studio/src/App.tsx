@@ -22,6 +22,7 @@ import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
 import { AppDetail, Apps } from './pages/Apps';
 import { SurfaceView } from './surface';
+import { UpdateBanner } from './update';
 
 // pages laid out as a conversation (the default route is the home page)
 const KNOWN = new Set(['inbox', 'feed', 'apps', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
@@ -49,7 +50,7 @@ function Root() {
 function Login({ onDone }: { onDone: () => void }) {
   const [t, setT] = useState('');
   return <div className="login card">
-    <h2>AgentSQL Studio</h2>
+    <h2>Agentgres Studio</h2>
     <p className="muted small">Paste the access token that <code>agentsql studio</code> printed when it started (or open the link it printed).</p>
     <input className="input mono" autoFocus value={t} onChange={(e) => setT(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (auth.set(t.trim()), onDone())} placeholder="token" />
     <div className="mt"><Btn kind="primary" onClick={() => { auth.set(t.trim()); onDone(); }}>Open</Btn></div>
@@ -101,6 +102,7 @@ function Shell() {
           <ThemeButton />
         </div>
       </div>
+      <UpdateBanner />
       {body}
     </main>
     {palette && <Palette onClose={() => setPalette(false)} />}
@@ -121,7 +123,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
     <a className={`nav-item ${page === to.split('/')[0] ? 'active' : ''}`} href={`#/${to}`}>{icon}<span>{label}</span>{count ? <span className={`count ${warn ? 'warn' : ''}`}>{count}</span> : null}</a>;
   return <aside className="sidebar">
     <div className="side-head">
-      <div className="brand"><div className="brand-mark"><Database size={15} strokeWidth={2.4} /></div><div className="brand-name">AgentSQL<span>Studio</span></div></div>
+      <div className="brand"><div className="brand-mark"><Database size={15} strokeWidth={2.4} /></div><div className="brand-name">Agentgres<span>Studio</span></div></div>
       <button className="icon-btn" onClick={onCollapse} title="Hide sidebar"><PanelLeft size={17} /></button>
     </div>
     <div className="ws" title="Workspace"><div className="avatar">{tenant.slice(0, 1).toUpperCase()}</div><span className="grow ellipsis">{tenant === 'default' ? 'Personal workspace' : tenant}</span><ChevronsUpDown size={14} className="muted" /></div>
