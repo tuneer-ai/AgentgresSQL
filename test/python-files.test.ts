@@ -35,11 +35,11 @@ describe('run_python among the task\'s files', () => {
     const id = await c.run('super_agent', 'build a dashboard'); await ex.runUntilIdle(); await ex.stop();
     const r = await c.getRun(id);
     expect(r.status).toBe('succeeded');
-    expect(r.output.answer).toMatchObject({ value: 2, files_saved: [{ path: 'dashboard.html', bytes: 83 }] });
+    expect(r.output.answer).toMatchObject({ value: 2, files_saved: [{ path: 'outputs/dashboard.html', bytes: 83 }] });
     expect(r.output.answer.files).toBeUndefined();
     expect(await files(id)).toEqual([
-      { path: 'dashboard.html', content: '<table><tr><td>2024</td><td>410</td></tr><tr><td>2025</td><td>415</td></tr></table>' },
-      { path: 'data/prices.csv', content: 'year,price\n2024,410\n2025,415\n' }]);
+      { path: 'outputs/dashboard.html', content: '<table><tr><td>2024</td><td>410</td></tr><tr><td>2025</td><td>415</td></tr></table>' },
+      { path: 'outputs/data/prices.csv', content: 'year,price\n2024,410\n2025,415\n' }]);
   }, 120000);
 
   it('a path the workspace refuses is reported, and the rest are saved', async () => {
@@ -48,7 +48,7 @@ describe('run_python among the task\'s files', () => {
     const ex = new Executor({ db: c.db, id: 'y', model });
     const id = await c.run('super_agent', 'files'); await ex.runUntilIdle(); await ex.stop();
     const out = (await c.getRun(id)).output.answer;
-    expect(out.files_saved).toEqual([{ path: 'ok.txt', bytes: 4 }]);
+    expect(out.files_saved).toEqual([{ path: 'outputs/ok.txt', bytes: 4 }]);
     expect(out.files_not_saved[0].path).toBe('.hidden');
   }, 120000);
 });

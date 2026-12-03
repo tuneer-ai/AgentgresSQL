@@ -98,14 +98,14 @@ describe('large files in the workspace', () => {
       { name: 'list_files', args: {} },
     ]);
     const rows = (await c.sql(`SELECT path, blob_key, blob_bytes, sha256, length(content) AS kept FROM workspace.files WHERE root_run_id = $1 ORDER BY path`, [th])).rows;
-    expect(rows.map((r: any) => [r.path, !!r.blob_key, Number(r.blob_bytes)])).toEqual([['data/big.csv', true, 4_033_344], ['video.bin', true, 15_360_000]]);
+    expect(rows.map((r: any) => [r.path, !!r.blob_key, Number(r.blob_bytes)])).toEqual([['outputs/data/big.csv', true, 4_033_344], ['outputs/video.bin', true, 15_360_000]]);
     expect(rows[1].kept).toBe(0);                                   // a binary file keeps no preview in the database
     expect(rows[0].kept).toBeLessThanOrEqual(20000);                // a text file keeps its start
     for (const r of rows) expect(fs.existsSync(path.join(dir, r.blob_key))).toBe(true);
     expect(out[1].value).toEqual([15_360_000, rows[1].sha256.slice(0, 12), 300001]);
-    expect(out[2][0].content).toMatch(/^id,value\n0,0\n1,2\n[\s\S]*\(the start of a 4033344-byte file: work on the whole file in run_python, e\.g\. open\('data\/big\.csv'\)\)$/);
-    expect(out[3].error).toMatch(/data\/big\.csv is a large file \(over 1 MB\): change it with run_python/);
-    expect(out[4].map((f: any) => [f.path, f.bytes])).toEqual([['data/big.csv', 4_033_344], ['video.bin', 15_360_000]]);
+    expect(out[2][0].content).toMatch(/^id,value\n0,0\n1,2\n[\s\S]*\(the start of a 4033344-byte file: work on the whole file in run_python, e\.g\. open\('outputs\/data\/big\.csv'\)\)$/);
+    expect(out[3].error).toMatch(/outputs\/data\/big\.csv is a large file \(over 1 MB\): change it with run_python/);
+    expect(out[4].map((f: any) => [f.path, f.bytes])).toEqual([['outputs/data/big.csv', 4_033_344], ['outputs/video.bin', 15_360_000]]);
   }, 300000);
 
   it('web_fetch saves a download as its bytes: a 3 MB PDF goes to the store, not cut, not mangled as text', async () => {

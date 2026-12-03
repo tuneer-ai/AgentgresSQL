@@ -74,6 +74,9 @@ CREATE TRIGGER graph_file AFTER INSERT OR UPDATE OF step_id, content ON workspac
 ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS blob_key text;
 ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS blob_bytes bigint;
 ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS sha256 text;
+-- the path the agent asked for, when the file was given another (outputs/, or a free name): so writing it again in
+-- the same task updates the same file
+ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS asked_path text;
 -- the size of a file as the person downloads it
 CREATE OR REPLACE FUNCTION workspace.size(f workspace.files) RETURNS int LANGUAGE sql IMMUTABLE AS $$
   SELECT CASE WHEN f.blob_key IS NOT NULL THEN f.blob_bytes::int
@@ -98,31 +101,68 @@ BEGIN
   RETURN p_path;
 END $$;
 
+-- Where an agent's file goes. Attachments are under uploads/ (Studio puts them there, each under a name of its own)
+-- and agents don't change them; everything an agent writes goes under outputs/. A file is never overwritten by a
+-- later task: one made by an earlier message, or an attachment, keeps its name, and the new file gets the next free
+-- one (report.docx, report-2.docx, …). Within one task (a message and its sub-runs), writing a file again updates
+-- the one the task made, under the name it got. Writes without a step (Studio's own) go where they say.
+CREATE OR REPLACE FUNCTION workspace.place_wanted(p_path text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN p_path LIKE 'outputs/%' THEN p_path WHEN p_path LIKE 'uploads/%' THEN 'outputs/' || substr(p_path, 9) ELSE 'outputs/' || p_path END
+$$;
+
+CREATE OR REPLACE FUNCTION workspace.place(p_root uuid, p_step uuid, p_path text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE want text; task uuid; got text; base text; ext text; i int := 1; owner uuid;
+BEGIN
+  IF p_step IS NULL THEN RETURN p_path; END IF;
+  want := workspace.place_wanted(p_path);
+  PERFORM workspace.check_path(want);
+  SELECT coalesce(r.root_run_id, r.run_id) INTO task FROM agentsql.steps s JOIN agentsql.runs r ON r.run_id = s.run_id WHERE s.step_id = p_step;
+  -- the same task asked for this path before: the file it got
+  SELECT f.path INTO got FROM workspace.files f JOIN agentsql.steps s ON s.step_id = f.step_id JOIN agentsql.runs r ON r.run_id = s.run_id
+   WHERE f.root_run_id = p_root AND coalesce(f.asked_path, f.path) = want AND coalesce(r.root_run_id, r.run_id) = task
+   ORDER BY f.updated_at DESC LIMIT 1;
+  IF got IS NOT NULL THEN RETURN got; END IF;
+  -- free, or this task's own: that name; otherwise the next free one
+  got := want;
+  LOOP
+    SELECT coalesce(r.root_run_id, r.run_id) INTO owner FROM workspace.files f
+      LEFT JOIN agentsql.steps s ON s.step_id = f.step_id LEFT JOIN agentsql.runs r ON r.run_id = s.run_id
+     WHERE f.root_run_id = p_root AND f.path = got;
+    IF NOT FOUND OR owner = task THEN RETURN got; END IF;
+    i := i + 1;
+    IF i > 999 THEN RAISE EXCEPTION 'too many files named %', want; END IF;
+    base := regexp_replace(want, '(\.[A-Za-z0-9]{1,8})$', '');
+    ext := substr(want, length(base) + 1);
+    got := base || '-' || i || ext;
+  END LOOP;
+END $$;
+
 -- p_encoding: 'utf8' (text) or 'base64' (a binary file's bytes, from code). The five-argument version came first;
 -- with both, a five-argument call would be ambiguous.
 DROP FUNCTION IF EXISTS workspace.write(text, uuid, uuid, text, text);
 CREATE OR REPLACE FUNCTION workspace.write(p_tenant text, p_root uuid, p_step uuid, p_path text, p_content text, p_encoding text DEFAULT 'utf8')
 RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
-DECLARE total bigint; enc text := coalesce(p_encoding, 'utf8'); n int; lim int;
+DECLARE total bigint; enc text := coalesce(p_encoding, 'utf8'); n int; lim int; dest text;
 BEGIN
   PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_root::text, 'root_run_id');
   PERFORM workspace.check_path(p_path);
+  dest := workspace.place(p_root, p_step, p_path);
   IF enc NOT IN ('utf8', 'base64') THEN RAISE EXCEPTION 'encoding must be utf8 or base64, not %', enc; END IF;
   n := CASE WHEN enc = 'base64' THEN octet_length(decode(coalesce(p_content, ''), 'base64')) ELSE octet_length(coalesce(p_content, '')) END;
   lim := CASE WHEN enc = 'base64' THEN 10000000 ELSE 1000000 END;
   IF n > lim THEN
     RAISE EXCEPTION 'file too large: % bytes (the limit is %)', n, to_char(lim, 'FM9,999,999,999');
   END IF;
-  SELECT coalesce(sum(octet_length(f.content)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> p_path;
+  SELECT coalesce(sum(octet_length(f.content)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> dest;
   IF total + octet_length(coalesce(p_content, '')) > 40000000 THEN
     RAISE EXCEPTION 'workspace full: this conversation''s files would exceed 40 MB';
   END IF;
-  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding)
-  VALUES (p_tenant, p_root, p_path, coalesce(p_content, ''), p_step, enc)
+  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding, asked_path)
+  VALUES (p_tenant, p_root, dest, coalesce(p_content, ''), p_step, enc, CASE WHEN p_step IS NOT NULL THEN workspace.place_wanted(p_path) END)
   ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, encoding = EXCLUDED.encoding,
-    blob_key = NULL, blob_bytes = NULL, sha256 = NULL, updated_at = clock_timestamp();
-  RETURN QUERY SELECT p_path, n;
+    blob_key = NULL, blob_bytes = NULL, sha256 = NULL, asked_path = EXCLUDED.asked_path, updated_at = clock_timestamp();
+  RETURN QUERY SELECT dest, n;
 END $$;
 
 -- A large file whose bytes the executor (or Studio) has put in the file store: recorded here with where they are.
@@ -131,21 +171,55 @@ CREATE OR REPLACE FUNCTION workspace.write_ref(p_tenant text, p_root uuid, p_ste
                                                p_sha256 text, p_encoding text, p_preview text)
 RETURNS TABLE (path text, bytes bigint) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
-DECLARE total bigint; enc text := coalesce(p_encoding, 'utf8');
+DECLARE total bigint; enc text := coalesce(p_encoding, 'utf8'); dest text;
 BEGIN
   PERFORM workspace.need_run(p_tenant, 'tenant_id'), workspace.need_run(p_root::text, 'root_run_id');
   PERFORM workspace.check_path(p_path);
+  dest := workspace.place(p_root, p_step, p_path);
   IF enc NOT IN ('utf8', 'base64') THEN RAISE EXCEPTION 'encoding must be utf8 or base64, not %', enc; END IF;
   IF coalesce(p_blob_key, '') = '' OR p_bytes IS NULL OR p_bytes < 0 THEN RAISE EXCEPTION 'a stored file needs its key and size'; END IF;
   IF p_bytes > 1000000000 THEN RAISE EXCEPTION 'file too large: % bytes (the limit is 1 GB)', p_bytes; END IF;
-  SELECT coalesce(sum(workspace.size(f)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> p_path;
+  SELECT coalesce(sum(workspace.size(f)), 0) INTO total FROM workspace.files f WHERE f.root_run_id = p_root AND f.path <> dest;
   IF total + p_bytes > 10000000000 THEN RAISE EXCEPTION 'workspace full: this conversation''s files would exceed 10 GB'; END IF;
-  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding, blob_key, blob_bytes, sha256)
-  VALUES (p_tenant, p_root, p_path, left(coalesce(p_preview, ''), 20000), p_step, enc, p_blob_key, p_bytes, p_sha256)
+  INSERT INTO workspace.files AS f (tenant_id, root_run_id, path, content, step_id, encoding, blob_key, blob_bytes, sha256, asked_path)
+  VALUES (p_tenant, p_root, dest, left(coalesce(p_preview, ''), 20000), p_step, enc, p_blob_key, p_bytes, p_sha256,
+          CASE WHEN p_step IS NOT NULL THEN workspace.place_wanted(p_path) END)
   ON CONFLICT (root_run_id, path) DO UPDATE SET content = EXCLUDED.content, step_id = EXCLUDED.step_id, encoding = EXCLUDED.encoding,
-    blob_key = EXCLUDED.blob_key, blob_bytes = EXCLUDED.blob_bytes, sha256 = EXCLUDED.sha256, updated_at = clock_timestamp();
-  RETURN QUERY SELECT p_path, p_bytes;
+    blob_key = EXCLUDED.blob_key, blob_bytes = EXCLUDED.blob_bytes, sha256 = EXCLUDED.sha256, asked_path = EXCLUDED.asked_path, updated_at = clock_timestamp();
+  RETURN QUERY SELECT dest, p_bytes;
 END $$;
+
+-- The files run_python's code sees: all of the conversation's, and each made one also under the name the agent gave
+-- it, without outputs/ (alias), so code that opens 'data/sales.csv' after write_file saved outputs/data/sales.csv
+-- finds it. A real file at that name wins; among files asked for under one name, this task's, else the latest.
+CREATE OR REPLACE FUNCTION workspace.sandbox_files(p_tenant text, p_root uuid, p_step uuid)
+RETURNS TABLE (path text, content text, encoding text, blob_key text, bytes bigint, alias text) LANGUAGE sql STABLE AS $$
+  WITH task AS (SELECT coalesce(r.root_run_id, r.run_id) AS t FROM agentsql.steps s JOIN agentsql.runs r ON r.run_id = s.run_id WHERE s.step_id = p_step),
+  fs AS (
+    SELECT f.*, workspace.size(f) AS sz,
+           CASE WHEN f.path LIKE 'outputs/%' THEN substr(coalesce(f.asked_path, f.path), 9) END AS nm,
+           coalesce(r.root_run_id, r.run_id) = (SELECT t FROM task) AS mine
+    FROM workspace.files f LEFT JOIN agentsql.steps s ON s.step_id = f.step_id LEFT JOIN agentsql.runs r ON r.run_id = s.run_id
+    WHERE f.tenant_id = p_tenant AND f.root_run_id = p_root
+  ),
+  pick AS (
+    SELECT fs.path, fs.nm, row_number() OVER (PARTITION BY fs.nm ORDER BY fs.mine IS TRUE DESC, fs.updated_at DESC) AS k
+    FROM fs WHERE fs.nm IS NOT NULL AND fs.nm <> '' AND NOT EXISTS (SELECT 1 FROM fs o WHERE o.path = fs.nm)
+  )
+  SELECT fs.path, fs.content, fs.encoding, fs.blob_key, fs.sz, p.nm
+  FROM fs LEFT JOIN pick p ON p.path = fs.path AND p.k = 1
+  ORDER BY fs.path
+$$;
+
+-- A path as the agent wrote it: as is if there's such a file; else the file it got under outputs/ (or a free name)
+-- when it asked for this path, the latest one.
+CREATE OR REPLACE FUNCTION workspace.resolve(p_root uuid, p_path text) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT coalesce(
+    (SELECT f.path FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path),
+    (SELECT f.path FROM workspace.files f WHERE f.root_run_id = p_root AND f.path LIKE 'outputs/%'
+        AND (f.path = workspace.place_wanted(p_path) OR f.asked_path = workspace.place_wanted(p_path)) ORDER BY f.updated_at DESC LIMIT 1),
+    p_path)
+$$;
 
 CREATE OR REPLACE FUNCTION workspace.read(p_root uuid, p_path text)
 RETURNS TABLE (path text, content text, bytes int) LANGUAGE plpgsql STABLE AS $$
@@ -153,6 +227,7 @@ RETURNS TABLE (path text, content text, bytes int) LANGUAGE plpgsql STABLE AS $$
 DECLARE others text;
 BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
+  p_path := workspace.resolve(p_root, p_path);
   -- a binary file's bytes mean nothing to a model: say what it is and where to work with it
   -- a large text file comes back as its start: the whole of it would fill the model's context, and copying it
   -- on is what the model would do with it. Work on large files in run_python.
@@ -173,9 +248,10 @@ END $$;
 CREATE OR REPLACE FUNCTION workspace.edit(p_root uuid, p_step uuid, p_path text, p_old text, p_new text)
 RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
-DECLARE cur text; n int;
+DECLARE cur text; n int; dest text;
 BEGIN
   PERFORM workspace.need_run(p_root::text, 'root_run_id');
+  p_path := workspace.resolve(p_root, p_path);
   SELECT f.content INTO cur FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path FOR UPDATE;
   IF NOT FOUND THEN   -- models often edit a file before creating it: say how to create it
     RAISE EXCEPTION 'no file "%" in the workspace: create it with write_file (files: %)', p_path,
@@ -192,9 +268,17 @@ BEGIN
   IF n <> 1 THEN
     RAISE EXCEPTION 'old_text appears % times in %; it must appear exactly once (add surrounding text to make it unique)', n, p_path;
   END IF;
-  UPDATE workspace.files f SET content = replace(cur, p_old, coalesce(p_new, '')), step_id = p_step, updated_at = clock_timestamp()
-  WHERE f.root_run_id = p_root AND f.path = p_path;
-  RETURN QUERY SELECT p_path, octet_length(replace(cur, p_old, coalesce(p_new, '')));
+  -- an attachment, or a file an earlier task made, stays as it is: the edited version is a new file under outputs/
+  dest := CASE WHEN p_step IS NULL THEN p_path ELSE workspace.place(p_root, p_step, p_path) END;
+  IF dest = p_path THEN
+    UPDATE workspace.files f SET content = replace(cur, p_old, coalesce(p_new, '')), step_id = p_step, updated_at = clock_timestamp()
+    WHERE f.root_run_id = p_root AND f.path = p_path;
+    RETURN QUERY SELECT p_path, octet_length(replace(cur, p_old, coalesce(p_new, '')));
+  ELSE
+    RETURN QUERY SELECT w.path, w.bytes FROM workspace.write(
+      (SELECT f.tenant_id FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path), p_root, p_step, p_path,
+      replace(cur, p_old, coalesce(p_new, '')), 'utf8') w;
+  END IF;
 END $$;
 
 CREATE OR REPLACE FUNCTION workspace.list(p_root uuid) RETURNS TABLE (path text, bytes int, updated_at timestamptz) LANGUAGE plpgsql STABLE AS $$
@@ -305,7 +389,7 @@ Your personality:
 How you work:
 - Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
 - Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents, building apps), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
-- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. Keep intermediate work there with write_file, read_file and edit_file.
+- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. Attachments are never changed. Everything you write goes under outputs/ (write to outputs/report.docx; a path without that folder is put there), and a file an earlier message made is never overwritten: a new file gets a name of its own (report-2.docx), and the tool's result says which. Refer to files by the path the result gives. Keep intermediate work there too, with write_file, read_file and edit_file.
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
@@ -373,9 +457,10 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // workspace: :workspace_id (the conversation, or the task outside one), :step_id and :tenant_id come from
   // the calling run, never from the model
   await client.createTool({ name: 'write_file', kind: 'sql', side_effect: 'write', idempotency: 'natural',
-    description: 'Create or replace a text file in the workspace (this conversation\'s files), up to 1 MB. '
+    description: 'Write a text file to the workspace (this conversation\'s files), under outputs/, up to 1 MB. Writing it again in this task '
+      + 'replaces it; a file an earlier message made is kept, and this one gets a new name. The result gives the path it was saved at. '
       + 'Binary files (PDF, Excel, Word, images) are written from run_python instead.',
-    params: [{ name: 'path', type: 'string', description: 'Relative path, e.g. notes/summary.md' },
+    params: [{ name: 'path', type: 'string', description: 'e.g. outputs/notes/summary.md' },
       { name: 'content', type: 'string', description: 'The whole new content of the file' }],
     body: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' });
   await client.createTool({ name: 'read_file', kind: 'sql', side_effect: 'read', idempotency: 'natural',
@@ -384,13 +469,14 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     params: [{ name: 'path', type: 'string', description: 'As list_files shows it, e.g. uploads/sales.csv' }],
     body: 'SELECT * FROM workspace.read(:workspace_id, :path)', max_result_bytes: 131072 });
   await client.createTool({ name: 'edit_file', kind: 'sql', side_effect: 'write', idempotency: 'none',
-    description: 'Change part of a text file in the workspace: replace old_text, which must appear exactly once, with new_text.',
+    description: 'Change part of a text file in the workspace: replace old_text, which must appear exactly once, with new_text. '
+      + 'An attachment, or a file an earlier message made, is kept as it was: the changed copy is saved under outputs/ (the result gives its path).',
     params: [{ name: 'path', type: 'string' },
       { name: 'old_text', type: 'string', description: 'The text to replace, copied exactly from the file (add surrounding words if it appears more than once)' },
       { name: 'new_text', type: 'string', description: 'The replacement (empty to delete old_text)' }],
     body: 'SELECT * FROM workspace.edit(:workspace_id, :step_id, :path, :old_text, :new_text)' });
   await client.createTool({ name: 'list_files', kind: 'sql', side_effect: 'read', idempotency: 'natural',
-    description: 'List the files in the workspace (this conversation\'s files, including attachments under uploads/), with their sizes.', params: [],
+    description: 'List the files in the workspace (this conversation\'s files: attachments under uploads/, what was made under outputs/), with their sizes.', params: [],
     body: 'SELECT * FROM workspace.list(:workspace_id)' });
 
   // Python: the model writes the code; input carries data (such as a file's content) in
@@ -399,8 +485,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // went round in circles re-running the code to get it out.
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
     description: 'Run Python in the workspace folder (no network; up to 60 seconds a call).\n'
-      + '- Files: open(\'uploads/sales.csv\') reads a workspace file; every file the code writes (text or binary) is saved to the workspace. '
-      + 'Write results to files instead of returning them.\n'
+      + '- Files: open(\'uploads/sales.csv\') reads a workspace file; every file the code writes or changes (text or binary) is saved to the '
+      + 'workspace, under outputs/ (write to outputs/...; a changed attachment is saved there as a copy). A file an earlier message made is never '
+      + 'overwritten: the new one gets its own name, listed in files_saved. Write results to files instead of returning them.\n'
       + '- Result: the value of the last expression; print() output comes back as logs. Variables stay for later calls in the same task.\n'
       + '- Packages: installed before the code runs, from what it imports (pandas, numpy, matplotlib, openpyxl, docx for Word, pptx for PowerPoint, '
       + 'pypdf, PIL and other common libraries) and from the task\'s files; anything else, list in requirements. Then the sandbox locks down.\n'
@@ -419,7 +506,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
         description: 'Extra packages from PyPI, e.g. ["humanize"] or ["tabulate==0.9.0"]. Common libraries your code imports are installed without this. '
           + 'Installed once for the task; every later call runs with them. The result\'s environment lists what was installed and what couldn\'t be, and why.' }],
     sandbox: { timeout_ms: 60000, memory_mb: 512, script_param: 'script', requirements_param: 'requirements', files: {
-      read: 'SELECT path, content, encoding, blob_key, workspace.size(f) AS bytes FROM workspace.files f WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id ORDER BY path',
+      read: 'SELECT * FROM workspace.sandbox_files(:tenant_id, :workspace_id, :step_id)',
       write: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content, :encoding)',
       // a file over 1 MB: its bytes go to the file store, and this records where
       write_ref: 'SELECT * FROM workspace.write_ref(:tenant_id, :workspace_id, :step_id, :path, :blob_key, :bytes, :sha256, :encoding, :preview)' },
@@ -434,7 +521,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       + 'preview: use it for data you will compute with, long pages, and downloads (a PDF, a dataset, a video: saved as the file itself), '
       + 'then open the file in run_python.',
     params: [{ name: 'url', type: 'string', description: 'An https:// URL' },
-      { name: 'save_as', type: 'string', required: false, description: 'A workspace path to save the response to (e.g. data/prices.csv)' }],
+      { name: 'save_as', type: 'string', required: false, description: 'A workspace path to save the response to, under outputs/ (e.g. outputs/data/prices.csv)' }],
     // as_text: a page's raw HTML is mostly markup, and every later turn re-sends it; its text is a fraction of the tokens.
     // save: with save_as, the response goes to the workspace, not into the model's context
     target: { url: '{{url}}', method: 'GET', headers: { accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'user-agent': 'AgentSQL-Atlas/1.0' }, as_text: true,
@@ -494,7 +581,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'explore_context', 'search_chats', 'read_chat'],
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
-    plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 2, timeout: '30 minutes',
+    plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = workspace.resolve(:workspace_id, :path)) AS done', budget_usd: 2, timeout: '30 minutes',
   });
 
   for (const p of SUPER_POLICIES) await client.createPolicy(p);

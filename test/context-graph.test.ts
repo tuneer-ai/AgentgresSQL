@@ -40,11 +40,11 @@ describe('the context graph', () => {
     const r1 = await node('run', run1);
     const out = await edges(`SELECT rel, kind, name FROM memory.neighbors($1, 1) ORDER BY rel, name`, [r1]);
     expect([...new Set(out.map((r: any) => `${r.rel}:${r.kind}`))].sort()).toEqual(['in_thread:thread', 'informed_by:decision', 'step_of:step']);   // decisions name the run's goal as informing them
-    const file = await node('file', `${th}:notes/billing.md`);
+    const file = await node('file', `${th}:outputs/notes/billing.md`);
     expect(file).toBeTruthy();
     const wrote = await edges(`SELECT n.name AS step, (SELECT name FROM memory.nodes WHERE node_id = e.dst) AS file, e.source_run_id
       FROM memory.edges e JOIN memory.nodes n ON n.node_id = e.src WHERE e.rel = 'wrote' AND e.dst = $1`, [file]);
-    expect(wrote).toEqual([{ step: expect.stringMatching(/^run_python \(step \d+\)$/), file: 'notes/billing.md', source_run_id: run1 }]);
+    expect(wrote).toEqual([{ step: expect.stringMatching(/^run_python \(step \d+\)$/), file: 'outputs/notes/billing.md', source_run_id: run1 }]);
     const tool = await edges(`SELECT rel, kind, name FROM memory.neighbors($1, 2, ARRAY['step_of', 'called']) WHERE kind = 'tool' ORDER BY name`, [r1]);
     expect(tool.map((t: any) => t.name)).toEqual(['remember', 'run_python']);
   });
@@ -64,7 +64,7 @@ describe('the context graph', () => {
   });
 
   it('lineage: where something came from, back to the conversation', async () => {
-    const file = await node('file', `${th}:notes/billing.md`);
+    const file = await node('file', `${th}:outputs/notes/billing.md`);
     const up = await edges(`SELECT depth, rel, kind FROM memory.lineage($1)`, [file]);
     expect(up.map((u: any) => `${u.depth}:${u.rel ?? '-'}:${u.kind}`)).toEqual(['0:-:file', '1:wrote:step', '2:step_of:run', '3:in_thread:thread']);
     const platform = await node('entity', 'platform team');
@@ -76,7 +76,7 @@ describe('the context graph', () => {
   it('path: how two things are connected', async () => {
     // the note and the fact learned in the same run: the run's two steps
     const oldFact = (await edges(`SELECT fact_id FROM memory.facts WHERE object = '"payments team"'`))[0].fact_id;
-    const hops = await edges(`SELECT rel, src_name, dst_name FROM memory.path($1, $2)`, [await node('file', `${th}:notes/billing.md`), await node('fact', oldFact)]);
+    const hops = await edges(`SELECT rel, src_name, dst_name FROM memory.path($1, $2)`, [await node('file', `${th}:outputs/notes/billing.md`), await node('fact', oldFact)]);
     // four hops: the step that wrote it, then through its run (or a decision informed by both steps), to the step that asserted the fact
     expect(hops.map((h: any) => h.rel)).toEqual([...['wrote'], ...[expect.stringMatching(/^(step_of|informed_by)$/), expect.stringMatching(/^(step_of|informed_by)$/)], 'asserted']);
     // a superseded claim doesn't connect things any more: the old owner isn't reachable from the service now
