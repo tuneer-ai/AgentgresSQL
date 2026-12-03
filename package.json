@@ -73,6 +73,7 @@
     "node": ">=20"
   },
   "optionalDependencies": {
+    "@aws-sdk/client-s3": "^3.1179.0",
     "@huggingface/transformers": "^4.3.2"
   }
 }

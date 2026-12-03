@@ -156,7 +156,7 @@ sys.meta_path.insert(1, _PandasExcel())
 def __agentsql_json(v):
     return json.dumps(v, default=str)
 import os as _os, shutil as _shutil, base64 as _b64
-_MAX_OUT = 20 * 1024 * 1024
+_MAX_OUT = 200 * 1024 * 1024   # a file larger than this isn't saved (the workspace's file store takes up to 1 GB)
 _files_state = {}
 def __agentsql_files_in(files):
     # the task's files, in a folder of their own that the code runs in: text, or {"base64": ...} for binary. Each
@@ -189,7 +189,8 @@ def __agentsql_files_out():
             with open(full, 'rb') as f:
                 data = f.read()
             v = None
-            if not (was and was[2]):
+            # text: valid UTF-8 with no NUL bytes (zeros decode as UTF-8, but no text file has them)
+            if not (was and was[2]) and b'\x00' not in data[:65536]:
                 try:
                     v = data.decode('utf-8')
                 except UnicodeDecodeError:
@@ -280,7 +281,8 @@ export class PythonSandbox {
     const pkgDir = pkgs.length || wheels.length ? fs.realpathSync(this.opts.packageDir ?? '') : '';
     const proc = spawn(process.execPath, [
       '--permission', `--allow-fs-read=${dir}`, `--allow-fs-read=${runner}`, ...(pkgDir ? [`--allow-fs-read=${pkgDir}`] : []),
-      `--max-old-space-size=${this.opts.heapMb ?? 256}`, runner,
+      // a ceiling, not an allocation: room for a large file (a 300 MB dataset travels as one JSON line)
+      `--max-old-space-size=${this.opts.heapMb ?? 2048}`, runner,
     ], {
       env: { AGENTSQL_PYODIDE_DIR: dir, AGENTSQL_PYODIDE_MJS: pathToFileURL(path.join(dir, 'pyodide.mjs')).href, PATH: '',
              ...(pkgDir ? { AGENTSQL_PY_PACKAGES: JSON.stringify(pkgs), AGENTSQL_PY_WHEELS: JSON.stringify(wheels), AGENTSQL_PY_PACKAGE_DIR: pkgDir } : {}) },
