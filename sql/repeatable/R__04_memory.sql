@@ -418,8 +418,11 @@ BEGIN
   IF agentsql.contains_pii(object::text) OR agentsql.contains_secret(object::text) OR agentsql.contains_pii(subject) THEN
     PERFORM agentsql.raise('MEM201', 'facts must not contain personal data or secrets');
   END IF;
-  SELECT * INTO cur FROM memory.facts f WHERE f.tenant_id = tn AND f.scope = p_scope AND f.subject = upsert_fact.subject
-    AND f.predicate = upsert_fact.predicate AND f.valid_to IS NULL FOR UPDATE;
+  -- the same subject and predicate however they're written ("Billing Service" and "billing  service")
+  SELECT * INTO cur FROM memory.facts f WHERE f.tenant_id = tn AND f.scope = p_scope
+    AND memory.entity_key(f.subject) = memory.entity_key(upsert_fact.subject)
+    AND memory.entity_key(f.predicate) = memory.entity_key(upsert_fact.predicate) AND f.valid_to IS NULL
+    ORDER BY f.valid_from DESC LIMIT 1 FOR UPDATE;
   IF FOUND AND cur.object = upsert_fact.object THEN
     UPDATE memory.facts SET confidence = greatest(memory.facts.confidence, upsert_fact.confidence) WHERE fact_id = cur.fact_id;
     RETURN cur.fact_id;
@@ -443,8 +446,8 @@ BEGIN
   RETURN QUERY
   SELECT f.subject, f.predicate, f.object, f.confidence, f.source, f.valid_from, f.valid_to, f.source_run_id
   FROM memory.facts f
-  WHERE f.tenant_id = agentsql.tenant() AND f.scope = p_scope AND f.subject = p_subject
-    AND (p_predicate IS NULL OR f.predicate = p_predicate)
+  WHERE f.tenant_id = agentsql.tenant() AND f.scope = p_scope AND memory.entity_key(f.subject) = memory.entity_key(p_subject)
+    AND (p_predicate IS NULL OR memory.entity_key(f.predicate) = memory.entity_key(p_predicate))
     AND CASE WHEN as_of IS NULL THEN f.valid_to IS NULL ELSE f.valid_from <= as_of AND (f.valid_to IS NULL OR f.valid_to > as_of) END
     AND (memory.scope_opt(p_scope, 'fact_ttl_days', NULL) IS NULL
          OR f.valid_from > coalesce(as_of, now()) - make_interval(days => memory.scope_opt(p_scope, 'fact_ttl_days', NULL)::int))

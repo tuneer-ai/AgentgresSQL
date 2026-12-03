@@ -84,7 +84,7 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`,
 | `memory.record_feedback(run_id, success)` | Rescores plans built from that run |
 | `memory.promote_plan(plan_id)` / `memory.retire_plan(plan_id)` | Lifecycle overrides (a manual retirement sticks) |
 | `memory.forget_run(run_id)` → jsonb | Deletes the run's provenance, facts and extraction jobs, and plans left with no evidence |
-| `memory.upsert_fact(scope, subject, predicate, object, confidence, source)` → uuid | A different value supersedes the current one. MEM201 for personal data or secrets |
+| `memory.upsert_fact(scope, subject, predicate, object, confidence, source)` → uuid | A different value for the same subject and predicate (matched however they're written: `memory.entity_key`) supersedes the current one. MEM201 for personal data or secrets |
 | `memory.query_facts(scope, subject, predicate, as_of)` | Current facts, or as of a time |
 | `memory.claim_extraction(worker, lease_s)` / `memory.apply_extraction(job, worker, result, cost)` / `memory.fail_extraction(...)` | The extraction worker's protocol (the executor runs it) |
 | `memory.stats(scope)` | Plans by status, branching goals, reuse rate, runs, success rate, model calls and cost per success by plan source, extraction jobs, facts |
@@ -93,6 +93,30 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`,
 | `memory.embedding_status()` | Per model and kind (`fact`, `plan`, `message`, `feed`): items embedded and dimensions |
 | `memory.pgvector()` → boolean | Whether the database has pgvector (otherwise search runs in plain SQL) |
 | `memory.nearest(tenant, kind, model, vector, k, min_similarity)` | The closest embedded items: ref_id, similarity. For SQL tools that search by meaning (`:embed_<param>`, `:embed_model`) |
+
+## Context graph
+What agents did and learned, connected ([design](design/19-context-graph.md)). Triggers write nodes and edges as runs,
+steps, facts, feed posts and workspace files are recorded; queries see the caller's tenant and the runs they may see.
+
+| Function | Notes |
+|---|---|
+| `memory.graph_node(kind, ref)` → uuid | A node by kind (`thread`, `run`, `step`, `tool`, `skill`, `agent`, `file`, `fact`, `entity`) and reference: a run_id, a tool's name, an entity's name, `workspace_id:path` for a file |
+| `memory.graph_search(text, kinds, limit)` | Nodes whose name matches, exact entity matches first: node_id, kind, ref, name, props, degree |
+| `memory.neighbors(node, depth, rels, direction, at, limit)` | Breadth-first, up to 4 hops: depth, the edge (rel, src, dst, confidence, source_run_id, source_step_id, valid_from, valid_to) and the node it reaches. Edges holding now, or at `at`. Tools, skills and agents aren't walked through unless the walk starts there |
+| `memory.path(from, to, max)` | The shortest path (up to 6 hops), one row per edge |
+| `memory.lineage(node, max)` | Where a node came from: the steps that wrote or asserted it, their runs, parent runs and conversations; for an entity, its facts; for a decision, its step and what informed it |
+| `memory.why(node, limit)` | Why a step, file, fact, run or decision came about: each decision behind it (decision, what, decided_by, made_at) with what informed it (informed_by, informed_kind, seq, detail: the goal or a result excerpt) |
+| `memory.graph_decide(step)` / `memory.graph_backfill_decisions()` | Record a step's decisions (a policy's outcome, an action, a delegation, the answer, a plan change, the person's answer); triggers call it. The backfill adds those recorded before |
+| `memory.graph_extractions` / `claim_graph_extraction` / `apply_graph_extraction` / `fail_graph_extraction` | Background extraction (agent option `graph_extraction`): one job per succeeded run, its status and `found`; the worker's protocol (the executor runs it) |
+| `memory.graph_backfill()` → jsonb | Adds what was recorded before the graph existed (runs automatically once on upgrade) |
+| `memory.entity_key(text)` | An entity's key: lower case, punctuation and spacing collapsed |
+| `memory.context(question, vector, model, scope, k, hops, budget, tenant)` | What is known that bears on a question: line ("subject — predicate: object (since date)"), score, fact_id, entity, hops, source_run_id, valid_from; best first. Seeds by name, distinctive words and (with a vector) meaning; walks up to `hops` (≤3) between entities |
+| `memory.alias_entity(a, b)` / `memory.unalias_entity(a, b)` | Two entity names are one thing (`same_as`, confidence 1) / are not, for good |
+| `memory.resolve_entity(node, model)` | Links an entity to near-identical ones (similarity ≥ `agentsql.graph_same_as`, default 0.93) and queues checks for close ones (≥ `agentsql.graph_ask_from`, 0.85); called when its embedding is stored |
+| `memory.entity_checks` / `claim_entity_check` / `apply_entity_check` / `fail_entity_check` | Close pairs waiting for a model's verdict (`pending`, `running`, `same`, `different`, `failed`) and the worker's protocol (the executor runs it) |
+
+Relations: `in_thread`, `subrun_of`, `step_of`, `called`, `delegated_to`, `wrote`, `attached_to`, `asserted`, `about`,
+`made`, `reused`, `same_as`, `decided`, `informed_by`, `mentions`, each fact's predicate, and the relations extraction noticed (`props.method = 'extraction'`) (subject → object, while the fact holds).
 
 ## Feed and reuse reviews
 | Object | Notes |

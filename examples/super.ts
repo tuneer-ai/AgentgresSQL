@@ -57,6 +57,17 @@ CREATE TABLE IF NOT EXISTS workspace.files (
 ALTER TABLE workspace.files DROP CONSTRAINT IF EXISTS files_root_run_id_fkey;
 -- binary files (a PDF, a chart, a workbook) are kept as base64 text with encoding 'base64'
 ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS encoding text NOT NULL DEFAULT 'utf8';
+-- every file in the context graph: who wrote it (the step), or which conversation it was attached to
+CREATE OR REPLACE FUNCTION workspace.graph_on_file() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF to_regprocedure('memory.graph_file(text,uuid,text,uuid)') IS NOT NULL THEN
+    BEGIN PERFORM memory.graph_file(NEW.tenant_id, NEW.root_run_id, NEW.path, NEW.step_id);
+    EXCEPTION WHEN OTHERS THEN RAISE WARNING 'context graph: file %: %', NEW.path, SQLERRM; END;
+  END IF;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS graph_file ON workspace.files;
+CREATE TRIGGER graph_file AFTER INSERT OR UPDATE OF step_id, content ON workspace.files FOR EACH ROW EXECUTE FUNCTION workspace.graph_on_file();
 -- Large files keep their bytes in the executor's file store (a folder, or S3: AGENTSQL_FILE_STORE), not here: the
 -- row has the path, size, checksum and blob_key (where the bytes are), and content holds only a preview (the start
 -- of a text file). The executor and Studio read and write the store; SQL never does.
@@ -298,7 +309,7 @@ How you work:
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
-- Memory: use recall for facts stored earlier. Store a fact with remember only if it will still be true and useful next time; never personal data or secrets.
+- Memory: what's already known that bears on the task is in its first message. Use recall for a fact stored earlier, and explore_context to see everything known around a subject and what it connects to. Store a fact with remember (subject, predicate, value: the owner of a service, what it depends on) only if it will still be true and useful next time; never personal data or secrets.
 - Past conversations: every conversation is stored. When the user refers to an earlier one, or asks what was discussed or decided, find it with search_chats and read it with read_chat; don't say you have no history. Otherwise do the request fresh, and don't present an earlier conversation's work as new.
 - Apps: when asked to build an app, tool, tracker, portal, marketplace, booking or dispatch system that people will use again, load the build-app skill and build it in AgentSQL itself with define_entity, define_action, define_automation, define_connector and define_surface, not as files or code. The result is live screens in Studio that run as each person using them.
 - Use ask_user only for what only the user can decide or tell you, not to confirm what you can check yourself.
@@ -454,6 +465,14 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'predicate', type: 'string', description: 'Which property, e.g. owner, limit, location' },
       { name: 'value', type: 'string', description: 'The value, e.g. payments team' }],
     body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id')) AS fact_id` });
+  // the context graph: everything known around a subject, following what connects it to other things
+  await client.createTool({ name: 'explore_context', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'See what is known around a subject: the facts about it and about the things it is connected to (its owner, what it depends on, '
+      + 'who leads that), best first, with when each was learned. Use it before work that depends on how things relate; recall finds a single fact.',
+    params: [{ name: 'about', type: 'string', description: 'A subject or a question, e.g. billing service, or who to ask about a billing outage' },
+      { name: 'depth', type: 'integer', required: false, description: 'How far to follow connections: 1 to 3 (default 2)' }],
+    body: `SELECT coalesce(jsonb_agg(jsonb_build_object('known', c.line, 'from_run', c.source_run_id) ORDER BY c.score DESC), '[]'::jsonb) AS known
+      FROM memory.context(:about, :embed_about, :embed_model, '${SUPER_MEMORY}', 5, coalesce(:depth::int, 2), 25, workspace.need_run(:tenant_id, 'tenant_id')) c` });
 
   // past conversations: the caller's own, found through :invoker and :tenant_id, never through the model
   await client.createTool({ name: 'search_chats', kind: 'sql', side_effect: 'read', idempotency: 'natural',
@@ -472,8 +491,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
-    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'search_chats', 'read_chat'],
-    memory_scope: SUPER_MEMORY, todo: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
+    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'explore_context', 'search_chats', 'read_chat'],
+    memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = :path) AS done', budget_usd: 2, timeout: '30 minutes',
   });
