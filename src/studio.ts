@@ -256,7 +256,7 @@ export const QUERIES: Record<string, Handler> = {
   },
 
   approvals: (a, c) => rows(c, `SELECT ap.approval_id, ap.run_id, ap.step_id, ap.policy_name, ap.approver_role, ap.request, ap.status, ap.decided_by,
-      ap.decision_reason, ap.expires_at, ap.created_at, ap.decided_at, r.agent_name, left(r.input::text, 200) AS input, s.tool_name
+      ap.decision_reason, ap.expires_at, ap.created_at, ap.decided_at, r.agent_name, left(r.input::text, 200) AS input, s.tool_name, s.map_step_id, s.group_seq
     FROM agentsql.approvals ap JOIN agentsql.runs r USING (run_id) LEFT JOIN agentsql.steps s ON s.step_id = ap.step_id
     WHERE ap.${T} ${a.status === 'all' ? '' : a.status ? 'AND ap.status = $1' : "AND ap.status = 'pending'"}
     ORDER BY ap.created_at DESC LIMIT 100`, a.status && a.status !== 'all' ? [a.status] : []),
@@ -578,6 +578,15 @@ export const ACTIONS: Record<string, Handler> = {
     if (!['approve', 'deny'].includes(a.decision)) throw new HttpError(400, 'decision must be approve or deny');
     await c.client.decideApproval(req(a, 'approval_id'), a.decision, a.reason || undefined, a.decided_by || undefined);
     return { ok: true };
+  },
+  /** Several approvals at once, such as the items of one map_agent call: those in deny_ids are denied, the rest get `decision`. */
+  decide_approvals: async (a, c) => {
+    if (!['approve', 'deny'].includes(a.decision)) throw new HttpError(400, 'decision must be approve or deny');
+    const ids: string[] = Array.isArray(a.approval_ids) ? a.approval_ids.map(String) : [];
+    if (!ids.length) throw new HttpError(400, 'approval_ids is a non-empty list');
+    const deny = new Set<string>(Array.isArray(a.deny_ids) ? a.deny_ids.map(String) : []);
+    for (const id of ids) await c.client.decideApproval(id, deny.has(id) ? 'deny' : a.decision, a.reason || undefined, a.decided_by || undefined);
+    return { decided: ids.length };
   },
   answer_question: async (a, c) => ({ answered: await c.client.answerQuestion(req(a, 'run_id'), req(a, 'text')) }),
   start_thread: async (a, c) => ({ thread_id: await c.client.startThread(req(a, 'agent'), a.title || undefined, a.model ? { model: String(a.model) } : {}) }),

@@ -28,9 +28,9 @@ Errors are raised as `AS###: message` (SQLSTATE P0001, hint = code).
 ### Policy expressions
 Bind variables: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:output`, `:input`, and any tool parameter (`before_tool`) or output field (`before_output`) by name, typed from its schema.
 
-Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count(tool)`, `spent_usd('run'|'root'|'agent_day')`, `contains_pii(text)`, `contains_secret(text)`, `run_depth()`, `tool_idempotent(tool)`.
+Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count(tool)` (committed calls, plus `map_agent` items already let through), `spent_usd('run'|'root'|'agent_day')`, `contains_pii(text)`, `contains_secret(text)`, `run_depth()`, `tool_idempotent(tool)`.
 
-Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
+Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn; a `map_agent` call's items are each gated too, and started `max_fanout` at a time) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
 
 ### Connections
 
@@ -65,7 +65,7 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 ## Executor functions (used by the runtime)
 `exec_claim_run(executor, run_id, lease_seconds)` claims one specific runnable run; it's for executors started per run, such as AWS Lambda. It returns no row if the run isn't runnable or is already held.
 
-`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_defer`, `exec_take_messages`, `exec_ask_user`, `exec_yield_user`, `exec_recheck_step`, `exec_usable_tools`, `exec_build_tool`, `exec_search_feed`, `exec_write_skill`, `exec_create_agent`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_run`, `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
+`exec_claim_runs`, `exec_heartbeat`, `exec_context`, `exec_defer`, `exec_take_messages`, `exec_ask_user`, `exec_yield_user`, `exec_recheck_step`, `exec_usable_tools`, `exec_build_tool`, `exec_search_feed`, `exec_write_skill`, `exec_create_agent`, `exec_set_plan`, `exec_propose_steps`, `exec_start_step`, `exec_complete_step`, `exec_fail_step`, `exec_record_model_call`, `exec_spawn_children(step, executor, children, join_mode, yield)`, `exec_yield_children`, `exec_map_source`, `exec_map_prepare(step, executor, inputs)`, `exec_map_step` (map_agent), `exec_note(run, executor, kind, text, meta)` (plan/check/compaction/note steps), `exec_compact(run, executor, summary, upto_seq)`, `exec_output_check(run, executor, check_sql, output)`, `exec_yield_wait`, `exec_sleep`, `exec_yield`, `exec_propose_output`, `exec_commit_output`, `exec_finish`, `exec_reap`. All except `exec_claim_run`, `exec_claim_runs` and `exec_reap` are fenced on the run lease (AS500).
 
 ### Agent loop options (`create_agent` options jsonb)
 | Key | Default | Effect |
@@ -75,6 +75,7 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 | `compact_at_tokens` | 60% of model `context_window`, else 60000 | Summarize older turns when the estimated prompt passes this size |
 | `history_window` | 4 | Recent turns kept verbatim when compacting |
 | `todo` | false | Keep a to-do list with the `update_plan` built-in (implied by `plan_first` and `plan_approval`) |
+| `max_map_items`, `map_stagger_ms` | 100 (at most 1000), 3000 | `map_agent` (offered to agents with agent tools): most items in one call, and how long the first item starts alone so the others can reuse its prompt cache (0 starts them together) |
 | `plan_approval`, `plan_approver_role`, `plan_approval_ttl`, `max_plan_revisions` | false, null, 7 days, 3 | Plan waits for sign-off before any action; `'new_only'` skips sign-off for remembered plans. A request that needs no tools gets no plan; tool calls are blocked until a plan is committed |
 | `review_on_error`, `review_every`, `max_progress_reviews` | false, 0, 5 | Mid-run progress reviews (`continue`/`adjust`) |
 | `checks`, `max_revisions` | [], 2 | Output checks: `{name, sql}` (boolean over `:output`, `:input`, read-only) or `{name, code}` (JS with `output`, `input`, `results`) |

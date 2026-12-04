@@ -42,6 +42,8 @@ export interface StepRow {
   policy_result: any[];
   idempotency_key: string | null;
   attempt: number;
+  /** For one item of a map_agent call: that call's step. */
+  map_step_id?: string | null;
 }
 
 export interface RunRow {
@@ -88,6 +90,7 @@ export interface AgentRow {
   memory_scope: string | null;
   memory_mode: string;
   max_steps: number;
+  max_depth?: number;
   budget_usd: number | string | null;
   options: any;
 }

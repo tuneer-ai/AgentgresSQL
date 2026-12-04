@@ -121,9 +121,6 @@ export function defaultPackageDir(): string {
   return process.env.AGENTSQL_PYTHON_PACKAGES || path.join(os.homedir(), '.agentsql', 'python-packages', pyodideLock().version);
 }
 
-/** Whether the sandbox can run a package of this name (Pyodide's, or a pinned PyPI wheel). */
-export const inPyodide = (name: string) => !!packageCatalog()[normalizePackage(name)];
-
 /** The packages and everything they depend on, in the lockfile's own names; unknown names in `unknown`. */
 export function resolvePackages(names: string[], dir?: string): { packages: LockPackage[]; unknown: string[] } {
   const lock = { packages: packageCatalog(dir) };

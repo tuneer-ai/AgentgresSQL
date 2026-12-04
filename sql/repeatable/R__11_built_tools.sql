@@ -520,7 +520,5 @@ BEGIN
   RETURN out;
 END $$;
 
--- Whether a tenant's feed has anything in it (runs are offered search_feed when it does).
-CREATE OR REPLACE FUNCTION agentsql.feed_has_posts(p_tenant text) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = p_tenant)
-$$;
+-- (exec_context checks for posts itself)
+DROP FUNCTION IF EXISTS agentsql.feed_has_posts(text);

@@ -255,7 +255,8 @@ BEGIN
            OR t.name = ANY (agentsql.connection_tools(r.tenant_id, a.name))   -- and the tools of connected services (R__20)
            -- a direct agent (surfaces, R__15) may call any tool bound to an entity
            OR (coalesce((a.options->>'direct')::boolean, false) AND (t.entity IS NOT NULL OR t.app)));
-  SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id;
+  -- a map_agent call's items aren't the model's own calls: it sees the call and its combined result (R__22)
+  SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id AND s.map_step_id IS NULL;
   IF r.plan_id IS NOT NULL THEN
     -- the goal's merged graph comes along for identical matches with more than one remembered path
     SELECT jsonb_build_object('plan_id', p.plan_id, 'plan', p.plan, 'gherkin', p.gherkin, 'score', p.score, 'source', r.plan_source,
@@ -441,7 +442,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.resolve_child_wait(p_step uuid) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE w agentsql.waits; ids uuid[]; open_n int; ok_n int; outs jsonb; errs jsonb; pr agentsql.runs;
+DECLARE w agentsql.waits; ids uuid[]; open_n int; ok_n int; outs jsonb; errs jsonb; pr agentsql.runs; mid uuid;
 BEGIN
   IF NOT agentsql.trusted() AND NOT EXISTS (SELECT 1 FROM agentsql.steps x JOIN agentsql.runs r ON r.run_id = x.run_id
                                             WHERE x.step_id = p_step AND r.tenant_id = agentsql.tenant()) THEN RETURN; END IF;
@@ -467,6 +468,11 @@ BEGIN
   ELSE
     UPDATE agentsql.steps SET status = 'failed', ended_at = clock_timestamp(),
            error = jsonb_build_object('class', 'subagent_failed', 'children', errs) WHERE step_id = p_step AND status = 'running';   -- not if the parent was cancelled
+  END IF;
+  -- an item of a map_agent call: start the next one (R__22), unless that call is already starting items
+  SELECT x.map_step_id INTO mid FROM agentsql.steps x WHERE x.step_id = p_step;
+  IF mid IS NOT NULL AND coalesce(current_setting('agentsql.map_launching', true), '') <> mid::text THEN
+    PERFORM agentsql.map_launch(mid);
   END IF;
   SELECT * INTO pr FROM agentsql.runs WHERE run_id = w.run_id;
   -- with parallel subagents, resume only when every child wait of this run is resolved

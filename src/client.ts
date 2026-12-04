@@ -52,6 +52,8 @@ export class AgentSQL {
                            max_fanout?: number; budget_usd?: number; timeout?: string;
                            /** Stop calling a tool after this many identical failures in a row (default 3, 0 = off). */
                            max_repeated_failures?: number;
+                           /** map_agent: most items in one call (default 100, at most 1000), and how long the first item starts alone so the others can reuse its prompt cache (default 3000 ms; 0 to start together). */
+                           max_map_items?: number; map_stagger_ms?: number;
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
                            /** On a conversation: messages shown word for word (default 30); older ones are folded into a rolling summary. */
                            thread_window?: number;
