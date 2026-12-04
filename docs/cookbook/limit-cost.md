@@ -46,3 +46,11 @@ FROM agentsql.runs WHERE parent_run_id IS NULL GROUP BY 1, 2 ORDER BY 2 DESC;
 ```
 
 Or Studio → **Usage**.
+
+## Why it works this way
+
+Agents spend money on every model call, and a confused agent can loop. Limits turn a possible surprise bill into a known ceiling.
+
+- **Per-run budgets** stop one runaway task.
+- **Daily or monthly budgets** stop a flood of tasks.
+- **The budget is checked by the gate,** like any rule, so the agent can't keep going after it's reached.

@@ -20,6 +20,9 @@ features:
   - title: Guide
     details: What Agentgres is, how to install it, your first agent in ten minutes, Studio, Pingu, and going to production.
     link: /guide/
+  - title: Features in depth
+    details: Policies and approvals, memory, the context graph, evals, connections, skills and apps, each explained with the why and screenshots.
+    link: /features/
   - title: Cookbook
     details: "A recipe for each use case: APIs, your apps, files, approvals, budgets, memory, evals, apps over your data, and more."
     link: /cookbook/

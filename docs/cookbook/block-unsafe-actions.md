@@ -58,3 +58,12 @@ A later edit that breaks a test is refused (`AS212`). Run `agentsql test-policie
 ## Built in, no setup
 
 On every tool call: the tool must belong to the agent (or a loaded skill), the arguments must match the parameters (types, required fields, enums), the budget must hold, and a tool that keeps failing the same way is stopped after 3 tries.
+
+## Why it works this way
+
+Instructions say what you'd like; policies say what must hold.
+
+- **Policies are checked inside the database before each action,** so they hold whatever the model decides and whatever anyone types to it.
+- **The agent is told why it was blocked,** so instead of failing it usually finds the allowed way ("run the fraud check first").
+- **An error in a rule counts as "no"** (the gate fails closed), because a broken safety check shouldn't mean "anything goes".
+- **Tests pin each rule down,** so a later edit that would loosen it by mistake is refused.

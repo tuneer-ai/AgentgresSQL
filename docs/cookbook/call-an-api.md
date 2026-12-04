@@ -33,4 +33,11 @@ CREATE TOOL create_ticket KIND http
 - **The service has an MCP server:** [connect it](connect-your-apps.md) instead of wrapping its API.
 - **Need code, libraries or private network access:** [call your own code](call-your-own-code.md).
 
+
+## Why it works this way
+
+- **Secrets are filled in by the executor, at the last moment, and only into headers**, so the database, the model and the logs never see them, and the model can't put a key somewhere it doesn't belong (like in a URL that gets logged).
+- **`select` and size limits exist because of how models work:** everything a tool returns is sent back to the model on every later step. A 200 KB response isn't paid for once; it's paid for again and again, and it buries the useful part.
+- **Automatic retries with backoff** handle the everyday flakiness of APIs, so the model doesn't waste a turn on a temporary error.
+
 See also: [HTTP tools](../tools.md#http-tools).

@@ -1,6 +1,8 @@
-# Your first agent
+# Get started with SQL
 
-In this page you build a small support agent that looks up orders and issues refunds, with a rule that large refunds wait for a person. It takes about ten minutes. Everything is SQL; run it in psql through [agentsql-proxy](install.md#4-native-sql-from-any-client-optional), or in Studio's SQL console started with `--proxy`.
+In this page you build a small support agent that looks up orders and issues refunds, with a rule that large refunds wait for a person. It takes about ten minutes. Each step says what to do and **why** it's done that way.
+
+Everything here is SQL, the standard language for databases. Run it in psql through [agentsql-proxy](install.md#4-native-sql-from-any-client-optional), or in Studio's SQL console started with `--proxy`. Not technical? Studio's **New agent**, **New tool** and **Policies** pages build the same thing with forms.
 
 You need: the schema installed (`agentsql migrate`), an executor running (`agentsql executor --db …`, or Studio with `--executor`), and a model key in the executor's environment.
 
@@ -14,11 +16,15 @@ CREATE TABLE refunds (id serial PRIMARY KEY, order_id text REFERENCES orders, am
 INSERT INTO orders VALUES ('A-1042', 'Ada', 42), ('A-2001', 'Ada', 900);
 ```
 
+**Why:** the agent will work on *your* data, where it already lives. Nothing is copied into a separate AI system.
+
 ## 2. A model
 
 ```sql
 CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5') SECRET 'env:ANTHROPIC_API_KEY';
 ```
+
+**Why `env:`:** the key itself is never stored in the database, only the name of the setting that holds it on the machine doing the work. A database backup can't leak your key.
 
 ## 3. Tools
 
@@ -37,7 +43,9 @@ CREATE TOOL issue_refund KIND sql
   WITH (side_effect = write);
 ```
 
-SQL tools are read-only unless you say `side_effect = write`: a read tool that tries to write fails.
+**Why tools instead of letting the agent write SQL:** the agent can only do these two specific things, and can't, say, delete the orders table. It fills in the blanks (`order_id`, `amount`); it never writes the query.
+
+**Why mark `side_effect = write`:** Agentgres treats things that change the world more carefully. They're not really performed in tests and trial runs, and never repeated after a crash. A tool not marked as a write isn't allowed to change anything.
 
 ## 4. The agent
 
@@ -51,7 +59,11 @@ Refund a damaged or missing order in full. Never refund more than the order amou
   WITH (max_steps = 10, budget_usd = 0.25);
 ```
 
-`OUTPUT` is the shape of the final answer: the database checks it and sends a wrong one back to the model to fix. A `reply` field is what a chat shows.
+**Why instructions *and* rules:** the instructions tell the agent how you'd like it to behave, and it usually will. The rules in the next step are for what must *always* hold.
+
+**Why `OUTPUT`:** it's the shape of the final answer. The database checks it and sends a wrong one back to the model to fix, so programs can rely on `decision` being one of the three values. `reply` is what a chat shows.
+
+**Why `budget_usd` and `max_steps`:** a ceiling on cost and effort, so a confused agent can't run up a bill.
 
 ## 5. A rule
 
@@ -62,7 +74,7 @@ CREATE POLICY refund_cap ON TOOL issue_refund
   MESSAGE 'Refunds over $500 need finance approval';
 ```
 
-The check runs inside Postgres every time the agent proposes `issue_refund`, before anything happens.
+**Why this is different from writing it in the instructions:** the check runs inside the database every time the agent *proposes* `issue_refund`, before anything happens. The model can't skip it, forget it, or be talked out of it. `:amount` is the amount the agent proposed.
 
 ## 6. Run it
 
@@ -80,7 +92,9 @@ SHOW APPROVALS;              -- refund_cap is waiting, with the arguments the ag
 APPROVE APPROVAL '<approval_id>' BECAUSE 'Carrier confirmed the loss';
 ```
 
-While it waits, the run holds no executor and costs nothing. Approving re-checks the step and the run carries on. Denying blocks the step; the agent sees your reason and answers accordingly.
+**Why it waits like this:** while it waits, nothing is running and nothing costs money, so it can wait for hours if your finance team is busy. Approving re-checks the step and the work carries on. Denying blocks it; the agent sees your reason and answers the customer accordingly.
+
+**Why `SHOW RUN`:** every step the agent took is saved. You can always see exactly what it looked up, what it tried, what the rules decided and who approved, after the fact.
 
 ## 7. Chat with it
 

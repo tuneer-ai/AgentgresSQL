@@ -85,3 +85,7 @@ CREATE MODEL claude_bedrock PROVIDER bedrock
 ```
 
 `SECRET 'env:…'` is a reference: the executor reads the key from its own environment. Set the prices (`price_in_per_mtok`, `price_out_per_mtok`) so budgets and cost reports are right.
+
+## Next
+
+[Choose how to get started](start.md): with Studio (no code), SQL, the REST API or TypeScript.

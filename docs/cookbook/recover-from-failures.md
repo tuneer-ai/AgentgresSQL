@@ -30,4 +30,14 @@ and de-duplicate on the idempotency key in your endpoint. The key is the same ac
 
 `max_steps`, `budget_usd`, `timeout`, `max_repeated_failures`, `review_on_error` (a quick rethink after a failure), and `self_check` or `checks` for answers that must be right.
 
+
+## Why it works this way
+
+At any scale, something always fails somewhere: a model is overloaded, an API times out, a server restarts.
+
+- **Work is saved after every step,** so a failure loses at most the step in progress, and any worker can carry on.
+- **Errors go to the model as information,** so it can adapt (try another tool, ask, explain) instead of crashing.
+- **Repeated identical failures are stopped,** so an agent doesn't burn money retrying something that won't work.
+- **Writes that might have happened aren't blindly repeated:** with an idempotency key they're safe to retry; without one, a person is asked to check.
+
 See also: [Recovery reference](../recovery.md).

@@ -35,3 +35,10 @@ CREATE AGENT quarter_report MODEL claude TOOLS (sales_total) INSTRUCTIONS 'Repor
 A failing check is sent back to the model with its message, so it corrects itself.
 
 Also: `self_check` has the model review its answer against the task and the tool results before proposing it. See [Plan and check its work](plan-and-check.md).
+
+## Why it works this way
+
+An answer in prose is fine for a person, but a program needs to know *for sure* that `priority` is one of four values.
+
+- **The shape is checked in the database,** like the rules, so a wrong answer can't slip through: it goes back to the model to fix.
+- **Checks against your data** catch the answer that's well-formed but wrong ("the total is $41,200" when the ledger says $41,800), and let the model correct it before you ever see it.

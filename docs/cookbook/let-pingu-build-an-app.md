@@ -31,3 +31,9 @@ npx tsx examples/apps/ride-demo.ts
 An agent builds a ride-hailing app; simulated drivers and riders use it around Chicago, with automations dispatching each request to the nearest driver. Open the printed Studio link.
 
 Give any agent the same ability: `CREATE AGENT builder MODEL claude TOOLS () INSTRUCTIONS '…' WITH (build_apps)`.
+
+## Why it works this way
+
+- **The same building blocks, the same rules:** what Pingu defines is checked exactly like what you define, and owned by it, so you can see and change it.
+- **It thinks about people and access first,** because that's what's hardest to fix later.
+- **Pinned screens aren't replaced:** once you're happy with a screen, Pingu's later changes wait for your OK.

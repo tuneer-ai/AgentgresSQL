@@ -50,4 +50,13 @@ CREATE SKILL "weekly-report"
 - Memory can draft a skill from a plan that keeps working (Studio → Memory → a plan → **Draft skill**).
 - Agents with `write_skills` write skills when a procedure will recur, for every agent to reuse.
 
+
+## Why it works this way
+
+Putting every procedure into an agent's instructions makes them long, expensive (they're sent on every step) and confusing (the model has to sort out which parts apply now).
+
+- **Skills are loaded only when needed:** the agent sees a one-line description of each and opens the full procedure when a task matches.
+- **Tools that only make sense inside a procedure can be locked until it's loaded,** so the agent can't, say, roll back a deploy without first reading how your team does rollbacks.
+- **The format is an open standard,** so your procedures aren't locked into Agentgres.
+
 See also: [Skills in the statement reference](../native-sql.md#skills).

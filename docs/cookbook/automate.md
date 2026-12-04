@@ -42,4 +42,12 @@ Agents that build apps can make connectors too, but only to hosts an ADMIN allow
 SELECT agentsql.allow_connector_host('api.weather.example', ARRAY['WEATHER_KEY'], 'Forecasts');
 ```
 
+
+## Why it works this way
+
+- **"When a row enters a state"** (not "whenever it's touched") means an automation fires once, at the moment that matters, not on every small edit.
+- **Automations act as the person whose change started them,** so they can never do more than that person could.
+- **Delays with a guard** (only expire it if it's still waiting) are safe even if things changed in the meantime.
+- **Outside APIs are limited to hosts an administrator allowed,** so an agent building an app can't quietly send data somewhere new.
+
 See also: [Apps reference](../apps.md#automations).

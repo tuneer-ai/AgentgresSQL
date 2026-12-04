@@ -1,57 +1,42 @@
 # What Agentgres is
 
-Agentgres lets you build AI agents in PostgreSQL and run them safely. An agent isn't a program you deploy; it's a set of rows you create with SQL:
+## In one paragraph
 
-- a **model** (Claude through the Anthropic API, or any Bedrock model);
-- **tools** it can use: SQL queries, HTTP APIs, your own functions, MCP servers, sandboxed Python, other agents;
-- **policies**: conditions every action must pass, checked inside Postgres before anything happens.
+Agentgres lets you put AI agents to work on real tasks, such as answering customers, handling refunds, running reports or managing tickets, **with rules they can't break**. You describe each agent: what it's for, what it's allowed to do, and the rules it must follow. Every time the agent wants to act, the rules are checked first, inside your database, and everything it does is written down. If a rule says a person must approve, the work waits for one.
 
-When an agent runs, each thing it decides to do becomes a row. A trigger in the database, the **gate**, checks it against your policies and either lets it through, blocks it (the agent is told why), or holds it for a person to approve. Nothing reaches a tool without passing the gate.
+## A story
 
-```sql
-CREATE TOOL get_order KIND sql PARAMS (order_id text)
-  AS $$SELECT id, amount, status FROM orders WHERE id = :order_id$$;
+Imagine a support team that wants an AI assistant to handle refund requests.
 
-CREATE AGENT support MODEL claude TOOLS (get_order, issue_refund)
-  INSTRUCTIONS 'You help customers with their orders.';
+- **Without Agentgres**, they write a long prompt: "Look up the order. Check for fraud. Never refund more than $500 without asking a manager." It works most days. Then one day a customer writes a convincing message and the model refunds $2,000. Nobody knows exactly what happened until someone digs through logs.
+- **With Agentgres**, the assistant is given exactly two abilities, "look up an order" and "refund an order", and a rule: refunds over $500 need a manager. When the model tries to refund $2,000, the rule stops it before any money moves, and a manager sees a request in their inbox. Whatever the outcome, there's a complete record: what was asked, what the agent looked up, what it tried, who approved it.
 
-CREATE POLICY refund_cap ON TOOL issue_refund
-  CHECK (:amount <= 500 OR approval_granted())
-  ELSE REQUIRE APPROVAL FROM finance;
+The model still does what it's good at: understanding the customer and deciding what to do. Agentgres makes sure what it *does* stays within bounds.
 
-RUN AGENT support WITH INPUT 'My order A-1042 arrived broken';
-```
+## What you can build
 
-## Why do it in the database
+- A **support assistant** that answers from your data and handles routine requests, with approvals for anything unusual.
+- An **operations assistant** that investigates incidents, follows your runbooks, and only restarts production with a person's OK.
+- A **research or analysis assistant** that reads documents and spreadsheets and produces reports, charts and decks.
+- **Small apps** (a ticket queue, bookings, expense approvals) that people use through screens and agents use through the same operations.
+- An assistant that works in **Notion, GitHub, Linear, Jira, Stripe** and the other tools your team uses.
 
-- **Every action is checked where your data is.** Policies are SQL, so they can look at your tables ("is this customer's account in good standing?").
-- **Every action is recorded.** Runs and steps are rows: who asked, what the agent did, what each tool returned, who approved what. Audit and debugging are queries.
-- **Runs survive crashes.** Workers (executors) can stop at any time; another one carries on from the last finished step, and writes aren't repeated.
-- **It learns.** Plans that worked are remembered and offered to the next run for a similar request.
+Agentgres comes with **Pingu**, a ready-made assistant that can do much of this out of the box.
 
-## The pieces
+## How you use it
 
-```
- you (Studio, psql, your app)
-     │
-     ▼
- Postgres  ◄──────  executors  ──────►  the model, and your tools
- (agents, policies,  (do the slow work:
-  runs, memory)       model calls, tool calls)
-```
+- **[Studio](start-studio.md)**, a web app: chat with agents, approve their requests, build agents with forms, see everything they did. Most people only need this.
+- **[SQL](start-sql.md)**, if you're technical: everything in Studio is also a command, like `CREATE AGENT` or `RUN AGENT`, so agents can be scripted, reviewed and versioned like code.
+- **Your own app**, through the [REST API](start-rest.md) or the [TypeScript library](start-typescript.md).
 
-| Piece | What it is |
-|---|---|
-| **Postgres** (or embedded PGlite) | Holds everything and runs the gate |
-| **Executor** | A worker that runs agents: calls the model, calls tools. Run one or many |
-| **Studio** | A web app to build agents, chat with them, approve actions and see what happened |
-| **Pingu** | A ready-made general-purpose agent: files, Python, the web, memory, your connected services |
-| **agentsql-proxy** | Lets any Postgres client use statements like `CREATE AGENT` and `RUN AGENT` |
+## Where it runs
 
-The package, the command-line tool and the SQL schemas are named `agentsql` (the project's earlier name).
+On a PostgreSQL database, the most widely used open-source database (or on a small built-in one for trying it out), with one or more worker programs that do the AI calls. You run it yourself; your data stays where it is.
 
-## Where to go next
+## Read next
 
-- [Install and run](install.md): try it in two minutes, then set it up on Postgres.
-- [Your first agent](first-agent.md): build one step by step.
-- [The cookbook](../cookbook/index.md): a recipe for each thing you might want to do.
+1. [The ideas behind Agentgres](why.md): why it's built this way, in plain words.
+2. [Words used in these docs](glossary.md).
+3. [Install and run](install.md), then [choose how to start](start.md).
+4. [Features in depth](../features/index.md): each part of Agentgres explained, with screenshots.
+5. The [cookbook](../cookbook/index.md): a recipe for each thing you might want to do.

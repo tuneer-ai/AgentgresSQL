@@ -39,3 +39,10 @@ CREATE POLICY fraud_first ON TOOL issue_refund
 ```
 
 Agents can also create specialists themselves (`create_agents` option), for work that will recur.
+
+## Why it works this way
+
+- **Focus:** an agent with five tools and one job does better than one with fifty tools and every job.
+- **A smaller context:** the specialist reads the 500 log lines and returns one sentence. The main agent never has to carry the 500 lines, which keeps it cheaper and sharper.
+- **The waiting agent holds nothing while it waits,** so many conversations can delegate at once without tying up workers.
+- **Rules follow the work:** a specialist's own policies apply wherever it's called from, and the caller's policies apply to it too.

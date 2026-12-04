@@ -39,3 +39,10 @@ Runs are rows, so a BI tool can chart them directly: `agentsql.v_runs` (status, 
 ## TLS
 
 `--tls-cert` and `--tls-key` for clients (`--require-tls` to refuse plain connections), and `--upstream-tls verify-full --upstream-ca …` to Postgres. See [the proxy reference](../native-sql.md).
+
+## Why it works this way
+
+Many teams already live in SQL tools: psql, a SQL editor, a BI tool, dbt, migrations. The proxy lets agents be defined and run from all of them, with no new tool to learn.
+
+- **It only rewrites Agentgres commands** and passes everything else through untouched, so it's safe to put in front of a database that does other work too.
+- **Agents defined in SQL files** can be reviewed, versioned and deployed like any other code.

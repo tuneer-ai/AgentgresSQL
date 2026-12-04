@@ -51,4 +51,11 @@ es.addEventListener('message', (e) => show(JSON.parse(e.data)));
 - Agents in a chat can ask you questions (`ask_user`), and wait for the answer without holding an executor.
 - Long conversations are summarized as they grow (`thread_window`, default 30 messages kept word for word).
 
+
+## Why it works this way
+
+- **The conversation is stored in the database,** so the same rules, approvals, budgets and records apply to chat as to anything else, and a conversation can pick up later from any device.
+- **Messages sent while the agent works are queued for it,** so you can add "oh, and also…" without starting over.
+- **Live updates are pushed as they happen,** so you see the answer being written and each tool being called, rather than waiting in silence.
+
 See also: [Conversations](../conversations.md).

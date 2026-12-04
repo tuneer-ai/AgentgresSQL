@@ -25,3 +25,9 @@ In Studio: **Export** on an agent's page, and **Import an agent** in the sidebar
 ## Templates
 
 Bundles in `studio/public/templates/` show up in Studio → **Templates** (Pingu, a refund agent, an on-call agent). Add your own JSON there. When a newer version of an installed template ships, Studio offers **Update**.
+
+## Why it works this way
+
+- **An export carries references to secrets, never the secrets,** so files can be shared and kept in git safely.
+- **Imports are all-or-nothing,** so a failure can't leave a half-installed agent.
+- **Importing again makes new versions rather than overwriting,** and running work keeps its version, so you can update production without breaking what's in progress.
