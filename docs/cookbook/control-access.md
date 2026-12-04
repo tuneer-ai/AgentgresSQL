@@ -31,4 +31,13 @@ SHOW GRANTS FOR "alice@acme.com";
 
 Separate teams or customers completely with tenants: each connection carries `agentsql.tenant_id` (`--tenant` on the CLI). Everything is scoped to the tenant.
 
+
+## Why it works this way
+
+An agent can be reached by people who shouldn't be able to do everything it can: a customer chatting with a support bot shouldn't be able to trigger what only staff may do.
+
+- **Runs use the caller's rights,** so an agent can never be used as a way around permissions: it can only do what both it *and* the person asking may do.
+- **It's off until you turn it on,** so a single person or a small team isn't slowed down by permissions they don't need yet.
+- **Permissions use the same database rights system** you may already use for your data.
+
 See also: [Access statements](../native-sql.md#access).

@@ -8,6 +8,8 @@
 2. Click it, then **Sign in and connect**. A window opens at the service. Approve access, and it closes itself. Some services take an API token instead (GitHub uses a personal access token).
 3. The service is **Connected**, with its tools listed (each marked *reads* or *changes things*).
 
+![The Connections page: a catalog of services to connect, by category](../guide/images/studio-connections.png)
+
 Now ask Pingu: *"What's open in Linear for the auth team?"* or *"Add these notes to the Q4 page in Notion."*
 
 Not in the catalog? **Add custom** takes any MCP server URL, with sign-in, a token, or nothing.
@@ -43,5 +45,13 @@ Or in Studio, on the connection: **Who can use it**.
 - Every call still passes the gate. Write a policy on a connected tool like any other, e.g. require approval for `github__merge_pull_request`.
 - Credentials are encrypted in the database with a key it doesn't hold (`AGENTSQL_SECRET_KEY`, or a key file Studio creates). Executors need the same key.
 - Disconnecting removes the tools and deletes the credentials.
+
+
+## Why it works this way
+
+- **Signing in once, through the service's own page,** means you give the agent exactly the access you approve there, and you can revoke it from the service at any time. Agentgres never sees your password.
+- **Credentials are encrypted with a key the database doesn't hold,** so a database backup or someone reading tables can't use them.
+- **The connected service's tools go through the same gate as everything else,** so the rules you'd want ("merging a pull request needs approval") work the same way.
+- **Pingu always has every connection** because it's the assistant people talk to; specialists get only what they need.
 
 See also: [Connections reference](../connections.md).

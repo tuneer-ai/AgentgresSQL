@@ -25,4 +25,15 @@ CREATE AGENT migrator MODEL claude TOOLS (…)
 - When the prompt gets large, older turns are summarized (`compact_at_tokens`).
 - `ask_user` lets it ask you a question mid-task (on by default in chats).
 
+
+## Why it works this way
+
+A model working step by step can lose the thread on long tasks, or go down a wrong path and keep going. These options borrow habits from how careful people work:
+
+- **Plan first:** think before acting, so the approach is visible (and can be approved).
+- **A to-do list:** remember what's done and what's left, even many steps in.
+- **Self-check and reviews:** a second look at the answer, or at progress after something fails, catches mistakes while they're cheap to fix.
+
+They cost a few extra model calls, which is why they're options rather than always on.
+
 See also: [the agent options](../sql-reference.md#agent-loop-options-create-agent-options-jsonb).

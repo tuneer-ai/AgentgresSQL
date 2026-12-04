@@ -41,4 +41,11 @@ CREATE AGENT support MODEL claude TOOLS (…) INSTRUCTIONS '…'
 
 Studio → **Context graph** draws it; **Why** on a step, file or fact shows the decisions behind it.
 
+
+## Why it works this way
+
+- **Facts belong to someone:** a person, a team, or everyone. What you tell an assistant about yourself shouldn't show up in a colleague's conversation, and team knowledge shouldn't be locked in one person's chats.
+- **New facts replace old ones, but history is kept,** so you can see what was believed when, and why a decision was made.
+- **The context graph connects things** (systems, people, files, decisions), so an agent asked about one thing can be told what it's related to, and you can ask *why* something happened.
+
 See also: [Memory reference](../memory.md#the-context-graph).

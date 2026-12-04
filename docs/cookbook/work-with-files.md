@@ -47,3 +47,10 @@ Files over 1 MB keep their bytes in a file store, so a conversation can hold up 
 | `off` | the database only (1 MB text, 10 MB binary, 40 MB a conversation) |
 
 Give Studio and executors the same setting.
+
+## Why it works this way
+
+- **Attachments are never changed** so you always have the original, and can see exactly what the agent started from.
+- **Outputs never overwrite earlier ones** so every version a conversation produced is kept: ask for changes and you can still go back.
+- **Text is extracted from documents up front** because reading text is the quickest and cheapest way for a model into a PDF or Word file; the original is still there for tables and layout.
+- **Large files live in a file store,** not the database, so a conversation can hold big spreadsheets and videos without slowing your database down.

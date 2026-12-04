@@ -46,3 +46,11 @@ A new version is then a **candidate**: runs keep using the active version, and `
 ## Test the rules too
 
 Policy tests (`ADD TEST TO POLICY …`, `agentsql test-policies`) belong in CI next to evals: see [Stop an agent from doing the wrong thing](block-unsafe-actions.md#pin-the-rule-down-with-tests).
+
+## Why it works this way
+
+"It worked when I tried it" isn't enough for something that acts on your business.
+
+- **Test cases fake the tools that change things or call out,** so you can test anywhere, as often as you like, with no real effects.
+- **Scores turn quality into a number** you can compare between versions and watch over time.
+- **Requiring an eval to pass before a new version can go live** turns "please test before shipping" into something that can't be skipped.

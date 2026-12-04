@@ -48,4 +48,11 @@ const model = new ScriptedModel({
 });
 ```
 
+
+## Why it works this way
+
+- **The same rows, from code:** the SDK writes exactly what SQL or Studio would, so you can mix them.
+- **An embedded database (PGlite)** lets you ship agents inside an app or run tests with no server at all.
+- **A scripted model for tests** makes agent logic, tools and rules testable deterministically in CI, without paying for model calls.
+
 See also: [the SDK in the README](https://github.com/tuneer-ai/AgentgresSQL#typescript-sdk).

@@ -35,3 +35,10 @@ Nothing external or writing runs; tools answer from mocks (`agentsql.create_mock
 3. Shadow a day of real requests and read what it intended.
 4. Replay a few hard past runs on it.
 5. Activate it: `SELECT agentsql.activate_agent_version('support', 5)`. Runs in progress keep their version.
+
+## Why it works this way
+
+Tests use made-up cases; real requests are messier. Shadow runs and replay let you try a change on real requests without real consequences, because Agentgres knows which actions change things (they're marked as writes) and can record them instead of doing them.
+
+- **Shadow:** real data in, intended changes recorded.
+- **Replay:** a real past request, with the tools' original answers, on the new version, side by side with what happened.

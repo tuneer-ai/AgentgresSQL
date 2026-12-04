@@ -10,6 +10,9 @@ Open the link it prints (it carries the access token; the browser remembers it).
 
 ## Everyday pages
 
+![A conversation with its steps opened](images/studio-chat-refund.png)
+
+
 | Page | Use it to |
 |---|---|
 | **Pingu** (home) | Ask anything. Pick the agent and the model for the conversation, attach files with **+**, or run the request in shadow mode (reads are real, writes are only recorded) |
@@ -21,6 +24,9 @@ Open the link it prints (it carries the access token; the browser remembers it).
 
 ## Building
 
+![The agent form, with the SQL it saves](images/studio-new-agent.png)
+
+
 | Page | Use it to |
 |---|---|
 | **Agents** | See every agent with its runs, success rate and cost. **New agent** is a form for model, instructions, tools, skills, answer fields, limits and memory |
@@ -29,6 +35,9 @@ Open the link it prints (it carries the access token; the browser remembers it).
 | **Skills** | Import a skill (a SKILL.md folder), read it, attach it to agents |
 
 ## Watching and improving
+
+![A run: every turn, tool call, result and its cost](images/studio-run.png)
+
 
 | Page | Use it to |
 |---|---|
@@ -48,3 +57,14 @@ Press **⌘K** (Ctrl+K) to jump to any agent, tool, run or page.
 When a newer Pingu ships with the Studio you run, every page shows **A new version of Pingu is available** with **Update**. Updating imports it again on the model Pingu uses now; your conversations, files and memory stay.
 
 More detail, including Studio's HTTP API and security: [Studio reference](../studio.md).
+
+## More screens
+
+| | |
+|---|---|
+| ![Inbox](images/studio-inbox.png) | ![Connections](images/studio-connections.png) |
+| **Inbox**: approvals waiting on you | **Connections**: services agents can use |
+| ![Templates](images/studio-templates.png) | ![Feed](images/studio-feed.png) |
+| **Templates**: ready-made agents | **Feed**: every finished run |
+| ![SQL console](images/studio-sql.png) | ![Policies](images/studio-policies.png) |
+| **SQL console** | **Policies** |

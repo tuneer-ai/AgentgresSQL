@@ -42,4 +42,12 @@ CREATE AGENT analyst MODEL claude TOOLS (analyze) INSTRUCTIONS '…' WITH (build
 
 **Need files** (read a spreadsheet, write a Word document)? Pingu's `run_python` works on the conversation's files: see [Work with files](work-with-files.md).
 
+
+## Why it works this way
+
+Models are good with language and surprisingly unreliable with arithmetic: they can get a sum or a percentage subtly wrong while sounding confident. Running real code gives exact answers.
+
+- **The sandbox has no network, files or processes** because the code is often written by the model itself. Whatever it writes can compute, but can't reach anything.
+- **Packages must be allowed, then fetched by an operator,** so what code can use is a decision someone made, not something a model can download.
+
 See also: [Code tools](../tools.md#code-tools-the-sandbox).

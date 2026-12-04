@@ -46,3 +46,7 @@ FROM agentsql.runs WHERE parent_run_id IS NULL GROUP BY 1, 2 ORDER BY 2 DESC;
 ## Live
 
 `LISTEN agentsql_events` gets every message, step and run change as it commits.
+
+## Why it works this way
+
+Because every request, step, decision, approval and cost is a row in the database, you don't need a separate logging or monitoring product to answer "what happened?": it's a query, and it can be joined with your own business data ("every refund the agent issued, with the customer it went to").

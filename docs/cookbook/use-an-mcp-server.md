@@ -36,4 +36,12 @@ CREATE TOOL notify_team KIND mcp
 
 In an enforced tenant, `AGENTSQL_MCP_ALLOW="notify,crm/lookup"` on the executor limits which servers (or server/tool pairs) tools may call.
 
+
+## Why it works this way
+
+MCP is a common way for services to offer tools to AI agents. If a system already has an MCP server, using it saves you writing a wrapper.
+
+- **Servers started by the executor get only the settings you list,** not the executor's whole environment, so a third-party server never sees your model key or cloud credentials.
+- **You register only the tools you want,** with your own descriptions and rules, rather than handing the agent everything the server offers.
+
 See also: [the CREATE TOOL statement](../native-sql.md#tools).

@@ -8,13 +8,25 @@ const REPO = 'https://github.com/tuneer-ai/AgentgresSQL';
 const OFF_SITE = /^docs\/(design|positioning|research|reviews)\/|^docs\/(status|memory-benchmark|testing-on-mac|user-guide|overview)\.md$/;
 
 const guide = [
-  { text: 'What Agentgres is', link: '/guide/' },
-  { text: 'Install and run', link: '/guide/install' },
-  { text: 'Your first agent', link: '/guide/first-agent' },
-  { text: 'Using Studio', link: '/guide/studio' },
-  { text: 'Pingu', link: '/guide/pingu' },
-  { text: 'Going to production', link: '/guide/production' },
-  { text: 'Troubleshooting', link: '/guide/troubleshooting' },
+  { text: 'Start here', items: [
+    { text: 'What Agentgres is', link: '/guide/' },
+    { text: 'The ideas behind it', link: '/guide/why' },
+    { text: 'Words used in these docs', link: '/guide/glossary' },
+    { text: 'Install and run', link: '/guide/install' },
+  ] },
+  { text: 'Get started', items: [
+    { text: 'Choose how', link: '/guide/start' },
+    { text: 'With Studio (no code)', link: '/guide/start-studio' },
+    { text: 'With SQL', link: '/guide/start-sql' },
+    { text: 'With the REST API', link: '/guide/start-rest' },
+    { text: 'With TypeScript', link: '/guide/start-typescript' },
+  ] },
+  { text: 'Using it', items: [
+    { text: 'A tour of Studio', link: '/guide/studio' },
+    { text: 'Pingu', link: '/guide/pingu' },
+    { text: 'Going to production', link: '/guide/production' },
+    { text: 'Troubleshooting', link: '/guide/troubleshooting' },
+  ] },
 ];
 const r = (text: string, page: string) => ({ text, link: `/cookbook/${page}` });
 const cookbook = [
@@ -101,7 +113,7 @@ export default defineConfig({
       { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|native-sql-catalog|sql-reference|tools|connections|conversations|memory|apps|recovery|studio|migrations)' },
     ],
     sidebar: {
-      '/guide/': [{ text: 'Guide', items: guide }],
+      '/guide/': guide,
       '/cookbook/': cookbook,
       '/': reference,
     },

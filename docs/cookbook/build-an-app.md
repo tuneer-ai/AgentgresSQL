@@ -64,4 +64,13 @@ Open it in Studio → **Apps**, or full screen at `#/app/triage_queue` (laid out
 
 **Pinning:** a pinned surface isn't replaced when an agent makes a new version; the new one waits as a draft (`ACCEPT SURFACE triage_queue VERSION 3`).
 
+
+## Why it works this way
+
+An agent working for a person should be able to see and change only what that person could. With ordinary tables, enforcing that in every query is easy to get wrong.
+
+- **Access rules live on the records themselves** (row-level security in the database), so every action, screen and agent call respects them automatically.
+- **Actions are written by Agentgres from a short description,** so there's no hand-written SQL to get wrong, and agents can define them safely.
+- **Screens and agents use the same actions,** so a button press and an agent's tool call go through the same rules and are recorded the same way.
+
 See also: [Apps reference](../apps.md), or [let Pingu build it](let-pingu-build-an-app.md).

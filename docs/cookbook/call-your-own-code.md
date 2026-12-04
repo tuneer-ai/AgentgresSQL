@@ -47,4 +47,13 @@ agentsql tool deploy tools/score_claim --db "$DB" --target lambda --role arn:aws
 
 For local development, `TARGET COMMAND 'python3 handler.py'` runs a process on the executor's machine (start the executor with `--allow-local-functions`). It gets only basic variables plus the `env` you list.
 
+
+## Why it works this way
+
+Some abilities need things the database shouldn't have: your internal network, your libraries, credentials to other systems. A function tool keeps those in your own code, behind an endpoint you control.
+
+- **The signature** proves a request really came from your executor, so nobody else can call your tool's endpoint.
+- **The idempotency key** is how a retry after a crash stays safe: your endpoint sees the same key twice and knows not to restart the service twice.
+- **Error messages go to the model**, so a message that says what to do next ("unknown service; use one from get_service") lets the agent fix its own mistake.
+
 See also: [Writing tools](../tools.md).

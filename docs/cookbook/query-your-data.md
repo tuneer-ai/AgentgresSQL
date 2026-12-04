@@ -41,4 +41,13 @@ CREATE AGENT account_helper MODEL claude TOOLS (find_customer, open_invoices, ch
 - **Several statements, or logic:** write a SQL function and call it from the tool's body.
 - **Rows each person may see:** use an [app entity](build-an-app.md), whose actions run with row-level security for the person who asked.
 
+
+## Why it works this way
+
+Letting a model write its own SQL against your database is tempting and dangerous: one bad query can read what it shouldn't or change what it mustn't. So instead you write each query once, and the agent only chooses *which* one to use and fills in the values.
+
+- **The values are passed separately from the query** (as parameters), so nothing the agent types can change what the query does. That's what rules out "SQL injection".
+- **Read and write are kept apart** because they carry different risks. A read can be retried, tried out and tested freely; a write changes your business. Making writes opt-in means a forgotten label fails safe.
+- **Enums (`CHECK IN`)** turn "please use one of these values" into "only these values are possible".
+
 See also: [Writing tools](../tools.md).

@@ -36,4 +36,13 @@ Studio → **Memory** shows plans, branches, reuse over time, and a box to try a
 - A plan that keeps working can become a [skill](teach-a-procedure.md): Studio → Memory → the plan → **Draft skill**.
 - A run can opt out: `RUN AGENT … WITH (memory = off)`.
 
+
+## Why it works this way
+
+People get faster at a job by remembering what worked. Agents normally don't: every request starts from zero.
+
+- **Plans are kept per *kind* of request** (IDs and numbers replaced by placeholders), so "refund A-1042" and "refund B-77" share what was learned.
+- **The plan is a suggestion, not a shortcut around rules:** every step is still checked, so memory can make agents faster without making them less safe.
+- **Only real, successful runs teach,** and your thumbs-up or down scores the plans, so bad habits are dropped instead of repeated.
+
 See also: [Memory reference](../memory.md).
