@@ -80,7 +80,7 @@ describe('Anthropic provider', () => {
     expect(run.output).toEqual({ answer: 'done' });
     expect(requests[0].tools.map((t: any) => t.name)).toEqual(['lookup', 'final_answer']);
     // cached: the system prompt, the last tool and the conversation so far are marked for prompt caching
-    expect(requests[0].system).toEqual([{ type: 'text', text: 'Be brief.', cache_control: { type: 'ephemeral' } }]);
+    expect(requests[0].system).toEqual([{ type: 'text', text: expect.stringMatching(/^Be brief\.\n\nWho you are: you are Pingu/), cache_control: { type: 'ephemeral' } }]);
     expect(requests[0].tools.at(-1).cache_control).toEqual({ type: 'ephemeral' });
     expect(requests[1].messages.at(-1).content.at(-1).cache_control).toEqual({ type: 'ephemeral' });
     expect(requests[1].messages[1].content.at(-1).cache_control).toBeUndefined();
