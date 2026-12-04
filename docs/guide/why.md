@@ -89,6 +89,24 @@ API keys and passwords aren't stored in Agentgres. A model or tool stores a *ref
 
 Pingu is the assistant people talk to. Behind it you can have any number of specialist agents (a refund agent, an on-call agent, an app builder), each with its own tools and rules. They all present themselves as Pingu, so people deal with one assistant, while each specialist does what it's allowed to do and nothing more.
 
+## Idea 10: Big jobs spread across many machines
+
+**The everyday version:** a manager with a pile of 200 customer files doesn't read them one by one. They split the pile among the team, everyone works at once, and the manager pulls the results together. The company's rules still apply to every person and every file.
+
+**In Agentgres:** the same happens at three levels.
+
+- **Several actions at once.** When the model asks for several tools in one turn ("look up the order *and* the customer's history"), each is checked by the gate and the allowed ones run together.
+- **Several helpers at once.** An agent can hand pieces of a job to other agents (sub-agents). Each one is its own task saved in the database, so **any executor on any machine can pick it up**. Ten sub-agents can run on ten machines.
+- **Waiting costs nothing.** While its helpers work, the agent that handed out the work is paused in the database. It holds no machine, and it carries on wherever there's room once they've all finished.
+
+**Why the database makes this work:** every task, every step and every result is a row, so it doesn't matter which machine does what. Executors take the next waiting task (two can never take the same one), and if a machine dies, another takes over from the last finished step (Idea 5).
+
+**And the rules still hold.** Every helper's every action goes through the gate, with its own rules and those of the agent that asked. Spreading the work out never means spreading the risk.
+
+**What you get:** add machines to go faster, with no change to your agents, and the same rules, records and approvals as a single agent.
+
+See [Parallel work and scale](../features/parallel-work.md) for how it works and its limits, and [How Agentgres compares](compare.md) for how other tools handle this.
+
 ## How it fits together
 
 ```
