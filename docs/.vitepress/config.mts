@@ -85,6 +85,7 @@ export default defineConfig({
           { text: 'Conversations and the HTTP API', link: '/conversations' },
           { text: 'Learning memory and the context graph', link: '/memory' },
           { text: 'Apps', link: '/apps' },
+          { text: 'Connections', link: '/connections' },
           { text: 'Recovery', link: '/recovery' },
         ] },
         { text: 'Running it', items: [

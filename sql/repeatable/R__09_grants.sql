@@ -1245,7 +1245,9 @@ BEGIN
   -- agent (building took CREATE TOOL:code; it reaches nothing).
   IF NOT agentsql.has_privilege(t, ag, 'tool', s.tool_name, 'EXECUTE')
      AND NOT (s.tool_name = ANY (agentsql.agent_built_tools(t, (SELECT x FROM agentsql.agents x WHERE x.tenant_id = t
-                                   AND x.name = r.agent_name AND x.version = r.agent_version)))) THEN
+                                   AND x.name = r.agent_name AND x.version = r.agent_version))))
+     -- a connected service's tools: whoever connected it (and could create tools) shared it with the agent (R__20)
+     AND NOT (s.tool_name = ANY (agentsql.connection_tools(t, r.agent_name))) THEN
     RETURN format('agent %s lacks EXECUTE on tool %s', r.agent_name, s.tool_name);
   END IF;
   -- a sandboxed code tool an agent built reaches nothing the caller could be kept from (no network,

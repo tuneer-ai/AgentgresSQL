@@ -8,6 +8,7 @@ import { EntityWorker, GraphExtractionWorker } from './entities.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
+import { connectionResolver } from './connections.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 import { EntityToolAdapter } from './apps.js';
 
@@ -373,11 +374,12 @@ export class Executor {
   constructor(private opts: ExecutorOptions) {
     this.db = systemDb(opts.db);   // the executor acts as the system, whatever principal the connection carries
     this.id = opts.id ?? `ex-${os.hostname()}-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
-    this.mcp = opts.mcpServers ? new McpToolAdapter(opts.mcpServers) : undefined;
+    // MCP servers: the --mcp file's, and the services connected on Studio's Connections page (looked up per tenant)
+    this.mcp = new McpToolAdapter(opts.mcpServers ?? {}, connectionResolver(this.db));
     this.adapters = {
       sql: opts.adapters?.sql ?? new SqlToolAdapter(),
       http: opts.adapters?.http ?? new HttpToolAdapter(),
-      mcp: opts.adapters?.mcp ?? this.mcp ?? { execute: async () => ({ ok: false, error: { class: 'config', message: 'no MCP servers configured' } }) },
+      mcp: opts.adapters?.mcp ?? this.mcp,
       code: opts.adapters?.code ?? new CodeToolAdapter(opts.codeSandbox),
       function: opts.adapters?.function ?? new FunctionToolAdapter(opts.functions),
       entity: opts.adapters?.entity ?? new EntityToolAdapter(),

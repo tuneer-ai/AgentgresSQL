@@ -1,0 +1,190 @@
+/**
+ * Connections (V0024, src/connections.ts): connect a service from the catalog or by URL, with OAuth (sign-in through
+ * the service, tokens kept encrypted and refreshed), an API token, or nothing; its tools become MCP tools agents
+ * use through the gate; sharing with some agents only; disconnecting. Against a local fake service.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AgentSQL } from '../src/client.js';
+import { Executor } from '../src/executor.js';
+import { ScriptedModel, systemPrompt } from '../src/models.js';
+import { connectionName, connectionToolName, finishConnect, startConnect } from '../src/connections.js';
+import { CONNECTORS } from '../src/connectors.js';
+import { ACTIONS, QUERIES, createStudio } from '../src/studio.js';
+import { decryptSecret, encryptSecret } from '../src/secrets.js';
+import { fakeService, type FakeService } from './fake-mcp-service.js';
+import { openTestDb } from './helpers.js';
+
+const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgres-key-'));
+process.env.AGENTSQL_SECRET_KEY_FILE = path.join(keyDir, 'secret.key');
+delete process.env.AGENTSQL_SECRET_KEY;
+
+let c: AgentSQL;
+const services: FakeService[] = [];
+const ctx = () => ({ client: c, opts: {} } as any);
+const redirect = 'http://localhost:7700/oauth/callback';
+
+/** Follow the sign-in link the way the browser would: the fake service approves and redirects back with a code. */
+async function signIn(authorizeUrl: string) {
+  const r = await fetch(authorizeUrl, { redirect: 'manual' });
+  expect(r.status).toBe(302);
+  const back = new URL(r.headers.get('location')!);
+  expect(back.origin + back.pathname).toBe(redirect);
+  return { code: back.searchParams.get('code'), state: back.searchParams.get('state') };
+}
+
+/** An agent that calls the given tools in turn, then answers. */
+async function runCalls(agent: string, list: { name: string; args: any }[]) {
+  const model = new ScriptedModel({ [agent]: (s: any) => {
+    const n = s.steps.filter((x: any) => x.kind === 'tool').length;
+    return n < list.length ? { toolCalls: [list[n]] } : { final: { answer: 'done' } };
+  } } as any);
+  const runId = await c.run(agent, 'go', { memory: 'off' });
+  const ex = new Executor({ db: c.db, id: 'conn-test', model });
+  await ex.runUntilIdle(); await ex.stop();
+  return (await c.sql(`SELECT tool_name, status, result, coalesce(error->>'message', policy_result->0->>'message') AS why
+    FROM agentsql.steps WHERE run_id = $1 AND kind = 'tool' ORDER BY seq`, [runId])).rows;
+}
+
+beforeAll(async () => {
+  c = await openTestDb();
+  await c.createModel('scripted', 'scripted');
+  for (const n of ['helper', 'other']) await c.createAgent({ name: n, model: 'scripted', instructions: 'Help.', tools: [] });
+}, 60000);
+afterAll(async () => { await c?.close(); for (const s of services) await s.close(); fs.rmSync(keyDir, { recursive: true, force: true }); });
+
+describe('connections', () => {
+  it('names connections and their tools within what model APIs accept', () => {
+    expect(connectionName('Jira & Confluence')).toBe('jira_confluence');
+    expect(connectionName('3D tools!')).toBe('d_tools');
+    expect(connectionToolName('github', 'create_pull_request')).toBe('github__create_pull_request');
+    const long = connectionToolName('atlassian', 'x'.repeat(80));
+    expect(long.length).toBe(64);
+    expect(long).toMatch(/^atlassian__x+_[0-9a-f]{6}$/);
+    expect(new Set(CONNECTORS.map((k) => k.id)).size).toBe(CONNECTORS.length);
+    for (const k of CONNECTORS) expect(k.url, k.id).toMatch(/^https:\/\//);
+  });
+
+  it('keeps credentials encrypted with a key the database never sees', () => {
+    const sealed = encryptSecret({ token: 'ghp_secret' });
+    expect(sealed).toMatch(/^v1:/);
+    expect(sealed).not.toContain('ghp_secret');
+    expect(decryptSecret(sealed)).toEqual({ token: 'ghp_secret' });
+    expect(fs.statSync(process.env.AGENTSQL_SECRET_KEY_FILE!).mode & 0o077).toBe(0);   // only the owner reads the key file
+    const tampered = sealed.slice(0, -4) + (sealed.endsWith('AAAA') ? 'BBBB' : 'AAAA');
+    expect(() => decryptSecret(tampered)).toThrow(/different secret key/);
+  });
+
+  it('OAuth: registers itself, sends the person to sign in, keeps the tokens encrypted, registers the tools', async () => {
+    const svc = await fakeService('oauth'); services.push(svc);
+    const start = await startConnect(c, { url: svc.url, title: 'Tracker', auth: 'oauth' }, redirect);
+    expect(start).toMatchObject({ name: 'tracker', status: 'pending' });
+    expect(start.authorize_url).toMatch(/\/authorize\?/);
+    expect(new URL(start.authorize_url!).searchParams.get('code_challenge_method')).toBe('S256');
+    expect(svc.issued.registrations).toBe(1);
+
+    const back = await signIn(start.authorize_url!);
+    const done = await finishConnect(c, back);
+    expect(done).toEqual({ name: 'tracker', title: 'Tracker', tools: 2 });
+    // the reply's state works once
+    await expect(finishConnect(c, back)).rejects.toThrow(/unknown or was already used/);
+
+    const row = (await c.sql(`SELECT * FROM agentsql.connections WHERE name = 'tracker'`)).rows[0];
+    expect(row).toMatchObject({ status: 'connected', auth: 'oauth', oauth_state: null, tools: ['tracker__create_issue', 'tracker__list_issues'] });
+    expect(row.secret).toMatch(/^v1:/);
+    expect(row.secret).not.toMatch(/access_token|refresh_token/);
+    expect(decryptSecret(row.secret).tokens.access_token).toBeTruthy();
+
+    const tools = (await c.sql(`SELECT name, kind, side_effect, idempotency, target, params_schema FROM agentsql.tools WHERE name LIKE 'tracker__%' AND is_current ORDER BY name`)).rows;
+    expect(tools.map((t: any) => [t.name, t.kind, t.side_effect, t.idempotency])).toEqual([
+      ['tracker__create_issue', 'mcp', 'write', 'none'], ['tracker__list_issues', 'mcp', 'read', 'natural']]);
+    expect(tools[0].target).toEqual({ server: 'tracker', tool: 'create_issue' });
+    // the server's own schema, nested objects included
+    expect(tools[0].params_schema.properties.meta).toEqual({ type: 'object', properties: { priority: { type: 'integer' } } });
+  }, 60000);
+
+  it('agents use the tools through the gate; an expired token is refreshed and saved', async () => {
+    const svc = services[0];
+    const steps = await runCalls('helper', [{ name: 'tracker__create_issue', args: { title: 'Fix login' } }]);
+    expect(steps.map((s: any) => [s.tool_name, s.status])).toEqual([['tracker__create_issue', 'committed']]);
+    expect(steps[0].result).toEqual({ id: 7, title: 'Fix login' });
+    expect(svc.calls.at(-1)).toMatchObject({ tool: 'create_issue', args: { title: 'Fix login' } });
+
+    const before = decryptSecret((await c.sql(`SELECT secret FROM agentsql.connections WHERE name = 'tracker'`)).rows[0].secret).tokens.access_token;
+    svc.expireTokens();
+    const again = await runCalls('helper', [{ name: 'tracker__list_issues', args: { state: 'open' } }]);
+    expect(again.map((s: any) => s.status)).toEqual(['committed']);
+    const after = decryptSecret((await c.sql(`SELECT secret FROM agentsql.connections WHERE name = 'tracker'`)).rows[0].secret).tokens.access_token;
+    expect(after).not.toBe(before);
+    expect(svc.calls.at(-1)?.auth).toBe(`Bearer ${after}`);
+  }, 120000);
+
+  it('shares a connection with some agents only', async () => {
+    await ACTIONS.set_connection_agents({ name: 'tracker', agents: ['other'] }, ctx());
+    const steps = await runCalls('helper', [{ name: 'tracker__list_issues', args: {} }]);
+    expect(steps[0].status).toBe('blocked');
+    expect(steps[0].why).toMatch(/not available to agent helper/);
+    const ok = await runCalls('other', [{ name: 'tracker__list_issues', args: {} }]);
+    expect(ok[0].status).toBe('committed');
+    await ACTIONS.set_connection_agents({ name: 'tracker', agents: [] }, ctx());   // every agent again
+  }, 120000);
+
+  it('tells the agent which services are connected', () => {
+    const p = systemPrompt({ agent: { name: 'helper', instructions: 'Help.' }, skills: [],
+      tools: [{ name: 'tracker__list_issues', kind: 'mcp', target: { server: 'tracker', tool: 'list_issues' } }, { name: 'read_file', kind: 'sql' }] } as any);
+    expect(p).toContain('Connected services: tracker. Their tools are named <service>__<tool>');
+    expect(systemPrompt({ agent: { name: 'helper', instructions: 'Help.' }, skills: [], tools: [] } as any)).not.toContain('Connected services');
+  });
+
+  it('API token and open servers connect at once; a wrong token is an error the page shows', async () => {
+    const tok = await fakeService('token', { token: 'sk_test_123' }); services.push(tok);
+    await expect(startConnect(c, { url: tok.url, title: 'Billing', auth: 'token', token: 'wrong' }, redirect)).rejects.toThrow(/Billing:/);
+    expect((await c.sql(`SELECT status, error FROM agentsql.connections WHERE name = 'billing'`)).rows[0]).toMatchObject({ status: 'error' });
+    expect(await startConnect(c, { url: tok.url, title: 'Billing', auth: 'token', token: 'sk_test_123' }, redirect)).toMatchObject({ name: 'billing', status: 'connected', tools: 2 });
+    const row = (await c.sql(`SELECT secret FROM agentsql.connections WHERE name = 'billing'`)).rows[0];
+    expect(row.secret).not.toContain('sk_test_123');
+    const steps = await runCalls('helper', [{ name: 'billing__list_issues', args: {} }]);
+    expect(steps[0].status).toBe('committed');
+    expect(tok.calls.at(-1)?.auth).toBe('Bearer sk_test_123');
+
+    const open = await fakeService('none'); services.push(open);
+    expect(await startConnect(c, { url: open.url, title: 'Docs search' }, redirect)).toMatchObject({ name: 'docs_search', status: 'connected', tools: 2 });
+  }, 120000);
+
+  it('the Connections page lists the catalog and connections, never their credentials; disconnecting removes the tools', async () => {
+    const q = await QUERIES.connections({}, ctx());
+    expect(q.catalog.length).toBe(CONNECTORS.length);
+    expect(q.connections.map((x: any) => x.name)).toEqual(['billing', 'docs_search', 'tracker']);
+    expect(JSON.stringify(q)).not.toMatch(/"secret"|v1:/);
+    expect(q.connections.find((x: any) => x.name === 'tracker').calls_30d).toBeGreaterThan(0);
+    const d = await QUERIES.connection({ name: 'tracker' }, ctx());
+    expect(d.tool_list.map((t: any) => [t.tool, t.side_effect])).toEqual([['create_issue', 'write'], ['list_issues', 'read']]);
+
+    await ACTIONS.disconnect({ name: 'billing' }, ctx());
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.tools WHERE name LIKE 'billing__%' AND is_current`)).rows[0].n).toBe(0);
+    const steps = await runCalls('helper', [{ name: 'billing__list_issues', args: {} }]);
+    expect(steps[0].status).toBe('blocked');
+  }, 120000);
+
+  it('Studio: connect returns the sign-in link; /oauth/callback finishes it and says so', async () => {
+    const svc = await fakeService('oauth'); services.push(svc);
+    const studio = createStudio({ client: c, token: 'tok' } as any);
+    await new Promise<void>((r) => studio.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(studio.address() as any).port}`;
+    try {
+      const r = await fetch(`${origin}/api/a/connect`, { method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' },
+        body: JSON.stringify({ url: svc.url, title: 'Second tracker', auth: 'oauth', origin }) });
+      const body = await r.json();
+      expect(body.status).toBe('pending');
+      const back = await fetch(body.authorize_url, { redirect: 'manual' });
+      const cb = await fetch(back.headers.get('location')!);   // the callback needs no Studio token: the state is the proof
+      expect(cb.status).toBe(200);
+      expect(await cb.text()).toMatch(/Second tracker is connected: 2 tools added/);
+      const bad = await fetch(`${origin}/oauth/callback?code=x&state=nope`);
+      expect(bad.status).toBe(400);
+      expect(await bad.text()).toMatch(/unknown or was already used/);
+    } finally { await new Promise((r) => studio.close(r)); }
+  }, 60000);
+});

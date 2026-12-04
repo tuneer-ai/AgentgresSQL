@@ -447,11 +447,26 @@ export type McpServerConfig =
  * target: {"server":"payments","tool":"refund","idempotency_arg":"idempotency_key"}
  * The idempotency key is also sent in the request _meta.
  */
+/** Finds an MCP server that isn't in the configuration: a connection from Studio's Connections page (src/connections.ts). */
+export type McpResolver = (tenant: string, name: string) => Promise<{ key: string; open: () => Promise<any> } | undefined>;
+
 export class McpToolAdapter implements ToolAdapter {
   private clients = new Map<string, Promise<any>>();
-  constructor(private servers: Record<string, McpServerConfig>) {}
+  constructor(private servers: Record<string, McpServerConfig>, private resolve?: McpResolver) {}
 
-  private async client(name: string) {
+  private async client(name: string, tenant?: string) {
+    // a configured server first (the --mcp file); else a connection in the run's tenant
+    if (!this.servers[name] && this.resolve && tenant) {
+      const r = await this.resolve(tenant, name);
+      if (r) {
+        if (!this.clients.has(r.key)) {
+          for (const k of [...this.clients.keys()]) if (k.startsWith(`${tenant}/${name}/`)) { const old = this.clients.get(k)!; this.clients.delete(k); old.then((c) => c.close(), () => undefined); }
+          this.clients.set(r.key, r.open());
+          this.clients.get(r.key)!.catch(() => this.clients.delete(r.key));
+        }
+        return this.clients.get(r.key)!;
+      }
+    }
     if (!this.clients.has(name)) {
       this.clients.set(name, (async () => {
         const cfg = this.servers[name];
@@ -488,7 +503,7 @@ export class McpToolAdapter implements ToolAdapter {
       if (!ok) return { ok: false, error: { class: 'config', retryable: false, message: `MCP ${t.server}/${name} is not in the executor's AGENTSQL_MCP_ALLOW` } };
     }
     try {
-      const client = await this.client(t.server);
+      const client = await this.client(t.server, ctx.run?.tenant_id);
       const callArgs = { ...args };
       if (t.idempotency_arg) callArgs[t.idempotency_arg] = ctx.idempotencyKey;
       const res: any = await client.callTool({ name: t.tool ?? tool.name, arguments: callArgs, _meta: { idempotencyKey: ctx.idempotencyKey } });
@@ -498,7 +513,12 @@ export class McpToolAdapter implements ToolAdapter {
       if (res.isError) return { ok: false, error: { class: 'tool_error', message: text || 'MCP tool error', retryable: false } };
       return { ok: true, result: body };
     } catch (e) {
-      return { ok: false, error: { class: 'network', message: errMessage(e), retryable: true } };
+      const message = errMessage(e);
+      // not set up (no such server, not connected, signed out, no key): trying again won't help
+      if (/is not configured|is not connected|is not signed in|secret key|Unauthorized|invalid_grant/i.test(message)) {
+        return { ok: false, error: { class: 'config', message, retryable: false } };
+      }
+      return { ok: false, error: { class: 'network', message, retryable: true } };
     }
   }
 

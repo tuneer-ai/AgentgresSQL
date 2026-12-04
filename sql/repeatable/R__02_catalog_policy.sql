@@ -82,7 +82,7 @@ DECLARE
   bad text;
   valid constant text[] := ARRAY['side_effect', 'idempotency', 'timeout_ms', 'retry', 'max_result_bytes', 'sandbox',
                                  'language', 'memory_mb', 'shadow_result', 'headers', 'body', 'select', 'idempotency_arg',
-                                 'cwd', 'env', 'inherit_env', 'entity', 'ensures', 'app'];
+                                 'cwd', 'env', 'inherit_env', 'entity', 'ensures', 'app', 'input_schema'];
 BEGIN
   -- Unknown options used to be ignored silently, so a misplaced setting changed nothing without a word.
   SELECT string_agg(k, ', ' ORDER BY k) INTO bad FROM jsonb_object_keys(opts) k WHERE k <> ALL (valid);
@@ -133,6 +133,10 @@ BEGIN
     PERFORM agentsql.raise('AS105', format('select applies to http, mcp and function tools (this tool is kind %s)', kind));
   END IF;
 
+  -- a tool from an MCP server keeps the server's own JSON Schema for its input (nested objects and all)
+  IF opts ? 'input_schema' AND (kind <> 'mcp' OR jsonb_typeof(opts->'input_schema') <> 'object') THEN
+    PERFORM agentsql.raise('AS105', 'input_schema applies to mcp tools, as a JSON Schema object');
+  END IF;
   -- tools bound to an entity (AgentSQL Apps, R__14): sql tools with an entity, and entity tools
   tgt := agentsql.check_entity_tool(name, kind, opts->>'entity', params, tgt, coalesce(opts->>'side_effect', 'read'), opts->>'ensures');
 
@@ -140,7 +144,7 @@ BEGIN
   UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency,
                               timeout_ms, retry, sandbox, max_result_bytes, entity, ensures, app)
-  VALUES (name, v, kind, description, coalesce(params, '[]'), agentsql.params_to_schema(params), body, tgt,
+  VALUES (name, v, kind, description, coalesce(params, '[]'), coalesce(opts->'input_schema', agentsql.params_to_schema(params)), body, tgt,
           coalesce(opts->>'side_effect', 'read'), coalesce(opts->>'idempotency', 'none'),
           coalesce((opts->>'timeout_ms')::int, 60000),
           coalesce(opts->'retry', '{"max_attempts":3,"base_ms":200}'), sb,
@@ -833,6 +837,7 @@ BEGIN
           AND NOT (NEW.tool_name = ANY (agentsql.skill_tools(r.tenant_id, agentsql.loaded_skills(r.run_id))))
           AND NOT (NEW.tool_name = ANY (agentsql.agent_built_tools(r.tenant_id, a)))
           AND NOT (NEW.tool_name = ANY (agentsql.defined_actions(r.tenant_id, a.name)))   -- actions it defined (R__14)
+          AND NOT (NEW.tool_name = ANY (agentsql.connection_tools(r.tenant_id, a.name)))   -- connected services (R__20)
           -- a direct agent (surfaces, R__15) calls any tool bound to an entity, with its caller's rights only
           AND NOT (coalesce((a.options->>'direct')::boolean, false)
                    AND EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current AND (x.entity IS NOT NULL OR x.app))) THEN

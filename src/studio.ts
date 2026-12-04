@@ -26,6 +26,9 @@ import { runEval } from './evals.js';
 import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
 import { callSurfaceAction } from './apps.js';
+import { CONNECTORS } from './connectors.js';
+import { disconnect, finishConnect, startConnect, syncTools } from './connections.js';
+import { secretKey, secretKeyFile } from './secrets.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -66,6 +69,25 @@ const rows = async (c: Ctx, sql: string, params: unknown[] = []) => (await c.cli
 
 /** Named reads. Arguments come from the query string. */
 export const QUERIES: Record<string, Handler> = {
+  // the Connections page: the catalog, what's connected (never the credentials), and how much each is used
+  connections: async (_a, c) => {
+    const list = await rows(c, `SELECT c.name, c.connector, c.title, c.url, c.transport, c.auth, c.header, c.status, c.error, c.tools, c.agents,
+        c.created_by, c.created_at, c.updated_at,
+        (SELECT count(*)::int FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.tenant_id = c.tenant_id
+           AND s.tool_name = ANY (c.tools) AND s.created_at > now() - interval '30 days') AS calls_30d,
+        (SELECT max(s.created_at) FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.tenant_id = c.tenant_id AND s.tool_name = ANY (c.tools)) AS last_used
+      FROM agentsql.connections c WHERE c.tenant_id = agentsql.tenant() ORDER BY c.title`);
+    return { catalog: CONNECTORS, connections: list, key: process.env.AGENTSQL_SECRET_KEY ? 'env' : fs.existsSync(secretKeyFile()) ? 'file' : 'none', key_file: secretKeyFile() };
+  },
+  connection: async (a, c) => {
+    const conn = (await rows(c, `SELECT name, connector, title, url, transport, auth, header, status, error, tools, agents, created_by, created_at, updated_at
+      FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [req(a, 'name')]))[0];
+    if (!conn) throw new HttpError(404, 'no such connection');
+    const tools = await rows(c, `SELECT t.name, t.description, t.side_effect, t.target->>'tool' AS tool,
+        (SELECT count(*)::int FROM agentsql.steps s WHERE s.tool_name = t.name AND s.created_at > now() - interval '30 days') AS calls_30d
+      FROM agentsql.tools t WHERE t.tenant_id = agentsql.tenant() AND t.is_current AND t.name = ANY ($1) ORDER BY t.name`, [conn.tools]);
+    return { ...conn, tool_list: tools };
+  },
   // AgentSQL Apps: screens over actions (docs/apps.md)
   surfaces: (_a, c) => rows(c, `SELECT s.name, s.version, s.title, s.description, s.pinned, s.actions, s.made_by_agent, s.owner, s.created_at,
       (SELECT count(*) FROM agentsql.surfaces d WHERE d.tenant_id = s.tenant_id AND d.name = s.name AND d.status = 'draft')::int AS drafts
@@ -484,6 +506,31 @@ async function attachFile(c: Ctx, threadId: string, name: string, data: Buffer, 
 }
 
 export const ACTIONS: Record<string, Handler> = {
+  // connect a service: a catalog entry or a custom MCP URL. OAuth returns authorize_url, where the browser goes to sign
+  // in (the service sends it back to /oauth/callback); a token or an open server is connected right away
+  connect: async (a, c) => {
+    const origin = String(a.origin ?? '');
+    if (!/^https?:\/\/[^/]+$/.test(origin)) throw new HttpError(400, 'origin (where Studio is open, e.g. http://localhost:7700) is required');
+    secretKey(true);   // make the key file now, if there's no key yet
+    try {
+      return await startConnect(c.client, { connector: a.connector || undefined, name: a.name || undefined, title: a.title || undefined, url: a.url || undefined,
+        transport: a.transport || undefined, auth: a.auth || undefined, token: a.token || undefined, header: a.header || undefined,
+        agents: Array.isArray(a.agents) && a.agents.length ? a.agents.map(String) : null }, `${origin}/oauth/callback`);
+    } catch (e: any) { throw new HttpError(400, String(e.message ?? e)); }
+  },
+  refresh_connection: async (a, c) => {
+    const row = (await rows(c, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [req(a, 'name')]))[0];
+    if (!row) throw new HttpError(404, 'no such connection');
+    try { return { tools: await syncTools(c.client, row) }; } catch (e: any) { throw new HttpError(400, String(e.message ?? e)); }
+  },
+  disconnect: async (a, c) => { await disconnect(c.client, req(a, 'name')); return { ok: true }; },
+  // which agents may use a connection: a list, or null for every agent
+  set_connection_agents: async (a, c) => {
+    const agents = Array.isArray(a.agents) && a.agents.length ? a.agents.map(String) : null;
+    const r = await rows(c, `UPDATE agentsql.connections SET agents = $2, updated_at = now() WHERE tenant_id = agentsql.tenant() AND name = $1 RETURNING name`, [req(a, 'name'), agents]);
+    if (!r.length) throw new HttpError(404, 'no such connection');
+    return { ok: true };
+  },
   // personal memory: share one of your own (or your group's) facts, or a link noticed in your work, more widely
   // (to: one of your groups; left out, everyone)
   share_fact: async (a, c) => ({ fact_id: (await rows(c, 'SELECT memory.share_fact($1, NULL, $2) AS id', [req(a, 'fact_id'), a.to || null]))[0].id }),
@@ -721,6 +768,21 @@ export function createStudio(o: StudioOptions): http.Server {
       const p = url.pathname;
       if (p === '/health') return send(res, 200, { ok: true });
       if (p.startsWith('/v1/')) return gateway(rq, res);
+      // where a service sends the browser back after sign-in (the state in the link is the proof: single use)
+      if (rq.method === 'GET' && p === '/oauth/callback') {
+        let ok = true; let msg: string;
+        try {
+          const r = await finishConnect(o.client, { code: url.searchParams.get('code'), state: url.searchParams.get('state'),
+            error: url.searchParams.get('error'), error_description: url.searchParams.get('error_description') });
+          msg = `${r.title} is connected: ${r.tools} tool${r.tools === 1 ? '' : 's'} added.`;
+        } catch (e: any) { ok = false; msg = String(e.message ?? e); }
+        const esc = (t: string) => t.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+        res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(`<!doctype html><meta charset="utf-8"><title>Agentgres</title><body style="font:15px system-ui;margin:15vh auto;max-width:440px;text-align:center;color:#333">`
+          + `<h2>${ok ? 'Connected' : 'Could not connect'}</h2><p>${esc(msg)}</p><p><a href="/#/connections">Back to Connections</a></p>`
+          + `<script>try{window.opener&&window.opener.postMessage({agentgres:'connected',ok:${ok}},location.origin);${ok ? 'setTimeout(()=>window.close(),900)' : ''}}catch(e){}</script></body>`);
+        return;
+      }
       if (p.startsWith('/api/')) {
         if (o.token) {
           const got = (rq.headers.authorization ?? '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token');
