@@ -245,6 +245,34 @@ BEGIN
   END IF;
 END $$;
 
+-- an image for the model to look at: the result carries media_type and image_base64, which the runtime sends to
+-- the model as the picture (models read PNG, JPEG, GIF and WebP up to about 5 MB); a bigger one, or another
+-- format, is made smaller or converted in run_python first
+CREATE OR REPLACE FUNCTION workspace.view_image(p_root uuid, p_path text)
+RETURNS TABLE (path text, media_type text, bytes int, image_base64 text) LANGUAGE plpgsql STABLE AS $$
+#variable_conflict use_column
+DECLARE f workspace.files; mt text; others text;
+BEGIN
+  PERFORM workspace.need_run(p_root::text, 'root_run_id');
+  p_path := workspace.resolve(p_root, p_path);
+  SELECT * INTO f FROM workspace.files x WHERE x.root_run_id = p_root AND x.path = p_path;
+  IF NOT FOUND THEN
+    SELECT string_agg(x.path, ', ' ORDER BY x.path) INTO others FROM workspace.files x WHERE x.root_run_id = p_root;
+    RAISE EXCEPTION 'no file "%" in the workspace (files: %)', p_path, coalesce(others, 'none yet');
+  END IF;
+  mt := CASE lower(substring(f.path FROM '\.([A-Za-z0-9]+)$')) WHEN 'png' THEN 'image/png' WHEN 'jpg' THEN 'image/jpeg'
+    WHEN 'jpeg' THEN 'image/jpeg' WHEN 'gif' THEN 'image/gif' WHEN 'webp' THEN 'image/webp' END;
+  IF mt IS NULL OR f.encoding <> 'base64' THEN
+    RAISE EXCEPTION '"%" is not a PNG, JPEG, GIF or WebP image: convert it in run_python (e.g. with PIL, saving outputs/%.png) and view that', f.path,
+      regexp_replace(regexp_replace(f.path, '^.*/', ''), '\.[^.]*$', '');
+  END IF;
+  IF f.blob_key IS NOT NULL OR workspace.size(f) > 3800000 THEN
+    RAISE EXCEPTION '"%" is too large to view (% bytes): make a smaller copy in run_python (PIL: img.thumbnail((1568, 1568)), save as outputs/<name>.png or .jpg) and view that',
+      f.path, workspace.size(f);
+  END IF;
+  RETURN QUERY SELECT f.path, mt, workspace.size(f), f.content;
+END $$;
+
 CREATE OR REPLACE FUNCTION workspace.edit(p_root uuid, p_step uuid, p_path text, p_old text, p_new text)
 RETURNS TABLE (path text, bytes int) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -467,7 +495,7 @@ Your personality:
 How you work:
 - Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
 - Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents, building apps), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
-- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. Attachments are never changed. Everything you write goes under outputs/ (write to outputs/report.docx; a path without that folder is put there), and a file an earlier message made is never overwritten: a new file gets a name of its own (report-2.docx), and the tool's result says which. Refer to files by the path the result gives. Keep intermediate work there too, with write_file, read_file and edit_file.
+- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. An attached image (a screenshot, a photo, a diagram) is something to look at: open it with view_image before answering about it, and look again at any chart or image you make if its appearance matters. Attachments are never changed. Everything you write goes under outputs/ (write to outputs/report.docx; a path without that folder is put there), and a file an earlier message made is never overwritten: a new file gets a name of its own (report-2.docx), and the tool's result says which. Refer to files by the path the result gives. Keep intermediate work there too, with write_file, read_file and edit_file.
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
@@ -545,9 +573,14 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     body: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' });
   await client.createTool({ name: 'read_file', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'Read a text file from the workspace. A file over 20,000 characters comes back as its start and a note. '
-      + 'A binary file (PDF, Excel, Word, image) is only described: open it in run_python.',
+      + 'A binary file (PDF, Excel, Word) is only described: open it in run_python. Look at an image with view_image.',
     params: [{ name: 'path', type: 'string', description: 'As list_files shows it, e.g. uploads/sales.csv' }],
     body: 'SELECT * FROM workspace.read(:workspace_id, :path)', max_result_bytes: 131072 });
+  await client.createTool({ name: 'view_image', kind: 'sql', side_effect: 'read', idempotency: 'natural',
+    description: 'Look at an image in the workspace (PNG, JPEG, GIF or WebP): an attached screenshot or photo, or a chart you made. '
+      + 'You see the picture itself. Over about 4 MB, or another format, make a smaller PNG/JPEG copy in run_python first.',
+    params: [{ name: 'path', type: 'string', description: 'As list_files shows it, e.g. uploads/screenshot.png' }],
+    body: 'SELECT * FROM workspace.view_image(:workspace_id, :path)', max_result_bytes: 5_500_000 });
   await client.createTool({ name: 'edit_file', kind: 'sql', side_effect: 'write', idempotency: 'none',
     description: 'Change part of a text file in the workspace: replace old_text, which must appear exactly once, with new_text. '
       + 'An attachment, or a file an earlier message made, is kept as it was: the changed copy is saved under outputs/ (the result gives its path).',
@@ -683,7 +716,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
-    tools: ['write_file', 'read_file', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat'],
+    tools: ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat'],
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
     about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file

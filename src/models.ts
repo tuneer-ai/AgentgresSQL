@@ -159,7 +159,8 @@ export function parsePlanItems(text: string): TodoItem[] {
     .map((task) => ({ task: task.replace(/^\[[ x~-]\]\s*/i, ''), status: 'pending' as const }));
 }
 
-const estTokens = (v: unknown) => Math.ceil(JSON.stringify(v ?? '').length / 4);
+// an image's base64 isn't read as text: a model charges about (width × height) / 750 tokens, at most ~1,600 per image
+const estTokens = (v: unknown) => Math.ceil(JSON.stringify(v ?? '', (k, x) => (k === 'source' && x?.type === 'base64' ? 'x'.repeat(6400) : x)).length / 4);
 
 /** Rough size of what a model call would send: system prompt, tools and messages. */
 export function estimateContextTokens(ctx: RunContext): number {
@@ -231,6 +232,9 @@ export class ScriptedModel implements ModelProvider {
 /** Agent instructions, the agent's own plan, and attached skills (first level of progressive disclosure). */
 export function systemPrompt(ctx: RunContext): string {
   let s = ctx.agent.instructions;
+  // every agent is Pingu to the person using it (Studio shows the penguin on every answer); without this, an agent whose
+  // instructions don't say who it is answers "who are you?" as its model ("I'm <model>, made by <vendor>")
+  if (ctx.agent.name) s += `\n\nWho you are: you are Pingu, the assistant in Agentgres, working here as the "${ctx.agent.name}" agent. If asked who you are, say you are Pingu and what you can do here, from these instructions. Never introduce yourself as the underlying AI model or the company that made it; if asked which model runs you, you may say.`;
   const ts = ctx.toolSearch;
   // with tool search and many skills, only the loaded ones are listed; search_tools finds the rest
   const skills = (ctx.skills ?? []).filter((k) => !ts?.hiddenSkills || k.loaded);
@@ -256,8 +260,28 @@ export function systemPrompt(ctx: RunContext): string {
   return s;
 }
 
-function stepText(s: StepRow) {
-  if (s.status === 'committed') return s.kind === 'output' ? 'accepted' : JSON.stringify(s.result);
+/**
+ * An image a tool returned for the model to look at (Pingu's view_image): a result, or its one row, with
+ * media_type image/png|jpeg|gif|webp and image_base64. Any tool can return one this way.
+ */
+export function stepImage(s: Pick<StepRow, 'status' | 'result'>): { media_type: string; data: string } | null {
+  if (s.status !== 'committed') return null;
+  const r: any = Array.isArray(s.result) && s.result.length === 1 ? s.result[0] : s.result;
+  if (!r || typeof r !== 'object' || typeof r.image_base64 !== 'string' || !r.image_base64) return null;
+  return /^image\/(png|jpeg|gif|webp)$/.test(r.media_type ?? '') ? { media_type: r.media_type, data: r.image_base64 } : null;
+}
+/** How many of a run's newest images the model is shown (each costs about a thousand tokens on every turn). */
+export const IMAGES_SHOWN = 3;
+
+function stepText(s: StepRow, shown?: boolean) {
+  if (s.status === 'committed') {
+    if (s.kind === 'output') return 'accepted';
+    if (stepImage(s)) {   // the bytes go to the model as a picture, never as text
+      const strip = (r: any) => ({ ...r, image_base64: shown === false ? '(looked at earlier: view it again to see it)' : '(the image, attached)' });
+      return JSON.stringify(Array.isArray(s.result) ? (s.result as any[]).map(strip) : strip(s.result));
+    }
+    return JSON.stringify(s.result);
+  }
   return `${s.status}: ${policyMessage(s) ?? 'not executed'}`;
 }
 
@@ -409,6 +433,8 @@ export function buildMessages(ctx: RunContext): any[] {
     (bySeq.get(s.seq) ?? bySeq.set(s.seq, []).get(s.seq)!).push(s);
   }
   const addUserText = (text: string) => appendUserText(msgs, text);
+  // the newest few images are sent as pictures; older ones are named, so the model can view one again
+  const shownImages = new Set(ctx.steps.filter((s) => s.seq > upto && stepImage(s)).slice(-IMAGES_SHOWN).map((s) => s.step_id));
   for (const [, group] of [...bySeq.entries()].sort((a, b) => a[0] - b[0])) {
     if (group[0].kind === 'message') {   // the user wrote while the agent was working
       addUserText(`New message from the user: ${group[0].thought ?? ''}`);
@@ -433,6 +459,13 @@ export function buildMessages(ctx: RunContext): any[] {
       if (REASONING_KINDS.has(s.kind)) continue;
       const id = `toolu_${s.step_id.replace(/-/g, '')}`;
       assistant.push({ type: 'tool_use', id, name: s.kind === 'output' ? FINAL_TOOL : s.tool_name, input: s.args ?? {} });
+      const img = stepImage(s);
+      if (img) {
+        const shown = shownImages.has(s.step_id);
+        results.push({ type: 'tool_result', tool_use_id: id, is_error: false, content: [{ type: 'text', text: stepText(s, shown) },
+          ...(shown ? [{ type: 'image', source: { type: 'base64', media_type: img.media_type, data: img.data } }] : [])] });
+        continue;
+      }
       results.push({ type: 'tool_result', tool_use_id: id, content: stepText(s), is_error: s.status !== 'committed' });
     }
     if (!assistant.length) continue;
@@ -862,7 +895,13 @@ export function toConverseMessages(msgs: any[]): any[] {
         if (c.type === 'text') return c.text ? [{ text: c.text }] : [];
         if (c.type === 'tool_use') return [{ toolUse: { toolUseId: c.id, name: c.name, input: c.input ?? {} } }];
         if (c.type === 'tool_result') {
-          return [{ toolResult: { toolUseId: c.tool_use_id, content: [{ text: String(c.content ?? '') || '(empty)' }], status: c.is_error ? 'error' : 'success' } }];
+          // content is text, or blocks: text and images (Converse: image bytes, format png|jpeg|gif|webp)
+          const parts = Array.isArray(c.content)
+            ? (c.content as any[]).map((p) => (p.type === 'image'
+              ? { image: { format: String(p.source.media_type).replace('image/', ''), source: { bytes: Buffer.from(p.source.data, 'base64') } } }
+              : { text: String(p.text ?? '') || '(empty)' }))
+            : [{ text: String(c.content ?? '') || '(empty)' }];
+          return [{ toolResult: { toolUseId: c.tool_use_id, content: parts, status: c.is_error ? 'error' : 'success' } }];
         }
         return [];
       }),

@@ -73,7 +73,7 @@ describe('Pingu: built from Agentgres primitives', () => {
   it('uses only SQL, code and HTTP tools, policies with passing tests, and a personality', async () => {
     const t = (await c.sql(`SELECT name, kind, side_effect, idempotency FROM agentsql.tools WHERE is_current ORDER BY name`)).rows;
     expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'explore_context:sql', 'forget_about_user:sql', 'list_files:sql', 'read_chat:sql', 'read_file:sql', 'recall:sql', 'remember:sql', 'remember_about_user:sql',
-      'run_python:code', 'search_chats:sql', 'share_memory:sql', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
+      'run_python:code', 'search_chats:sql', 'share_memory:sql', 'view_image:sql', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
     expect(t.find((x: any) => x.name === 'edit_file')).toMatchObject({ side_effect: 'write', idempotency: 'none' });
     expect(await c.testPolicies()).toMatchObject({ tests: SUPER_POLICY_TESTS.length, failed: 0, passed: true });
     const a = (await c.sql(`SELECT instructions, memory_scope, budget_usd::float8 AS budget, max_steps, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
@@ -188,6 +188,19 @@ describe('workspace and Python', () => {
     expect(step(none, 'edit_file').error.message).toMatch(/appears 0 times/);
     expect(await files(twice.run_id)).toEqual([{ path: 'outputs/g.txt', content: 'alpha beta alpha gamma' }]);
   }, 120000);
+
+  it('view_image gives the model the picture: PNG, JPEG, GIF and WebP, nothing else', async () => {
+    const id = await c.run(SUPER_AGENT, 'hi', { memory: 'off' });
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'uploads/shot.png', $2, 'base64')`, [id, png]);
+    const r = (await c.sql(`SELECT * FROM workspace.view_image($1, 'uploads/shot.png')`, [id])).rows[0];
+    expect(r).toMatchObject({ path: 'uploads/shot.png', media_type: 'image/png', image_base64: png });
+    await c.sql(`SELECT * FROM workspace.write('default', $1, NULL, 'uploads/notes.txt', 'hello')`, [id]);
+    await expect(c.sql(`SELECT * FROM workspace.view_image($1, 'uploads/notes.txt')`, [id])).rejects.toThrow(/is not a PNG, JPEG, GIF or WebP image: convert it in run_python/);
+    await expect(c.sql(`SELECT * FROM workspace.view_image($1, 'uploads/none.png')`, [id])).rejects.toThrow(/no file "uploads\/none.png"/);
+    const tools = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
+    expect(tools).toContain('view_image');
+  }, 60000);
 
   it('checks edits and sizes in the workspace functions too', async () => {
     const id = (await c.sql(`SELECT run_id FROM agentsql.runs WHERE agent_name = $1 LIMIT 1`, [SUPER_AGENT])).rows[0].run_id;
