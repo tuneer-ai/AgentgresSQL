@@ -3,14 +3,52 @@ import { defineConfig } from 'vitepress';
 
 // The documentation site for Agentgres (GitHub Pages): npm run docs:dev / docs:build.
 const REPO = 'https://github.com/tuneer-ai/AgentgresSQL';
-const design = [
-  ['00-README', 'The design packet'], ['01-product-requirements', 'Product requirements'], ['02-architecture', 'Architecture'],
-  ['03-language-grammar', 'Language grammar'], ['04-data-model', 'Data model'], ['05-execution-semantics', 'Execution semantics'],
-  ['06-policy-governance', 'Policy and governance'], ['07-memory', 'Memory'], ['08-api-spec', 'API spec'], ['09-scaling-operations', 'Scaling and operations'],
-  ['10-market-competition', 'Market and competition'], ['11-roadmap-plan', 'Roadmap'], ['12-appendix-ideas-explored', 'Ideas explored'],
-  ['13-sandboxing', 'Sandboxing'], ['14-evaluation', 'Evaluation'], ['15-skills', 'Skills'], ['16-grants', 'Grants'],
-  ['17-builtin-tools-gap-analysis', 'Built-in tools'], ['18-apps', 'Apps'], ['19-context-graph', 'Context graph'],
-].map(([f, t]) => ({ text: `${f.slice(0, 2)} · ${t}`, link: `/design/${f}` }));
+// Pages kept in the repository but not on the site (design notes, status, benchmarks, the long tutorial): links to
+// them go to GitHub.
+const OFF_SITE = /^docs\/(design|positioning|research|reviews)\/|^docs\/(status|memory-benchmark|testing-on-mac|user-guide|overview)\.md$/;
+
+const guide = [
+  { text: 'What Agentgres is', link: '/guide/' },
+  { text: 'Install and run', link: '/guide/install' },
+  { text: 'Your first agent', link: '/guide/first-agent' },
+  { text: 'Using Studio', link: '/guide/studio' },
+  { text: 'Pingu', link: '/guide/pingu' },
+  { text: 'Going to production', link: '/guide/production' },
+  { text: 'Troubleshooting', link: '/guide/troubleshooting' },
+];
+const r = (text: string, page: string) => ({ text, link: `/cookbook/${page}` });
+const cookbook = [
+  { text: 'Overview', items: [r('All recipes', '')] },
+  { text: 'Give agents abilities', items: [
+    r('Query and update your tables', 'query-your-data'), r('Call an HTTP API', 'call-an-api'), r('Call your own code', 'call-your-own-code'),
+    r('Calculate with Python', 'run-python'), r('Connect your apps', 'connect-your-apps'), r('Use an MCP server you run', 'use-an-mcp-server'),
+    r('Hand work to a specialist', 'delegate-to-a-specialist'), r('Teach a procedure', 'teach-a-procedure'), r('Work with files', 'work-with-files'),
+  ] },
+  { text: 'Make agents dependable', items: [
+    r('Answers in a fixed shape', 'structured-answers'), r('Plan and check its work', 'plan-and-check'), r('Require approval', 'require-approval'),
+    r('Stop the wrong thing', 'block-unsafe-actions'), r('Limit spending', 'limit-cost'), r('Control who can use what', 'control-access'),
+    r('Recover from failures', 'recover-from-failures'),
+  ] },
+  { text: 'Talk to agents', items: [r('Chat anywhere', 'chat'), r('Any SQL client', 'any-sql-client'), r('Embed in a Node app', 'embed-in-typescript')] },
+  { text: 'Make agents better', items: [
+    r('Let agents learn', 'learn-from-runs'), r('Remember people and facts', 'remember-facts'), r('Test before you ship', 'evaluate'),
+    r('Try changes safely', 'shadow-and-replay'),
+  ] },
+  { text: 'Build apps', items: [r('Build an app', 'build-an-app'), r('Automate', 'automate'), r('Let Pingu build it', 'let-pingu-build-an-app')] },
+  { text: 'Run it', items: [r('Watch and audit', 'watch-and-audit'), r('Move agents', 'move-agents')] },
+];
+const reference = [
+  { text: 'SQL', items: [
+    { text: 'Statements', link: '/native-sql' },
+    { text: 'Every statement and its SQL', link: '/native-sql-catalog' },
+    { text: 'Functions, views, errors', link: '/sql-reference' },
+  ] },
+  { text: 'Topics', items: [
+    { text: 'Tools', link: '/tools' }, { text: 'Connections', link: '/connections' }, { text: 'Conversations', link: '/conversations' },
+    { text: 'Memory and the context graph', link: '/memory' }, { text: 'Apps', link: '/apps' }, { text: 'Recovery', link: '/recovery' },
+    { text: 'Studio', link: '/studio' }, { text: 'Migrations', link: '/migrations' },
+  ] },
+];
 
 /**
  * Links in the docs are written for GitHub (relative paths, README links from the repo root). On the site, a link
@@ -23,11 +61,8 @@ function repoLinks(md: any) {
     const href: string = a.attrGet('href') ?? '';
     if (href && !/^([a-z]+:|#|\/)/i.test(href)) {
       const [target, hash = ''] = href.split('#');
-      // the overview includes the README, whose links start at the repo root
-      const fromRoot = env.relativePath === 'overview.md';
-      const repoPath = path.posix.normalize(fromRoot ? target : path.posix.join('docs', path.posix.dirname(env.relativePath ?? ''), target));
-      if (repoPath.startsWith('docs/') && /\.md$/.test(repoPath) && !/^docs\/(positioning|research|reviews)\//.test(repoPath)
-          && repoPath !== 'docs/design/AgentSQL-design-packet-combined.md') {
+      const repoPath = path.posix.normalize(path.posix.join('docs', path.posix.dirname(env.relativePath ?? ''), target));
+      if (repoPath.startsWith('docs/') && /\.md$/.test(repoPath) && !OFF_SITE.test(repoPath)) {
         const page = '/' + repoPath.slice(5).replace(/\.md$/, '');
         a.attrSet('href', page + (hash ? `#${hash}` : ''));
       } else if (repoPath.startsWith('docs/') && /\.(svg|png|jpe?g)$/.test(repoPath)) {
@@ -47,7 +82,7 @@ export default defineConfig({
   description: 'Build, run, govern and improve AI agents with SQL, on PostgreSQL or embedded PGlite.',
   base: '/AgentgresSQL/',
   cleanUrls: true,
-  srcExclude: ['positioning/**', 'research/**', 'reviews/**', 'design/AgentSQL-design-packet-combined.md'],
+  srcExclude: ['design/**', 'positioning/**', 'research/**', 'reviews/**', 'status.md', 'memory-benchmark.md', 'testing-on-mac.md', 'user-guide.md', 'overview.md'],
   head: [['link', { rel: 'icon', href: '/AgentgresSQL/favicon.svg' }]],
   markdown: {
     config: (md) => {
@@ -61,40 +96,14 @@ export default defineConfig({
   themeConfig: {
     logo: '/favicon.svg',
     nav: [
-      { text: 'Guide', link: '/user-guide', activeMatch: '^/(user-guide|overview|studio|conversations|tools|apps|memory|recovery|migrations|testing-on-mac)' },
-      { text: 'Native SQL', link: '/native-sql', activeMatch: '^/(native-sql|native-sql-catalog|sql-reference)' },
-      { text: 'Status', link: '/status' },
-      { text: 'Design', link: '/design/00-README', activeMatch: '^/design/' },
+      { text: 'Guide', link: '/guide/', activeMatch: '^/guide/' },
+      { text: 'Cookbook', link: '/cookbook/', activeMatch: '^/cookbook/' },
+      { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|native-sql-catalog|sql-reference|tools|connections|conversations|memory|apps|recovery|studio|migrations)' },
     ],
     sidebar: {
-      '/design/': [{ text: 'Design packet', items: design }],
-      '/': [
-        { text: 'Start', items: [
-          { text: 'Overview', link: '/overview' },
-          { text: 'User guide', link: '/user-guide' },
-          { text: 'What’s built', link: '/status' },
-        ] },
-        { text: 'Native SQL', items: [
-          { text: 'Statements: CREATE AGENT, RUN AGENT…', link: '/native-sql' },
-          { text: 'Every statement and the SQL it becomes', link: '/native-sql-catalog' },
-          { text: 'SQL functions, views and errors', link: '/sql-reference' },
-          { text: 'Grammar (design)', link: '/design/03-language-grammar' },
-        ] },
-        { text: 'Building agents', items: [
-          { text: 'Writing tools', link: '/tools' },
-          { text: 'Conversations and the HTTP API', link: '/conversations' },
-          { text: 'Learning memory and the context graph', link: '/memory' },
-          { text: 'Apps', link: '/apps' },
-          { text: 'Connections', link: '/connections' },
-          { text: 'Recovery', link: '/recovery' },
-        ] },
-        { text: 'Running it', items: [
-          { text: 'Agentgres Studio', link: '/studio' },
-          { text: 'Migrations', link: '/migrations' },
-          { text: 'Testing on a Mac', link: '/testing-on-mac' },
-          { text: 'Memory benchmark', link: '/memory-benchmark' },
-        ] },
-      ],
+      '/guide/': [{ text: 'Guide', items: guide }],
+      '/cookbook/': cookbook,
+      '/': reference,
     },
     socialLinks: [{ icon: 'github', link: REPO }],
     search: { provider: 'local' },

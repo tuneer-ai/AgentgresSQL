@@ -10,7 +10,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 
 > **Names.** Agentgres was called AgentSQL. The project, docs and Studio now say Agentgres; the npm package and CLI (`agentsql`), the Postgres schemas (`agentsql`, `memory`), the proxy (`agentsql-proxy`) and the TypeScript class (`AgentSQL`) keep their names, so existing databases, scripts and code keep working. The super agent is **Pingu** (called Atlas before; its agent is still named `super_agent`).
 >
-> **Documentation site:** [tuneer-ai.github.io/AgentgresSQL](https://tuneer-ai.github.io/AgentgresSQL/), with the full native SQL reference.
+> **Documentation site:** [tuneer-ai.github.io/AgentgresSQL](https://tuneer-ai.github.io/AgentgresSQL/): a short guide, a cookbook with a recipe for each use case, and the reference.
 
 > **Status: 0.3.0-alpha.** Phase 1 (demo), Phase 2 (open-source alpha) and Phase 3 (learning memory v1) of the [design packet](docs/design/00-README.md). Tested on PGlite 0.5 (Postgres 18 in WebAssembly) and PostgreSQL 16. See [docs/status.md](docs/status.md) for exactly what is and isn't built.
 
@@ -1187,7 +1187,9 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 
 | Document | What's in it |
 |---|---|
-| [docs/user-guide.md](docs/user-guide.md) | **Start here:** building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
+| [docs/guide/](docs/guide/index.md) | **Start here:** what Agentgres is, install, your first agent in ten minutes, Studio, Pingu, production |
+| [docs/cookbook/](docs/cookbook/index.md) | A recipe for each use case: APIs, your apps, files, approvals, budgets, access, memory, evals, apps, operations |
+| [docs/user-guide.md](docs/user-guide.md) | The long tutorial: building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
 | [docs/studio.md](docs/studio.md) | Agentgres Studio, the web console: starting it, every page, templates and bundles, security, its HTTP API |
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
