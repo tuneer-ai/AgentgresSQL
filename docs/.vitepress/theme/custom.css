@@ -1,17 +1,64 @@
-/* Agentgres: Studio's purple */
+/* Agentgres: the same look as Studio (Pingu): its fonts, backgrounds, text and purple. Values from studio/src/styles.css. */
 :root {
+  --vp-font-family-base: Cantarell, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* light */
+  --vp-c-bg: #fbfbfc;
+  --vp-c-bg-alt: #f5f5f7;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f4f4f6;
+  --vp-c-text-1: #09090b;
+  --vp-c-text-2: #3f3f46;
+  --vp-c-text-3: #71717a;
+  --vp-c-divider: rgba(9, 9, 11, 0.08);
+  --vp-c-border: rgba(9, 9, 11, 0.15);
+  --vp-c-gutter: rgba(9, 9, 11, 0.08);
+  --vp-c-default-soft: #ebebef;
+  --vp-code-bg: #f4f4f6;
+  --vp-code-color: #5b4bd6;
+  --vp-code-block-bg: #f7f7f9;
+  --vp-code-block-divider-color: rgba(9, 9, 11, 0.08);
+  --vp-nav-bg-color: rgba(251, 251, 252, 0.78);
+  --vp-sidebar-bg-color: #f5f5f7;
+  --vp-local-nav-bg-color: #fbfbfc;
+
   --vp-c-brand-1: #6d5ce8;
-  --vp-c-brand-2: #7c6cf0;
-  --vp-c-brand-3: #8b7cf6;
-  --vp-c-brand-soft: rgba(124, 108, 240, 0.14);
+  --vp-c-brand-2: #5d4bdc;
+  --vp-c-brand-3: #6d5ce8;
+  --vp-c-brand-soft: rgba(109, 92, 232, 0.1);
   --vp-home-hero-name-color: transparent;
-  --vp-home-hero-name-background: linear-gradient(120deg, #8b7cf6 20%, #5ec8e5);
+  --vp-home-hero-name-background: linear-gradient(135deg, #7c6cf2 0%, #3b82f6 100%);
 }
 .dark {
-  --vp-c-brand-1: #a89cf9;
+  --vp-c-bg: #09090b;
+  --vp-c-bg-alt: #0c0c0f;
+  --vp-c-bg-elv: #111114;
+  --vp-c-bg-soft: #18181c;
+  --vp-c-text-1: #fafafa;
+  --vp-c-text-2: #d4d4d8;
+  --vp-c-text-3: #a1a1aa;
+  --vp-c-divider: rgba(255, 255, 255, 0.075);
+  --vp-c-border: rgba(255, 255, 255, 0.14);
+  --vp-c-gutter: #000000;
+  --vp-c-default-soft: #1f1f24;
+  --vp-code-bg: #18181c;
+  --vp-code-color: #c4bcff;
+  --vp-code-block-bg: #0d0d10;
+  --vp-code-block-divider-color: rgba(255, 255, 255, 0.075);
+  --vp-nav-bg-color: rgba(9, 9, 11, 0.72);
+  --vp-sidebar-bg-color: #0c0c0f;
+  --vp-local-nav-bg-color: #09090b;
+
+  --vp-c-brand-1: #a094ff;
   --vp-c-brand-2: #8b7cf6;
-  --vp-c-brand-3: #7c6cf0;
+  --vp-c-brand-3: #7c6cf2;
+  --vp-c-brand-soft: rgba(124, 108, 242, 0.15);
+  --vp-home-hero-name-background: linear-gradient(135deg, #8b7cf6 0%, #5b8def 100%);
 }
+/* Studio's text sits a little tighter; its headings are bold Cantarell */
+.vp-doc h1, .vp-doc h2, .vp-doc h3, .VPHero .name, .VPHero .text { letter-spacing: -0.01em; }
+
 /* wide reference tables scroll instead of squeezing */
 .vp-doc table { display: block; overflow-x: auto; }
 
