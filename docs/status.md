@@ -150,6 +150,8 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Item | Status |
 |---|---|
 | A workspace per conversation; attachments under `uploads/` (never changed), everything agents make under `outputs/`, names that never overwrite an earlier message's file | ✅ Pingu |
+| Images seen by the model: `view_image` (Pingu), and any tool result with `media_type` image/* and `image_base64`, sent as an image block (Anthropic, Bedrock Converse); the newest 3 per task | ✅ |
+| Every agent introduces itself as Pingu (the agent's name is given as its role), never as the underlying model | ✅ |
 | Large files in a file store: a folder or S3 (`AGENTSQL_FILE_STORE`), content-addressed; 1 GB a file, 10 GB a workspace | ✅ |
 
 ## Agentgres Apps, phase A (docs/design/18-apps.md)

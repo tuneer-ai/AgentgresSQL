@@ -78,6 +78,16 @@ describe('every tool, called the way models call it', () => {
     expect(s[3].result[0].content).toMatch(/^\(a binary file/);
   }, 180000);
 
+  it('view_image: an image made in Python (or attached) is sent to the model as a picture', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const s = await calls([
+      { name: 'run_python', args: { code: `import base64\nopen('dot.png', 'wb').write(base64.b64decode('${png}'))\n'ok'` } },
+      { name: 'view_image', args: { path: 'outputs/dot.png' } },
+    ]);
+    ok(s);
+    expect(s[1].result[0]).toMatchObject({ path: 'outputs/dot.png', media_type: 'image/png', image_base64: png });
+  }, 120000);
+
   it.skipIf(!CHARTS)('pandas and matplotlib the usual way: read_csv, read_excel on an attached workbook, plt.show(), savefig', async () => {
     const xlsx = await calls([{ name: 'run_python', args: { code: "import filekit\nfilekit.save_xlsx('book.xlsx', [['city','company'],['Denver','Acme'],['Boulder','Beta'],['Denver','Gamma']])" } }]);
     ok(xlsx);
