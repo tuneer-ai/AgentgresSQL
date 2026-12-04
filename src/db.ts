@@ -263,7 +263,6 @@ export async function openDb(spec: string | undefined, settings: SessionSettings
   return openPostgres(spec, settings, pool);
 }
 
-export { sqlDir } from './migrations.js';
 
 /**
  * Bring the AgentSQL schema up to date (see src/migrations.ts). Safe to run on every start.

@@ -176,5 +176,3 @@ function EvalDialog({ onClose, onDone }: { onClose: () => void; onDone: (n: stri
     <Code sql={nativeSql.evalDef(f.name || '…', f.agent || '…', f.dataset || '…', chosen, Number(f.threshold))} />
   </Modal>;
 }
-
-export { short };

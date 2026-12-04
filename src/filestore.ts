@@ -22,8 +22,6 @@ import { Readable } from 'node:stream';
 
 /** Files larger than this (bytes) go to the store when there is one. */
 export const INLINE_MAX = Number(process.env.AGENTSQL_FILE_INLINE_MAX) || 1_000_000;
-/** The largest file the store takes. */
-export const FILE_MAX = 1_000_000_000;
 
 export interface FileStore {
   readonly kind: 'dir' | 's3';
