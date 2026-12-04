@@ -4,6 +4,9 @@ import { api } from '../api';
 import { Badge, Btn, Empty, ErrorBox, Field, Modal, PageHead, Spinner, ago, useAction, useQuery } from '../ui';
 import { MASCOT_NAME } from '../mascot';
 
+/** Pingu's agent: it has every connection (the database adds it to any list of agents a connection is shared with). */
+const PINGU = 'super_agent';
+
 /**
  * Connections: outside services Pingu can work with (MCP servers). The catalog's hosted servers connect with a
  * sign-in (OAuth) or an API token; anything else is added by its MCP URL. Each connected service's tools become
@@ -173,10 +176,11 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
       </>}
 
       {c?.status === 'connected' && <>
-        <Field label="Who can use it" hint="Every agent, or only the ones you pick. Calls still go through your policies.">
+        <Field label="Who can use it" hint={`${MASCOT_NAME} always can. Every other agent too, or only the ones you pick. Calls still go through your policies.`}>
           <div className="seg-row"><button className={`chip-btn ${!shared ? 'on' : ''}`} onClick={() => void setAgents(null)}>All agents</button>
-            {agents.map((a) => { const on = !!shared?.includes(a.name);
-              return <button key={a.name} className={`chip-btn ${on ? 'on' : ''}`} onClick={() => void setAgents(on ? (shared!.filter((x) => x !== a.name).length ? shared!.filter((x) => x !== a.name) : null) : [...(shared ?? []), a.name])}>{a.name}</button>; })}</div>
+            {agents.filter((a) => a.name === PINGU).map((a) => <button key={a.name} className="chip-btn on" disabled title={`${MASCOT_NAME} has every connection`}>{MASCOT_NAME} (always)</button>)}
+            {agents.filter((a) => a.name !== PINGU).map((a) => { const on = !!shared?.includes(a.name);
+              return <button key={a.name} className={`chip-btn ${on ? 'on' : ''}`} onClick={() => void setAgents(on ? shared!.filter((x) => x !== a.name) : [...(shared ?? [PINGU]), a.name])}>{a.name}</button>; })}</div>
         </Field>
         <div>
           <div className="conn-subhead">{detail.data?.tool_list?.length ?? c.tools.length} tools{c.last_used ? ` · last used ${ago(c.last_used)}` : ''}</div>

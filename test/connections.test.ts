@@ -123,6 +123,11 @@ describe('connections', () => {
 
   it('shares a connection with some agents only', async () => {
     await ACTIONS.set_connection_agents({ name: 'tracker', agents: ['other'] }, ctx());
+    // Pingu always has every connection
+    expect((await c.sql(`SELECT agents FROM agentsql.connections WHERE name = 'tracker'`)).rows[0].agents).toEqual(['super_agent', 'other']);
+    await c.sql(`UPDATE agentsql.connections SET agents = ARRAY['other'] WHERE name = 'tracker'`);
+    expect((await c.sql(`SELECT agents FROM agentsql.connections WHERE name = 'tracker'`)).rows[0].agents).toEqual(['super_agent', 'other']);
+    expect(await c.sql(`SELECT agentsql.connection_tools(agentsql.tenant(), 'super_agent') AS t`).then((r) => r.rows[0].t)).toContain('tracker__list_issues');
     const steps = await runCalls('helper', [{ name: 'tracker__list_issues', args: {} }]);
     expect(steps[0].status).toBe('blocked');
     expect(steps[0].why).toMatch(/not available to agent helper/);

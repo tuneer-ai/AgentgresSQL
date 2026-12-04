@@ -26,6 +26,8 @@ Agents are told which services are connected. When an agent has enough tools tha
 
 By default, every agent can. On the connection, pick specific agents to share it with only them.
 
+**Pingu (`super_agent`) always has every connection.** Sharing with chosen agents adds them alongside Pingu; the database adds `super_agent` to any list, whether it was set from the page or with SQL.
+
 The gate allows a connected service's tools for the agents it's shared with, the same way it allows an agent's own tools. Policies still apply to every call: approvals, argument checks and budgets.
 
 In an enforced tenant, a connection can only share what its maker could share anyway:

@@ -18,6 +18,10 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.guard_connection() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE t text := coalesce(NEW.tenant_id, OLD.tenant_id); me text;
 BEGIN
+  -- Pingu (super_agent) has every connection: sharing with chosen agents adds to it, never leaves it out
+  IF TG_OP <> 'DELETE' AND NEW.agents IS NOT NULL AND NOT ('super_agent' = ANY (NEW.agents)) THEN
+    NEW.agents := array_prepend('super_agent', NEW.agents);
+  END IF;
   IF TG_OP = 'INSERT' THEN
     NEW.created_by := agentsql.principal();
     PERFORM agentsql.require('tenant', '*', 'CREATE TOOL:mcp', NULL, t, false, format('to connect %s', NEW.name));
