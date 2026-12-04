@@ -1,5 +1,17 @@
 name: ci
-on: [push, pull_request, workflow_dispatch]
+# One run per change: pushes to main, and pull requests for everything else (a push to a PR branch used to
+# run the whole workflow twice). Docs-only changes are covered by pages.yml.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+# A newer push to the same PR cancels the run it supersedes; runs on main always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # the local embedder's ONNX runtime: CPU only (skip downloading the CUDA libraries)
 env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
