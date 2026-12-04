@@ -105,7 +105,7 @@ Pingu is the assistant people talk to. Behind it you can have any number of spec
 
 **What you get:** add machines to go faster, with no change to your agents, and the same rules, records and approvals as a single agent.
 
-See [Parallel work and scale](../features/parallel-work.md) for how it works and its limits.
+See [Parallel work and scale](../features/parallel-work.md) for how it works and its limits, and [How Agentgres compares](compare.md) for how other tools handle this.
 
 ## How it fits together
 

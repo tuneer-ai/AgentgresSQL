@@ -131,4 +131,4 @@ CREATE POLICY research_cap ON AGENT coordinator BEFORE CALL
 
 **What does a sub-agent cost?** Its own model calls and tools, counted in its run and visible in Studio.
 
-Reference: [Native SQL](../native-sql.md) · Related: [Policies and approvals](policies.md), [Running in production](../guide/production.md)
+How it compares: [Agentgres vs Claude Code, LangGraph, Temporal and DBOS](../guide/compare.md) · Reference: [Native SQL](../native-sql.md) · Related: [Policies and approvals](policies.md), [Running in production](../guide/production.md)

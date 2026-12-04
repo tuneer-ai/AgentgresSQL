@@ -11,6 +11,7 @@ const guide = [
   { text: 'Start here', items: [
     { text: 'What Agentgres is', link: '/guide/' },
     { text: 'The ideas behind it', link: '/guide/why' },
+    { text: 'How it compares', link: '/guide/compare' },
     { text: 'Words used in these docs', link: '/guide/glossary' },
     { text: 'Install and run', link: '/guide/install' },
   ] },
