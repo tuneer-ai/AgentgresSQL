@@ -14,8 +14,9 @@
  * --mcp file is looked up here, its tokens decrypted and refreshed when they expire, the new ones saved back.
  */
 import crypto from 'node:crypto';
-import type { AgentSQL } from './client.js';
-import type { Db } from './db.js';
+import http from 'node:http';
+import { AgentSQL } from './client.js';
+import { systemDb, type Db } from './db.js';
 import { connectorById, type Connector } from './connectors.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
 
@@ -168,11 +169,16 @@ export async function startConnect(client: AgentSQL, input: ConnectInput, redire
 }
 
 /** The service sent the person back with a code: exchange it for tokens, then register the tools. */
-export async function finishConnect(client: AgentSQL, q: { code?: string | null; state?: string | null; error?: string | null; error_description?: string | null }):
+export async function finishConnect(anyDb: Db, q: { code?: string | null; state?: string | null; error?: string | null; error_description?: string | null }):
     Promise<{ name: string; title: string; tools: number }> {
-  const db = client.db;
+  // the state is unguessable and single use: it names the connection, in whichever tenant started the sign-in,
+  // and the rest is done as the person who started it
+  const sys = systemDb(anyDb);
   if (!q.state) throw new Error('the sign-in reply has no state');
-  const row: ConnectionRow | undefined = await one(db, `SELECT * FROM agentsql.connections WHERE oauth_state = $1 AND tenant_id = agentsql.tenant()`, [q.state]);
+  const found: (ConnectionRow & { created_by: string | null }) | undefined = await one(sys, `SELECT * FROM agentsql.connections WHERE oauth_state = $1`, [q.state]);
+  const db = found ? actingAs(sys, found.tenant_id, found.created_by) : sys;
+  const client = new AgentSQL(db);
+  const row: ConnectionRow | undefined = found;
   if (!row) throw new Error('this sign-in link is unknown or was already used: start again from the Connections page');
   await db.query(`UPDATE agentsql.connections SET oauth_state = NULL WHERE tenant_id = $1 AND name = $2`, [row.tenant_id, row.name]);   // single use
   if (q.error || !q.code) {
@@ -195,7 +201,7 @@ export async function finishConnect(client: AgentSQL, q: { code?: string | null;
 
 const errText = (e: unknown) => String((e as any)?.message ?? e).replace(/^Error: /, '').slice(0, 400);
 async function fail(db: Db, tenant: string, name: string, e: unknown) {
-  await db.query(`UPDATE agentsql.connections SET status = 'error', error = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`, [tenant, name, errText(e)]);
+  await db.query(`UPDATE agentsql.connections SET status = 'error', error = $3, request = NULL, sign_in = NULL, updated_at = now() WHERE tenant_id = $1 AND name = $2`, [tenant, name, errText(e)]);
 }
 
 /**
@@ -229,7 +235,7 @@ export async function syncTools(client: AgentSQL, row: ConnectionRow): Promise<n
     }
     const gone = (row.tools ?? []).filter((n) => !names.includes(n));
     if (gone.length) await db.query(`UPDATE agentsql.tools SET is_current = false WHERE tenant_id = $1 AND name = ANY ($2) AND kind = 'mcp'`, [row.tenant_id, gone]);
-    await db.query(`UPDATE agentsql.connections SET status = 'connected', error = NULL, tools = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`,
+    await db.query(`UPDATE agentsql.connections SET status = 'connected', error = NULL, sign_in = NULL, request = NULL, tools = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`,
       [row.tenant_id, row.name, [...names].sort()]);
     return names.length;
   } catch (e) {
@@ -261,4 +267,95 @@ export function connectionResolver(db: Db) {
     if (row.status !== 'connected') throw new Error(`${row.title} is not connected${row.error ? ` (${row.error})` : ''}: connect it again on the Connections page`);
     return { key: `${tenant}/${name}/${new Date(row.updated_at).getTime()}`, open: () => openClient(row, credentialsFor(db, row)) };
   };
+}
+
+/**
+ * A Db that acts as `principal` in `tenant`: each query in its own transaction with both set for it. The work a
+ * SQL statement asked for (CREATE CONNECTION) is done as whoever asked, so the tools are theirs and every check is
+ * theirs too. In an enforced tenant this needs the worker's database user to be an ADMIN there (it acts for someone).
+ */
+export function actingAs(db: Db, tenant: string, principal: string | null): Db {
+  if (!db.transaction) throw new Error('this database connection cannot act for someone else');
+  return { ...db, query: (sql, params) => db.transaction!(async (q) => {
+    await q(`SELECT set_config('agentsql.tenant_id', $1, true), set_config('agentsql.principal', $2, true)`, [tenant, principal ?? '']);
+    return q(sql, params);
+  }) } as Db;
+}
+
+/**
+ * Does what CREATE / REFRESH CONNECTION asked for (the request on a connection row): Studio and executors run it.
+ * It needs the secret key, network access to the service, and, for a sign-in, a callback address the person's
+ * browser can reach: AGENTSQL_OAUTH_REDIRECT, else Studio's own /oauth/callback, else (an executor) a small listener
+ * on 127.0.0.1:AGENTSQL_OAUTH_PORT (7701).
+ */
+export class ConnectionWorker {
+  private db: Db;
+  private listener?: Promise<string>;
+  constructor(db: Db, private opts: { id?: string; redirect?: () => string | undefined; onEvent?: (e: any) => void } = {}) {
+    this.db = systemDb(db);
+  }
+
+  private async redirect(): Promise<string> {
+    const env = process.env.AGENTSQL_OAUTH_REDIRECT;
+    if (env) return env;
+    const own = this.opts.redirect?.();
+    if (own) return own;
+    return (this.listener ??= this.listen());
+  }
+
+  /** The executor's own callback page, for sign-ins started from SQL when no Studio is in the picture. */
+  private listen(): Promise<string> {
+    const port = Number(process.env.AGENTSQL_OAUTH_PORT || 7701);
+    const url = `http://127.0.0.1:${port}/oauth/callback`;
+    return new Promise((resolve) => {
+      const srv = http.createServer(async (rq, res) => {
+        const u = new URL(rq.url ?? '/', url);
+        if (u.pathname !== '/oauth/callback') { res.writeHead(404); res.end(); return; }
+        let ok = true; let msg: string;
+        try {
+          const r = await finishConnect(this.db, { code: u.searchParams.get('code'), state: u.searchParams.get('state'),
+            error: u.searchParams.get('error'), error_description: u.searchParams.get('error_description') });
+          msg = `${r.title} is connected: ${r.tools} tool${r.tools === 1 ? '' : 's'} added. You can close this window.`;
+        } catch (e) { ok = false; msg = errText(e); }
+        res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><meta charset="utf-8"><title>Agentgres</title><body style="font:15px system-ui;margin:15vh auto;max-width:440px;text-align:center">`
+          + `<h2>${ok ? 'Connected' : 'Could not connect'}</h2><p>${msg.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</p></body>`);
+      });
+      srv.unref();
+      // already taken (another executor, or Studio's): whoever holds it finishes the sign-in through the database
+      srv.once('error', () => resolve(url));
+      srv.listen(port, '127.0.0.1', () => resolve(url));
+    });
+  }
+
+  /** Claim and do up to `max` requests. Returns how many were handled. */
+  async drain(max = 5): Promise<number> {
+    const rows: (ConnectionRow & { request: any; created_by: string | null })[] = (await this.db.query(
+      `UPDATE agentsql.connections c SET request = c.request || jsonb_build_object('claimed_at', now(), 'claimed_by', $1::text)
+       WHERE (c.tenant_id, c.name) IN (SELECT x.tenant_id, x.name FROM agentsql.connections x WHERE x.request IS NOT NULL
+         AND (x.request->>'claimed_at' IS NULL OR (x.request->>'claimed_at')::timestamptz < now() - interval '2 minutes')
+         ORDER BY x.updated_at LIMIT $2 FOR UPDATE SKIP LOCKED)
+       RETURNING c.*`, [this.opts.id ?? 'worker', max])).rows;
+    for (const row of rows) {
+      try {
+        const db = actingAs(this.db, row.tenant_id, row.created_by);
+        const client = new AgentSQL(db);
+        if (row.request.op === 'refresh') {
+          await syncTools(client, row);
+        } else {
+          const ref = row.request.token_ref as string | undefined;
+          const token = ref ? process.env[ref.slice(4)] : undefined;
+          if (ref && !token) throw new Error(`${ref.slice(4)} is not set where the connection is made (Studio or the executor): set it there and run CREATE CONNECTION again`);
+          const r = await startConnect(client, { connector: row.connector ?? undefined, name: row.name, url: row.connector ? undefined : row.url, title: row.title,
+            auth: row.auth, token, header: row.header ?? undefined, transport: row.transport }, await this.redirect());
+          await this.db.query(`UPDATE agentsql.connections SET request = NULL, sign_in = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`,
+            [row.tenant_id, row.name, r.authorize_url ?? null]);
+        }
+        this.opts.onEvent?.({ type: 'connection', name: row.name, tenant: row.tenant_id, op: row.request.op });
+      } catch (e) {
+        await fail(this.db, row.tenant_id, row.name, e).catch(() => undefined);
+      }
+    }
+    return rows.length;
+  }
 }

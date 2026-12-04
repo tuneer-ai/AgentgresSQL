@@ -27,7 +27,7 @@ import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
 import { callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
-import { disconnect, finishConnect, startConnect, syncTools } from './connections.js';
+import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
 
 export interface StudioOptions {
@@ -762,7 +762,12 @@ export function createStudio(o: StudioOptions): http.Server {
     res.end(JSON.stringify(data, (_k, v) => (typeof v === 'bigint' ? Number(v) : v)));
   };
 
-  return http.createServer(async (rq, res) => {
+  // CREATE / REFRESH CONNECTION from SQL: done here too, with this Studio's page as the sign-in callback
+  let origin: string | undefined;
+  const connWorker = new ConnectionWorker(o.client.db, { id: 'studio', redirect: () => process.env.AGENTSQL_STUDIO_URL
+    ? `${process.env.AGENTSQL_STUDIO_URL.replace(/\/$/, '')}/oauth/callback` : origin && `${origin}/oauth/callback` });
+  let timer: NodeJS.Timeout | undefined;
+  const server = http.createServer(async (rq, res) => {
     try {
       const url = new URL(rq.url ?? '/', 'http://local');
       const p = url.pathname;
@@ -772,7 +777,7 @@ export function createStudio(o: StudioOptions): http.Server {
       if (rq.method === 'GET' && p === '/oauth/callback') {
         let ok = true; let msg: string;
         try {
-          const r = await finishConnect(o.client, { code: url.searchParams.get('code'), state: url.searchParams.get('state'),
+          const r = await finishConnect(o.client.db, { code: url.searchParams.get('code'), state: url.searchParams.get('state'),
             error: url.searchParams.get('error'), error_description: url.searchParams.get('error_description') });
           msg = `${r.title} is connected: ${r.tools} tool${r.tools === 1 ? '' : 's'} added.`;
         } catch (e: any) { ok = false; msg = String(e.message ?? e); }
@@ -857,6 +862,15 @@ export function createStudio(o: StudioOptions): http.Server {
       send(res, status, { error: status >= 500 ? 'internal error' : err.message.replace(/^error: /, ''), ...(code ? { code } : sqlstate ? { sqlstate } : {}) });
     }
   });
+  server.on('listening', () => {
+    const a = server.address();
+    if (a && typeof a === 'object') origin = `http://${a.family === 'IPv6' ? `[${a.address}]` : a.address === '0.0.0.0' ? '127.0.0.1' : a.address}:${a.port}`;
+    let busy = false;
+    timer = setInterval(() => { if (busy) return; busy = true; connWorker.drain(3).catch(() => 0).finally(() => { busy = false; }); }, 1500);
+    timer.unref();
+  });
+  server.on('close', () => clearInterval(timer));
+  return server;
 }
 
 /** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */

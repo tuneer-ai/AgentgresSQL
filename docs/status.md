@@ -155,6 +155,8 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Credentials encrypted (AES-256-GCM) with a key outside the database (`AGENTSQL_SECRET_KEY` or a key file) | ✅ |
 | A connection's tools registered as MCP tools with the server's input schema and read/write from its annotations; offered to the agents it's shared with and allowed by the gate | ✅ |
 | Executors open connections from the database per tenant; expired tokens refreshed and saved | ✅ |
+| Native SQL: `SHOW CONNECTIONS`, `SHOW CONNECTION`, `CREATE CONNECTION … FROM CATALOG / URL`, `ALTER CONNECTION … SHARE WITH`, `REFRESH CONNECTION`, `DROP CONNECTION`; CREATE and REFRESH carried out by Studio or an executor, sign-in at Studio's or the executor's callback; tokens only as `env:NAME` | ✅ |
+| Pingu (`super_agent`) always has every connection | ✅ |
 | OAuth for services without dynamic client registration (your own client ID); per-person connections | ⬜ |
 
 ## Files

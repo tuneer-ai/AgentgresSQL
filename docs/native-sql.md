@@ -356,6 +356,40 @@ UNPIN SURFACE triage_queue;
 
 → `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)` and `agentsql.create_action(name, entity, kind, params, description, body, target, requires, ensures, approval, options)`. What the clauses mean, and what conditions may contain: [apps.md](apps.md).
 
+### Connections
+
+Outside services, such as Notion, GitHub and Linear, connected as MCP servers ([connections.md](connections.md)). Their tools become tools your agents can use, and Pingu (`super_agent`) always has every connection.
+
+```sql
+SHOW CONNECTIONS
+SHOW CONNECTION name
+CREATE CONNECTION name FROM CATALOG [entry] [WITH (token = 'env:NAME', auth = oauth|token|none, title = '…')]
+CREATE CONNECTION name URL 'https://…' [WITH (auth = oauth|token|none, token = 'env:NAME', header = '…', transport = auto|http|sse, title = '…')]
+ALTER CONNECTION name SHARE WITH (agent, …) | SHARE WITH ALL AGENTS
+REFRESH CONNECTION name
+DROP CONNECTION [IF EXISTS] name
+```
+
+```sql
+CREATE CONNECTION notion FROM CATALOG;
+CREATE CONNECTION github FROM CATALOG WITH (token = 'env:GITHUB_TOKEN');
+CREATE CONNECTION wiki URL 'https://mcp.wiki.example.com/mcp' WITH (auth = oauth, title = 'Wiki');
+SHOW CONNECTIONS;
+SHOW CONNECTION notion;
+ALTER CONNECTION github SHARE WITH (app_builder);
+ALTER CONNECTION github SHARE WITH ALL AGENTS;
+REFRESH CONNECTION notion;
+DROP CONNECTION IF EXISTS wiki;
+```
+
+Reaching a service takes the network and the key that encrypts credentials, and the database has neither. So `CREATE` and `REFRESH` record a request on the connection, and Studio or an executor carries it out within a second or two, as the person who asked:
+
+- **A service with sign-in:** `SHOW CONNECTIONS` then shows a `sign_in` link. Open it and approve access. You're sent back to Studio, or to the executor's own page at `127.0.0.1:7701` (or `AGENTSQL_OAUTH_REDIRECT`), and the connection goes live.
+- **A service with a token:** give it as `env:NAME`, an environment variable where Studio or the executor runs. A token typed into SQL would be kept in your history and in the server's logs, so it's refused.
+- **`SHARE WITH`** always keeps `super_agent`.
+
+→ `agentsql.create_connection(name, connector, url, options)`, `agentsql.refresh_connection(name)`, `agentsql.share_connection(name, agents)`, `agentsql.drop_connection(name, if_exists)`, `agentsql.show_connections()`, `agentsql.show_connection(name)`.
+
 ### Access
 
 Grants on Agentgres objects. The object keyword after `ON` (`AGENT`, `TOOL`, `SKILL`, `POLICY`, `MODEL`, `MEMORY SCOPE`, `EVAL`, `DATASET`, `SCORER`, `ENTITY`, `SURFACE`, `TENANT`) is what makes a statement ours; `GRANT … ON TABLE`, `GRANT role TO user` and the rest of Postgres's own grants pass through unchanged. See [design/16-grants.md](design/16-grants.md).

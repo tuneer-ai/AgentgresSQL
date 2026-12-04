@@ -110,6 +110,7 @@ function executor(client: AgentSQL, flags: Record<string, string>) {
     ...(flags.id ? { id: flags.id } : {}),   // a name for this executor (e.g. the server's), recorded on the runs it does
     embedder: embedder(flags),
     db: client.db,
+    connectionWorker: flags.connection_worker !== 'off',   // Studio runs its own (its page is the sign-in callback)
     model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) }),
     mcpServers: mcpConfig(flags),
     functions: { allowLocalCommands: !!flags['allow-local-functions'] || process.env.AGENTSQL_ALLOW_LOCAL_FUNCTIONS === '1' },
@@ -298,7 +299,7 @@ async function main() {
     }
     case 'studio': {
       const c = await open(flags);
-      const ex = flags.executor ? executor(c, { ...flags, quiet: flags.verbose ? '' : 'true' }) : undefined;
+      const ex = flags.executor ? executor(c, { ...flags, quiet: flags.verbose ? '' : 'true', connection_worker: 'off' }) : undefined;
       ex?.start();
       const consoleDb = flags.proxy ? await openDb(flags.proxy, { tenant: flags.tenant, principal: flags.principal }, { max: 2 }) : undefined;
       const token = flags.token ?? process.env.AGENTSQL_STUDIO_TOKEN ?? crypto.randomBytes(12).toString('hex');

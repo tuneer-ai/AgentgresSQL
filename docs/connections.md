@@ -58,12 +58,42 @@ A connection that isn't connected, or is signed out, fails right away with a cle
 
 ## SQL
 
+Through [agentsql-proxy](native-sql.md):
+
+```sql
+SHOW CONNECTIONS;
+CREATE CONNECTION notion FROM CATALOG;                                    -- returns at once; SHOW CONNECTIONS shows the sign-in link
+CREATE CONNECTION github FROM CATALOG WITH (token = 'env:GITHUB_TOKEN');   -- the token from the environment where the connection is made
+CREATE CONNECTION wiki URL 'https://mcp.wiki.example.com/mcp' WITH (auth = oauth);
+ALTER CONNECTION github SHARE WITH (app_builder);                         -- Pingu always keeps it
+SHOW CONNECTION notion;                                                   -- its tools
+REFRESH CONNECTION notion;
+DROP CONNECTION github;
+```
+
+| Statement | What happens |
+|---|---|
+| `SHOW CONNECTIONS` / `SHOW CONNECTION` | Read from the database. |
+| `ALTER … SHARE WITH`, `DROP` | Done in the database, at once. |
+| `CREATE`, `REFRESH` | Recorded as a request on the connection. Studio, or any executor (unless started with Studio, which runs its own), carries it out within a second or two, as the person who issued the statement. |
+
+The worker that carries out a request needs three things:
+
+- **The secret key.**
+- **Network access** to the service.
+- **For a sign-in, a callback address your browser can reach.** It tries these in order: `AGENTSQL_OAUTH_REDIRECT`; Studio's own `/oauth/callback` (or `AGENTSQL_STUDIO_URL`); or a small page the executor serves at `http://127.0.0.1:7701/oauth/callback` (port `AGENTSQL_OAUTH_PORT`).
+
+In an enforced tenant, the worker acts for the person who issued the statement, so its database user must be an ADMIN there.
+
+Tokens must be given as `env:NAME`. The worker reads that variable from its own environment. A token typed into SQL would be kept in your client's history and the server's logs, so it's refused.
+
 ```sql
 SELECT name, title, url, auth, status, error, tools, agents FROM agentsql.connections;   -- never select secret: it's ciphertext
 SELECT agentsql.connection_tools(agentsql.tenant(), 'super_agent');                     -- the tools an agent gets from connections
+SELECT id, title, auth FROM agentsql.connector_catalog;                                -- what FROM CATALOG knows
 ```
 
-Connecting, signing in and refreshing tools happen in Studio, which needs the key. A connection's tools are ordinary rows in `agentsql.tools` (kind `mcp`, target `{"server": "<connection>", "tool": "<name>"}`).
+A connection's tools are ordinary rows in `agentsql.tools` (kind `mcp`, target `{"server": "<connection>", "tool": "<name>"}`).
 
 ## The catalog
 

@@ -86,10 +86,10 @@ describe('connections', () => {
     expect(svc.issued.registrations).toBe(1);
 
     const back = await signIn(start.authorize_url!);
-    const done = await finishConnect(c, back);
+    const done = await finishConnect(c.db, back);
     expect(done).toEqual({ name: 'tracker', title: 'Tracker', tools: 2 });
     // the reply's state works once
-    await expect(finishConnect(c, back)).rejects.toThrow(/unknown or was already used/);
+    await expect(finishConnect(c.db, back)).rejects.toThrow(/unknown or was already used/);
 
     const row = (await c.sql(`SELECT * FROM agentsql.connections WHERE name = 'tracker'`)).rows[0];
     expect(row).toMatchObject({ status: 'connected', auth: 'oauth', oauth_state: null, tools: ['tracker__create_issue', 'tracker__list_issues'] });

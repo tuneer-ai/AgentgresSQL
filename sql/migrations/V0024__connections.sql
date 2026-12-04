@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS agentsql.connections (
   secret       text,                          -- encrypted: {"token"} or {"client", "tokens", "verifier"}
   oauth_state  text,                          -- while signing in: the state the provider sends back
   status       text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'connected', 'error')),
+  request      jsonb,                         -- work asked for in SQL (CREATE / REFRESH CONNECTION), done by Studio or an executor
+  sign_in      text,                          -- while waiting for the person: the link to sign in with
   error        text,
   tools        text[] NOT NULL DEFAULT '{}',  -- the agentsql tool names made for its tools
   agents       text[],                        -- the agents that may use it; NULL: every agent
@@ -23,3 +25,16 @@ CREATE TABLE IF NOT EXISTS agentsql.connections (
   PRIMARY KEY (tenant_id, name)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS connections_oauth_state ON agentsql.connections (oauth_state) WHERE oauth_state IS NOT NULL;
+CREATE INDEX IF NOT EXISTS connections_requests ON agentsql.connections (updated_at) WHERE request IS NOT NULL;
+
+-- The catalog of hosted MCP servers (src/connectors.ts), for CREATE CONNECTION … FROM CATALOG: filled by
+-- R__21_connector_catalog.sql, which is generated from it (npm run build:connectors).
+CREATE TABLE IF NOT EXISTS agentsql.connector_catalog (
+  id        text PRIMARY KEY,
+  title     text NOT NULL,
+  url       text NOT NULL,
+  auth      text NOT NULL CHECK (auth IN ('oauth', 'token', 'none', 'oauth_or_token')),
+  header    text,
+  category  text,
+  publisher text
+);

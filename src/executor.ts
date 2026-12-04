@@ -8,7 +8,7 @@ import { EntityWorker, GraphExtractionWorker } from './entities.js';
 import { EmbeddingWorker, pgArray, type Embedder } from './embeddings.js';
 import { DeltaBatcher } from './streaming.js';
 import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js';
-import { connectionResolver } from './connections.js';
+import { ConnectionWorker, connectionResolver } from './connections.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 import { EntityToolAdapter } from './apps.js';
 
@@ -41,6 +41,8 @@ export interface ExecutorOptions {
   compactAtTokens?: number;
   /** Process memory extraction jobs (cheap-model Gherkin) when idle. Default true. */
   memoryWorker?: boolean;
+  /** Do what CREATE / REFRESH CONNECTION asked for (default on; Studio runs its own, with its own sign-in callback). */
+  connectionWorker?: boolean;
   /** Review finished runs for reuse in the background (default true): see src/reuse.ts. */
   reuseWorker?: boolean;
   /**
@@ -367,6 +369,7 @@ export class Executor {
   private reuse: ReuseWorker;
   private entities: EntityWorker;
   private graphExtraction: GraphExtractionWorker;
+  private connections?: ConnectionWorker;
   private embeddings?: EmbeddingWorker;
   /** Vectors of tool and skill descriptions for tool search, per model and version. */
   private toolVectors = new Map<string, number[]>();
@@ -388,6 +391,7 @@ export class Executor {
     this.embeddings = opts.embedder ? new EmbeddingWorker(this.db, opts.embedder, opts.onEvent) : undefined;
     this.reuse = new ReuseWorker({ db: this.db, id: this.id, model: opts.model, code: this.adapters.code, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     this.entities = new EntityWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+    if (opts.connectionWorker !== false) this.connections = new ConnectionWorker(this.db, { id: this.id, onEvent: opts.onEvent });
     this.graphExtraction = new GraphExtractionWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
   }
 
@@ -434,6 +438,8 @@ export class Executor {
       while (!this.stopped) {
         try {
           if (n++ % 10 === 0) await this.reap();
+          // connections asked for in SQL (CREATE / REFRESH CONNECTION): rare, so looked for every few rounds
+          if (n % 5 === 1 && this.connections) await this.connections.drain(2).catch(() => 0);
           const did = (await this.startAutomations()) + await this.tick();
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
@@ -497,6 +503,7 @@ export class Executor {
       if (this.opts.memoryWorker !== false && await this.memory.drain(5)) continue;
       if (this.embeddings && await this.embeddings.drain(5)) continue;
       if (this.opts.reuseWorker !== false && await this.reuse.drain(5)) continue;
+      if (this.connections && await this.connections.drain(5).catch(() => 0)) continue;
       const busy = await this.db.query(`SELECT count(*)::int AS n FROM agentsql.runs WHERE status IN ('runnable','running','pending')`);
       if (busy.rows[0].n === 0) return;
       await sleep(20);
