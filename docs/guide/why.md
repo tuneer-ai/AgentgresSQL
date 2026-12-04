@@ -96,7 +96,7 @@ Pingu is the assistant people talk to. Behind it you can have any number of spec
 **In Agentgres:** the same happens at three levels.
 
 - **Several actions at once.** When the model asks for several tools in one turn ("look up the order *and* the customer's history"), each is checked by the gate and the allowed ones run together.
-- **Several helpers at once.** An agent can hand pieces of a job to other agents (sub-agents). Each one is its own task saved in the database, so **any executor on any machine can pick it up**. Ten sub-agents can run on ten machines.
+- **Several helpers at once.** An agent can hand pieces of a job to other agents (sub-agents), or with one call (`map_agent`) give every item of a list to a helper, a few at a time. Each one is its own task saved in the database, so **any executor on any machine can pick it up**. Ten sub-agents can run on ten machines.
 - **Waiting costs nothing.** While its helpers work, the agent that handed out the work is paused in the database. It holds no machine, and it carries on wherever there's room once they've all finished.
 
 **Why the database makes this work:** every task, every step and every result is a row, so it doesn't matter which machine does what. Executors take the next waiting task (two can never take the same one), and if a machine dies, another takes over from the last finished step (Idea 5).

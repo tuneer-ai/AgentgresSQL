@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CircleX, HelpCircle } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Empty, PageHead, Spinner, Tabs, ago, go, href, short, useAction, useInfo, useQuery } from '../ui';
-import { ApprovalCard } from './Chat';
+import { ApprovalList, byCall } from './Chat';
 
 export function Inbox() {
   const info = useInfo();
@@ -27,11 +27,11 @@ export function Inbox() {
       { value: 'decided', label: 'Decided' },
     ]} />
     {tab === 'approvals' && (approvals.loading && !approvals.data ? <Spinner /> : !approvals.data?.length ? <Empty title="Nothing to approve">When a policy says an action needs a person, it shows up here.</Empty>
-      : approvals.data.map((ap) => <div key={ap.approval_id}>
-        <div className="row small muted" style={{ marginTop: 14 }}><b style={{ color: 'var(--text)' }}>{ap.agent_name}</b><span>·</span><a href={href(`runs/${ap.run_id}`)}>run {short(ap.run_id)}</a><span>·</span><span>{ago(ap.created_at)}</span>
-          {ap.expires_at && <span>· expires {new Date(ap.expires_at).toLocaleString()}</span>}</div>
-        <div className="muted small ellipsis">{ap.input}</div>
-        <ApprovalCard ap={ap} who={info?.principal} onDone={() => void approvals.reload()} />
+      : byCall(approvals.data).map((g) => <div key={g[0].approval_id}>
+        <div className="row small muted" style={{ marginTop: 14 }}><b style={{ color: 'var(--text)' }}>{g[0].agent_name}</b><span>·</span><a href={href(`runs/${g[0].run_id}`)}>run {short(g[0].run_id)}</a><span>·</span><span>{ago(g[0].created_at)}</span>
+          {g[0].expires_at && <span>· expires {new Date(g[0].expires_at).toLocaleString()}</span>}</div>
+        <div className="muted small ellipsis">{g[0].input}</div>
+        <ApprovalList approvals={g} who={info?.principal} onDone={() => void approvals.reload()} />
       </div>))}
     {tab === 'questions' && (!questions.data?.length ? <Empty title="No open questions">Agents ask with ask_user when they need something only a person knows.</Empty>
       : questions.data.map((q) => <Question key={q.step_id} q={q} onDone={() => void questions.reload()} />))}

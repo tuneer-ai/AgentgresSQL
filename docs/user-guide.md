@@ -641,7 +641,7 @@ CREATE POLICY no_secrets_out ON ALL AGENTS BEFORE OUTPUT
 | Your tables | `(SELECT tier FROM services WHERE name = :service)` |
 | `approval_granted()` | A person approved this step for this policy |
 | `step_exists(tool, condition)` | A committed step of that tool in this run matches a SQL condition over the step (`args`, `result`) |
-| `step_count(tool)` | Committed calls of that tool in this run |
+| `step_count(tool)` | Calls of that tool in this run: committed ones, and items of a `map_agent` call already let through |
 | `spent_usd('run' \| 'root' \| 'agent_day')` | Spend so far |
 | `contains_pii(text)`, `contains_secret(text)` | Pattern-based detectors |
 

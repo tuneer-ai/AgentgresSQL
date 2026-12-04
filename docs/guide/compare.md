@@ -8,7 +8,7 @@ Durable agents (agents whose progress is saved, so a crash doesn't lose work) ar
 
 | | Who decides to split the work | Where the helpers run | Where progress is saved | Rules on each helper's actions |
 |---|---|---|---|---|
-| **Agentgres** | The agent, at runtime: several sub-agents in one turn (up to `max_fanout`) | **Any executor on any machine** | Postgres; any executor carries on after a crash | The gate: SQL rules that can read your tables, the run so far and spend; approvals per action |
+| **Agentgres** | The agent, at runtime: several sub-agents in one turn, or `map_agent` over a list (up to 1000 items, read from a tool with `inputs_from`) | **Any executor on any machine** | Postgres; any executor carries on after a crash | The gate: SQL rules that can read your tables, the run so far and spend; approvals per action |
 | **Claude Code: subagents** | The model, at runtime (Agent tool; 20 at once by default, 3 levels deep) | The one machine running Claude Code | The session | Permission rules, hooks, sandbox, auto mode's classifier |
 | **Claude Code: dynamic workflows** | The model writes a script (`agent`, `pipeline`, `parallel`): true map-reduce | The one machine (16 agents at once by default, fewer on fewer CPUs) | The session's files; a run stops if you exit Claude Code (cloud sessions keep results) | As above, per tool call |
 | **Claude Code: agent teams** (experimental) | A lead session starts teammates; they share a task list | The one machine (task claims use local file locks) | Local files; one team per session | As above |
@@ -19,7 +19,7 @@ Durable agents (agents whose progress is saved, so a crash doesn't lose work) ar
 
 - **Model-started map-reduce exists** (Claude Code's workflows), but on one machine and tied to a session.
 - **Spreading work across machines exists** (Temporal, DBOS), but a developer has to write the fan-out in advance, and rules are up to your code.
-- **Agentgres combines the two,** and adds a rule check on every action that can look at your data.
+- **Agentgres combines the two** with `map_agent`: the model starts a map over a list, the items run on any machine, and the gate checks every item, with rules that can look at your data.
 
 ## Rules the model can't get around
 

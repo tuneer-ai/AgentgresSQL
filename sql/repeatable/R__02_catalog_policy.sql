@@ -350,7 +350,9 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.step_count(tool text) RETURNS int LANGUAGE plpgsql STABLE AS $$
 DECLARE n int;
 BEGIN
-  SELECT count(*)::int INTO n FROM agentsql.steps st WHERE st.run_id = agentsql.cur_run() AND st.tool_name = step_count.tool AND st.status = 'committed'
+  -- calls made, and items of a map_agent call already let through (they're checked all at once, before any has run)
+  SELECT count(*)::int INTO n FROM agentsql.steps st WHERE st.run_id = agentsql.cur_run() AND st.tool_name = step_count.tool
+    AND (st.status = 'committed' OR (st.map_step_id IS NOT NULL AND st.status IN ('allowed', 'running', 'awaiting_approval')))
     AND (NOT st.synthetic OR coalesce(agentsql.made_up_counts(agentsql.cur_run()), false));
   RETURN n;
 END $$;
@@ -697,7 +699,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'map_agent') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -813,6 +815,8 @@ BEGIN
             || 'yourself, with your tools and skills. If requests like it recur, an agent for them is made after a run '
             || 'that succeeds.';
       END IF;
+    ELSIF NEW.tool_name = 'map_agent' THEN      -- one of its agent tools, once per item (R__22); each item is gated too
+      err := agentsql.map_agent_error(r, a, NEW.args);
     ELSIF NEW.tool_name = 'search_feed' THEN    -- finds what agents made; their tools are usable by any agent
       IF coalesce(btrim(NEW.args->>'query'), '') = '' THEN
         err := 'search_feed needs a query (what you want to do)';
@@ -913,7 +917,8 @@ BEGIN
       RETURN NEW;
     END IF;
     -- subagents started in one turn run in parallel, so fan-out is counted per turn
-    IF NEW.kind = 'subagent' AND (SELECT count(*) FROM agentsql.steps x WHERE x.run_id = NEW.run_id AND x.seq = NEW.seq
+    -- (a map_agent call's items aren't: it starts them a few at a time)
+    IF NEW.kind = 'subagent' AND NEW.map_step_id IS NULL AND (SELECT count(*) FROM agentsql.steps x WHERE x.run_id = NEW.run_id AND x.seq = NEW.seq
                                     AND x.kind = 'subagent' AND x.status <> 'blocked' AND x.step_id <> NEW.step_id) >= a.max_fanout THEN
       NEW.status := 'blocked';
       NEW.policy_result := jsonb_build_array(jsonb_build_object('policy', 'structural', 'outcome', 'deny',
@@ -921,7 +926,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'map_agent') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN
@@ -967,7 +972,9 @@ BEGIN
              AND (y.kind = 'subagent' OR coalesce(t.side_effect, 'read') <> 'read')
              AND NOT (y.tool_name = NEW.tool_name AND coalesce(y.args, '{}') = coalesce(NEW.args, '{}'))) THEN
         -- a model that only repeats calls it has the results of, turn after turn, is going round in circles
-        IF (SELECT count(*) FROM (SELECT z.policy_result FROM agentsql.steps z WHERE z.run_id = NEW.run_id AND z.kind IN ('tool', 'subagent')
+        -- (a map_agent call's items aren't the model's calls: repeats among them are only a list with repeats)
+        IF NEW.map_step_id IS NULL AND (SELECT count(*) FROM (SELECT z.policy_result FROM agentsql.steps z WHERE z.run_id = NEW.run_id AND z.kind IN ('tool', 'subagent')
+                                  AND z.map_step_id IS NULL
                                   ORDER BY z.seq DESC, z.group_seq DESC LIMIT 4) w
             WHERE w.policy_result->0->>'outcome' = 'reuse') >= 4 THEN
           NEW.status := 'blocked';

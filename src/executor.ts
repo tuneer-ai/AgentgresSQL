@@ -324,6 +324,24 @@ export const CREATE_AGENT_TOOL: ToolDef = {
     model: { type: 'string', description: 'A model name (default: yours)' } } },
 };
 
+/** Built-in: run one of the agent's agent tools once per item of a list (offered to agents that have agent tools). */
+const MAP_AGENT_TOOL: ToolDef = {
+  name: 'map_agent', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Run one of your agent tools once for each item of a list, several at a time, and get every answer back in one result. '
+    + 'Use it when the same task applies to many items (each ticket, each file, each topic) instead of calling that agent again and again. '
+    + 'Give inputs (a list of that agent tool\'s arguments, one per item) or inputs_from (a tool of yours that reads the list, '
+    + 'e.g. {"tool": "list_tickets", "args": {"status": "open"}, "fields": {"ticket_id": "id"}}). Each item is checked like a call of its own: '
+    + 'items your rules block, or that need approval and are denied, are reported in the result rather than run.',
+  params_schema: { type: 'object', required: ['agent'], properties: {
+    agent: { type: 'string', description: 'The agent tool to run for each item' },
+    inputs: { type: 'array', items: { type: 'object' }, description: 'One object of that tool\'s arguments per item' },
+    inputs_from: { type: 'object', description: '{tool, args?, fields?}: a tool of yours that only reads, whose rows are the items; '
+      + 'fields maps each of the agent tool\'s arguments to a column (default: each row as it is)',
+      properties: { tool: { type: 'string' }, args: { type: 'object' }, fields: { type: 'object' } } },
+    concurrency: { type: 'integer', description: 'How many items run at once (default and most: your max_fanout)' },
+    stop_after_failures: { type: 'integer', description: 'Stop starting items once this many have failed (default: run them all)' } } },
+};
+
 /** How many tools (or skills) an agent can have before tool search turns on under tool_search: auto. */
 export const TOOL_SEARCH_THRESHOLD = 15;
 
@@ -544,6 +562,8 @@ export class Executor {
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
     if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
+    // agents with agent tools of their own can run one over a list, if a sub-agent may go one level deeper
+    if (ctx.run.depth + 1 <= (ctx.agent.max_depth ?? 3) && ctx.tools.some((t) => t.kind === 'agent' && ctx.agent.tools.includes(t.name))) ctx.tools.push(MAP_AGENT_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
   }
@@ -1299,9 +1319,14 @@ export class Executor {
     const settled = await Promise.allSettled(steps.map((s) => this.executeStep(ctx, s, s.status === 'running')));
     const failed = settled.find((x): x is PromiseRejectedResult => x.status === 'rejected');
     if (failed) throw failed.reason;
-    const results = settled.map((x) => (x as PromiseFulfilledResult<'done' | 'yield' | 'ask'>).value);
+    const results = settled.map((x) => (x as PromiseFulfilledResult<'done' | 'yield' | 'ask' | 'approval'>).value);
     if (results.includes('yield')) {   // children first; an open question is asked again when the run resumes
       await this.db.query('SELECT agentsql.exec_yield_children($1, $2)', [ctx.run.run_id, this.id]);
+      return 'yield';
+    }
+    if (results.includes('approval')) {   // map_agent items waiting on a person
+      const st = (await this.db.query('SELECT agentsql.exec_yield_wait($1, $2) AS s', [ctx.run.run_id, this.id])).rows[0].s;
+      this.emit('waiting_approval', ctx.run.run_id, { status: st });
       return 'yield';
     }
     if (results.includes('ask')) {
@@ -1312,8 +1337,9 @@ export class Executor {
     return 'done';
   }
 
-  /** Execute one step. Returns 'yield' when it started subagent runs the parent must wait for, 'ask' when it asked the user. */
-  private async executeStep(ctx: RunContext, s: StepRow, recovering = false): Promise<'done' | 'yield' | 'ask'> {
+  /** Execute one step. Returns 'yield' when it started subagent runs the parent must wait for, 'ask' when it asked the user,
+   *  'approval' when items of a map_agent call wait on a person. */
+  private async executeStep(ctx: RunContext, s: StepRow, recovering = false): Promise<'done' | 'yield' | 'ask' | 'approval'> {
     const run = ctx.run;
     const tool = ctx.tools.find((t) => t.name === s.tool_name);
     if (!tool) {
@@ -1341,6 +1367,8 @@ export class Executor {
       this.emit('uncertain_outcome', run.run_id, { tool: tool.name });
       return 'done';
     }
+
+    if (tool.name === 'map_agent') return this.mapAgent(ctx, s);
 
     if (tool.name === 'ask_user') {
       if (!recovering) await this.db.query('SELECT agentsql.exec_start_step($1, $2)', [s.step_id, this.id]);
@@ -1410,6 +1438,47 @@ export class Executor {
     if (res.ok) res = { ...res, result: limitResult(limitItems(selectFields(res.result, tool.target?.select), tool.target?.limit, s.args ?? {}), tool.max_result_bytes) };
     await this.record(s, res, Date.now() - t0, madeUp);
     this.emit('tool', run.run_id, { tool: tool.name, ok: res.ok, error: res.ok ? undefined : res.error });
+    return 'done';
+  }
+
+  /**
+   * map_agent: one step per item, each through the gate (R__22). The database starts allowed items a few at a time
+   * and the next as each finishes; this run sleeps meanwhile and, once every item is done, answers with all of them.
+   */
+  private async mapAgent(ctx: RunContext, s: StepRow): Promise<'done' | 'yield' | 'approval'> {
+    const t0 = Date.now();
+    if (s.status === 'allowed') await this.db.query('SELECT agentsql.exec_start_step($1, $2)', [s.step_id, this.id]);
+    const fail = async (message: string) => { await this.record(s, { ok: false, error: { class: 'invalid_args', message } }, Date.now() - t0); return 'done' as const; };
+    const has = (await this.db.query(`SELECT count(*)::int AS n FROM agentsql.steps WHERE map_step_id = $1 AND kind = 'subagent'`, [s.step_id])).rows[0].n;
+    if (!has) {
+      let inputs: unknown = s.args?.inputs;
+      const from = s.args?.inputs_from;
+      if (from) {
+        let src = (await this.db.query('SELECT agentsql.exec_map_source($1, $2) AS s', [s.step_id, this.id])).rows[0].s as StepRow;
+        if (src.status === 'awaiting_approval') return 'approval';
+        if (src.status === 'blocked') return fail(`inputs_from: ${(src.policy_result ?? []).map((p: any) => p.message).filter(Boolean).join('; ') || `${src.tool_name} was blocked`}`);
+        if (src.status === 'allowed' || src.status === 'running') {
+          await this.executeStep(ctx, src, src.status === 'running');
+          src = (await this.db.query('SELECT * FROM agentsql.steps WHERE step_id = $1', [src.step_id])).rows[0];
+        }
+        if (src.status !== 'committed') return fail(`inputs_from: ${src.tool_name} failed: ${src.error?.message ?? src.status}`);
+        const rows = listOf(src.result);
+        if (!rows) return fail(`inputs_from: ${src.tool_name} didn't return a list of rows`);
+        const fields: Record<string, string> | undefined = from.fields;
+        inputs = rows.map((row: any) => (fields ? Object.fromEntries(Object.entries(fields).map(([arg, col]) => [arg, row?.[col]])) : row));
+      }
+      try {
+        await this.db.query('SELECT agentsql.exec_map_prepare($1, $2, $3)', [s.step_id, this.id, JSON.stringify(inputs ?? [])]);
+      } catch (e: any) {
+        if (!/^AS1\d\d:/.test(String(e?.message ?? ''))) throw e;
+        return fail(String(e.message).replace(/^AS1\d\d:\s*/, ''));
+      }
+    }
+    const st = (await this.db.query('SELECT agentsql.exec_map_step($1, $2) AS r', [s.step_id, this.id])).rows[0].r;
+    this.emit('map_progress', ctx.run.run_id, { step_id: s.step_id, ...st, result: undefined });
+    if (st.state === 'running') return 'yield';
+    if (st.state === 'approval') return 'approval';
+    await this.record(s, { ok: true, result: fitMapResult(st.result) }, Date.now() - t0);
     return 'done';
   }
 
@@ -1497,6 +1566,22 @@ export class Executor {
     }
     return last;
   }
+}
+
+/** The rows in a tool's result: the result itself if it is a list, or its first list-valued field ({rows: […]}, {items: […]}). */
+export function listOf(v: unknown): unknown[] | undefined {
+  if (Array.isArray(v)) return v;
+  if (v && typeof v === 'object') for (const x of Object.values(v)) if (Array.isArray(x)) return x;
+  return undefined;
+}
+
+/** A map_agent result small enough for the model: each item's output is cut to an equal share of the space. Every
+ *  item's full answer stays in its sub-agent run. */
+export function fitMapResult(r: any, maxBytes = 32768): any {
+  if (Buffer.byteLength(JSON.stringify(r)) <= maxBytes || !Array.isArray(r?.results) || !r.results.length) return r;
+  const share = Math.max(400, Math.floor((maxBytes - 1000) / r.results.length) - 200);
+  return { ...r, shortened: true, note: 'Outputs were shortened to fit; each item\'s full answer is in its sub-agent run.',
+    results: r.results.map((x: any) => ('output' in x ? { ...x, output: limitResult(x.output, share) } : x)) };
 }
 
 /** The same call (tool and arguments) more than once in one turn is made once: some models repeat a call in

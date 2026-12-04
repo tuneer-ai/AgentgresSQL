@@ -314,7 +314,7 @@ export function Thread({ id }: { id: string }) {
         {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !question && <div>
           <TurnHead agent={agentName} state="thinking" /><RunActivity runId="" running />
         </div>}
-        {approvals.filter((x) => x.status === 'pending').map((ap) => <ApprovalCard key={ap.approval_id} ap={ap} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />)}
+        <ApprovalList approvals={approvals.filter((x) => x.status === 'pending')} who={info?.principal} onDone={() => { void loadApprovals(); toast('Decision recorded', 'good'); }} />
         {question && <QuestionCard q={question} onAnswer={(t) => { setMsg(''); setJustAnswered(`${question.run_id}|${question.question}`);
           void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
         <div ref={end} />
@@ -458,7 +458,54 @@ function TurnHead({ agent, state, animate = true }: { agent: string; state: Masc
     <span>{MASCOT_NAME}</span>{doing && <span className="turn-doing shimmer">{doing}</span>}<span className="turn-via">via {agent}</span></div>;
 }
 
-export function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () => void }) {
+/** Approvals in groups: the items of one map_agent call together, every other approval alone. */
+export function byCall(approvals: any[]): any[][] {
+  const groups: any[][] = [];
+  for (const ap of approvals) {
+    const g = ap.map_step_id ? groups.find((x) => x[0].map_step_id === ap.map_step_id) : undefined;
+    if (g) g.push(ap); else groups.push([ap]);
+  }
+  for (const g of groups) g.sort((a, b) => (a.group_seq ?? 0) - (b.group_seq ?? 0));   // a call's items in list order
+  return groups;
+}
+
+/** Pending approvals, with the items of one map_agent call shown together as one card. */
+export function ApprovalList({ approvals, who, onDone }: { approvals: any[]; who?: string; onDone: () => void }) {
+  return <>{byCall(approvals).map((g) => (g.length > 1 ? <MapApprovalCard key={g[0].approval_id} aps={g} who={who} onDone={onDone} />
+    : <ApprovalCard key={g[0].approval_id} ap={g[0]} who={who} onDone={onDone} />))}</>;
+}
+
+/** The items of one map_agent call that need approval: approve them together, leaving out any you deny. */
+function MapApprovalCard({ aps, who, onDone }: { aps: any[]; who?: string; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const [by, setBy] = useState(who ?? '');
+  const [deny, setDeny] = useState<Set<string>>(new Set());
+  const { busy, run } = useAction();
+  const toggle = (id: string) => setDeny((d) => { const n = new Set(d); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const decide = async (d: 'approve' | 'deny') => {
+    if (await run(() => api.a('decide_approvals', { approval_ids: aps.map((a) => a.approval_id), deny_ids: [...deny], decision: d, reason, decided_by: by }))) onDone();
+  };
+  const first = aps[0]; const req = first.request ?? {};
+  const roles = [...new Set(aps.map((a) => a.approver_role).filter(Boolean))];
+  const policies = [...new Set(aps.map((a) => a.policy_name))];
+  return <div className="action-card approval">
+    <div className="title"><Hand size={16} color="var(--warn)" />Approval needed for {aps.length} items{roles.map((r) => <Badge key={r} kind="warn">{r}</Badge>)}
+      <span className="muted small" style={{ fontWeight: 400 }}>· {policies.join(', ')}</span></div>
+    <div className="small" style={{ marginBottom: 8 }}>{req.message ?? `${first.agent_name ?? 'The agent'} wants to call ${first.tool_name ?? req.tool ?? 'a tool'} for each of these.`}</div>
+    <div className="stack" style={{ gap: 4, marginBottom: 6 }}>{aps.map((a) => <label key={a.approval_id} className="row small" style={{ gap: 8, opacity: deny.has(a.approval_id) ? 0.55 : 1 }}>
+      <input type="checkbox" checked={!deny.has(a.approval_id)} onChange={() => toggle(a.approval_id)} />
+      <span className="mono ellipsis grow">{JSON.stringify(a.request?.args ?? {})}</span>{deny.has(a.approval_id) && <Badge kind="bad">deny</Badge>}</label>)}</div>
+    <p className="muted small">Untick an item to deny it while approving the others.</p>
+    <div className="row mt wrap">
+      <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+      <Btn kind="good" disabled={busy || deny.size === aps.length} onClick={() => void decide('approve')}>{deny.size ? `Approve ${aps.length - deny.size}, deny ${deny.size}` : `Approve all ${aps.length}`}</Btn>
+      <Btn kind="danger" disabled={busy} onClick={() => { setDeny(new Set()); void decide('deny'); }}>Deny all</Btn>
+    </div>
+  </div>;
+}
+
+function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () => void }) {
   const [reason, setReason] = useState('');
   const [by, setBy] = useState(who ?? '');
   const [sql, setSql] = useState(false);
@@ -491,5 +538,3 @@ function QuestionCard({ q, onAnswer }: { q: any; onAnswer: (t: string) => void }
     {opts.length > 0 && <div className="row wrap">{opts.map((o) => <Btn key={o} sm onClick={() => onAnswer(o)}>{o}</Btn>)}</div>}
   </div>;
 }
-
-export { money };
