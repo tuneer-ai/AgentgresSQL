@@ -1,0 +1,104 @@
+# Connections
+
+The **Connections** page in Studio lets you connect outside services, such as Notion, GitHub, Linear, Jira and Stripe, so Pingu and your other agents can use them. You sign in once. After that, the service's tools are available to every agent, or only to the agents you choose. Every call still goes through your policies.
+
+A connection is a remote [MCP](https://modelcontextprotocol.io) server. The catalog lists hosted servers run by the services themselves. To connect anything else, use **Add custom** and give its MCP URL.
+
+## Connecting
+
+| The service uses | What happens |
+|---|---|
+| **Sign-in (OAuth)** | Agentgres registers itself with the service as a client. A window opens where you sign in and approve access. The service sends you back to Studio at `/oauth/callback`, and the window closes. |
+| **An API token** | You paste the token. It's tested, then saved. |
+| **Nothing** (open servers) | It connects right away. |
+
+Once connected, the server's tools are listed. Each one is registered as an MCP tool named `<connection>__<tool>`, for example `notion__search` or `github__create_issue`. Each tool keeps:
+
+- **Its input schema:** the server's own JSON Schema, nested objects included.
+- **What it does:** a tool the server marks read-only (`readOnlyHint`) is a *read*; anything else is a *write*, so policies that look at writes apply to it.
+- **Its description,** with the service's name added.
+
+Agents are told which services are connected. When an agent has enough tools that tool search is on, it finds a service's tools with `search_tools`.
+
+**Refresh tools** picks up tools the service added and stops offering ones it removed. **Disconnect** removes the tools and deletes the credentials.
+
+## Who can use a connection
+
+By default, every agent can. On the connection, pick specific agents to share it with only them.
+
+**Pingu (`super_agent`) always has every connection.** Sharing with chosen agents adds them alongside Pingu; the database adds `super_agent` to any list, whether it was set from the page or with SQL.
+
+The gate allows a connected service's tools for the agents it's shared with, the same way it allows an agent's own tools. Policies still apply to every call: approvals, argument checks and budgets.
+
+In an enforced tenant, a connection can only share what its maker could share anyway:
+
+- **Connecting** needs `CREATE TOOL:mcp`.
+- **The row records who made it,** whatever a direct `INSERT` says.
+- **It gives agents only its own tools:** MCP tools that target the connection and are owned by its maker. A row written by hand that lists someone else's tool, or a server from the executor's `--mcp` file, gives no one anything.
+- **Changing or removing a connection** is for its maker or an ADMIN.
+
+## Credentials
+
+Tokens are stored encrypted in `agentsql.connections` with AES-256-GCM. The encryption key is never stored in the database, so reading that table gives no one a usable token. Studio never sends credentials to the browser.
+
+| Key | Where |
+|---|---|
+| `AGENTSQL_SECRET_KEY` | Any string, set on Studio and on every executor that uses the connections. Recommended when executors run on other machines. |
+| A key file | Without the variable, Studio creates `~/.agentgres/secret.key` (mode 0600) on first use. Override the path with `AGENTSQL_SECRET_KEY_FILE`. This works when Studio and the executor run on the same machine. |
+
+If an executor has no key, or a different one, its calls fail with a message that says so. Losing the key only means connecting again.
+
+OAuth tokens are refreshed when they expire, and the new tokens are saved back, encrypted. If a refresh is refused (for example, because you revoked access at the service), the call fails and asks you to connect again.
+
+## Executors
+
+Executors find the servers in two places. They check the `--mcp` file first. Any name not in it is looked up in the run's tenant's connections. Clients are cached per tenant and connection, and are reopened when the connection changes.
+
+A connection that isn't connected, or is signed out, fails right away with a clear message. These failures are not retried like network errors.
+
+## SQL
+
+Through [agentsql-proxy](native-sql.md):
+
+```sql
+SHOW CONNECTIONS;
+CREATE CONNECTION notion FROM CATALOG;                                    -- returns at once; SHOW CONNECTIONS shows the sign-in link
+CREATE CONNECTION github FROM CATALOG WITH (token = 'env:GITHUB_TOKEN');   -- the token from the environment where the connection is made
+CREATE CONNECTION wiki URL 'https://mcp.wiki.example.com/mcp' WITH (auth = oauth);
+ALTER CONNECTION github SHARE WITH (app_builder);                         -- Pingu always keeps it
+SHOW CONNECTION notion;                                                   -- its tools
+REFRESH CONNECTION notion;
+DROP CONNECTION github;
+```
+
+| Statement | What happens |
+|---|---|
+| `SHOW CONNECTIONS` / `SHOW CONNECTION` | Read from the database. |
+| `ALTER … SHARE WITH`, `DROP` | Done in the database, at once. |
+| `CREATE`, `REFRESH` | Recorded as a request on the connection. Studio, or any executor (unless started with Studio, which runs its own), carries it out within a second or two, as the person who issued the statement. |
+
+The worker that carries out a request needs three things:
+
+- **The secret key.**
+- **Network access** to the service.
+- **For a sign-in, a callback address your browser can reach.** It tries these in order: `AGENTSQL_OAUTH_REDIRECT`; Studio's own `/oauth/callback` (or `AGENTSQL_STUDIO_URL`); or a small page the executor serves at `http://127.0.0.1:7701/oauth/callback` (port `AGENTSQL_OAUTH_PORT`).
+
+In an enforced tenant, the worker acts for the person who issued the statement, so its database user must be an ADMIN there.
+
+Tokens must be given as `env:NAME`. The worker reads that variable from its own environment. A token typed into SQL would be kept in your client's history and the server's logs, so it's refused.
+
+```sql
+SELECT name, title, url, auth, status, error, tools, agents FROM agentsql.connections;   -- never select secret: it's ciphertext
+SELECT agentsql.connection_tools(agentsql.tenant(), 'super_agent');                     -- the tools an agent gets from connections
+SELECT id, title, auth FROM agentsql.connector_catalog;                                -- what FROM CATALOG knows
+```
+
+A connection's tools are ordinary rows in `agentsql.tools` (kind `mcp`, target `{"server": "<connection>", "tool": "<name>"}`).
+
+## The catalog
+
+The catalog is in `src/connectors.ts`. Each entry has a URL, an auth type, the service's website and a color.
+
+Tiles show the service's own site icon. The browser loads it from Google's favicon service using only the service's domain; nothing about you or your connections is sent. When the browser is offline, or the icon can't be loaded, the tile shows a monogram on the service's color instead. A custom connection uses its server's domain (`mcp.example.com` becomes `example.com`). One running on this machine gets a monogram. The services change their addresses from time to time (Atlassian moved from `/v1/sse` to `/v2/mcp`). When one stops working, update its URL there, or add it as a custom connection in the meantime.
+
+Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead.

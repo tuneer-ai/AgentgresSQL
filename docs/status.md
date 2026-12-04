@@ -146,6 +146,19 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | What extraction notices is the run invoker's; names visible only to those who see something about them | ✅ |
 | An organization layer shared across agents' memory scopes | ❌ later |
 
+## Connections (docs/connections.md)
+| Item | Status |
+|---|---|
+| Studio Connections page: catalog of hosted MCP servers, search, categories, most used, custom MCP URLs | ✅ |
+| OAuth sign-in (dynamic client registration, PKCE, single-use state, refresh), API tokens, open servers; Streamable HTTP and SSE | ✅ |
+| Only what a connection's maker could share: its own MCP tools that target it; connecting needs `CREATE TOOL:mcp`; a connection is its maker's or an ADMIN's to change (enforced tenants) | ✅ |
+| Credentials encrypted (AES-256-GCM) with a key outside the database (`AGENTSQL_SECRET_KEY` or a key file) | ✅ |
+| A connection's tools registered as MCP tools with the server's input schema and read/write from its annotations; offered to the agents it's shared with and allowed by the gate | ✅ |
+| Executors open connections from the database per tenant; expired tokens refreshed and saved | ✅ |
+| Native SQL: `SHOW CONNECTIONS`, `SHOW CONNECTION`, `CREATE CONNECTION … FROM CATALOG / URL`, `ALTER CONNECTION … SHARE WITH`, `REFRESH CONNECTION`, `DROP CONNECTION`; CREATE and REFRESH carried out by Studio or an executor, sign-in at Studio's or the executor's callback; tokens only as `env:NAME` | ✅ |
+| Pingu (`super_agent`) always has every connection | ✅ |
+| OAuth for services without dynamic client registration (your own client ID); per-person connections | ⬜ |
+
 ## Files
 | Item | Status |
 |---|---|

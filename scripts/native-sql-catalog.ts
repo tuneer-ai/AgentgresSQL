@@ -41,8 +41,11 @@ const FAMILIES: [string, RegExp][] = [
   ['RUN AGENT', /^RUN AGENT\b/i], ['APPROVE / DENY', /^(APPROVE|DENY)\b/i], ['CANCEL RUN', /^CANCEL RUN\b/i], ['REPLAY RUN', /^REPLAY RUN\b/i],
   ['SHOW', /^SHOW\b/i], ['ATTACH / DETACH SKILL', /^(ATTACH|DETACH) SKILL\b/i], ['TEST POLICY / POLICIES', /^TEST POLICI?(Y|ES)\b/i],
   ['ADD TEST TO POLICY', /^ADD TEST TO POLICY\b/i], ['PIN / UNPIN / ACCEPT SURFACE', /^(PIN|UNPIN|ACCEPT) SURFACE\b/i],
+  ['CREATE CONNECTION', /^CREATE CONNECTION\b/i], ['ALTER CONNECTION … SHARE WITH', /^ALTER CONNECTION\b/i],
+  ['REFRESH / DROP CONNECTION', /^(REFRESH|DROP) CONNECTION\b/i],
 ];
-const family = (s: string) => FAMILIES.find(([, re]) => re.test(s))?.[0];
+// ALTER CONNECTION is ours; other ALTERs are access (ALTER … OWNER)
+const family = (s: string) => (/^ALTER CONNECTION\b/i.test(s) ? 'ALTER CONNECTION … SHARE WITH' : FAMILIES.find(([, re]) => re.test(s))?.[0]);
 
 // the examples, by the doc's ### sections under ## Grammar
 const sections: { title: string; items: { native: string; sql: string }[] }[] = [];
@@ -86,9 +89,12 @@ const md = [`# Every native statement, and the SQL it becomes`, '',
     GRANT: 'Give a privilege (USE, EXECUTE, INVOKE, …), optionally WITH GRANT OPTION or WITH TOOLS', REVOKE: 'Take a privilege back (CASCADE)',
     'ALTER … OWNER': 'Change an object’s owner', 'SET SECURITY MODE': 'Open or enforced, per tenant', 'RUN AGENT': 'Start a run',
     'APPROVE / DENY': 'Decide an approval, or a plan waiting for sign-off', 'CANCEL RUN': 'Cancel a run, with a reason', 'REPLAY RUN': 'Replay a run (shadow, stub)',
-    SHOW: 'List runs, a run, approvals, agents, tools, policies, models, skills, grants, security mode', 'ATTACH / DETACH SKILL': 'Give an agent a skill, or take it away',
+    SHOW: 'List runs, a run, approvals, agents, tools, policies, models, skills, grants, security mode, connections', 'ATTACH / DETACH SKILL': 'Give an agent a skill, or take it away',
     'TEST POLICY / POLICIES': 'Run policy tests', 'ADD TEST TO POLICY': 'A test case for a policy: a context and PASS or FAIL',
-    'PIN / UNPIN / ACCEPT SURFACE': 'Pin a surface version, unpin it, accept a draft' } as Record<string, string>)[f]} |`), ''];
+    'PIN / UNPIN / ACCEPT SURFACE': 'Pin a surface version, unpin it, accept a draft',
+    'CREATE CONNECTION': 'Connect an outside service (MCP server) from the catalog or by URL: sign-in or a token from env',
+    'ALTER CONNECTION … SHARE WITH': 'Choose which agents may use a connection (Pingu always can)',
+    'REFRESH / DROP CONNECTION': 'List a connection\u2019s tools again, or disconnect it' } as Record<string, string>)[f]} |`), ''];
 for (const s of sections) {
   md.push(`## ${s.title}`, '');
   for (const it of s.items) {

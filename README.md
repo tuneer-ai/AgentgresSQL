@@ -10,7 +10,7 @@ SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
 
 > **Names.** Agentgres was called AgentSQL. The project, docs and Studio now say Agentgres; the npm package and CLI (`agentsql`), the Postgres schemas (`agentsql`, `memory`), the proxy (`agentsql-proxy`) and the TypeScript class (`AgentSQL`) keep their names, so existing databases, scripts and code keep working. The super agent is **Pingu** (called Atlas before; its agent is still named `super_agent`).
 >
-> **Documentation site:** [tuneer-ai.github.io/AgentgresSQL](https://tuneer-ai.github.io/AgentgresSQL/), with the full native SQL reference.
+> **Documentation site:** [tuneer-ai.github.io/AgentgresSQL](https://tuneer-ai.github.io/AgentgresSQL/): a short guide, a cookbook with a recipe for each use case, and the reference.
 
 > **Status: 0.3.0-alpha.** Phase 1 (demo), Phase 2 (open-source alpha) and Phase 3 (learning memory v1) of the [design packet](docs/design/00-README.md). Tested on PGlite 0.5 (Postgres 18 in WebAssembly) and PostgreSQL 16. See [docs/status.md](docs/status.md) for exactly what is and isn't built.
 
@@ -274,6 +274,7 @@ Pingu is a general-purpose agent with a personality, built only from Agentgres t
 | Search the web and read pages | HTTP tools: [SearXNG](https://docs.searxng.org/), the free open-source search engine you run yourself (`deploy/searxng`, no API key), and a fetch that takes the URL as its argument |
 | Recall what worked and remember facts | SQL tools over the memory tables (`super_memory`): `remember` keeps a fact as yours, your group's, or (for facts about the work) everyone's; `recall` and `share_memory` |
 | Know who it's working with | `remember_about_user` / `forget_about_user`: what you tell it about yourself, kept as your personal facts and shown at the start of each of your tasks (agent option `about_user_sql`), with the groups you're in; never contact details, ID numbers or secrets |
+| Work in your other tools | **Connections** (Studio): sign in to Notion, GitHub, Linear, Jira, Stripe, Supabase and other hosted MCP servers, or add any MCP URL; their tools become tools every agent (or the ones you pick) can use, through the gate. Tokens are kept encrypted ([connections.md](docs/connections.md)) |
 | Know what's been learned before | The context graph: at the start of a task, what's known about the things it names and what they connect to (agent option `context_graph`); `explore_context` to look further; each finished run read for what it mentions (`graph_extraction`) |
 | Keep a to-do list and ask you questions | The `todo` and `ask_user` options |
 | Find and read your earlier conversations | SQL tools over the stored threads (`search_chats`, `read_chat`): full-text search, only the caller's own conversations |
@@ -1186,12 +1187,15 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 
 | Document | What's in it |
 |---|---|
-| [docs/user-guide.md](docs/user-guide.md) | **Start here:** building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
+| [docs/guide/](docs/guide/index.md) | **Start here:** what Agentgres is, install, your first agent in ten minutes, Studio, Pingu, production |
+| [docs/cookbook/](docs/cookbook/index.md) | A recipe for each use case: APIs, your apps, files, approvals, budgets, access, memory, evals, apps, operations |
+| [docs/user-guide.md](docs/user-guide.md) | The long tutorial: building an agent step by step, with every tool kind, MCP, skills, policies, approvals, evals and production, in native SQL through the proxy |
 | [docs/studio.md](docs/studio.md) | Agentgres Studio, the web console: starting it, every page, templates and bundles, security, its HTTP API |
 | [docs/sql-reference.md](docs/sql-reference.md) | Every SQL function, view and error code |
 | [docs/status.md](docs/status.md) | What this release covers and what it doesn't |
 | [docs/memory.md](docs/memory.md) | Learning memory: plan graphs, branches, extraction, facts, measuring reuse; the context graph; personal, group and shared memory |
 | [docs/native-sql.md](docs/native-sql.md) | Native SQL: `CREATE AGENT`, `RUN AGENT` and every other statement, through `agentsql-proxy` |
+| [docs/connections.md](docs/connections.md) | Connections: outside services (MCP servers) connected from Studio, OAuth and API tokens, encrypted credentials, sharing with agents |
 | [docs/apps.md](docs/apps.md) | Agentgres Apps: entities, actions, surfaces, automations and connectors |
 | [docs/conversations.md](docs/conversations.md) | Threads, ask_user, live events, streaming, `agentsql chat` and the HTTP gateway |
 | [docs/recovery.md](docs/recovery.md) | How runs recover from bad tool calls, failing services, cut-off answers and model outages |

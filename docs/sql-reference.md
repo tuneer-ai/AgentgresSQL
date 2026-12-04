@@ -32,6 +32,14 @@ Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count
 
 Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
 
+### Connections
+
+| Table / function | What it is |
+|---|---|
+| `agentsql.connections` | name, connector, title, url, transport, auth (`none` / `token` / `oauth`), header, secret (ciphertext), status, error, tools text[], agents text[] (NULL: every agent). See [connections.md](connections.md) |
+| `agentsql.connection_tools(tenant, agent)` → text[] | The tools an agent gets from connected services |
+| `create_tool(…, options => '{"input_schema": {…}}')` | An `mcp` tool can keep a JSON Schema as its input (connections use the server's) |
+
 ### Bundles and updates
 
 A bundle (`agentsql export` / `agentsql import`, Studio templates such as Pingu's) carries a `fingerprint` (sha256 of its content, without prose) and a `released` date. Every import records a row:

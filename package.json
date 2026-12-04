@@ -12,6 +12,7 @@
     "bench:memory": "tsx bench/memory-workload.ts",
     "bench:basic": "tsx bench/basic-tasks.ts",
     "build:studio": "vite build -c studio/vite.config.ts",
+    "build:connectors": "tsx scripts/build-connector-catalog.ts",
     "build:pingu": "tsx scripts/build-pingu-template.ts",
     "docs:catalog": "tsx scripts/native-sql-catalog.ts",
     "docs:dev": "vitepress dev docs",

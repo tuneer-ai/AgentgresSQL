@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, GitBranch, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
-  LayoutGrid, LayoutTemplate, Menu, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
+  LayoutGrid, LayoutTemplate, Menu, Plug, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
 import { BACKGROUNDS, useTheme } from './theme';
 import { MASCOT_NAME, Mascot } from './mascot';
 import { api, auth } from './api';
@@ -21,11 +21,12 @@ import { SqlConsole } from './pages/Sql';
 import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
 import { AppDetail, Apps } from './pages/Apps';
+import { Connections } from './pages/Connections';
 import { SurfaceView } from './surface';
 import { UpdateBanner } from './update';
 
 // pages laid out as a conversation (the default route is the home page)
-const KNOWN = new Set(['inbox', 'feed', 'apps', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
+const KNOWN = new Set(['inbox', 'feed', 'apps', 'connections', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
 
 export function App() {
   const [info, setInfo] = useState<any>();
@@ -78,6 +79,7 @@ function Shell() {
     case 'apps': body = a ? <AppDetail name={a} version={b} /> : <Apps />; break;
     case 'agents': body = a === 'new' ? <AgentBuilder /> : a ? (b === 'edit' ? <AgentBuilder name={a} /> : <AgentDetail name={a} />) : <Agents />; break;
     case 'templates': body = <Templates />; break;
+    case 'connections': body = <Connections />; break;
     case 'tools': body = a === 'new' ? <ToolBuilder kind={b} /> : a ? <ToolBuilder name={a} /> : <Tools />; break;
     case 'skills': body = <Skills name={a} />; break;
     case 'runs': body = a ? <RunDetail id={a} /> : <Runs />; break;
@@ -134,6 +136,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
       <Item to="inbox" icon={<InboxIcon size={17} />} label="Inbox" count={inbox} warn />
       <Item to="feed" icon={<Rss size={17} />} label="Feed" />
       <Item to="apps" icon={<LayoutGrid size={17} />} label="Apps" />
+      <Item to="connections" icon={<Plug size={17} />} label="Connections" />
       <div className="nav-label toggle" onClick={() => setExplore(!explore)}>{explore ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Build</div>
       {explore && <>
         <Item to="agents" icon={<Building2 size={17} />} label="Agents" />
@@ -190,7 +193,7 @@ function ThemeButton() {
 }
 
 const TITLES: Record<string, string> = Object.fromEntries([
-  ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['apps', 'Apps'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
+  ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['apps', 'Apps'], ['connections', 'Connections'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
   ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ]);
 const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', graph: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };
@@ -214,7 +217,7 @@ const useInfoTenant = () => String(useInfo()?.tenant ?? 'default');
 const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
 
 const PAGES = [
-  ['home', MASCOT_NAME], ['inbox', 'Inbox'], ['feed', 'Feed'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
+  ['home', MASCOT_NAME], ['inbox', 'Inbox'], ['feed', 'Feed'], ['connections', 'Connections'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
   ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'],
   ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ];

@@ -407,3 +407,27 @@ fn surfaces() {
     assert!(translate("CREATE SURFACE s AS 'not json'").unwrap_err().contains("not valid JSON"));
     assert_eq!(tr("GRANT VIEW ON SURFACE triage_queue TO alice"), "SELECT agentsql.grant_privilege(ARRAY['VIEW']::text[], 'surface', 'triage_queue', 'alice', false, false) AS granted");
 }
+
+#[test]
+fn connections() {
+    assert_eq!(tr("SHOW CONNECTIONS"), "SELECT * FROM agentsql.show_connections()");
+    assert_eq!(tr("show connection Notion"), "SELECT * FROM agentsql.show_connection('notion')");
+    assert_eq!(tr("CREATE CONNECTION notion FROM CATALOG"), "SELECT * FROM agentsql.create_connection('notion', 'notion', NULL, '{}'::jsonb)");
+    assert_eq!(tr("CREATE CONNECTION gh FROM CATALOG github WITH (token = 'env:GITHUB_TOKEN')"),
+               r#"SELECT * FROM agentsql.create_connection('gh', 'github', NULL, '{"token":"env:GITHUB_TOKEN"}'::jsonb)"#);
+    assert_eq!(tr("CREATE CONNECTION wiki URL 'https://mcp.example.com/mcp' WITH (auth = oauth, title = 'Wiki')"),
+               r#"SELECT * FROM agentsql.create_connection('wiki', NULL, 'https://mcp.example.com/mcp', '{"auth":"oauth","title":"Wiki"}'::jsonb)"#);
+    assert_eq!(tr("ALTER CONNECTION github SHARE WITH (super_agent, app_builder)"),
+               "SELECT agentsql.share_connection('github', ARRAY['super_agent', 'app_builder']::text[]) AS shared_with");
+    assert_eq!(tr("ALTER CONNECTION github SHARE WITH ALL AGENTS"), "SELECT agentsql.share_connection('github', NULL) AS shared_with");
+    assert_eq!(tr("REFRESH CONNECTION notion"), "SELECT * FROM agentsql.refresh_connection('notion')");
+    assert_eq!(tr("DROP CONNECTION github"), "SELECT agentsql.drop_connection('github', false) AS dropped");
+    assert_eq!(tr("DROP CONNECTION IF EXISTS github"), "SELECT agentsql.drop_connection('github', true) AS dropped");
+    // Postgres statements that share the first word are left alone
+    for sql in ["DROP TABLE connection", "ALTER TABLE connection ADD COLUMN x int", "REFRESH MATERIALIZED VIEW v", "SHOW search_path"] {
+        assert_eq!(translate(sql).unwrap(), Translation::Unchanged, "{sql}");
+    }
+    assert!(translate("CREATE CONNECTION x").unwrap_err().contains("FROM CATALOG or URL"));
+    assert!(translate("ALTER CONNECTION x SHARE WITH ()").unwrap_err().contains("at least one agent"));
+    assert!(translate("CREATE CONNECTION x URL $1").unwrap_err().contains("must be a literal"));
+}

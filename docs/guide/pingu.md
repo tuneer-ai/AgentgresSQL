@@ -1,0 +1,35 @@
+# Pingu
+
+Pingu is a general-purpose agent that comes with Studio. It's built only from Agentgres tools, policies and options, so everything it does is checked and recorded like any agent's, and you can read and change all of it.
+
+**Install it:** Studio → **Templates → Pingu → Import**, choosing one of your models. Then ask it anything on the home page. From code: `setupSuper(client)` from `examples/super.ts`.
+
+Every agent in your workspace introduces itself as Pingu; the agent's own name is its role ("Pingu, working as app_builder").
+
+## What it can do
+
+| Ask it to | How |
+|---|---|
+| Work with files you attach | Attachments go to `uploads/`; it reads them, and PDFs, Word and PowerPoint files also get their text extracted |
+| Make documents, spreadsheets, slides, charts | Python in a sandbox, with the file libraries; its files go to `outputs/` and show as cards in the chat |
+| Look at screenshots and images | `view_image` sends the picture itself to the model |
+| Search the web and read pages | SearXNG (self-hosted, no key) and a page fetch limited to public `https://` addresses |
+| Use Notion, GitHub, Linear, Jira, Stripe… | Whatever you've connected on the **Connections** page. Pingu always has every connection |
+| Remember things | Facts about the work (shared), about you (yours), or for your team; it recalls them later |
+| Know who you are | What you tell it about yourself is kept as yours and shown at the start of your tasks |
+| Find earlier conversations | Searches your own past chats |
+| Build apps | Screens and records over your data, with the build-app skill. See [Let Pingu build an app](../cookbook/let-pingu-build-an-app.md) |
+| Reuse its own work | Writes a tool, skill or agent when a task will recur, for every agent to reuse |
+
+## Its limits
+
+Policies keep it safe by default: web fetches only reach public addresses, searches return at most 10 results, files it writes are capped, personal data and secrets stay out of memory, and a task costs at most $2. A conversation's files can total 10 GB (larger files go to the file store: a folder or S3).
+
+## Tips
+
+- **Attach, then ask.** "Make a summary deck from this report" works on the attached file directly.
+- **Say what you want back.** "As a Word document", "as a chart", "in a table".
+- **Connected services are used when you name them.** "What's open in Linear for the auth team?"
+- **Approvals still apply.** If a policy needs a person, the chat shows an approval card.
+
+Change its personality or rules: its instructions are `SUPER_INSTRUCTIONS` in `examples/super.ts`, and its policies are ordinary policies (Studio → Policies).

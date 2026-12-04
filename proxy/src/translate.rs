@@ -82,6 +82,10 @@ fn words(tokens: &[TokenWithSpan], n: usize) -> Vec<String> {
 /// (`CREATE POLICY … ON table`, `SHOW search_path`) are left alone.
 fn is_native(tokens: &[TokenWithSpan]) -> bool {
     let w = words(tokens, 8);
+    // connections (docs/connections.md): Postgres has no CONNECTION object
+    if matches!(w.first().map(String::as_str), Some("ALTER" | "DROP" | "REFRESH")) && w.get(1).map(String::as_str) == Some("CONNECTION") {
+        return true;
+    }
     if grants::is_access(&words(tokens, 64)) {
         return true;
     }
@@ -93,6 +97,7 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
                 "MODEL" | "TOOL" | "AGENT" | "SKILL" => true,
                 // AgentSQL Apps (docs/design/18-apps.md); Postgres has neither statement
                 "ENTITY" | "ACTION" | "SURFACE" => true,
+                "CONNECTION" => true,
                 "MEMORY" => s(i + 1) == "SCOPE",
                 // AgentSQL: CREATE POLICY p ON TOOL t …   Postgres RLS: CREATE POLICY p ON table [AS|FOR|TO|USING|WITH …]
                 "POLICY" => match s(i + 3) {
@@ -108,7 +113,7 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
         "RUN" => s(1) == "AGENT",
         "APPROVE" | "DENY" => matches!(s(1), "APPROVAL" | "PLAN"),
         "CANCEL" | "REPLAY" => s(1) == "RUN",
-        "SHOW" => matches!(s(1), "RUNS" | "RUN" | "APPROVALS" | "AGENTS" | "TOOLS" | "POLICIES" | "MODELS" | "SKILLS"),
+        "SHOW" => matches!(s(1), "RUNS" | "RUN" | "APPROVALS" | "AGENTS" | "TOOLS" | "POLICIES" | "MODELS" | "SKILLS" | "CONNECTIONS" | "CONNECTION"),
         "ATTACH" | "DETACH" => s(1) == "SKILL",
         "TEST" => matches!(s(1), "POLICY" | "POLICIES"),
         "PIN" | "UNPIN" | "ACCEPT" => s(1) == "SURFACE",
@@ -506,10 +511,13 @@ impl<'a> P<'a> {
                     Some("ENTITY") => self.create_entity()?,
                     Some("ACTION") => self.create_action()?,
                     Some("SURFACE") => self.create_surface()?,
-                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL, MEMORY SCOPE, ENTITY, ACTION or SURFACE"),
+                    Some("CONNECTION") => self.create_connection()?,
+                    _ => return self.err("MODEL, TOOL, AGENT, POLICY, SKILL, MEMORY SCOPE, ENTITY, ACTION, SURFACE or CONNECTION"),
                 }
             }
             "GRANT" | "REVOKE" => self.grant_or_revoke()?,
+            "ALTER" if matches!(self.p.peek_nth_token(1).token, Token::Word(ref w) if w.value.eq_ignore_ascii_case("CONNECTION")) => self.alter_connection()?,
+            "DROP" | "REFRESH" => self.drop_or_refresh_connection()?,
             "ALTER" => self.alter_access()?,
             "SET" => self.set_security_mode()?,
             "RUN" => self.run_agent()?,
@@ -581,6 +589,62 @@ impl<'a> P<'a> {
         };
         self.end()?;
         Ok(sql)
+    }
+
+    // ------------------------------------------------------------ connections (docs/connections.md)
+
+    /// CREATE CONNECTION name FROM CATALOG [entry] [WITH (…)] | CREATE CONNECTION name URL '…' [WITH (…)]
+    /// The database records the request; Studio or an executor connects (it has the key and the network).
+    fn create_connection(&mut self) -> R<String> {
+        self.expect("CONNECTION")?;
+        let name = self.ident("a connection name")?;
+        let (connector, url) = if self.eat("FROM") {
+            self.expect("CATALOG")?;
+            let entry = if matches!(self.peek(), Token::Word(ref w) if !w.value.eq_ignore_ascii_case("WITH")) { self.ident("a catalog entry")? } else { name.clone() };
+            (Some(entry), None)
+        } else if self.eat("URL") {
+            (None, Some(self.literal("an MCP server URL")?))
+        } else {
+            return self.err("FROM CATALOG or URL '…'");
+        };
+        let o = if self.eat("WITH") { self.options()? } else { Map::new() };
+        let opt = |v: &Option<String>| v.as_deref().map(lit).unwrap_or_else(|| "NULL".into());
+        Ok(format!("SELECT * FROM agentsql.create_connection({}, {}, {}, {})", lit(&name), opt(&connector), opt(&url), jsonb(&Value::Object(o))))
+    }
+
+    /// ALTER CONNECTION name SHARE WITH (agent, …) | SHARE WITH ALL AGENTS (Pingu always has it)
+    fn alter_connection(&mut self) -> R<String> {
+        self.expect("ALTER")?;
+        self.expect("CONNECTION")?;
+        let name = self.ident("a connection name")?;
+        self.expect("SHARE")?;
+        self.expect("WITH")?;
+        if self.eat("ALL") {
+            self.expect("AGENTS")?;
+            return Ok(format!("SELECT agentsql.share_connection({}, NULL) AS shared_with", lit(&name)));
+        }
+        let agents = self.ident_list("an agent name")?;
+        if agents.is_empty() {
+            return Err("Agentgres: SHARE WITH needs at least one agent, or ALL AGENTS".into());
+        }
+        Ok(format!("SELECT agentsql.share_connection({}, ARRAY[{}]::text[]) AS shared_with", lit(&name),
+                   agents.iter().map(|a| lit(a)).collect::<Vec<_>>().join(", ")))
+    }
+
+    /// DROP CONNECTION [IF EXISTS] name | REFRESH CONNECTION name
+    fn drop_or_refresh_connection(&mut self) -> R<String> {
+        let drop = self.eat("DROP");
+        if !drop {
+            self.expect("REFRESH")?;
+        }
+        self.expect("CONNECTION")?;
+        let if_exists = drop && self.eat("IF") && { self.expect("EXISTS")?; true };
+        let name = self.ident("a connection name")?;
+        Ok(if drop {
+            format!("SELECT agentsql.drop_connection({}, {}) AS dropped", lit(&name), if_exists)
+        } else {
+            format!("SELECT * FROM agentsql.refresh_connection({})", lit(&name))
+        })
     }
 
     /// IF NOT EXISTS: the statement does nothing when the tenant already has an object of that name.
@@ -1291,6 +1355,13 @@ impl<'a> P<'a> {
         if self.is("SECURITY") || self.is("CURRENT") {
             return Ok(self.show_access());
         }
+        if self.eat("CONNECTIONS") {
+            return Ok("SELECT * FROM agentsql.show_connections()".into());
+        }
+        if self.eat("CONNECTION") {
+            let name = self.ident("a connection name")?;
+            return Ok(format!("SELECT * FROM agentsql.show_connection({})", lit(&name)));
+        }
         Ok(if self.eat("RUNS") {
             let limit = if self.eat("LIMIT") { self.number("a limit")? } else { json!(20) };
             format!("SELECT * FROM agentsql.v_runs ORDER BY created_at DESC LIMIT {limit}")
@@ -1313,7 +1384,7 @@ impl<'a> P<'a> {
         } else if self.eat("SKILLS") {
             "SELECT name, version, status, tools, description FROM agentsql.skills WHERE tenant_id = agentsql.tenant() AND is_current ORDER BY name".into()
         } else {
-            return self.err("RUNS, RUN, APPROVALS, AGENTS, TOOLS, POLICIES, MODELS or SKILLS");
+            return self.err("RUNS, RUN, APPROVALS, AGENTS, TOOLS, POLICIES, MODELS, SKILLS, CONNECTIONS or CONNECTION");
         })
     }
 }

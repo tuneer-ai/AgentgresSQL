@@ -1,36 +1,29 @@
 ---
 layout: home
+
 hero:
   name: Agentgres
   text: AI agents, built and governed in Postgres
-  tagline: Models, tools, agents and policies are rows you create with SQL. Every step an agent takes is a row a trigger checks against your policies before anything happens. Runs are durable, queryable and replayable, and what worked is remembered.
+  tagline: Define agents, tools and rules with SQL. Every action is checked in the database before it happens, recorded as a row, and survives crashes. Agents learn what works.
   actions:
     - theme: brand
       text: Get started
-      link: /user-guide
+      link: /guide/
     - theme: alt
-      text: Native SQL
-      link: /native-sql
+      text: Cookbook
+      link: /cookbook/
     - theme: alt
       text: GitHub
       link: https://github.com/tuneer-ai/AgentgresSQL
+
 features:
-  - title: Agents are SQL
-    details: CREATE MODEL, CREATE TOOL, CREATE AGENT, CREATE POLICY, RUN AGENT. Through agentsql-proxy any Postgres client speaks them; the functions work everywhere.
-    link: /native-sql
-  - title: Governed by the database
-    details: A policy gate checks every step before it runs. Approvals, budgets, grants and caller rights are enforced in Postgres, not in prompts.
-    link: /sql-reference#policy-expressions
-  - title: Durable and replayable
-    details: Runs and steps are rows. Executors lease work, recover after crashes, and every decision is traceable.
-    link: /recovery
-  - title: Memory that learns
-    details: Plans that worked are reused; a context graph links what agents learned, made and decided, with personal, group and shared memory.
-    link: /memory
-  - title: Pingu
-    details: A general-purpose agent built only from these primitives, with files, Python, the web, memory and apps. Studio tells you when a new version ships.
-    link: /overview#pingu-the-super-agent
-  - title: Studio
-    details: A web console to build agents, chat, approve, and see runs, memory and the context graph. Every form shows the SQL it runs.
-    link: /studio
+  - title: Guide
+    details: What Agentgres is, how to install it, your first agent in ten minutes, Studio, Pingu, and going to production.
+    link: /guide/
+  - title: Cookbook
+    details: "A recipe for each use case: APIs, your apps, files, approvals, budgets, memory, evals, apps over your data, and more."
+    link: /cookbook/
+  - title: Reference
+    details: Every statement and the SQL it becomes, every function, and the details of tools, memory, apps and connections.
+    link: /reference
 ---
