@@ -144,12 +144,12 @@ describe('studio API', () => {
       memory_facts: { scope: 'refund_memory' }, memory_jobs: { scope: 'refund_memory' }, memory_matches: { scope: 'refund_memory' },
       memory_match: { goal: 'Order A-1050 arrived broken', scope: 'refund_memory' }, memory_procedure: { tool: 'issue_refund', context: '{}', scope: 'refund_memory' },
       graph_node: { kind: 'run', ref: run.run_id, depth: '2' }, graph_search: { q: 'refund' }, template: { file: 'refund.json' }, web_search_status: { agent: 'refund_agent' }, eval_cases: { dataset: 'refund_golden' }, eval_runs: { eval: 'refund_accuracy' }, eval_results: { id: evalRun ?? '00000000-0000-0000-0000-000000000000' },
-      surface: { name: 'no_such_surface' }, surface_versions: { name: 'no_such_surface' },
+      surface: { name: 'no_such_surface' }, surface_versions: { name: 'no_such_surface' }, connection: { name: 'no_such_connection' },
     };
     const failed: string[] = [];
     for (const name of Object.keys(QUERIES)) {
       const r = await call('GET', `/api/q/${name}?${new URLSearchParams(args[name] ?? {})}`);
-      if (r.status !== 200 && !((name === 'template' || name === 'thread' || name === 'surface') && r.status === 404)) failed.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+      if (r.status !== 200 && !((name === 'template' || name === 'thread' || name === 'surface' || name === 'connection') && r.status === 404)) failed.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
     }
     expect(failed).toEqual([]);
     expect((await q('memory_plan', { id: plan.plan_id })).provenance.length).toBeGreaterThan(0);

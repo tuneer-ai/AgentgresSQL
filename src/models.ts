@@ -236,7 +236,7 @@ export function systemPrompt(ctx: RunContext): string {
   // instructions don't say who it is answers "who are you?" as its model ("I'm <model>, made by <vendor>")
   if (ctx.agent.name) s += `\n\nWho you are: you are Pingu, the assistant in Agentgres, working here as the "${ctx.agent.name}" agent. If asked who you are, say you are Pingu and what you can do here, from these instructions. Never introduce yourself as the underlying AI model or the company that made it; if asked which model runs you, you may say.`;
   // services connected on the Connections page: say which, so a request about one of them reaches for its tools
-  const services = [...new Set(ctx.tools.filter((t) => t.kind === 'mcp' && /^[a-z][a-z0-9_]*__/.test(t.name) && (t as any).target?.server)
+  const services = [...new Set((ctx.tools ?? []).filter((t) => t.kind === 'mcp' && /^[a-z][a-z0-9_]*__/.test(t.name) && (t as any).target?.server)
     .map((t) => String((t as any).target.server)))].sort();
   if (services.length) s += `\n\nConnected services: ${services.join(', ')}. Their tools are named <service>__<tool> (e.g. ${services[0]}__…)${ctx.toolSearch ? '; if one you need isn\'t listed, find it with search_tools' : ''}. Use them when the person asks about something kept in one of these services.`;
   const ts = ctx.toolSearch;
