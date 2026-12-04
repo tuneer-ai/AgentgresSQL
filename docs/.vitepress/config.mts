@@ -28,6 +28,16 @@ const guide = [
     { text: 'Troubleshooting', link: '/guide/troubleshooting' },
   ] },
 ];
+const features = [{ text: 'Features in depth', items: [
+  { text: 'Overview', link: '/features/' },
+  { text: 'Policies and approvals', link: '/features/policies' },
+  { text: 'Memory', link: '/features/memory' },
+  { text: 'Facts and the context graph', link: '/features/context-graph' },
+  { text: 'Evals', link: '/features/evals' },
+  { text: 'Connections', link: '/features/connections' },
+  { text: 'Skills', link: '/features/skills' },
+  { text: 'Apps', link: '/features/apps' },
+] }];
 const r = (text: string, page: string) => ({ text, link: `/cookbook/${page}` });
 const cookbook = [
   { text: 'Overview', items: [r('All recipes', '')] },
@@ -109,11 +119,13 @@ export default defineConfig({
     logo: '/favicon.svg',
     nav: [
       { text: 'Guide', link: '/guide/', activeMatch: '^/guide/' },
+      { text: 'Features', link: '/features/', activeMatch: '^/features/' },
       { text: 'Cookbook', link: '/cookbook/', activeMatch: '^/cookbook/' },
       { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|native-sql-catalog|sql-reference|tools|connections|conversations|memory|apps|recovery|studio|migrations)' },
     ],
     sidebar: {
       '/guide/': guide,
+      '/features/': features,
       '/cookbook/': cookbook,
       '/': reference,
     },

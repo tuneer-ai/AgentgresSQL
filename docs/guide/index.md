@@ -38,4 +38,5 @@ On a PostgreSQL database, the most widely used open-source database (or on a sma
 1. [The ideas behind Agentgres](why.md): why it's built this way, in plain words.
 2. [Words used in these docs](glossary.md).
 3. [Install and run](install.md), then [choose how to start](start.md).
-4. The [cookbook](../cookbook/index.md): a recipe for each thing you might want to do.
+4. [Features in depth](../features/index.md): each part of Agentgres explained, with screenshots.
+5. The [cookbook](../cookbook/index.md): a recipe for each thing you might want to do.
