@@ -18,7 +18,7 @@ function useReducedMotion() {
 /** Each state animates (done once, the others in a loop); `animate` false, or reduced motion, shows a still. */
 export function Mascot({ state, size = 32, animate = true }: { state: MascotState; size?: number; animate?: boolean }) {
   const reduced = useReducedMotion();
-  const style = { width: size, height: size, borderRadius: Math.round(size * 0.3) };
+  const style = { width: size, height: size };
   return <span className={`mascot ${state}`} style={style} title={LABEL[state]} role="img" aria-label={LABEL[state]}>
     <img key={state} src={url(animate && !reduced ? `${state}.webp` : `${state}-still.webp`)} alt="" decoding="async" />
   </span>;
