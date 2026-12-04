@@ -10,6 +10,7 @@ Each page explains one part of Agentgres in plain words: **what** it is, **why**
 | [Evals](evals.md) | Tests for agents: example requests, run safely and scored, so a worse version can't go live |
 | [Connections](connections.md) | Notion, GitHub, Linear, Jira, Stripe and more, signed in once, with every action still checked |
 | [Skills](skills.md) | Written procedures agents open only when a task calls for them |
+| [Parallel work and scale](parallel-work.md) | Actions in one turn run together, sub-agents run on any machine, and every piece is still checked by your rules |
 | [Apps](apps.md) | Records, actions and screens shared by people and agents, with per-person access |
 
 New here? Start with [the ideas behind Agentgres](../guide/why.md).

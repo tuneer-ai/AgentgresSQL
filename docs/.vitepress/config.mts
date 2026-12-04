@@ -37,6 +37,7 @@ const features = [{ text: 'Features in depth', items: [
   { text: 'Connections', link: '/features/connections' },
   { text: 'Skills', link: '/features/skills' },
   { text: 'Apps', link: '/features/apps' },
+  { text: 'Parallel work and scale', link: '/features/parallel-work' },
 ] }];
 const r = (text: string, page: string) => ({ text, link: `/cookbook/${page}` });
 const cookbook = [
