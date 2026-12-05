@@ -70,8 +70,8 @@ async function copy() {
     <!-- hero -->
     <section class="hero wrap">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="dot" /> Open source · runs in the Postgres you already have</p>
-        <h1>The open agent runtime that <span class="grad">breaks down silos</span>.</h1>
+        <p class="eyebrow"><span class="dot" /> Open source · control plane + runtime · in your Postgres</p>
+        <h1>The open agent platform that <span class="grad">breaks down silos</span>.</h1>
         <p class="lede">
           Most agent stacks are silos: a framework, a vector store, a workflow engine and a rules service, each with its
           own copy of your data, and agents that start from zero every time. Agentgres runs it all in the Postgres you
@@ -108,7 +108,7 @@ async function copy() {
     <!-- the loop -->
     <section class="wrap band">
       <h2>One loop, and all of it in the database</h2>
-      <p class="sub">Frameworks keep agents in memory and hope the process lives. Agentgres puts every turn of the loop where your data already is.</p>
+      <p class="sub">Postgres is the control plane: it holds the rules, the state and the memory. Executors on any machine are the runtime: they do the work, but only the steps the database allows.</p>
       <ol class="loop">
         <li v-for="(s, i) in loop" :key="s.k">
           <span class="n">{{ i + 1 }}</span>
