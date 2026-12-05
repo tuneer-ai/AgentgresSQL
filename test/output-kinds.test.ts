@@ -14,11 +14,11 @@ afterAll(async () => { await c?.close(); });
 async function pythonCalls(c: AgentSQL, codes: string[], timeout = 180000) {
   const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
     const done = s.steps.filter((x: any) => x.tool === 'run_python');
-    return done.length < codes.length ? { toolCalls: [{ name: 'run_python', args: { code: codes[done.length] } }] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+    return done.length < codes.length ? { toolCalls: [{ name: 'run_python', args: { code: codes[done.length] } }] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.message })) } };
   } } as any);
   const ex = new Executor({ db: c.db, id: 'x', model });
   const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'make files'); await ex.runUntilIdle(timeout); await ex.stop();
-  const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
+  const out = JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer);
   const files = Object.fromEntries((await c.sql(`SELECT path, content, encoding FROM workspace.files WHERE root_run_id = $1`, [th])).rows.map((r: any) => [r.path, r]));
   return { out, files };
 }

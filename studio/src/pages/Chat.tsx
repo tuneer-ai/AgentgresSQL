@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
+import { ArrowRight, ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
@@ -304,7 +304,8 @@ export function Thread({ id }: { id: string }) {
           {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && !childRuns.has(m.run_id)
             && !live.includes(m.run_id) && <><RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} /><RunSurfaces runId={m.run_id} /></>}
           {!(question && m.role !== 'user' && m.run_id === question.run_id && m.content?.trim() === question.question?.trim())
-            && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file} />}
+            && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file}
+              onNext={(t) => void act(() => api.a('send_message', { thread_id: id, text: t }))} />}
         </div>)}
         {live.map((r) => <div key={r}>
           {agentName && <TurnHead agent={agentName} state={mascotState(r)} />}
@@ -346,7 +347,8 @@ export function Thread({ id }: { id: string }) {
 /** stored: a large file whose bytes are in the file store; content is then only its preview (text) or empty */
 type RunFile = { path: string; content: string; bytes: number; truncated?: boolean; encoding?: string; stored?: boolean; workspace?: string };
 
-function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null }) {
+function Message({ m, last, onRetry, onOpen, open, onNext }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null;
+  onNext?: (text: string) => void }) {
   if (m.role === 'user') {
     const att = String(m.content ?? '').match(ATTACHED);
     const text = att ? String(m.content).replace(ATTACHED, '') : m.content;
@@ -360,13 +362,21 @@ function Message({ m, last, onRetry, onOpen, open }: { m: any; last?: boolean; o
   return <div className="msg agent">
     {m.meta?.kind === 'question' && <div className="who"><Badge kind="info"><HelpCircle size={11} />question</Badge></div>}
     <Markdown className="text answer" text={m.content ?? ''} />
-    {m.meta?.output && Object.keys(m.meta.output).length > 1 && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
+    {m.meta?.output && Object.keys(m.meta.output).some((k) => k !== 'answer' && k !== 'next_steps') && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
     {m.run_id && <RunFiles runId={m.run_id} answer={m.content ?? ''} onOpen={onOpen} open={open} />}
+    {last && onNext && <NextSteps steps={m.meta?.output?.next_steps} onPick={onNext} />}
     {m.run_id && <MsgActions m={m} last={last} onRetry={onRetry} />}
   </div>;
 }
 
 /** Copy, 👍/👎 (recorded as the run's outcome), ask again, and open the run. */
+/** What the agent suggests doing next: each button sends that request. Shown under the latest answer only. */
+function NextSteps({ steps, onPick }: { steps?: unknown; onPick: (text: string) => void }) {
+  const list = Array.isArray(steps) ? steps.filter((s): s is string => typeof s === 'string' && s.trim() !== '').slice(0, 3) : [];
+  if (!list.length) return null;
+  return <div className="next-steps">{list.map((s) => <button key={s} className="next-step" onClick={() => onPick(s)}><ArrowRight size={13} />{s}</button>)}</div>;
+}
+
 function MsgActions({ m, last, onRetry }: { m: any; last?: boolean; onRetry: () => void }) {
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<boolean | null>(null);

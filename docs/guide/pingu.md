@@ -21,6 +21,12 @@ Every agent in your workspace introduces itself as Pingu; the agent's own name i
 | Build apps | Screens and records over your data, with the build-app skill. See [Let Pingu build an app](../cookbook/let-pingu-build-an-app.md) |
 | Reuse its own work | Writes a tool, skill or agent when a task will recur, for every agent to reuse |
 
+## How it works
+
+- **The fastest path to a good result.** Pingu answers directly when it can, uses what's already in the conversation, its files and memory before looking things up, and makes independent calls together. It does a whole job in one Python run rather than many, and edits files in place. It doesn't add drafts or copies nobody asked for, and it stops as soon as the request is met.
+- **One review pass.** Before answering with something it made (a document, a file, an analysis, code, an app), Pingu checks it once against the request: it does what was asked, the facts and numbers are right, nothing is missing. It fixes what it finds in place, then answers. Quick answers skip the review.
+- **Next steps.** Every answer ends with one to three suggestions for what to do next, such as "Turn this into a 10-slide deck". In Studio they appear as buttons under the latest answer; click one to send it.
+
 ## Its limits
 
 Policies keep it safe by default: web fetches only reach public addresses, searches return at most 10 results, files it writes are capped, personal data and secrets stay out of memory, and a task costs at most $2. A conversation's files can total 10 GB (larger files go to the file store: a folder or S3).

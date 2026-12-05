@@ -135,7 +135,7 @@ function MapProgress({ items: all }: { items: any[] }) {
   const done = its.filter((x) => ITEM_DONE.includes(x.status)).length;
   const bad = its.filter((x) => x.status !== 'committed' && ITEM_DONE.includes(x.status)).length;
   return <span className="muted small row" style={{ gap: 6 }}>
-    <span style={{ display: 'inline-block', width: 80, height: 6, borderRadius: 3, background: 'var(--line)', overflow: 'hidden' }}>
+    <span style={{ display: 'inline-block', width: 80, height: 6, borderRadius: 3, background: 'var(--border-2)', overflow: 'hidden' }}>
       <span style={{ display: 'block', height: '100%', width: `${its.length ? (100 * done) / its.length : 0}%`, background: 'var(--accent)' }} /></span>
     <span style={{ whiteSpace: 'nowrap' }}>{done} of {its.length} items{bad ? ` · ${bad} not done` : ''}</span></span>;
 }

@@ -15,11 +15,11 @@ afterAll(async () => { await c?.close(); });
 const run = async (calls: any[]) => {
   const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
     const done = s.steps.filter((x: any) => ['run_python', 'read_file', 'list_files', 'edit_file'].includes(x.tool));
-    return done.length < calls.length ? { toolCalls: [calls[done.length]] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+    return done.length < calls.length ? { toolCalls: [calls[done.length]] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.message })) } };
   } } as any);
   const ex = new Executor({ db: c.db, id: 'x', model });
   const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'make files'); await ex.runUntilIdle(); await ex.stop();
-  return { th, out: (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer };
+  return { th, out: JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer) };
 };
 
 describe('PDF, Excel and other binary files', () => {

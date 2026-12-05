@@ -15,11 +15,11 @@ afterAll(async () => { await c?.close(); });
 const turn = async (th: string, calls: any[], fetchImpl?: typeof fetch) => {
   const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
     const done = s.steps.filter((x: any) => calls.some((k) => k.name === x.tool));
-    return done.length < calls.length ? { toolCalls: [calls[done.length]] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.error?.message ?? x.message }) } };
+    return done.length < calls.length ? { toolCalls: [calls[done.length]] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.error?.message ?? x.message })) } };
   } } as any);
   const ex = new Executor({ db: c.db, id: 'x', model, ...(fetchImpl ? { adapters: { http: new HttpToolAdapter(fetchImpl) } } : {}) } as any);
   await c.sendMessage(th, 'go'); await ex.runUntilIdle(); await ex.stop();
-  return (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1`, [th])).rows[0].output.answer;
+  return JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1`, [th])).rows[0].output.answer);
 };
 
 describe('data by reference', () => {
