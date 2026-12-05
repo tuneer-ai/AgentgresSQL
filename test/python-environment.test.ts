@@ -95,11 +95,11 @@ describe.skipIf(!online)('a task\'s environment', () => {
     ];
     const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
       const done = s.steps.filter((x: any) => x.tool === 'run_python');
-      return done.length < calls.length ? { toolCalls: [{ name: 'run_python', args: calls[done.length] }] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+      return done.length < calls.length ? { toolCalls: [{ name: 'run_python', args: calls[done.length] }] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.message })) } };
     } } as any);
     const ex = new Executor({ db: c.db, id: 'x', model });
     const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'tables'); await ex.runUntilIdle(300000); await ex.stop();
-    const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
+    const out = JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer);
     expect(out[0].environment).toEqual({ packages: ['tabulate', 'markdown'], installed: { requested: ['tabulate', 'markdown'] },
       not_installed: { psycopg2: expect.stringMatching(/no pure-Python wheel/) } });
     expect(out[1].value).toBe('| Region   |   Sales |\n|----------|---------|\n| West     |      12 |');
@@ -121,11 +121,11 @@ describe.skipIf(!online)('a task\'s environment', () => {
     ];
     const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
       const done = s.steps.filter((x: any) => x.tool === 'run_python');
-      return done.length < calls.length ? { toolCalls: [{ name: 'run_python', args: calls[done.length] }] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+      return done.length < calls.length ? { toolCalls: [{ name: 'run_python', args: calls[done.length] }] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.message })) } };
     } } as any);
     const ex = new Executor({ db: c.db, id: 'x', model });
     await c.sendMessage(th, 'Summarize the attached brief as a table (use tabulate)'); await ex.runUntilIdle(300000); await ex.stop();
-    const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
+    const out = JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer);
     expect(out[0].value).toEqual(['pypdf', 'tabulate']);
     expect(out[0].environment.installed).toEqual({ 'use case': expect.arrayContaining(['pypdf', 'tabulate']) });
     expect(out[1].value).toEqual(['openpyxl', 42]);

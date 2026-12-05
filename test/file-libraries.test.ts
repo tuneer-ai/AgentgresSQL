@@ -50,7 +50,7 @@ describe('the file libraries', () => {
   it('a library the tenant disallowed: the code is told which and why', async () => {
     await c.sql(`SELECT agentsql.disallow_python_package('pypdf')`);
     try {
-      const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => s.last('run_python') ? { final: { answer: s.last('run_python') } }
+      const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => s.last('run_python') ? { final: { answer: JSON.stringify(s.last('run_python')) } }
         : { toolCalls: [{ name: 'run_python', args: { code: 'import pypdf\n1' } }] } } as any);
       const ex = new Executor({ db: c.db, id: 'x', model });
       const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'read a pdf'); await ex.runUntilIdle(120000); await ex.stop();
@@ -90,11 +90,11 @@ describe.skipIf(!online)('Pingu works with Word, PowerPoint, Excel and PDF files
     ].map((lines) => ({ name: 'run_python', args: { code: lines.join('\n') } }));
     const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
       const done = s.steps.filter((x: any) => x.tool === 'run_python');
-      return done.length < calls.length ? { toolCalls: [calls[done.length]] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+      return done.length < calls.length ? { toolCalls: [calls[done.length]] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.message })) } };
     } } as any);
     const ex = new Executor({ db: c.db, id: 'x', model });
     const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'make files'); await ex.runUntilIdle(540000); await ex.stop();
-    const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
+    const out = JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer);
     expect(out[0].value).toEqual(['Plan', 'Ship in May.']);
     expect(out[0].environment.installed).toEqual({ 'imported by the code': ['python-docx'] });   // installed before the code ran
     expect(out[1].value).toEqual(['Q3', 'Up 4%']);
@@ -115,10 +115,10 @@ describe.skipIf(!online)('Pingu works with Word, PowerPoint, Excel and PDF files
       "filekit.save_pptx('slides/md.pptx', '# One\\n- a\\n---\\n# Two\\n- b')",
       "d = docx.Document('docs/plan.docx'); p = pptx.Presentation('slides/deck.pptx')",
       "[[x.text for x in d.paragraphs if x.text], len(d.tables), len(p.slides), [sh.has_chart for sh in p.slides[2].shapes].count(True), p.slides[2].notes_slide.notes_text_frame.text, len(pptx.Presentation('slides/md.pptx').slides)]"].join('\n');
-    const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => s.last('run_python') ? { final: { answer: s.last('run_python') } } : { toolCalls: [{ name: 'run_python', args: { code } }] } } as any);
+    const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => s.last('run_python') ? { final: { answer: JSON.stringify(s.last('run_python')) } } : { toolCalls: [{ name: 'run_python', args: { code } }] } } as any);
     const ex = new Executor({ db: c.db, id: 'x', model });
     const th = await c.startThread(SUPER_AGENT); await c.sendMessage(th, 'make a doc and a deck'); await ex.runUntilIdle(300000); await ex.stop();
-    const out = (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer;
+    const out = JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1`, [th])).rows[0].output.answer);
     expect(out.result?.value, JSON.stringify(out).slice(0, 800)).toEqual([['Q3 plan', 'Plan', 'We ship in May.', 'one'], 1, 4, 1, 'Say it', 2]);
   }, 400000);
 });

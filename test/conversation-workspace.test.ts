@@ -19,7 +19,7 @@ describe('a conversation\'s workspace', () => {
       if (last.startsWith('make') && !s.last('write_file')) return { toolCalls: [{ name: 'write_file', args: { path: 'dashboard.html', content: '<h1>v1</h1>' } }] };
       if (last.startsWith('edit') && !s.last('edit_file')) return { toolCalls: [{ name: 'edit_file', args: { path: 'dashboard.html', old_text: 'v1', new_text: 'v2' } }] };
       if (last.startsWith('list') && !s.last('list_files')) return { toolCalls: [{ name: 'list_files', args: {} }] };
-      return { final: { answer: s.last('list_files')?.result?.map((f: any) => f.path) ?? s.last('edit_file')?.status ?? 'written' } };
+      return { final: { answer: s.last('list_files')?.result?.map((f: any) => f.path).join(', ') ?? s.last('edit_file')?.status ?? 'written' } };
     } } as any) });
     const say = async (th: string, text: string) => { await c.sendMessage(th, text); await ex.runUntilIdle();
       return (await c.sql(`SELECT run_id, output FROM agentsql.runs WHERE thread_id = $1 AND parent_run_id IS NULL ORDER BY created_at DESC LIMIT 1`, [th])).rows[0]; };
@@ -32,11 +32,29 @@ describe('a conversation\'s workspace', () => {
       { path: 'outputs/dashboard-2.html', content: '<h1>v2</h1>' }, { path: 'outputs/dashboard.html', content: '<h1>v1</h1>' }]);
     // another conversation starts empty
     const other = await c.startThread(SUPER_AGENT);
-    expect((await say(other, 'list files')).output).toEqual({ answer: [] });
+    expect((await say(other, 'list files')).output).toEqual({ answer: '' });
     // Studio: each message shows the file it made: the first its dashboard, the second the edited copy
     const files = async (run: string) => (await QUERIES.run_files({ id: run }, { client: c, opts: {} } as any)).map((f: any) => f.path);
     expect(await files(second.run_id)).toEqual(['outputs/dashboard-2.html']);
     expect(await files(first.run_id)).toEqual(['outputs/dashboard.html']);
+    await c.close();
+  }, 120000);
+});
+
+describe("Pingu's next steps", () => {
+  it('ends with next steps, kept with the answer for Studio to show as buttons', async () => {
+    const c = await AgentSQL.open('pglite'); await c.createModel('scripted', 'scripted');
+    await setupSuper(c, { model: 'scripted' });
+    const ex = new Executor({ db: c.db, id: 'x', model: new ScriptedModel({ [SUPER_AGENT]: () =>
+      ({ final: { answer: 'Done.', next_steps: ['Turn this into slides', 'Add last quarter'] } }) } as any) });
+    const th = await c.startThread(SUPER_AGENT);
+    await c.sendMessage(th, 'summarize it'); await ex.runUntilIdle(); await ex.stop();
+    const m = (await c.sql(`SELECT content, meta FROM agentsql.messages WHERE thread_id = $1 AND role = 'agent' ORDER BY seq DESC LIMIT 1`, [th])).rows[0];
+    expect(m.content).toBe('Done.');   // the answer is the message; the next steps ride along
+    expect(m.meta.output.next_steps).toEqual(['Turn this into slides', 'Add last quarter']);
+    // and the final_answer tool tells the model about them
+    const schema = (await c.sql(`SELECT output_schema FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].output_schema;
+    expect(schema.properties.next_steps).toMatchObject({ type: 'array', items: { type: 'string' } });
     await c.close();
   }, 120000);
 });

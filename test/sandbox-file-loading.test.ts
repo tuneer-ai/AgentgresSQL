@@ -14,11 +14,11 @@ afterAll(async () => { await c?.close(); });
 async function run(th: string, codes: string[]) {
   const model = new ScriptedModel({ [SUPER_AGENT]: (s: any) => {
     const done = s.steps.filter((x: any) => x.tool === 'run_python');
-    return done.length < codes.length ? { toolCalls: [{ name: 'run_python', args: { code: codes[done.length] } }] } : { final: { answer: done.map((x: any) => x.result ?? { error: x.message }) } };
+    return done.length < codes.length ? { toolCalls: [{ name: 'run_python', args: { code: codes[done.length] } }] } : { final: { answer: JSON.stringify(done.map((x: any) => x.result ?? { error: x.message })) } };
   } } as any);
   const ex = new Executor({ db: c.db, id: 'x', model });
   await c.sendMessage(th, 'check the numbers'); await ex.runUntilIdle(240000); await ex.stop();
-  return (await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1`, [th])).rows[0].output.answer;
+  return JSON.parse((await c.sql(`SELECT output FROM agentsql.runs WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1`, [th])).rows[0].output.answer);
 }
 
 describe('the files the sandbox gets', () => {
