@@ -307,9 +307,13 @@ export const REMEMBERED_NOTE = 'The remembered plan is from an earlier run: its 
   + '(write a file before you edit it) and fill in each "…" for this task.';
 
 /** One remembered argument: where its value came from (the request, an earlier result, or a literal). */
+/** A value that named something of the earlier run: a file in its workspace (outputs/docs/document-2.md) or an id. A
+ *  remembered read_file(path = "outputs/…") sent a new conversation looking for a file that was never in it. */
+const RUN_SPECIFIC = /^(?:[\w.-]+\/)+[\w .-]+\.\w{1,5}$|^[\w .-]+\.(?:md|txt|csv|tsv|json|xlsx?|docx?|pptx?|pdf|html?|png|jpe?g|gif|svg|ipynb)$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function argText(name: string, src: any, tool?: string, view?: PlanView): string {
   if (!src || typeof src !== 'object') return name;
-  if ('value' in src && view && tool && (view.writes(tool) || JSON.stringify(src.value).length > 60)) return `${name} = …`;
+  if ('value' in src && view && tool && (view.writes(tool) || JSON.stringify(src.value).length > 60
+    || (typeof src.value === 'string' && !/^https?:/i.test(src.value) && RUN_SPECIFIC.test(src.value.trim())))) return `${name} = …`;
   if ('value' in src) return `${name} = ${JSON.stringify(src.value)}`;
   if (src.from === 'input') return `${name} ← request`;
   if (src.path) return `${name} ← ${src.tool} ${src.path}`;
@@ -512,7 +516,8 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
     + 'that mention it. Then the relations between them that the passages state plainly (owns, depends on, located in, part of, replaces, '
     + 'supplies, uses), each with the label it comes from and your confidence (0.3 to 0.9). Leave out: private individuals and anything '
     + 'personal about anyone (health, money, family, contact details), secrets and credentials, guesses, and generic words (data, report, task). '
-    + 'Use names as the passages write them. Nothing worth keeping is a fine answer. '
+    + 'Use names as the passages write them, but never a file\'s path or file name (outputs/…, report.pdf): files belong to one conversation, so name '
+    + 'what a file is about instead. Nothing worth keeping is a fine answer. '
     + 'Answer with JSON only: {"entities": [{"name": "...", "type": "service", "sources": ["S3"]}], '
     + '"relations": [{"subject": "...", "relation": "depends on", "object": "...", "source": "S3", "confidence": 0.7}]}.',
   same_entity: 'You are keeping a knowledge graph tidy. Two names were recorded separately, and their meanings are close. Decide whether they '

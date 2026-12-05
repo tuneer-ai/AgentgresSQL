@@ -119,4 +119,22 @@ describe('Anthropic provider', () => {
     expect(text).not.toContain('housing_dashboard_researcher');
     expect(text).not.toContain('notes/sources.md');
   });
+
+  it('hides the files and ids an earlier run read: a new conversation doesn\'t have them', () => {
+    const t = (name: string, side_effect: string) => ({ name, kind: 'sql', side_effect, description: name, params_schema: { type: 'object', properties: {} } });
+    const plan = { version: 2, nodes: [
+      { group: 1, tool: 'list_files', args: {} },
+      { group: 2, tool: 'read_file', args: { path: { value: 'outputs/docs/document-2-2.md' } } },
+      { group: 3, tool: 'read_chat', args: { thread_id: { value: '0f8c1e2a-3b4c-4d5e-8f60-718293a4b5c6' } } },
+      { group: 4, tool: 'web_fetch', args: { url: { value: 'https://example.com/report.pdf' } } },
+      { group: 5, kind: 'answer', fields: {} }] };
+    const msgs = buildMessages({
+      run: { input: 'Summarize the PRD' } as any, agent: { options: {} } as any, steps: [], model: null,
+      tools: [t('list_files', 'read'), t('read_file', 'read'), t('read_chat', 'read'), t('web_fetch', 'read')] as any,
+      plan: { plan_id: 'p', source: 'identical', plan, gherkin: '', score: 0.9 },
+    });
+    const text = msgs[0].content[0].text;
+    expect(text).toContain('2. read_file(path = …)\n3. read_chat(thread_id = …)\n4. web_fetch(url = "https://example.com/report.pdf")');
+    expect(text).not.toContain('document-2-2');
+  });
 });

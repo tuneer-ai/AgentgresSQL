@@ -114,11 +114,13 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     ], (m) => {
       seen = m;
       return { entities: [{ name: 'Checkout API', type: 'service', sources: ['goal', 'S1', 'F1'] }, { name: 'Inventory Service', sources: ['F1'] },
-                          { name: 'jane.doe@example.com', sources: ['F1'] }, { name: 'Orders DB', sources: ['F9'] }],
+                          { name: 'jane.doe@example.com', sources: ['F1'] }, { name: 'Orders DB', sources: ['F9'] },
+                          { name: 'outputs/notes/checkout.md', type: 'document', sources: ['F1'] }],
                relations: [{ subject: 'Checkout API', relation: 'depends on', object: 'Inventory Service', source: 'F1', confidence: 0.8 },
                            { subject: 'Checkout API', relation: 'stores data in', object: 'Orders DB', source: 'F1' },
                            { subject: 'Checkout API', relation: 'about', object: 'Orders DB', source: 'F1' },
                            { subject: 'Checkout API', relation: 'contact', object: 'jane.doe@example.com', source: 'F1' },
+                           { subject: 'Checkout API', relation: 'described in', object: 'outputs/notes/checkout.md', source: 'F1' },
                            { subject: 'Checkout API', relation: 'owner', object: 'Retail team', source: 'S1', confidence: 1 }] };
     });
     expect(run.status).toBe('succeeded');
@@ -128,7 +130,7 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     expect(seen).toMatch(/\[F1\] the file outputs\/notes\/checkout\.md:\nThe Checkout API calls/);
     expect(seen).toMatch(/\[answer\] done/);
     const job = (await rows(`SELECT status, found FROM memory.graph_extractions WHERE run_id = $1`, [run.run_id]))[0];
-    expect(job).toEqual({ status: 'done', found: { entities: 3, relations: 3, mentions: 6, skipped: 3 } });
+    expect(job).toEqual({ status: 'done', found: { entities: 3, relations: 3, mentions: 6, skipped: 5 } });
     const rels = await rows(`SELECT a.name AS s, e.rel, b.name AS o, e.confidence::float8 AS conf, e.props->>'source' AS src FROM memory.edges e
       JOIN memory.nodes a ON a.node_id = e.src JOIN memory.nodes b ON b.node_id = e.dst
       WHERE e.props->>'method' = 'extraction' AND e.rel <> 'mentions' ORDER BY e.rel`);
@@ -138,6 +140,10 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
       { s: 'Checkout API', rel: 'stores_data_in', o: 'Orders DB', conf: 0.7, src: 'F1' },
     ]);
     expect((await rows(`SELECT count(*)::int AS n FROM memory.nodes WHERE name ILIKE '%jane%'`))[0].n).toBe(0);
+    // a file's path is one conversation's, not a thing the organization has: never an entity, never shown to another conversation
+    expect((await rows(`SELECT count(*)::int AS n FROM memory.nodes WHERE kind = 'entity' AND name ILIKE '%checkout.md%'`))[0].n).toBe(0);
+    expect((await rows(`SELECT memory.is_file_name('outputs/docs/document-2-2.md') AS a, memory.is_file_name('report.pdf') AS b,
+      memory.is_file_name('Checkout API') AS c, memory.is_file_name('Node.js') AS d`))[0]).toEqual({ a: true, b: true, c: false, d: false });
     const mentions = await rows(`SELECT s.kind, b.name FROM memory.edges e JOIN memory.nodes s ON s.node_id = e.src JOIN memory.nodes b ON b.node_id = e.dst
       WHERE e.rel = 'mentions' AND b.name = 'Checkout API' ORDER BY s.kind`);
     expect(mentions.map((m: any) => m.kind)).toEqual(['file', 'run', 'step']);
