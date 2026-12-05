@@ -112,13 +112,14 @@ export class GraphExtractionWorker {
 }
 
 /** The model's proposals, from the first JSON object in its answer; nothing when there is none. */
-export function parseProposals(text: string): { entities: unknown[]; relations: unknown[] } {
+export function parseProposals(text: string): { entities: unknown[]; relations: unknown[]; facts: unknown[] } {
   const m = text.match(/\{[\s\S]*\}/);
   if (m) {
     try {
       const j = JSON.parse(m[0]);
-      return { entities: Array.isArray(j.entities) ? j.entities : [], relations: Array.isArray(j.relations) ? j.relations : [] };
+      return { entities: Array.isArray(j.entities) ? j.entities : [], relations: Array.isArray(j.relations) ? j.relations : [],
+               facts: Array.isArray(j.facts) ? j.facts : [] };
     } catch { /* below */ }
   }
-  return { entities: [], relations: [] };
+  return { entities: [], relations: [], facts: [] };
 }

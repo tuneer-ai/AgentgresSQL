@@ -895,7 +895,8 @@ $$;
 CREATE OR REPLACE FUNCTION memory.apply_graph_extraction(p_id uuid, p_worker text, p jsonb, p_cost numeric DEFAULT 0) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE j memory.graph_extractions; e jsonb; x jsonb; nm text; ent uuid; a uuid; b uuid; lbl text; srcn uuid; v_rel text; conf numeric; who text;
-  stp uuid; ents int := 0; rels int := 0; skipped int := 0; mentions int := 0; tag jsonb;
+  stp uuid; ents int := 0; rels int := 0; skipped int := 0; mentions int := 0; tag jsonb; nfacts int := 0; rn agentsql.runs;
+  subj text; pred text; val text; ag agentsql.agents;
   reserved text[] := memory.structural_rels() || ARRAY['same_as'];
 BEGIN
   PERFORM agentsql.require_unasserted('apply_graph_extraction');
@@ -947,9 +948,46 @@ BEGIN
       PERFORM memory.gedge(j.tenant_id, srcn, 'mentions', b, j.run_id, stp, tag || jsonb_build_object('source', lbl), 0.7, NULL, who);
     END IF;
   END LOOP;
+  -- Facts the person stated in this message (mid-conversation memory): what they said about themselves (subject "me") or
+  -- about their work, saved as their own facts, as if the agent had called remember or remember_about_user. Only from
+  -- the person's own words (the message, or their answer to ask_user), never from what tools returned or the agent
+  -- wrote; not a fact the run already saved, nor one the person asked to forget in it. Agent option fact_extraction
+  -- false turns this off.
+  SELECT * INTO rn FROM agentsql.runs WHERE run_id = j.run_id;
+  SELECT * INTO ag FROM agentsql.agents WHERE tenant_id = rn.tenant_id AND name = rn.agent_name AND is_current;
+  IF j.scope IS NOT NULL AND who IS NOT NULL AND coalesce((ag.options->>'fact_extraction')::boolean, true) THEN
+    FOR x IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'facts') = 'array' THEN p->'facts' ELSE '[]' END) LIMIT 10 LOOP
+      subj := btrim(coalesce(x->>'subject', '')); pred := btrim(coalesce(x->>'predicate', ''));
+      val := btrim(CASE WHEN jsonb_typeof(x->'value') = 'string' THEN x->>'value' ELSE coalesce((x->'value')::text, '') END);
+      IF lower(subj) IN ('i', 'me', 'myself', 'the person', 'the user', 'user') THEN subj := 'me'; END IF;
+      lbl := x->>'source'; stp := NULL;
+      IF lbl ~ '^S\d+$' THEN
+        SELECT st.step_id INTO stp FROM agentsql.steps st WHERE st.run_id = j.run_id AND st.seq = substr(lbl, 2)::int
+           AND (st.kind = 'message' OR st.tool_name = 'ask_user') LIMIT 1;
+      END IF;
+      IF NOT (lbl = 'goal' OR stp IS NOT NULL)
+         OR length(subj) NOT BETWEEN 2 AND 120 OR memory.entity_key(pred) = '' OR length(pred) > 60 OR val = '' OR length(val) > 500
+         OR memory.is_file_name(subj) OR memory.is_file_name(val)
+         OR agentsql.contains_pii(subj || ' ' || val) OR agentsql.contains_secret(subj || ' ' || val)
+         -- already saved in this run, or forgotten in it
+         OR EXISTS (SELECT 1 FROM memory.facts f WHERE f.tenant_id = j.tenant_id AND f.scope = j.scope AND f.owner IS NOT DISTINCT FROM who
+                      AND memory.entity_key(f.subject) = memory.entity_key(subj) AND memory.entity_key(f.predicate) = memory.entity_key(pred)
+                      AND (f.source_run_id = j.run_id OR f.valid_to >= rn.created_at))
+         OR (subj = 'me' AND (SELECT count(*) FROM memory.facts f WHERE f.tenant_id = j.tenant_id AND f.scope = j.scope AND f.owner = who
+                                AND f.subject = 'me' AND f.valid_to IS NULL) >= 50) THEN
+        skipped := skipped + 1; CONTINUE;
+      END IF;
+      BEGIN
+        PERFORM memory.upsert_fact(j.scope, subj, pred, to_jsonb(val), least(greatest(coalesce(CASE WHEN jsonb_typeof(x->'confidence') = 'number'
+                  THEN (x->>'confidence')::numeric END, 0.8), 0.5), 0.9), 'said', j.run_id, stp, j.tenant_id, who);
+        nfacts := nfacts + 1;
+      EXCEPTION WHEN OTHERS THEN skipped := skipped + 1;
+      END;
+    END LOOP;
+  END IF;
   SELECT count(*) INTO mentions FROM memory.edges y WHERE y.rel = 'mentions' AND y.props->>'extraction_id' = p_id::text;
   UPDATE memory.graph_extractions SET status = 'done', cost_usd = cost_usd + coalesce(p_cost, 0), finished_at = clock_timestamp(), lease_until = NULL,
-         found = jsonb_build_object('entities', ents, 'relations', rels, 'mentions', mentions, 'skipped', skipped)
+         found = jsonb_build_object('entities', ents, 'relations', rels, 'mentions', mentions, 'facts', nfacts, 'skipped', skipped)
    WHERE extraction_id = p_id RETURNING graph_extractions.found INTO e;
   RETURN e;
 END $$;

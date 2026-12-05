@@ -130,7 +130,7 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     expect(seen).toMatch(/\[F1\] the file outputs\/notes\/checkout\.md:\nThe Checkout API calls/);
     expect(seen).toMatch(/\[answer\] done/);
     const job = (await rows(`SELECT status, found FROM memory.graph_extractions WHERE run_id = $1`, [run.run_id]))[0];
-    expect(job).toEqual({ status: 'done', found: { entities: 3, relations: 3, mentions: 6, skipped: 5 } });
+    expect(job).toEqual({ status: 'done', found: { entities: 3, relations: 3, mentions: 6, facts: 0, skipped: 5 } });
     const rels = await rows(`SELECT a.name AS s, e.rel, b.name AS o, e.confidence::float8 AS conf, e.props->>'source' AS src FROM memory.edges e
       JOIN memory.nodes a ON a.node_id = e.src JOIN memory.nodes b ON b.node_id = e.dst
       WHERE e.props->>'method' = 'extraction' AND e.rel <> 'mentions' ORDER BY e.rel`);
@@ -164,11 +164,50 @@ describe('Pingu: answers and plans are decisions; extraction notices what runs m
     expect((await rows(`SELECT line FROM memory.context('checkout api', NULL, NULL, 'super_memory')`)).some((r: any) => /Retail team/.test(r.line))).toBe(false);
   }, 240000);
 
+  it('mid-conversation memory: what the person says in a message is saved as theirs, without the agent calling remember', async () => {
+    const th = await c.startThread(SUPER_AGENT);
+    const me = async () => (await rows(`SELECT predicate, object #>> '{}' AS v, source, owner IS NOT NULL AS theirs FROM memory.facts
+      WHERE subject = 'me' AND valid_to IS NULL ORDER BY predicate`)).map((r: any) => `${r.predicate}: ${r.v} (${r.source}${r.theirs ? ', theirs' : ''})`);
+    const run = await turn(th, "I'm Priya, I lead the data platform team at Acme. Keep answers short. Can you draft the Q3 plan?", [
+      { name: 'web_search', args: { query: 'q3 planning template' } },
+    ], () => ({ facts: [
+      { subject: 'me', predicate: 'name', value: 'Priya', source: 'goal' },
+      { subject: 'I', predicate: 'role', value: 'leads the data platform team', source: 'goal' },
+      { subject: 'me', predicate: 'employer', value: 'Acme', source: 'goal', confidence: 1 },
+      { subject: 'me', predicate: 'answers', value: 'short', source: 'goal' },
+      { subject: 'Q3 planning', predicate: 'template', value: 'from the web', source: 'S1' },       // a tool's result, not the person
+      { subject: 'me', predicate: 'email', value: 'priya@acme.com', source: 'goal' },                // contact details
+      { subject: 'me', predicate: 'draft', value: 'outputs/q3-plan.md', source: 'answer' },           // the agent's words, and a file
+    ] }));
+    expect((await rows(`SELECT found FROM memory.graph_extractions WHERE run_id = $1`, [run.run_id]))[0].found).toMatchObject({ facts: 4, skipped: 3 });
+    expect(await me()).toEqual(['answers: short (said, theirs)', 'employer: Acme (said, theirs)', 'name: Priya (said, theirs)', 'role: leads the data platform team (said, theirs)']);
+    expect((await rows(`SELECT max(confidence)::float8 AS c FROM memory.facts WHERE subject = 'me'`))[0].c).toBe(0.9);   // capped: read, not stated to a tool
+
+    // a later message corrects one, and asks to forget another: the correction replaces it, the forgotten one isn't saved again
+    await turn(th, 'I moved to the infra team. And forget how I like answers.', [
+      { name: 'forget_about_user', args: { what: 'answers' } },
+    ], () => ({ facts: [{ subject: 'me', predicate: 'role', value: 'on the infra team', source: 'goal' },
+                        { subject: 'me', predicate: 'answers', value: 'short', source: 'goal' }] }));
+    expect(await me()).toEqual(['employer: Acme (said, theirs)', 'name: Priya (said, theirs)', 'role: on the infra team (said, theirs)']);
+
+    // what the agent saved itself in the run isn't overwritten by the extractor's reading of it
+    await turn(th, 'Call me Pri', [{ name: 'remember_about_user', args: { what: 'name', value: 'Pri' } }],
+      () => ({ facts: [{ subject: 'me', predicate: 'name', value: 'Pri (nickname)', source: 'goal' }] }));
+    expect(await me()).toContain('name: Pri (agent, theirs)');
+
+    // off for an agent with fact_extraction false
+    await c.sql(`UPDATE agentsql.agents SET options = options || '{"fact_extraction": false}' WHERE name = $1 AND is_current`, [SUPER_AGENT]);
+    const off = await turn(th, 'I live in Chicago', [], () => ({ facts: [{ subject: 'me', predicate: 'location', value: 'Chicago', source: 'goal' }] }));
+    await c.sql(`UPDATE agentsql.agents SET options = options - 'fact_extraction' WHERE name = $1 AND is_current`, [SUPER_AGENT]);
+    expect((await rows(`SELECT found FROM memory.graph_extractions WHERE run_id = $1`, [off.run_id]))[0].found.facts).toBe(0);
+    expect(await me()).not.toContain('location: Chicago (said, theirs)');
+  }, 240000);
+
   it('only agents with graph_extraction are read, and a model that answers nothing adds nothing', async () => {
     const before = (await rows(`SELECT count(*)::int AS n FROM memory.graph_extractions`))[0].n;
     const run = await turn(await c.startThread(SUPER_AGENT), 'hello', [], () => 'Nothing worth keeping here.');
     expect((await rows(`SELECT status, found FROM memory.graph_extractions WHERE run_id = $1`, [run.run_id]))[0])
-      .toEqual({ status: 'done', found: { entities: 0, relations: 0, mentions: 0, skipped: 0 } });
+      .toEqual({ status: 'done', found: { entities: 0, relations: 0, mentions: 0, facts: 0, skipped: 0 } });
     await c.sql(`UPDATE agentsql.agents SET options = options - 'graph_extraction' WHERE name = $1 AND is_current`, [SUPER_AGENT]).catch(() => {});
     const opts = (await rows(`SELECT options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT]))[0].options;
     if (!opts.graph_extraction) {
