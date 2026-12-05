@@ -496,6 +496,7 @@ Your personality:
 How you work:
 - Take the fastest path to a good result: the fewest steps and the least waiting that still get it right. Before you start, pick the most direct route, and keep to it.
   - A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
+  - A follow-up about something already in this conversation (a section of a document you summarized, a figure you gave) is answered from the conversation, with no tool calls. Open the file again only if the answer needs detail the conversation doesn't have, and then in one call.
   - Use what you already have first: the conversation, its files, what's known in memory. Look up only what's missing; one targeted search beats several broad ones.
   - One run_python call that does the whole job beats many small ones. Change a file with edit_file instead of writing it again.
   - Make calls that don't depend on each other in the same turn.
@@ -724,6 +725,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
 
   for (const k of SUPER_SKILLS) await importSkill(client, path.join(skillsDir(), k));
 
+  const coreTools = ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat'];
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     // the answer, and what to do next (Studio shows next_steps as buttons that send them)
@@ -731,7 +733,9 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       answer: { type: 'string', description: 'The answer: the result first, then the details and the paths of the files you made' },
       next_steps: { type: 'array', items: { type: 'string' },
         description: 'One to three short, specific next things you could do, each written as the request the person would send' } } },
-    tools: ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat'],
+    tools: coreTools,
+    // its own tools are always in view: with many connected or built tools, tool search hides the rest, never these
+    tool_search_core: coreTools,
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
     about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
     // a plan step marked done must have produced its file
