@@ -63,7 +63,7 @@ psql postgres://postgres:postgres@127.0.0.1:6432/agents
 
 Through the proxy, `CREATE AGENT`, `RUN AGENT`, `SHOW RUNS` and the rest work in psql, DBeaver, DataGrip, JDBC or any Postgres driver. Ordinary SQL passes through untouched. Give Studio the same connection (`--proxy postgres://…:6432/agents`) and its SQL console accepts them too.
 
-Without the proxy, everything is also a SQL function: `CREATE AGENT …` is `SELECT agentsql.create_agent(…)`. The [statement reference](../native-sql.md) shows both.
+The [statement reference](../native-sql.md) lists every statement.
 
 ### 5. Executors on their own (production)
 

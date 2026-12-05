@@ -7,8 +7,7 @@ Everything Agentgres does, in one list. Each section links to the page that expl
 | Way | What it is |
 |---|---|
 | **Studio** | A web console for everything: chat, agents, tools, policies, approvals, runs, memory, evals, apps, connections and an SQL console. [Studio guide](../guide/studio.md) |
-| **SQL functions** | Every feature is a function in the `agentsql` (and `memory`) schemas. They work on any Postgres 15+ and on embedded PGlite. [SQL reference](../sql-reference.md) |
-| **Native SQL statements** | `CREATE AGENT`, `CREATE POLICY`, `RUN AGENT`, `APPROVE`, `GRANT`, `SHOW RUNS` and more, from psql or any Postgres driver, through **agentsql-proxy** (Rust, Postgres wire protocol, TLS). [Native SQL](../native-sql.md) |
+| **Native SQL** | Every feature has a statement: `CREATE AGENT`, `CREATE POLICY`, `RUN AGENT`, `APPROVE`, `REMEMBER`, `CREATE EVAL`, `CREATE AUTOMATION`, `SHOW CONTEXT`, `GRANT` and more, from psql or any Postgres driver, through **agentsql-proxy** (Rust, Postgres wire protocol, TLS). Works on any Postgres 15+ and on embedded PGlite. [Statements](../native-sql.md) |
 | **TypeScript SDK** | `AgentSQL.open(…)`, `createAgent`, `run`, `waitFor`, `decideApproval`, `replay`, `runEval`, `deployAgentVersion`, and the `Executor` class. [Start with TypeScript](../guide/start-typescript.md) |
 | **HTTP API** | Conversations over REST with live Server-Sent Events (`agentsql serve`), and Studio's own API. [Start with the REST API](../guide/start-rest.md) |
 | **CLI** | `agentsql` for migrations, executors, Studio, chat in the terminal, evals, policy tests, skills, tools, export and import, grants and memory. [CLI](https://github.com/tuneer-ai/AgentgresSQL#cli) |
@@ -144,7 +143,7 @@ Everything Agentgres does, in one list. Each section links to the page that expl
 - **One graph of everything:** runs, steps, files, facts, the things facts are about, and decisions, each with where it came from and when it held.
 - **Context at the start of a task** (`context_graph`): what's known about the things the request names, and what they connect to.
 - **Names resolved:** "billing" and "Billing Service" are linked as one thing, by meaning or after a model checks. You can link or separate names yourself.
-- **Why:** each action, policy outcome, approval and answer is recorded with what the agent had in view; `memory.why(…)` explains a decision.
+- **Why:** each action, policy outcome, approval and answer is recorded with what the agent had in view; `SHOW WHY STEP '…'` explains a decision.
 - **Extraction** (`graph_extraction`): a cheap model records what a finished run mentioned, marked unconfirmed until a fact confirms it.
 - **Personal, group and shared:** each fact belongs to a person, a group or everyone. People see what's shared, their own and their groups'.
 - **Studio** shows the graph with a "Why" panel and run activity.

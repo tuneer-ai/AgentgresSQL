@@ -25,7 +25,7 @@ Results come back as `{"value": …, "logs": [printed lines]}`. An exception fai
 Pyodide's packages (numpy, pandas, scipy and hundreds more) and the file libraries (openpyxl, python-docx, python-pptx, pypdf) can be used once the tenant allows them and the executor has fetched them:
 
 ```sql
-SELECT agentsql.allow_python_package('pandas');
+ALLOW PYTHON PACKAGE pandas;
 ```
 
 ```bash

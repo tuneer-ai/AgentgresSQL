@@ -29,7 +29,7 @@ PDFs, Word and PowerPoint files you attach also get their text extracted beside 
 Python in a sandbox, with openpyxl, xlsxwriter, python-docx, python-pptx and pypdf, plus `filekit`, which makes Word, PDF, Excel and PowerPoint files, charts, dashboards and diagrams in one call. Pyodide's packages (pandas, numpy, matplotlib…) work once allowed:
 
 ```sql
-SELECT agentsql.allow_python_package('pandas');
+ALLOW PYTHON PACKAGE pandas;
 ```
 
 ```bash

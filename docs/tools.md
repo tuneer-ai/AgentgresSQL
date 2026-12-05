@@ -131,7 +131,7 @@ CREATE TOOL enrich_contact KIND function PARAMS (email text) DESCRIPTION 'Look u
 CREATE TOOL dev_tool KIND function TARGET COMMAND 'python3 handler.py' WITH (cwd = '/path/to/folder');   -- development only
 ```
 
-In SQL functions, the target is `{"lambda": "…"}`, `{"http": {"url": "…", "method": "POST", "signing_secret": "env:…", "headers": {…}}}` or `{"command": "…", "cwd": "…"}`. There must be exactly one; otherwise you get error `AS104`.
+A function tool has exactly one target (`TARGET LAMBDA`, `TARGET HTTP` or `TARGET COMMAND`); otherwise you get error `AS104`.
 
 ### The protocol
 
@@ -184,11 +184,11 @@ The executor must be allowed to invoke the function. Agentgres-managed grants `l
 An `http` tool calls an endpoint directly, filling `{{name}}` placeholders from the arguments (URL-encoded in the URL):
 
 ```sql
-SELECT agentsql.create_tool('github_releases', 'http',
-  '[{"name":"owner","type":"string"},{"name":"repo","type":"string"}]', 'Latest releases of a GitHub repository', NULL,
-  '{"url": "https://api.github.com/repos/{{owner}}/{{repo}}/releases?per_page=5",
-    "headers": {"authorization": "Bearer {{env:GITHUB_TOKEN}}", "accept": "application/vnd.github+json"},
-    "select": ["tag_name", "published_at", "author.login"]}');
+CREATE TOOL github_releases KIND http PARAMS (owner text, repo text)
+  DESCRIPTION 'Latest releases of a GitHub repository'
+  TARGET HTTP GET 'https://api.github.com/repos/{{owner}}/{{repo}}/releases?per_page=5'
+  WITH (headers = JSON '{"authorization": "Bearer {{env:GITHUB_TOKEN}}", "accept": "application/vnd.github+json"}',
+        select = ('tag_name', 'published_at', 'author.login'));
 ```
 
 - **Secrets:** `{{env:VAR}}` in a header value is replaced with the executor's environment variable. Secrets are allowed in headers only, never in the URL or body, and an argument can't name one: `{{env:…}}` inside an argument stays literal text. If the variable isn't set, the call isn't made and the step fails with a `config` error.
@@ -213,12 +213,11 @@ curl 'http://localhost:8080/search?q=postgres&format=json' | head -c 300
 The tool keeps five fields of each result and as many results as the model asked for:
 
 ```sql
-SELECT agentsql.create_tool('web_search', 'http',
-  '[{"name":"query","type":"string"},{"name":"count","type":"integer","description":"How many results, 1 to 10"}]',
-  'Search the web (SearXNG). Returns titles, URLs and snippets.', NULL,
-  '{"url": "http://localhost:8080/search?q={{query}}&format=json&safesearch=1",
-    "select": ["results[].title", "results[].url", "results[].content", "results[].publishedDate", "results[].engine"],
-    "limit": "{{count}}"}');
+CREATE TOOL web_search KIND http PARAMS (query text, count integer DESCRIPTION 'How many results, 1 to 10')
+  DESCRIPTION 'Search the web (SearXNG). Returns titles, URLs and snippets.'
+  TARGET HTTP GET 'http://localhost:8080/search?q={{query}}&format=json&safesearch=1'
+  WITH (select = ('results[].title', 'results[].url', 'results[].content', 'results[].publishedDate', 'results[].engine'),
+        limit = '{{count}}');
 ```
 
 The Pingu template (`examples/super.ts`) creates it this way; `SEARXNG_URL` at setup time points it at another instance. Notes:
@@ -254,5 +253,5 @@ Values written `env:VAR` come from the executor's environment. Nothing else is p
 
 ## Where to go next
 
-- **Policies:** policies can check any tool's arguments before it runs. See [the SQL reference](sql-reference.md) and [native SQL](native-sql.md).
+- **Policies:** policies can check any tool's arguments before it runs. See [Statements](native-sql.md#policies) and [policy expressions](options-and-errors.md#policy-expressions).
 - **Planned next:** an MCP server registry (`CREATE MCP SERVER … ; IMPORT TOOLS FROM MCP SERVER …`), secret references in HTTP and MCP tools, and draft tool versions that need approval to publish.

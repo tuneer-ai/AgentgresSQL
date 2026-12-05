@@ -32,15 +32,15 @@ agentsql chat --thread <id> --db postgres://…             # pick up an existin
 ## From SQL
 
 ```sql
-SELECT agentsql.start_thread('support_agent', 'Refund for Ada');            -- → thread_id
-SELECT agentsql.send_message('<thread_id>', 'My parcel arrived broken');
+START THREAD WITH AGENT support_agent TITLE 'Refund for Ada';            -- → thread_id
+SEND MESSAGE 'My parcel arrived broken' TO THREAD 'thread-id';
 -- {"delivered": "new_run", "run_id": "…", "message_id": "…"}
 
-SELECT seq, role, content FROM agentsql.thread_messages('<thread_id>');
+SHOW MESSAGES IN THREAD 'thread-id';
 --  1 | user  | My parcel arrived broken
 --  2 | agent | Sorry to hear that! What is your order number?
 
-SELECT agentsql.send_message('<thread_id>', 'A-1042');
+SEND MESSAGE 'A-1042' TO THREAD 'thread-id';
 -- {"delivered": "answer", "run_id": "<same run>"}
 ```
 
@@ -53,7 +53,7 @@ SELECT agentsql.send_message('<thread_id>', 'A-1042');
 | `next_run` | A run on the thread is working, and the agent has `plan_approval` | The message waits; it starts the next run (with its own plan sign-off) when this one ends |
 | `new_run` | Nothing is running | A new run starts with the message as input and the thread so far as history |
 
-**Long conversations.** A run sees up to `thread_window` earlier messages word for word (an agent option, default 30), each cut to 2,000 characters. When more than that have built up since the conversation's last summary, the executor asks the model to fold all but the newest half into a rolling summary, which extends the previous one. The run then sees the summary followed by the messages after it. The summary is stored in the thread as a `system` message with `meta.kind = 'summary'` and `meta.upto_seq`, and charged to the run's budget like other summaries. `agentsql.thread_summary(run_id)` returns the summary a run sees.
+**Long conversations.** A run sees up to `thread_window` earlier messages word for word (an agent option, default 30), each cut to 2,000 characters. When more than that have built up since the conversation's last summary, the executor asks the model to fold all but the newest half into a rolling summary, which extends the previous one. The run then sees the summary followed by the messages after it. The summary is stored in the thread as a `system` message with `meta.kind = 'summary'` and `meta.upto_seq`, and charged to the run's budget like other summaries.
 
 When a top-level run finishes, its answer is posted to the thread as an `agent` message: the output's `reply`, `answer`, `message` or `reason` field, or the JSON. If it stops for another reason (failed, budget, timed out, cancelled) a `system` message says so. An approval request is announced as a `system` message with the `approval_id` in `meta`.
 
@@ -61,11 +61,11 @@ When a top-level run finishes, its answer is posted to the thread as an `agent` 
 
 Runs on a thread get a built-in `ask_user(question, options?)` tool. The question is posted to the thread, the run parks (status `waiting`, holding no lease, like an approval) and resumes when the answer arrives. A subagent can ask too; the question shows up in the parent's thread.
 
-Runs without a thread can use it when the agent has the option `ask_user: true`; answer them with `agentsql.answer_question(run_id, text)`. Otherwise the gate blocks the call with a message the agent sees. `ask_user` passes through the gate like any tool, so policies can limit it (for example, at most two questions per run).
+Runs without a thread can use it when the agent has the option `ask_user: true`; answer them with `ANSWER RUN 'run-id' WITH 'the answer'`. Otherwise the gate blocks the call with a message the agent sees. `ask_user` passes through the gate like any tool, so policies can limit it (for example, at most two questions per run).
 
 ## Live events
 
-Everything is published with Postgres `NOTIFY` when it commits. `LISTEN agentsql_events` for all of them, or `LISTEN agentsql_thread_<thread id without dashes>` for one thread (`agentsql.thread_channel(id)` gives the name). Each payload is JSON:
+Everything is published with Postgres `NOTIFY` when it commits. `LISTEN agentsql_events` for all of them, or `LISTEN agentsql_thread_<thread id without dashes>` for one thread. Each payload is JSON:
 
 | `type` | Fields | When |
 |---|---|---|

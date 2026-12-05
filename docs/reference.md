@@ -5,8 +5,7 @@
 | Page | What's in it |
 |---|---|
 | [Statements](native-sql.md) | `CREATE AGENT`, `RUN AGENT`, `CREATE POLICY`, `CREATE CONNECTION` and the rest: the grammar, examples, and the proxy |
-| [Every statement and the SQL it becomes](native-sql-catalog.md) | Each statement next to the function call it's turned into |
-| [Functions, views and errors](sql-reference.md) | The `agentsql.*` and `memory.*` functions, views, agent options and error codes |
+| [Options, expressions and errors](options-and-errors.md) | Agent options, what a policy's `CHECK` can use, and the error codes |
 
 ## Topics
 

@@ -79,20 +79,20 @@ Below the drawing, **Why** lists the decisions behind a step, file or fact, and 
 
 ```sql
 -- record facts
-SELECT memory.upsert_fact('super_memory', 'Billing Service', 'owner', '"Platform team"');                             -- everyone's
-SELECT memory.upsert_fact('super_memory', 'Platform team', 'on call', '"Arjun"', p_owner => 'platform');            -- a group's
-SELECT memory.upsert_fact('super_memory', 'Project Falcon', 'deadline', '"March"', p_owner => agentsql.principal());   -- mine
-SELECT memory.share_fact('<fact_id>', NULL, 'platform');     -- share one of mine with my team (or leave the group out: everyone)
+REMEMBER 'Billing Service' owner = 'Platform team' IN super_memory;                 -- everyone's
+REMEMBER 'Platform team' 'on call' = 'Arjun' IN super_memory FOR GROUP platform;    -- a group's
+REMEMBER 'Project Falcon' deadline = 'March' IN super_memory FOR ME;                -- mine
+SHARE FACT 'fact-id' WITH GROUP platform;     -- share one of mine with my team (or WITH EVERYONE)
 
 -- ask
-SELECT line FROM memory.context('who should I ask about a billing outage?');
-SELECT depth, rel, kind, name FROM memory.neighbors(memory.graph_node('entity', 'Billing Service'), 2);
-SELECT name FROM memory.neighbors(memory.graph_node('entity', 'Billing Service'), 1, ARRAY['owner'], 'both', '2026-11-24');   -- as it was then
-SELECT decision, decided_by, informed_by FROM memory.why(memory.graph_node('step', '<step_id>'));
+SHOW CONTEXT FOR 'who should I ask about a billing outage?';
+SHOW NEIGHBORS OF ENTITY 'Billing Service' DEPTH 2;
+SHOW NEIGHBORS OF ENTITY 'Billing Service' VIA (owner) AS OF '2026-11-24';   -- as it was then
+SHOW WHY STEP 'step-id';
 
 -- names
-SELECT memory.alias_entity('Ledger', 'Ledger DB');       -- one thing
-SELECT memory.unalias_entity('Ledger', 'Ledger DB');     -- not the same, for good
+ALIAS ENTITY 'Ledger' AS 'Ledger DB';         -- one thing
+UNALIAS ENTITY 'Ledger' FROM 'Ledger DB';     -- not the same, for good
 ```
 
 Turn it on for an agent:

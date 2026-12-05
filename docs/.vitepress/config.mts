@@ -6,7 +6,7 @@ import llmstxt from 'vitepress-plugin-llms';
 const REPO = 'https://github.com/tuneer-ai/AgentgresSQL';
 // Pages kept in the repository but not on the site (design notes, status, benchmarks, the long tutorial): links to
 // them go to GitHub.
-const OFF_SITE = /^docs\/(design|positioning|research|reviews)\/|^docs\/(status|memory-benchmark|testing-on-mac|user-guide|overview)\.md$/;
+const OFF_SITE = /^docs\/(design|positioning|research|reviews)\/|^docs\/(status|memory-benchmark|testing-on-mac|user-guide|overview|sql-reference|native-sql-catalog)\.md$/;
 
 const guide = [
   { text: 'Start here', items: [
@@ -98,8 +98,7 @@ const operate = [
 const reference = [
   { text: 'SQL', items: [
     { text: 'Statements', link: '/native-sql' },
-    { text: 'Every statement and its SQL', link: '/native-sql-catalog' },
-    { text: 'Functions, views, errors', link: '/sql-reference' },
+    { text: 'Options, expressions, errors', link: '/options-and-errors' },
   ] },
   { text: 'Topics', items: [
     { text: 'Tools', link: '/tools' }, { text: 'Connections', link: '/connections' }, { text: 'Conversations', link: '/conversations' },
@@ -140,7 +139,7 @@ export default defineConfig({
   description: 'Build, run, govern and improve AI agents with SQL, on PostgreSQL or embedded PGlite.',
   base: '/AgentgresSQL/',
   cleanUrls: true,
-  srcExclude: ['design/**', 'positioning/**', 'research/**', 'reviews/**', 'status.md', 'memory-benchmark.md', 'testing-on-mac.md', 'user-guide.md', 'overview.md'],
+  srcExclude: ['sql-reference.md', 'native-sql-catalog.md', 'design/**', 'positioning/**', 'research/**', 'reviews/**', 'status.md', 'memory-benchmark.md', 'testing-on-mac.md', 'user-guide.md', 'overview.md'],
   head: [['link', { rel: 'icon', href: '/AgentgresSQL/favicon.svg' }]],
   markdown: {
     config: (md) => {
@@ -177,7 +176,7 @@ export default defineConfig({
       ] },
       { text: 'Pingu', link: '/guide/pingu', activeMatch: '^/guide/pingu' },
       { text: 'Operate', link: '/operate/', activeMatch: '^/(operate/|migrations|guide/(production|troubleshooting))' },
-      { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|native-sql-catalog|sql-reference|tools|connections|conversations|memory|apps|studio)' },
+      { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|options-and-errors|tools|connections|conversations|memory|apps|studio)' },
     ],
     sidebar: {
       '/guide/production': operate,
