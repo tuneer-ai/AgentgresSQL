@@ -11,7 +11,7 @@ metadata:
     - task: Draft each section in place
       inputs: [document.md]
       check: no placeholder is left
-    - task: Edit for the reader and check facts, names and length
+    - task: Review it once - edit for the reader and check facts, names and length
       inputs: [document.md]
     - task: Deliver the format asked (Markdown, or a PDF or Word file made from it in run_python)
       check: the file in the format asked is in the workspace
@@ -29,6 +29,6 @@ metadata:
    - Plain words, short sentences, active voice. Cut filler ("it is important to note", "in order to").
    - Use a list or table only where the reader will scan or compare.
    - Every section earns its place; cut the ones that don't.
-5. **Check it.** Facts and numbers are right, names are consistent, it fits the length, and the summary still matches the body. A short document: read it once with `read_file`. A long one (over about 20,000 characters, which `read_file` cuts): check it in one `run_python` call (placeholders left, headings, length, the names and numbers you care about) and fix what it finds with `edit_file`. Don't split it into chunk files or write a separate review file.
+5. **Review it once.** One review pass, after the draft and edit: facts and numbers are right, names are consistent, it fits the length, and the summary still matches the body. A short document: read it once with `read_file`. A long one (over about 20,000 characters, which `read_file` cuts): check it in one `run_python` call (placeholders left, headings, length, the names and numbers you care about) and fix what it finds with `edit_file`. Don't split it into chunk files, write a separate review file, or review it a second time.
 6. **Deliver the format asked for.** Markdown by default. A PDF: in `run_python`, `filekit.save_pdf('outputs/data-catalog-design.pdf', open('outputs/data-catalog-design.md').read(), title=...)` (it reads the file itself; don't paste the text). A Word document: `filekit.save_docx('outputs/data-catalog-design.docx', open('outputs/data-catalog-design.md').read(), title=...)`. A web page: `filekit.save_html(...)` the same way (`style='page'` for a designed one-pager). Slides: `filekit.save_pptx('outputs/data-catalog-design.pptx', [{'title': ..., 'bullets': [...]}, ...], title=...)`, one slide per section.
 7. **Answer** with a two-sentence summary of the document and its path, and next steps (a shorter version, slides, a PDF, a section to expand).

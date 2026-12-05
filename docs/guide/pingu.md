@@ -23,7 +23,8 @@ Every agent in your workspace introduces itself as Pingu; the agent's own name i
 
 ## How it works
 
-- **The fastest path to a good result.** Pingu answers directly when it can, uses what's already in the conversation, its files and memory before looking things up, and makes independent calls together. It does a whole job in one Python run rather than many, and edits files in place. It doesn't add drafts, copies or review passes nobody asked for, and it stops as soon as the request is met.
+- **The fastest path to a good result.** Pingu answers directly when it can, uses what's already in the conversation, its files and memory before looking things up, and makes independent calls together. It does a whole job in one Python run rather than many, and edits files in place. It doesn't add drafts or copies nobody asked for, and it stops as soon as the request is met.
+- **One review pass.** Before answering with something it made (a document, a file, an analysis, code, an app), Pingu checks it once against the request: it does what was asked, the facts and numbers are right, nothing is missing. It fixes what it finds in place, then answers. Quick answers skip the review.
 - **Next steps.** Every answer ends with one to three suggestions for what to do next, such as "Turn this into a 10-slide deck". In Studio they appear as buttons under the latest answer; click one to send it.
 
 ## Its limits
