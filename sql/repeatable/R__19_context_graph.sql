@@ -610,8 +610,8 @@ BEGIN
     FROM reached r
     JOIN memory.edges e ON (e.src = r.node_id OR e.dst = r.node_id) AND e.valid_to IS NULL AND e.props->>'method' = 'extraction'
                         AND e.rel <> 'mentions' AND (p_scope IS NULL OR e.props->>'scope' = p_scope) AND memory.sees(e.owner, v, t)
-    JOIN memory.nodes a ON a.node_id = e.src AND a.kind = 'entity'
-    JOIN memory.nodes b ON b.node_id = e.dst AND b.kind = 'entity'
+    JOIN memory.nodes a ON a.node_id = e.src AND a.kind = 'entity' AND NOT memory.is_file_name(a.name)
+    JOIN memory.nodes b ON b.node_id = e.dst AND b.kind = 'entity' AND NOT memory.is_file_name(b.name)
   )
   SELECT x.line, x.sc, x.fact_id, x.ename, x.h, x.source_run_id, x.valid_from FROM (
     -- one line per statement: the shared one when someone also has it as their own
@@ -884,6 +884,14 @@ END $$;
 -- source, confidence}]}. Entities get mentions edges from the passages that named them; relations become edges
 -- between entities, at most 0.9 confident (default 0.7), marked method extraction with the scope and the source.
 -- Names with personal data or secrets, made-up labels and the graph's own relations are skipped.
+-- A name that is a file in one conversation's workspace (outputs/docs/document-2.md, report.pdf), not a thing in the
+-- organization. Extraction read "[F1] the file outputs/…" and kept the path as an entity; a later conversation was then
+-- told "diagram — part of: outputs/docs/document-2-2.md" and went looking for a file it never had.
+CREATE OR REPLACE FUNCTION memory.is_file_name(p text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(btrim(p) ~* '^(uploads|outputs|work|results|reports|notes|data|docs)/'
+      OR btrim(p) ~* '^[^ ]+\.(md|txt|csv|tsv|json|xlsx?|docx?|pptx?|pdf|html?|png|jpe?g|gif|svg|ipynb)$', false)
+$$;
+
 CREATE OR REPLACE FUNCTION memory.apply_graph_extraction(p_id uuid, p_worker text, p jsonb, p_cost numeric DEFAULT 0) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE j memory.graph_extractions; e jsonb; x jsonb; nm text; ent uuid; a uuid; b uuid; lbl text; srcn uuid; v_rel text; conf numeric; who text;
@@ -898,7 +906,7 @@ BEGIN
   SELECT r.invoker INTO who FROM agentsql.runs r WHERE r.run_id = j.run_id;
   FOR e IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'entities') = 'array' THEN p->'entities' ELSE '[]' END) LIMIT 40 LOOP
     nm := btrim(CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' ELSE e->>'name' END);
-    IF nm IS NULL OR length(nm) < 2 OR length(nm) > 120 OR memory.entity_key(nm) = '' OR agentsql.contains_pii(nm) OR agentsql.contains_secret(nm) THEN
+    IF nm IS NULL OR length(nm) < 2 OR length(nm) > 120 OR memory.entity_key(nm) = '' OR memory.is_file_name(nm) OR agentsql.contains_pii(nm) OR agentsql.contains_secret(nm) THEN
       skipped := skipped + 1; CONTINUE;
     END IF;
     ent := memory.gnode(j.tenant_id, 'entity', memory.entity_key(nm), nm);
@@ -917,6 +925,7 @@ BEGIN
     v_rel := left(replace(memory.entity_key(coalesce(x->>'relation', '')), ' ', '_'), 40);
     IF v_rel = '' OR v_rel = ANY (reserved) OR coalesce(length(x->>'subject'), 0) NOT BETWEEN 2 AND 120 OR coalesce(length(x->>'object'), 0) NOT BETWEEN 2 AND 120
        OR memory.entity_key(x->>'subject') IN ('', memory.entity_key(x->>'object'))
+       OR memory.is_file_name(x->>'subject') OR memory.is_file_name(x->>'object')
        OR agentsql.contains_pii(x::text) OR agentsql.contains_secret(x::text) THEN
       skipped := skipped + 1; CONTINUE;
     END IF;
