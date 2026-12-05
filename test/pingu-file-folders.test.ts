@@ -43,6 +43,16 @@ describe("Pingu's file folders and names", () => {
     expect(await files()).toMatchObject({ 'outputs/notes.md': 'v2', 'outputs/plan.md': 'plan' });
   }, 120000);
 
+  it('working files stay under work/ (not shown as results), and read back by that path', async () => {
+    const r = await turn('draft in chunks', [
+      { name: 'write_file', args: { path: 'work/chunks/part-1.md', content: 'chunk one' } },
+      { name: 'read_file', args: { path: 'work/chunks/part-1.md' } },
+    ]);
+    expect(r[0][0].path).toBe('work/chunks/part-1.md');
+    expect(r[1][0]).toMatchObject({ path: 'work/chunks/part-1.md', content: 'chunk one' });
+    expect(await files()).toMatchObject({ 'work/chunks/part-1.md': 'chunk one' });
+  }, 120000);
+
   it('a later message never overwrites an earlier file: the new one gets a name of its own, and keeps it within its task', async () => {
     const r = await turn('write them again', [
       { name: 'write_file', args: { path: 'notes.md', content: 'second' } },

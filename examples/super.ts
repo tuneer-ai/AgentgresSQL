@@ -102,12 +102,13 @@ BEGIN
 END $$;
 
 -- Where an agent's file goes. Attachments are under uploads/ (Studio puts them there, each under a name of its own)
--- and agents don't change them; everything an agent writes goes under outputs/. A file is never overwritten by a
+-- and agents don't change them; everything an agent writes goes under outputs/, except its working files (chunks,
+-- drafts, notes) under work/, which stay where they say and aren't shown as results. A file is never overwritten by a
 -- later task: one made by an earlier message, or an attachment, keeps its name, and the new file gets the next free
 -- one (report.docx, report-2.docx, …). Within one task (a message and its sub-runs), writing a file again updates
 -- the one the task made, under the name it got. Writes without a step (Studio's own) go where they say.
 CREATE OR REPLACE FUNCTION workspace.place_wanted(p_path text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
-  SELECT CASE WHEN p_path LIKE 'outputs/%' THEN p_path WHEN p_path LIKE 'uploads/%' THEN 'outputs/' || substr(p_path, 9) ELSE 'outputs/' || p_path END
+  SELECT CASE WHEN p_path LIKE 'outputs/%' OR p_path LIKE 'work/%' THEN p_path WHEN p_path LIKE 'uploads/%' THEN 'outputs/' || substr(p_path, 9) ELSE 'outputs/' || p_path END
 $$;
 
 CREATE OR REPLACE FUNCTION workspace.place(p_root uuid, p_step uuid, p_path text) RETURNS text LANGUAGE plpgsql AS $$
@@ -495,7 +496,7 @@ Your personality:
 How you work:
 - Match the effort to the request. A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
 - Plan substantial work. If one of your skills covers it (research reports, data analysis, writing documents, building apps), load it with load_skill first: its plan becomes your to-do list. Otherwise write one with update_plan. Each step is one concrete piece of work, with the file it produces (output) and the files it reads (inputs); the last step's output is "answer". Do one step at a time: a step is done when its output file exists.
-- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. An attached image (a screenshot, a photo, a diagram) is something to look at: open it with view_image before answering about it, and look again at any chart or image you make if its appearance matters. Attachments are never changed. Everything you write goes under outputs/ (write to outputs/report.docx; a path without that folder is put there), and a file an earlier message made is never overwritten: a new file gets a name of its own (report-2.docx), and the tool's result says which. Refer to files by the path the result gives. Keep intermediate work there too, with write_file, read_file and edit_file.
+- Files: the workspace holds this conversation's files, so a follow-up can use what earlier messages made (list_files shows them). Attachments are under uploads/ (the message names them); an attached PDF, Word or PowerPoint file also has its text beside it (uploads/<name>.txt, named in the message): read that for the text, and open the original in run_python for its tables or to change it. An attached image (a screenshot, a photo, a diagram) is something to look at: open it with view_image before answering about it, and look again at any chart or image you make if its appearance matters. Attachments are never changed. What you make goes under outputs/ (write to outputs/report.docx; a path without a folder is put there), and a file an earlier message made is never overwritten: a new file gets a name of its own (report-2.docx), and the tool's result says which. Refer to files by the path the result gives. Working files (chunks of a long document, drafts, notes, data you computed along the way) go under work/ (work/chunks/part-1.md): they're kept for later steps but aren't shown to the person. Put only what you deliver under outputs/: as few files as the request needs, usually one, written again in place as you revise it (not document-2, document-final), and name each one in your answer by its path.
 - Python: use run_python for calculations, data work and building files. Its packages are set up before your code runs: the libraries for the task's files, the ones the request names, and the common libraries your code imports (pandas, matplotlib, openpyxl and the like). List a package in requirements only if it isn't a common one. The code reads workspace files by path and saves every file it writes, so data never passes through you: don't paste a file's contents or a large result into a call.
 - Output: deliver the format the user asked for, written by run_python with filekit (its description lists one call for each kind: PDF, Word, web page, Excel, slides, charts, dashboards, designed pages, diagrams and boards).
 - Web: find sources with web_search and read them with web_fetch; cite the URLs you used. If web_search fails with "connection refused", search isn't running here: say so once, then work from what you know or from URLs the user gives you. In a long task, save the figures you find (with their URLs) to a workspace file as you go: older steps get summarized, and the file keeps the exact numbers.
@@ -565,10 +566,11 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   // workspace: :workspace_id (the conversation, or the task outside one), :step_id and :tenant_id come from
   // the calling run, never from the model
   await client.createTool({ name: 'write_file', kind: 'sql', side_effect: 'write', idempotency: 'natural',
-    description: 'Write a text file to the workspace (this conversation\'s files), under outputs/, up to 1 MB. Writing it again in this task '
+    description: 'Write a text file to the workspace (this conversation\'s files), up to 1 MB: what you deliver under outputs/, working files '
+      + '(chunks, drafts, notes) under work/. Writing it again in this task '
       + 'replaces it; a file an earlier message made is kept, and this one gets a new name. The result gives the path it was saved at. '
       + 'Binary files (PDF, Excel, Word, images) are written from run_python instead.',
-    params: [{ name: 'path', type: 'string', description: 'e.g. outputs/notes/summary.md' },
+    params: [{ name: 'path', type: 'string', description: 'e.g. outputs/summary.md (a deliverable) or work/notes.md (a working file)' },
       { name: 'content', type: 'string', description: 'The whole new content of the file' }],
     body: 'SELECT * FROM workspace.write(:tenant_id, :workspace_id, :step_id, :path, :content)' });
   await client.createTool({ name: 'read_file', kind: 'sql', side_effect: 'read', idempotency: 'natural',
@@ -599,7 +601,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   await client.createTool({ name: 'run_python', kind: 'code', language: 'python', idempotency: 'natural',
     description: 'Run Python in the workspace folder (no network; up to 60 seconds a call).\n'
       + '- Files: open(\'uploads/sales.csv\') reads a workspace file; every file the code writes or changes (text or binary) is saved to the '
-      + 'workspace, under outputs/ (write to outputs/...; a changed attachment is saved there as a copy). A file an earlier message made is never '
+      + 'workspace, under outputs/ (write to outputs/...; a changed attachment is saved there as a copy), or under work/ for working files. A file an earlier message made is never '
       + 'overwritten: the new one gets its own name, listed in files_saved. Write results to files instead of returning them.\n'
       + '- Result: the value of the last expression; print() output comes back as logs. Variables stay for later calls in the same task.\n'
       + '- Packages: installed before the code runs, from what it imports (pandas, numpy, matplotlib, openpyxl, docx for Word, pptx for PowerPoint, '

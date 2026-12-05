@@ -509,9 +509,12 @@ Pingu's workspace keeps what you give it apart from what it makes:
 
 - **`uploads/`** holds attachments, each under a name of its own (`sales.csv`, then `sales-1.csv`). Agents never
   change them: writing or editing one saves a copy under `outputs/`.
-- **`outputs/`** holds everything an agent writes, by any route: `write_file`, `edit_file`, `run_python`, the
+- **`outputs/`** holds what an agent makes, by any route: `write_file`, `edit_file`, `run_python`, the
   `save_*` file makers, and downloads with `save_as`. A path without the folder is put there (`report.docx` becomes
   `outputs/report.docx`).
+- **`work/`** holds an agent's working files: chunks of a long document, drafts, notes. They stay where they're
+  written and later steps can read them, but the chat doesn't show them as results. In the chat, a message shows
+  the files its answer names, first; the rest (and working files) are behind "Show N more files".
 - **Unique names.** A file an earlier message made is never overwritten: the new file gets the next free name
   (`report-2.docx`), and the tool's result says which. Within one task (a message and its sub-runs), writing a file
   again updates the one that task made, under the name it got. So edits and repeated code runs don't pile up copies,

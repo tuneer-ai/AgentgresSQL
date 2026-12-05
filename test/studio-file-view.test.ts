@@ -2,7 +2,7 @@
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { FilePreview, fileKind, hasPreview, parseDelimited } from '../studio/src/pages/FileView';
+import { FilePreview, fileKind, hasPreview, parseDelimited, resultFiles } from '../studio/src/pages/FileView';
 
 describe('file pane', () => {
   it('picks a viewer by file name (and content, for images saved as text)', () => {
@@ -36,5 +36,24 @@ describe('file pane', () => {
     expect(renderToStaticMarkup(h(FilePreview, { path: 't.json', content: '{"a":{"b":[1,2]}}' }))).toContain('class="jt"');
     expect(renderToStaticMarkup(h(FilePreview, { path: 'bad.json', content: '{"a":' }))).toContain('Not valid JSON');
     expect(renderToStaticMarkup(h(FilePreview, { path: 'e.jsonl', content: '{"a":1}\nnope\n{"a":2}\n' }))).toContain('1 of 3 lines');
+  });
+});
+
+describe('which files a chat answer shows', () => {
+  const f = (...p: string[]) => p.map((path) => ({ path }));
+  const files = f('outputs/Semantic_Data_Catalog_Design.md', 'outputs/docs/document-2.md', 'outputs/docs/document-review.md',
+    'work/chunks/part-1.md', 'work/chunks/part-2.md', 'outputs/notes.md');
+  it('shows the files the answer names, in its order; the rest wait behind "more"', () => {
+    const r = resultFiles(files, 'Done. The design is saved at outputs/Semantic_Data_Catalog_Design.md, and notes.md has the open questions.');
+    expect(r.shown.map((x) => x.path)).toEqual(['outputs/Semantic_Data_Catalog_Design.md', 'outputs/notes.md']);
+    expect(r.more).toHaveLength(4);
+  });
+  it('a bare name counts only as a whole word', () => {
+    expect(resultFiles(f('outputs/report.md', 'outputs/my-report.md'), 'See my-report.md').shown.map((x) => x.path)).toEqual(['outputs/my-report.md']);
+  });
+  it('when the answer names none, shows what isn\'t a working file', () => {
+    const r = resultFiles(files, 'All done.');
+    expect(r.shown.every((x) => !x.path.startsWith('work/'))).toBe(true);
+    expect(r.more.map((x) => x.path)).toEqual(['work/chunks/part-1.md', 'work/chunks/part-2.md']);
   });
 });
