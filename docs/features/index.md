@@ -1,5 +1,7 @@
 # Features in depth
 
+**Looking for everything at a glance?** See [All features](all.md), the full list.
+
 Each page explains one part of Agentgres in plain words: **what** it is, **why** it exists, **how** it works step by step, how to use it in Studio (with screenshots) and in SQL, good practice, and common questions.
 
 | Feature | What it gives you |
