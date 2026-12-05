@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Agentgres">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b7cf6"/><stop offset="1" stop-color="#4f7cf0"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#g)"/>
+  <!-- a database: the top, two rings, the base -->
+  <ellipse cx="32" cy="18" rx="15" ry="5.5" fill="none" stroke="#fff" stroke-width="3.6"/>
+  <path d="M17 18v26c0 3 6.7 5.5 15 5.5s15-2.5 15-5.5V18" fill="none" stroke="#fff" stroke-width="3.6" stroke-linejoin="round"/>
+  <!-- checked inside it: every action passes the database's rules first -->
+  <path d="M24.5 33.5l5.2 5.2 10-10.4" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
