@@ -98,7 +98,7 @@ describe('Anthropic provider', () => {
     });
     expect(msgs[0].content[0].text).toContain('follow its approach unless a condition fails');
     expect(msgs[0].content[0].text).toContain('Scenario: step 1 uses get_order');
-    expect(msgs[0].content[0].text).toContain('that run\'s files, agents and results are not here');
+    expect(msgs[0].content[0].text).toContain('its files, agents and results are not here');
   });
 
   it('shows a remembered plan as its approach: steps this run can\'t take left out, that run\'s values as "…"', () => {
