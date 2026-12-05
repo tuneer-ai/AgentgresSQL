@@ -20,3 +20,13 @@
 | [Recovery](recovery.md) | How runs recover from failures |
 | [Studio](studio.md) | Every page, moving agents, security, Studio's HTTP API |
 | [Migrations](migrations.md) | Schema upgrades |
+
+## For AI tools
+
+The docs are also published for AI assistants and coding agents to read:
+
+| File | What's in it |
+|---|---|
+| [llms.txt](https://tuneer-ai.github.io/AgentgresSQL/llms.txt) | An index of every page, by section, with links to their Markdown |
+| [llms-full.txt](https://tuneer-ai.github.io/AgentgresSQL/llms-full.txt) | All the docs in one file |
+| Any page + `.md` | That page as Markdown, e.g. [concepts.md](https://tuneer-ai.github.io/AgentgresSQL/concepts.md) |
