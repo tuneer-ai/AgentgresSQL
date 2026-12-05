@@ -279,3 +279,23 @@ function MermaidPreview({ code, path }: { code: string; path: string }) {
   if (err) return <><Note>The diagram couldn't be drawn: {err}</Note><Source path={path} content={code} /></>;
   return <div className="fv-mermaid" ref={ref}><span className="muted small">Drawing the diagram…</span></div>;
 }
+
+/**
+ * Which of a run's files to show as its results: the ones the answer names (by path or file name), first and in
+ * the answer's order; if it names none, the files outside work/. The rest (working files under work/, and what the
+ * answer doesn't name) wait behind "Show N more files".
+ */
+export function resultFiles<T extends { path: string }>(files: T[], answer: string): { shown: T[]; more: T[] } {
+  const work = (f: T) => f.path.startsWith('work/');
+  const at = (f: T) => {
+    const name = f.path.split('/').pop()!;
+    const i = answer.indexOf(f.path);
+    if (i >= 0) return i;
+    // a bare file name counts only as a whole word (report.md, not my-report.md)
+    const m = new RegExp(`(^|[^A-Za-z0-9_./-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`).exec(answer);
+    return m ? m.index + m[1].length : -1;
+  };
+  const named = files.filter((f) => at(f) >= 0).sort((a, b) => at(a) - at(b));
+  const shown = named.length ? named : files.filter((f) => !work(f)).slice(0, 6);
+  return { shown, more: files.filter((f) => !shown.includes(f)) };
+}
