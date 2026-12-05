@@ -510,16 +510,21 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   progress: 'You are a second pair of eyes partway through this task. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself or drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
-  extract_graph: 'You are building a knowledge graph of an organization from the work its agents do. Below is what one task saw and made, '
-    + 'as labeled passages: [goal], [S<n>] for a step, [F<n>] for a file, [answer]. Name the things they are about that are worth knowing '
-    + 'next time: systems, services, products, projects, teams, companies, places, documents, datasets. For each, list the labels of the passages '
-    + 'that mention it. Then the relations between them that the passages state plainly (owns, depends on, located in, part of, replaces, '
-    + 'supplies, uses), each with the label it comes from and your confidence (0.3 to 0.9). Leave out: private individuals and anything '
-    + 'personal about anyone (health, money, family, contact details), secrets and credentials, guesses, and generic words (data, report, task). '
-    + 'Use names as the passages write them, but never a file\'s path or file name (outputs/…, report.pdf): files belong to one conversation, so name '
-    + 'what a file is about instead. Nothing worth keeping is a fine answer. '
-    + 'Answer with JSON only: {"entities": [{"name": "...", "type": "service", "sources": ["S3"]}], '
-    + '"relations": [{"subject": "...", "relation": "depends on", "object": "...", "source": "S3", "confidence": 0.7}]}.',
+  extract_graph: 'You keep an organization\'s memory from the work its agents do. Below is what one task saw and made, as labeled passages: '
+    + '[goal] (the person\'s message), [S<n>] for a step, [F<n>] for a file, [answer]. Reply with JSON only: '
+    + '{"entities": [{"name": "...", "type": "service", "sources": ["S3"]}], '
+    + '"relations": [{"subject": "...", "relation": "depends on", "object": "...", "source": "S3", "confidence": 0.7}], '
+    + '"facts": [{"subject": "me", "predicate": "role", "value": "...", "source": "goal"}]}.\n'
+    + 'entities: the things worth knowing next time (systems, services, products, projects, teams, companies, places, documents, datasets), '
+    + 'each with the labels of the passages that mention it. relations: what the passages state plainly between them (owns, depends on, '
+    + 'located in, part of, replaces, supplies, uses), with the label it comes from and your confidence (0.3 to 0.9). For both, leave out private '
+    + 'individuals, anything personal, secrets, guesses and generic words (data, report, task), and never use a file\'s path or name '
+    + '(outputs/…, report.pdf): name what the file is about.\n'
+    + 'facts: only what the person said themselves, in [goal] or a step where "the person wrote" or "answered", that will still be true '
+    + 'next time. About themselves, subject "me" (name, role, team, employer, location, current projects, how they like answers); about their '
+    + 'work, the thing\'s name (who owns a service, what a term means here). Leave out what tools found or the agent wrote, one-off details of '
+    + 'this request, anything they asked to forget, and never health, money, family, contact details, passwords or ID numbers.\n'
+    + 'Empty lists are a fine answer.',
   same_entity: 'You are keeping a knowledge graph tidy. Two names were recorded separately, and their meanings are close. Decide whether they '
     + 'name the same thing (one entity, as with "billing" and "Billing Service", or an abbreviation and its full name), using the names and what '
     + 'is known about each. Different things that are merely related (a team and its lead, a service and its database) are not the same. '

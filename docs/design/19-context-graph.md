@@ -193,7 +193,7 @@ As built: a queue of its own, `memory.graph_extractions` (one job per run; `extr
 - **Which model.** The memory scope's `extractor_model`, else the run's model (purpose `extract_graph`, in the
   executor's background loop).
 - **What the model returns.** `{entities: [{name, type, sources}], relations: [{subject, relation, object, source,
-  confidence}]}`.
+  confidence}], facts: [{subject, predicate, value, source, confidence}]}`.
 - **How it's applied.** `apply_graph_extraction` adds:
   - entity nodes;
   - `mentions` edges, from the passage's node (the run, step or file) to the entity, at confidence 0.7;
@@ -204,6 +204,20 @@ As built: a queue of its own, `memory.graph_extractions` (one job per run; `extr
 - **What's skipped.** Names or relations with personal data or secrets (`contains_pii`, `contains_secret`, as for
   facts), labels the model made up, the graph's own relations, and a relation a current fact already states for the
   subject in the scope.
+- **Facts from the conversation (mid-chat memory).** Each message the person sends is a run, so this pass runs after
+  every message, not only when a conversation ends. `facts` are what the person said in it: about themselves
+  (subject `me`: name, role, team, employer, location, projects, how they like answers) or about their work. Each is
+  saved with `upsert_fact` as the person's own fact (owner = the run's invoker, source `said`, confidence 0.5–0.9,
+  default 0.8), exactly where `remember_about_user` and `remember` would put it. So the agent doesn't have to call
+  those tools for memory to keep up. A newer value replaces an older one. A fact is kept only if all of these hold:
+  - its source is the person's own words: `[goal]`, a message step, or their answer to `ask_user`. Never a tool
+    result, a file or the agent's answer;
+  - it isn't personal data, a secret or a file name;
+  - the run didn't already save that subject and predicate, and didn't forget it (`forget_about_user`);
+  - for subject `me`, fewer than 50 are saved.
+
+  At most 10 per message. The job's `found` counts `facts`. Agent option `fact_extraction: false` turns this off;
+  memory mode `off` (incognito) does too, as for the rest of extraction.
 - **Stated beats noticed.** When a fact is stored for a subject and predicate, current extracted edges with that
   relation from that subject (same scope) are closed (`settled_by_fact`): confirmed if the same, replaced if not.
 - **Reading it.** `memory.context` walks extracted edges at their confidence and shows them after the facts they
