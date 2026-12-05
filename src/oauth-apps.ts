@@ -1,0 +1,93 @@
+/**
+ * Sign-in with an OAuth client you register yourself, for services whose sign-in server doesn't let apps register
+ * themselves (no dynamic client registration). Google is one: its Workspace MCP servers (Gmail, Drive, Docs, Sheets,
+ * Slides, Calendar, Chat, Tasks, People) take tokens from a client made in your Google Cloud project.
+ *
+ * The client ID and secret come from the environment where connections are made and used (Studio and executors):
+ * AGENTSQL_<APP>_CLIENT_ID and AGENTSQL_<APP>_CLIENT_SECRET. They're never stored in the database. Sign-in is the
+ * authorization code flow with PKCE (S256), asking for offline access so the connection stays signed in; access
+ * tokens are refreshed before they expire. AGENTSQL_<APP>_AUTH_URL and AGENTSQL_<APP>_TOKEN_URL override the
+ * endpoints (for a proxy, or tests).
+ */
+import crypto from 'node:crypto';
+
+export interface OAuthApp {
+  id: string;
+  label: string;
+  env: string;
+  authorize: string;
+  token: string;
+  /** added to every sign-in address */
+  params: Record<string, string>;
+  /** where to make the client, and the guide */
+  console: string;
+  docs: string;
+}
+
+export const OAUTH_APPS: Record<string, OAuthApp> = {
+  google: {
+    id: 'google', label: 'Google', env: 'AGENTSQL_GOOGLE',
+    authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token',
+    // offline access gives a refresh token; consent makes Google give one again when someone connects a second time
+    params: { access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true' },
+    console: 'https://console.cloud.google.com/auth/clients',
+    docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers',
+  },
+};
+
+export interface AppCredentials { client_id: string; client_secret: string }
+
+/** The client for an app, from the environment; undefined when it isn't set up here. */
+export function appCredentials(app: OAuthApp): AppCredentials | undefined {
+  const id = process.env[`${app.env}_CLIENT_ID`]?.trim(), secret = process.env[`${app.env}_CLIENT_SECRET`]?.trim();
+  return id && secret ? { client_id: id, client_secret: secret } : undefined;
+}
+
+const endpoint = (app: OAuthApp, which: 'authorize' | 'token') =>
+  process.env[`${app.env}_${which === 'authorize' ? 'AUTH' : 'TOKEN'}_URL`] || app[which];
+
+/** What to tell someone when the app's client isn't set up where the connection is made. */
+export function setupMessage(app: OAuthApp, title: string): string {
+  return `${title} signs in with your own ${app.label} OAuth client: set ${app.env}_CLIENT_ID and ${app.env}_CLIENT_SECRET where Studio and `
+    + `executors run (make the client at ${app.console}; guide: ${app.docs})`;
+}
+
+export function pkce(): { verifier: string; challenge: string } {
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') };
+}
+
+/** The address that sends the person to sign in. */
+export function authorizeUrl(app: OAuthApp, creds: AppCredentials, o: { redirect: string; scopes: string[]; state: string; challenge: string }): string {
+  const u = new URL(endpoint(app, 'authorize'));
+  const q = { client_id: creds.client_id, redirect_uri: o.redirect, response_type: 'code', scope: o.scopes.join(' '), state: o.state,
+    code_challenge: o.challenge, code_challenge_method: 'S256', ...app.params };
+  for (const [k, v] of Object.entries(q)) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+export interface AppTokens { access_token: string; refresh_token?: string; expires_at?: number; scope?: string }
+
+async function tokenRequest(app: OAuthApp, creds: AppCredentials, form: Record<string, string>): Promise<AppTokens> {
+  const r = await fetch(endpoint(app, 'token'), {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: new URLSearchParams({ ...form, client_id: creds.client_id, client_secret: creds.client_secret }),
+  });
+  const body: any = await r.json().catch(() => ({}));
+  if (!r.ok || !body.access_token) throw new Error(`${app.label} sign-in failed: ${body.error_description || body.error || `HTTP ${r.status}`}`);
+  return { access_token: body.access_token, refresh_token: body.refresh_token, scope: body.scope,
+    expires_at: body.expires_in ? Date.now() + Number(body.expires_in) * 1000 : undefined };
+}
+
+/** The code from the sign-in reply, for tokens. */
+export function exchangeCode(app: OAuthApp, creds: AppCredentials, o: { code: string; verifier: string; redirect: string }): Promise<AppTokens> {
+  return tokenRequest(app, creds, { grant_type: 'authorization_code', code: o.code, code_verifier: o.verifier, redirect_uri: o.redirect });
+}
+
+/** Tokens that are good for at least another minute: the same ones, or new ones from the refresh token. */
+export async function freshTokens(app: OAuthApp, creds: AppCredentials, t: AppTokens): Promise<{ tokens: AppTokens; refreshed: boolean }> {
+  if (!t.expires_at || t.expires_at - 60_000 > Date.now()) return { tokens: t, refreshed: false };
+  if (!t.refresh_token) throw new Error(`the ${app.label} sign-in expired and can't be renewed: connect it again`);
+  const n = await tokenRequest(app, creds, { grant_type: 'refresh_token', refresh_token: t.refresh_token });
+  return { tokens: { ...n, refresh_token: n.refresh_token ?? t.refresh_token }, refreshed: true };   // Google keeps the refresh token
+}

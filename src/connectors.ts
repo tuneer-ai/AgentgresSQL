@@ -4,6 +4,9 @@
  * Vendors move these addresses from time to time (Atlassian /v1/sse → /v2/mcp): when one stops working, update
  * its url here. Anything not listed can be added on the page as a custom connector (any MCP URL).
  *
+ * Some services take sign-in only from an OAuth client you register yourself (`oauth_app`, src/oauth-apps.ts):
+ * Google's Workspace MCP servers are, with the scopes each asks for.
+ *
  * Tiles show the service's own site icon, loaded by the browser from a favicon service when it's online, and a
  * monogram on the service's color when it isn't (or the icon can't be loaded).
  */
@@ -14,7 +17,7 @@ export interface Connector {
   title: string;
   description: string;
   publisher: string;
-  category: 'Productivity' | 'Development' | 'Data' | 'Design' | 'Payments' | 'Sales & support' | 'Meetings' | 'Knowledge';
+  category: 'Google Workspace' | 'Productivity' | 'Development' | 'Data' | 'Design' | 'Payments' | 'Sales & support' | 'Meetings' | 'Knowledge';
   url: string;
   auth: ConnectorAuth;
   /** for a token: the header it goes in (default Authorization: Bearer …), and where to make one */
@@ -26,9 +29,48 @@ export interface Connector {
   color: string;
   /** shown in "Most used" before anything has been used */
   featured?: number;
+  /** sign-in with your own OAuth client for this app (src/oauth-apps.ts), asking for these scopes */
+  oauth_app?: 'google';
+  scopes?: string[];
+  /** the Google Cloud services to turn on for it */
+  apis?: string[];
 }
 
+// Google Workspace's MCP servers (developers.google.com/workspace/guides/configure-mcp-servers). Agentgres doesn't
+// answer the servers' form elicitations (their confirmation prompts), so it uses the /mcp/v1self addresses meant for
+// such hosts; People has no such address. Scopes as Google lists them for each server.
+const G = 'https://www.googleapis.com/auth/';
+const PRODUCT_API: Record<string, string> = { gmail: 'gmail.googleapis.com', drive: 'drive.googleapis.com', docs: 'docs.googleapis.com',
+  sheets: 'sheets.googleapis.com', slides: 'slides.googleapis.com', calendar: 'calendar-json.googleapis.com', chat: 'chat.googleapis.com' };
+const DRIVE_FILES = [`${G}drive.readonly`, `${G}drive.file`];
+const google = (id: string, site: string, title: string, description: string, server: string, scopes: string[], color: string, featured?: number): Connector => ({
+  id, site, title, description, publisher: 'Google', category: 'Google Workspace',
+  url: server === 'people' ? 'https://people.googleapis.com/mcp/v1' : `https://${server}mcp.googleapis.com/mcp/v1self`,
+  auth: 'oauth', oauth_app: 'google', scopes,
+  apis: server === 'people' ? ['people.googleapis.com'] : [`${server}mcp.googleapis.com`, ...(PRODUCT_API[server] ? [PRODUCT_API[server]] : [])], docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers', color, featured,
+});
+const GOOGLE: Connector[] = [
+  google('gmail', 'mail.google.com', 'Gmail', 'Search and read email, draft messages, and label or archive them', 'gmail',
+    [`${G}gmail.readonly`, `${G}gmail.compose`, `${G}gmail.modify`], '#ea4335', 11),
+  google('google_drive', 'drive.google.com', 'Google Drive', 'Search and read files in Drive, and create files', 'drive', DRIVE_FILES, '#1fa463', 12),
+  google('google_calendar', 'calendar.google.com', 'Google Calendar', 'See calendars and free time, and read, create and update events', 'calendar',
+    [`${G}calendar.calendarlist.readonly`, `${G}calendar.events.freebusy`, `${G}calendar.events.readonly`, `${G}calendar.events`], '#4285f4', 13),
+  google('google_docs', 'docs.google.com', 'Google Docs', 'Read, create and edit documents', 'docs',
+    [...DRIVE_FILES, `${G}documents.readonly`, `${G}documents`], '#4285f4'),
+  google('google_sheets', 'sheets.google.com', 'Google Sheets', 'Read, create and edit spreadsheets', 'sheets',
+    [...DRIVE_FILES, `${G}spreadsheets.readonly`, `${G}spreadsheets`], '#0f9d58'),
+  google('google_slides', 'slides.google.com', 'Google Slides', 'Read, create and edit presentations', 'slides',
+    [...DRIVE_FILES, `${G}presentations.readonly`, `${G}presentations`], '#f4b400'),
+  google('google_chat', 'chat.google.com', 'Google Chat', 'Read spaces and messages, and send messages (sending needs a Chat app in your project)', 'chat',
+    [`${G}chat.spaces.readonly`, `${G}chat.memberships.readonly`, `${G}chat.messages.readonly`, `${G}chat.messages.create`,
+      `${G}chat.users.readstate`, `${G}chat.users.spacesettings`], '#00ac47'),
+  google('google_tasks', 'tasks.google.com', 'Google Tasks', 'Read and manage task lists and tasks', 'tasks', [`${G}tasks.readonly`, `${G}tasks`], '#2684fc'),
+  google('google_contacts', 'contacts.google.com', 'Google Contacts', 'Look people up in your organization\'s directory and your contacts', 'people',
+    [`${G}directory.readonly`, `${G}userinfo.profile`, `${G}contacts.readonly`], '#1a73e8'),
+];
+
 export const CONNECTORS: Connector[] = [
+  ...GOOGLE,
   { id: 'notion', site: 'notion.so', title: 'Notion', description: 'Search, read and update pages and databases in your Notion workspace', publisher: 'Notion', category: 'Productivity',
     url: 'https://mcp.notion.com/mcp', auth: 'oauth', docs: 'https://developers.notion.com/docs/mcp', color: '#191919', featured: 1 },
   { id: 'github', site: 'github.com', title: 'GitHub', description: 'Read code, issues and pull requests; open issues and PRs', publisher: 'GitHub', category: 'Development',

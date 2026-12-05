@@ -11,7 +11,7 @@ import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, systemPrompt } from '../src/models.js';
 import { connectionName, connectionToolName, finishConnect, startConnect } from '../src/connections.js';
-import { CONNECTORS } from '../src/connectors.js';
+import { CONNECTORS, connectorById } from '../src/connectors.js';
 import { ACTIONS, QUERIES, createStudio } from '../src/studio.js';
 import { decryptSecret, encryptSecret } from '../src/secrets.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
@@ -192,4 +192,57 @@ describe('connections', () => {
       expect(await bad.text()).toMatch(/unknown or was already used/);
     } finally { await new Promise((r) => studio.close(r)); }
   }, 60000);
+
+  it('Google Workspace: signs in with your own OAuth client (no registration), asks for offline access, renews the token', async () => {
+    const client = { id: 'agentgres-test.apps.googleusercontent.com', secret: 'gsecret' };
+    const svc = await fakeService('oauth', { client }); services.push(svc);
+    const env = { AGENTSQL_GOOGLE_AUTH_URL: `${svc.base}/authorize`, AGENTSQL_GOOGLE_TOKEN_URL: `${svc.base}/token` };
+    Object.assign(process.env, env);
+    try {
+      // not set up here: the error says how
+      await expect(startConnect(c, { connector: 'gmail', url: svc.url }, redirect)).rejects.toThrow(/AGENTSQL_GOOGLE_CLIENT_ID and AGENTSQL_GOOGLE_CLIENT_SECRET/);
+      Object.assign(process.env, { AGENTSQL_GOOGLE_CLIENT_ID: client.id, AGENTSQL_GOOGLE_CLIENT_SECRET: client.secret });
+
+      const start = await startConnect(c, { connector: 'gmail', url: svc.url }, redirect);
+      expect(start).toMatchObject({ name: 'gmail', status: 'pending' });
+      const q = new URL(start.authorize_url!).searchParams;
+      expect(Object.fromEntries(['client_id', 'access_type', 'prompt', 'code_challenge_method', 'redirect_uri'].map((k) => [k, q.get(k)]))).toEqual({
+        client_id: client.id, access_type: 'offline', prompt: 'consent', code_challenge_method: 'S256', redirect_uri: redirect });
+      expect(q.get('scope')!.split(' ')).toEqual(connectorById('gmail')!.scopes);
+      expect(svc.issued.registrations).toBe(0);   // Google doesn't let apps register themselves
+
+      expect(await finishConnect(c.db, await signIn(start.authorize_url!))).toEqual({ name: 'gmail', title: 'Gmail', tools: 2 });
+      const row = (await c.sql(`SELECT * FROM agentsql.connections WHERE name = 'gmail'`)).rows[0];
+      expect(row).toMatchObject({ status: 'connected', auth: 'oauth', connector: 'gmail' });
+      expect(row.secret).not.toMatch(/access_token|gsecret/);   // the client secret is never stored
+      const st = decryptSecret<any>(row.secret);
+      expect(st).toMatchObject({ app: 'google', tokens: { refresh_token: expect.any(String) } });
+
+      const first = await runCalls('helper', [{ name: 'gmail__list_issues', args: {} }]);
+      expect(first[0].status).toBe('committed');
+      expect(svc.calls.at(-1)?.auth).toBe(`Bearer ${st.tokens.access_token}`);
+
+      // the access token is about to expire: the next call renews it first (Google keeps the same refresh token)
+      await c.sql(`UPDATE agentsql.connections SET secret = $1 WHERE name = 'gmail'`, [encryptSecret({ ...st, tokens: { ...st.tokens, expires_at: Date.now() + 1000 } })]);
+      const again = await runCalls('helper', [{ name: 'gmail__list_issues', args: {} }]);
+      expect(again[0].status).toBe('committed');
+      expect(svc.issued.refresh).toBe(1);
+      const st2 = decryptSecret<any>((await c.sql(`SELECT secret FROM agentsql.connections WHERE name = 'gmail'`)).rows[0].secret);
+      expect(st2.tokens.access_token).not.toBe(st.tokens.access_token);
+      expect(st2.tokens.refresh_token).toBe(st.tokens.refresh_token);
+      expect(svc.calls.at(-1)?.auth).toBe(`Bearer ${st2.tokens.access_token}`);
+    } finally {
+      for (const k of [...Object.keys(env), 'AGENTSQL_GOOGLE_CLIENT_ID', 'AGENTSQL_GOOGLE_CLIENT_SECRET']) delete process.env[k];
+    }
+  }, 120000);
+
+  it('the catalog has every Google Workspace server, each with its scopes, signing in with your own client', () => {
+    const g = CONNECTORS.filter((k) => k.category === 'Google Workspace');
+    expect(g.map((k) => k.id)).toEqual(['gmail', 'google_drive', 'google_calendar', 'google_docs', 'google_sheets', 'google_slides', 'google_chat', 'google_tasks', 'google_contacts']);
+    for (const k of g) {
+      expect(k, k.id).toMatchObject({ oauth_app: 'google', auth: 'oauth', publisher: 'Google' });
+      expect(k.url, k.id).toMatch(/^https:\/\/[a-z]+(mcp)?\.googleapis\.com\/mcp\/v1(self)?$/);
+      expect(k.scopes!.length, k.id).toBeGreaterThan(0);
+    }
+  });
 });

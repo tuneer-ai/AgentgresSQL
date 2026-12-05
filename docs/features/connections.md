@@ -22,11 +22,12 @@ Connections use **MCP** (the Model Context Protocol), a common way for services 
 
 ## How it works
 
-**1. You pick a service.** Studio's **Connections** page lists hosted MCP servers run by the services themselves (32 in the catalog), grouped by category, plus **Add custom** for any MCP server address.
+**1. You pick a service.** Studio's **Connections** page lists hosted MCP servers run by the services themselves (41 in the catalog, including Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat, Tasks and Contacts), grouped by category, plus **Add custom** for any MCP server address.
 
 **2. You sign in, or give a token.**
 
 - **Sign-in (OAuth):** Agentgres registers itself with the service as an app, opens the service's sign-in page in a small window, and you approve. The service sends you back to Studio, which finishes the connection and closes the window.
+- **Sign-in with your own client:** Google doesn't let apps register themselves, so Gmail, Drive and the other Google services sign in with an OAuth client you create once in Google Cloud and give to Studio and your executors.
 - **API token:** for services that don't offer sign-in to apps (GitHub uses a personal access token), you paste a token.
 - **Nothing:** some servers are open (public documentation, for example).
 
@@ -100,6 +101,8 @@ CREATE POLICY few_issues_per_task ON TOOL linear__create_issue
 
 **A service in the catalog stopped working.** Services sometimes move their MCP address. Check the service's docs; you can add the new address with **Add custom** while the catalog is updated.
 
-**Why isn't Google Docs or Microsoft 365 listed?** The catalog lists services that run their own MCP server that any app can sign in to. Others can be added with **Add custom** when they offer one.
+**How do I connect Gmail, Drive or Calendar?** They're under **Google Workspace**. Google only lets apps sign in with an OAuth client you create, so you set one up once in your Google Cloud project and give it to Studio and your executors (`AGENTSQL_GOOGLE_CLIENT_ID`, `AGENTSQL_GOOGLE_CLIENT_SECRET`). Studio shows the steps in each Google service's dialog; the details are in the [Google Workspace reference](../connections.md#google-workspace).
+
+**Why isn't Microsoft 365 listed?** The catalog lists services that run their own MCP server that agents can sign in to. Others can be added with **Add custom** when they offer one.
 
 Reference: [Connections](../connections.md) · Recipe: [Connect your apps](../cookbook/connect-your-apps.md)

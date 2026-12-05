@@ -19,7 +19,7 @@ Run `agentsql migrate --db …` as a deploy step. It applies only new migration 
 
 ## Secrets
 
-The database stores only references (`env:ANTHROPIC_API_KEY`). Put the values in each executor's environment from your secret store. MCP servers started by an executor get only the variables you list for them. Credentials for services connected on the Connections page are encrypted with `AGENTSQL_SECRET_KEY`: set the same value on Studio and every executor.
+The database stores only references (`env:ANTHROPIC_API_KEY`). Put the values in each executor's environment from your secret store. MCP servers started by an executor get only the variables you list for them. Credentials for services connected on the Connections page are encrypted with `AGENTSQL_SECRET_KEY`: set the same value on Studio and every executor. If you connect Google Workspace services, also set `AGENTSQL_GOOGLE_CLIENT_ID` and `AGENTSQL_GOOGLE_CLIENT_SECRET` on Studio and every executor ([how](../connections.md#google-workspace)).
 
 ## Tenants and people
 

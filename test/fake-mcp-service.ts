@@ -6,6 +6,7 @@
  *   token: a fixed API token in Authorization: Bearer;
  *   none:  open.
  * GET /authorize approves at once (the person signing in) and redirects back with a code.
+ * With `client`, the server takes only that client (its id and secret), as Google's does: no registration.
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -20,12 +21,15 @@ export interface FakeService {
   /** expire every access token now (the next call must refresh) */
   expireTokens(): void;
   issued: { access: number; refresh: number; registrations: number };
+  /** the query of the last sign-in address */
+  lastAuthorize?: URLSearchParams;
 }
 
-export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { token?: string } = {}): Promise<FakeService> {
+export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { token?: string; client?: { id: string; secret: string } } = {}): Promise<FakeService> {
   const calls: FakeService['calls'] = [];
   const issued = { access: 0, refresh: 0, registrations: 0 };
   const clients = new Map<string, any>();
+  let lastAuthorize: URLSearchParams | undefined;
   const codes = new Map<string, { challenge: string; client_id: string; redirect: string }>();
   const access = new Set<string>();
   const refresh = new Set<string>();
@@ -73,21 +77,28 @@ export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { toke
           return json(res, 201, { ...meta, client_id, client_id_issued_at: Math.floor(Date.now() / 1000) });
         }
         if (u.pathname === '/authorize') {
-          const q = u.searchParams; const cl = clients.get(q.get('client_id') ?? '');
-          if (!cl || !cl.redirect_uris.includes(q.get('redirect_uri')) || q.get('code_challenge_method') !== 'S256') return json(res, 400, { error: 'invalid_request' });
+          const q = u.searchParams; lastAuthorize = q;
+          const ok = opts.client ? q.get('client_id') === opts.client.id : clients.get(q.get('client_id') ?? '')?.redirect_uris.includes(q.get('redirect_uri'));
+          if (!ok || q.get('code_challenge_method') !== 'S256') return json(res, 400, { error: 'invalid_request' });
           const code = crypto.randomBytes(8).toString('hex');
           codes.set(code, { challenge: q.get('code_challenge')!, client_id: q.get('client_id')!, redirect: q.get('redirect_uri')! });
           res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state') ?? '')}` }); res.end(); return;
         }
         if (u.pathname === '/token' && rq.method === 'POST') {
           const f = new URLSearchParams(await readBody(rq));
+          if (opts.client && (f.get('client_id') !== opts.client.id || f.get('client_secret') !== opts.client.secret)) return json(res, 401, { error: 'invalid_client' });
           if (f.get('grant_type') === 'authorization_code') {
             const c = codes.get(f.get('code') ?? ''); codes.delete(f.get('code') ?? '');
             const ok = c && c.client_id === f.get('client_id') && c.redirect === f.get('redirect_uri')
               && crypto.createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') === c.challenge;
             return ok ? json(res, 200, newTokens()) : json(res, 400, { error: 'invalid_grant' });
           }
-          if (f.get('grant_type') === 'refresh_token' && refresh.delete(f.get('refresh_token') ?? '')) return json(res, 200, newTokens());
+          if (f.get('grant_type') === 'refresh_token' && refresh.delete(f.get('refresh_token') ?? '')) {
+            issued.refresh++;
+            const t = newTokens();
+            if (opts.client) { refresh.add(f.get('refresh_token')!); return json(res, 200, { ...t, refresh_token: undefined }); }   // Google keeps the refresh token
+            return json(res, 200, t);
+          }
           return json(res, 400, { error: 'invalid_grant' });
         }
       }
@@ -115,7 +126,7 @@ export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { toke
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    url: `${base}/mcp`, base, calls, issued,
+    url: `${base}/mcp`, base, calls, issued, get lastAuthorize() { return lastAuthorize; },
     expireTokens: () => access.clear(),
     close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
   };

@@ -95,10 +95,39 @@ SELECT id, title, auth FROM agentsql.connector_catalog;                         
 
 A connection's tools are ordinary rows in `agentsql.tools` (kind `mcp`, target `{"server": "<connection>", "tool": "<name>"}`).
 
+## Google Workspace
+
+Gmail, Google Drive, Google Calendar, Google Docs, Google Sheets, Google Slides, Google Chat, Google Tasks and Google Contacts (the People API) are in the catalog, under **Google Workspace**. They're Google's own hosted MCP servers ([Google's guide](https://developers.google.com/workspace/guides/configure-mcp-servers)).
+
+Google doesn't let apps register themselves for sign-in, so these use **an OAuth client you make once** in your Google Cloud project, shared by every Google service:
+
+1. **Turn on each product's MCP service and API** in the project. For Gmail that's `gmailmcp.googleapis.com` and `gmail.googleapis.com`; for Drive it's `drivemcp.googleapis.com` and `drive.googleapis.com`, and so on. Studio shows the exact names for each service.
+2. **Set up the OAuth consent screen.** Choose Internal if you can; otherwise add test users. Add the scopes of the services you'll use (Studio lists them).
+3. **Create an OAuth client** of type **Web application**, and tick **Use this client for an AI-powered agent**. Add Studio's `/oauth/callback` address as a redirect URI, for example `https://studio.example.com/oauth/callback`, or `http://localhost:7700/oauth/callback` on your own machine.
+4. **Set `AGENTSQL_GOOGLE_CLIENT_ID` and `AGENTSQL_GOOGLE_CLIENT_SECRET`** where Studio and your executors run, and restart them.
+
+Then connect each service as usual. Until the client is set up, the service's dialog shows these steps instead of a sign-in button.
+
+- **Kept signed in.** Agentgres asks Google for offline access, so it gets a refresh token. It renews the hour-long access token before it expires and saves the new one, encrypted.
+- **The client secret is never stored.** It's read from the environment. Executors need it too, to renew tokens.
+- **Each service asks only for its own scopes,** as Google lists them. Signing in to Docs doesn't grant Gmail.
+- **Confirmations.** Google's servers can ask the person to confirm sensitive actions, such as sending an email or trashing a file, through MCP elicitation. Agentgres doesn't answer those prompts, so it uses the `/mcp/v1self` addresses that Google provides for such clients. Use Agentgres policies and approvals to decide which actions need a person. Google Contacts has no such address and uses `/mcp/v1`.
+- **Google Chat:** sending messages needs a Chat app configured in the same project.
+- **Endpoints:** `AGENTSQL_GOOGLE_AUTH_URL` and `AGENTSQL_GOOGLE_TOKEN_URL` override Google's sign-in and token addresses (for a proxy).
+
+In SQL it's the same as any catalog service, once the client is set up where the connection is made:
+
+```sql
+CREATE CONNECTION gmail FROM CATALOG;        -- then SHOW CONNECTIONS for the sign-in link
+CREATE CONNECTION google_calendar FROM CATALOG;
+```
+
+Google's sign-in and MCP servers were built against Google's published documentation and tested with a stand-in server. They haven't been tried against a live Google account yet.
+
 ## The catalog
 
 The catalog is in `src/connectors.ts`. Each entry has a URL, an auth type, the service's website and a color.
 
 Tiles show the service's own site icon. The browser loads it from Google's favicon service using only the service's domain; nothing about you or your connections is sent. When the browser is offline, or the icon can't be loaded, the tile shows a monogram on the service's color instead. A custom connection uses its server's domain (`mcp.example.com` becomes `example.com`). One running on this machine gets a monogram. The services change their addresses from time to time (Atlassian moved from `/v1/sse` to `/v2/mcp`). When one stops working, update its URL there, or add it as a custom connection in the meantime.
 
-Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead.
+Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead. Google is another; its services sign in with a client you make (see [Google Workspace](#google-workspace)).

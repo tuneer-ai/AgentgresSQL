@@ -14,10 +14,12 @@ const PINGU = 'super_agent';
  */
 type Conn = { name: string; connector: string | null; title: string; url: string; auth: string; status: string; error?: string; tools: string[];
   agents: string[] | null; calls_30d: number; last_used?: string; updated_at: string };
-type Cat = { id: string; site?: string; title: string; description: string; publisher: string; category: string; url: string; auth: string; token_help?: string; docs?: string; color: string; featured?: number };
+type Cat = { id: string; site?: string; title: string; description: string; publisher: string; category: string; url: string; auth: string; token_help?: string; docs?: string; color: string; featured?: number;
+  /** signs in with your own OAuth client (Google): whether it's set up where Studio runs, and how to set it up */
+  app?: { label: string; ready: boolean; env: string; console: string; docs: string; redirect: string | null }; scopes?: string[]; apis?: string[] };
 type Entry = Cat & { conn?: Conn; custom?: boolean };
 
-const CATEGORIES = ['All', 'Productivity', 'Development', 'Data', 'Design', 'Payments', 'Sales & support', 'Meetings', 'Knowledge'];
+const CATEGORIES = ['All', 'Google Workspace', 'Productivity', 'Development', 'Data', 'Design', 'Payments', 'Sales & support', 'Meetings', 'Knowledge'];
 
 /** The site whose icon a connection shows: the catalog's, or a custom server's own domain (mcp.example.com → example.com). */
 export const iconSite = (e: { site?: string; url?: string }) => {
@@ -155,7 +157,7 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
       ? <><Btn kind="danger" icon={<Unplug size={15} />} disabled={busy} onClick={() => void run(() => api.a('disconnect', { name: c.name }), `${e.title} disconnected`).then((r) => { if (r) { onChanged(); onClose(); } })}>Disconnect</Btn>
           <span className="grow" /><Btn icon={<RefreshCw size={15} />} disabled={busy} onClick={() => void run(() => api.a('refresh_connection', { name: c.name }), 'Tools updated').then(() => { onChanged(); void detail.reload(); })}>Refresh tools</Btn>
           <Btn kind="primary" onClick={onClose}>Done</Btn></>
-      : <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" icon={<Link2 size={15} />} disabled={busy || (needsToken && !token.trim())} onClick={() => void connect()}>
+      : <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" icon={<Link2 size={15} />} disabled={busy || (needsToken && !token.trim()) || (!!e.app && !e.app.ready)} onClick={() => void connect()}>
           {c?.status === 'error' ? 'Try again' : needsToken || e.auth === 'none' ? 'Connect' : 'Sign in and connect'}</Btn></>}>
     <div className="stack">
       <div className="muted">{e.description}</div>
@@ -172,7 +174,9 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
           <button className={`chip-btn ${useToken ? 'on' : ''}`} onClick={() => setUseToken(true)}>Use an API token</button></div>}
         {needsToken && <Field label={<><KeyRound size={13} style={{ verticalAlign: -2 }} /> API token</>} hint={e.token_help ?? 'It is stored encrypted; agents never see it.'}>
           <input className="input mono" type="password" autoComplete="off" value={token} onChange={(x) => setToken(x.target.value)} placeholder="Paste the token" /></Field>}
-        {!needsToken && e.auth !== 'none' && <div className="muted small">You'll sign in at {e.publisher} and approve access. {MASCOT_NAME} only gets what you approve there; you can disconnect at any time.</div>}
+        {e.app && !e.app.ready && <AppSetup e={e} />}
+        {e.app?.ready && e.scopes && <div className="muted small">It asks for: {e.scopes.map((s) => s.replace('https://www.googleapis.com/auth/', '')).join(', ')}.</div>}
+        {!needsToken && e.auth !== 'none' && (!e.app || e.app.ready) && <div className="muted small">You'll sign in at {e.publisher} and approve access. {MASCOT_NAME} only gets what you approve there; you can disconnect at any time.</div>}
       </>}
 
       {c?.status === 'connected' && <>
@@ -192,6 +196,23 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
       </>}
     </div>
   </Modal>;
+}
+
+/** How to set up your own OAuth client for a service that only signs in with one (Google Workspace). */
+function AppSetup({ e }: { e: Entry }) {
+  const a = e.app!;
+  const redirect = a.redirect ?? `${location.origin}/oauth/callback`;
+  return <div className="info-box small stack" style={{ gap: 6 }}>
+    <b>{e.title} needs a {a.label} OAuth client of your own (once, for every {a.label} service).</b>
+    <ol style={{ margin: 0, paddingLeft: 18 }}>
+      <li>In your Google Cloud project, turn on {e.apis?.map((x, i) => <span key={x}>{i ? ' and ' : ''}<span className="mono">{x}</span></span>)}.</li>
+      <li>Set up the OAuth consent screen (Internal if you can) and add these scopes: <span className="mono">{(e.scopes ?? []).map((s) => s.replace('https://www.googleapis.com/auth/', '')).join(', ')}</span>.</li>
+      <li><a href={a.console} target="_blank" rel="noreferrer">Create a client</a> of type <b>Web application</b>, tick <b>Use this client for an AI-powered agent</b>,
+        and add the redirect URI <span className="mono">{redirect}</span>.</li>
+      <li>Set <span className="mono">{a.env}_CLIENT_ID</span> and <span className="mono">{a.env}_CLIENT_SECRET</span> where Studio and your executors run, and restart them.</li>
+    </ol>
+    <a href={a.docs} target="_blank" rel="noreferrer">Google's guide <ExternalLink size={12} /></a>
+  </div>;
 }
 
 /** Any MCP server, by its URL. */
