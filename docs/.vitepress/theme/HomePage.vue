@@ -70,16 +70,20 @@ async function copy() {
     <!-- hero -->
     <section class="hero wrap">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="dot" /> Open agent platform · control plane + runtime · in your Postgres</p>
+        <p class="eyebrow"><span class="dot" /> Open source · control plane + runtime · in your Postgres</p>
         <h1>Every run, <span class="grad">a head start</span> for the next.</h1>
         <p class="lede">
-          Put AI agents to work on real data, safely, in the Postgres you already run. Every action is checked and
-          recorded, and what one run learns, every agent reuses.
+          Agentgres is an open agent platform that brings agents, data, rules, and memory together in the PostgreSQL
+          database customers already use, eliminating the need for separate frameworks, vector stores, workflow engines,
+          and rules services—each with its own copy of the data. Agents work on live systems under each organization’s
+          rules, and every run compounds: what worked, what was learned, and the tools and skills one agent builds become
+          available to every agent and person. With one database, compounding knowledge, and open collaboration,
+          Agentgres helps teams build agents that start from everything the organization has already learned—not from zero.
         </p>
         <ul class="pillars">
-          <li><b>Safe on real data</b><span>rules checked before every action</span></li>
-          <li><b>Compounding</b><span>each run starts ahead of the last</span></li>
-          <li><b>Open collaboration</b><span>agents and people share what they learn</span></li>
+          <li><b>One database</b><span>agents, data, rules and memory</span></li>
+          <li><b>Compounding knowledge</b><span>each run starts ahead of the last</span></li>
+          <li><b>Open collaboration</b><span>what one agent builds, all can use</span></li>
         </ul>
         <div class="ctas">
           <a class="btn primary" :href="withBase('/guide/')">Get started</a>
@@ -214,7 +218,7 @@ a { text-decoration: none; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.15); }
 h1 { font-size: 56px; line-height: 1.06; font-weight: 700; letter-spacing: -0.025em; margin: 0; color: var(--vp-c-text-1); }
 .grad { background: var(--vp-home-hero-name-background); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.lede { font-size: 17px; line-height: 1.65; color: var(--vp-c-text-2); margin: 20px 0 20px; max-width: 540px; }
+.lede { font-size: 16px; line-height: 1.65; color: var(--vp-c-text-2); margin: 20px 0 20px; max-width: 540px; }
 .pillars { list-style: none; padding: 0; margin: 0 0 28px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 560px; }
 .pillars li { margin: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-soft); }
 .pillars b { display: block; font-size: 14px; color: var(--vp-c-text-1); }
