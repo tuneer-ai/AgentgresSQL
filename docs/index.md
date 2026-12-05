@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Agentgres
-titleTemplate: AI agents that answer to your database
+titleTemplate: The open agent runtime that breaks down silos
 sidebar: false
 aside: false
 ---

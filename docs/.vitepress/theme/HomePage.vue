@@ -71,10 +71,11 @@ async function copy() {
     <section class="hero wrap">
       <div class="hero-copy">
         <p class="eyebrow"><span class="dot" /> Open source · runs in the Postgres you already have</p>
-        <h1>AI agents that answer to your <span class="grad">database</span>.</h1>
+        <h1>The open agent runtime that <span class="grad">breaks down silos</span>.</h1>
         <p class="lede">
-          Agentgres is a runtime for AI agents, built inside Postgres. Every action is checked against your rules
-          before it happens, recorded as a row, and survives a crash. Agents learn what works.
+          Most agent stacks scatter the pieces: a framework, a vector store, a workflow engine, a rules service, each
+          with its own copy of your data. Agentgres runs agents, rules and memory inside the Postgres you already have.
+          Every action is checked against live data, recorded as a row, and what one agent learns, every agent can use.
         </p>
         <div class="ctas">
           <a class="btn primary" :href="withBase('/guide/')">Get started</a>
