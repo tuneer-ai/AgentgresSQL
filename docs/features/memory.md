@@ -70,8 +70,8 @@ Open a plan to see its steps and where each value came from. From there you can 
 In SQL:
 
 ```sql
-SELECT memory.stats('support_memory');                     -- reuse rate, cost per success, plans by status
-SELECT * FROM memory.match_plan('Order Z-9 arrived broken', 'support_memory', 'auto');   -- what the next run would get
+SHOW MEMORY STATS FOR support_memory;                         -- reuse rate, cost per success, plans by status
+SHOW PLAN FOR 'Order Z-9 arrived broken' IN support_memory;   -- what the next run would get
 SELECT goal_text, status, uses, score FROM memory.plans WHERE scope = 'support_memory';
 ```
 
@@ -95,7 +95,7 @@ Set on the scope (Studio: **Memory → Scope settings**; SQL: `CREATE MEMORY SCO
 
 - **Give memory a scope per job**, not per agent version: a new version of the support agent keeps using what the old one learned.
 - **Use `plan_first`.** Plans then replace the planning step instead of adding to it.
-- **Rate answers.** 👍/👎 in Studio (or `agentsql.record_outcome`) keeps bad plans from being reused. If something goes wrong after the fact (a refund later reversed), record it then.
+- **Rate answers.** 👍/👎 in Studio (or `RATE RUN 'run-id' FAILURE`) keeps bad plans from being reused. If something goes wrong after the fact (a refund later reversed), record it then.
 - **Watch the reuse rate.** If it stays low, requests may be too varied for identical matches; an embedding model helps.
 
 ## Common questions
@@ -108,7 +108,7 @@ Set on the scope (Studio: **Memory → Scope settings**; SQL: `CREATE MEMORY SCO
 
 **Is personal data kept?** Goals are stored with IDs and numbers removed. Values that look like personal data (emails, card numbers, fields named email, phone, address) are never kept as facts.
 
-**How do I forget something?** Retire a plan in Studio, or `memory.forget_run(run_id)` removes everything a run taught; plans with no evidence left are deleted.
+**How do I forget something?** Retire a plan in Studio, or `FORGET RUN 'run-id'` removes everything a run taught; plans with no evidence left are deleted.
 
 **Can I turn it off for one request?** `RUN AGENT … WITH (memory = off)`.
 

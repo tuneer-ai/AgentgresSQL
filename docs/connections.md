@@ -89,7 +89,7 @@ Tokens must be given as `env:NAME`. The worker reads that variable from its own 
 
 ```sql
 SELECT name, title, url, auth, status, error, tools, agents FROM agentsql.connections;   -- never select secret: it's ciphertext
-SELECT agentsql.connection_tools(agentsql.tenant(), 'super_agent');                     -- the tools an agent gets from connections
+SHOW CONNECTION TOOLS FOR AGENT super_agent;                                            -- the tools an agent gets from connections
 SELECT id, title, auth FROM agentsql.connector_catalog;                                -- what FROM CATALOG knows
 ```
 

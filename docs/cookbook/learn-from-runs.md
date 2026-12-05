@@ -21,8 +21,8 @@ At the start of the next similar run, the matching plan is handed to the model a
 ## See it working
 
 ```sql
-SELECT memory.stats('support_memory');                                     -- reuse rate, cost per success by plan source
-SELECT * FROM memory.match_plan('Order C-12 arrived broken', 'support_memory', 'auto');   -- what the next run would get
+SHOW MEMORY STATS FOR support_memory;                                     -- reuse rate, cost per success by plan source
+SHOW PLAN FOR 'Order C-12 arrived broken' IN support_memory;              -- what the next run would get
 ```
 
 Studio → **Memory** shows plans, branches, reuse over time, and a box to try a request.
@@ -31,7 +31,7 @@ Studio → **Memory** shows plans, branches, reuse over time, and a box to try a
 
 - A remembered plan never skips the rules: every step is still proposed and checked.
 - Only live runs teach (not shadow, stub or eval runs).
-- 👍/👎 in Studio, or `agentsql.record_outcome(run_id, success, score, feedback)`, scores the plans a run used; poor plans are retired.
+- 👍/👎 in Studio, or `RATE RUN 'run-id' SUCCESS | FAILURE [SCORE n] [BECAUSE '…']`, scores the plans a run used; poor plans are retired.
 - `extractor_model` (optional) has a cheap model write each plan as readable Gherkin, in the background.
 - A plan that keeps working can become a [skill](teach-a-procedure.md): Studio → Memory → the plan → **Draft skill**.
 - A run can opt out: `RUN AGENT … WITH (memory = off)`.

@@ -431,3 +431,145 @@ fn connections() {
     assert!(translate("ALTER CONNECTION x SHARE WITH ()").unwrap_err().contains("at least one agent"));
     assert!(translate("CREATE CONNECTION x URL $1").unwrap_err().contains("must be a literal"));
 }
+
+// ---------------------------------------------------------------- the rest of Agentgres (translate/more.rs)
+
+#[test]
+fn facts_and_the_context_graph() {
+    assert_eq!(
+        tr("REMEMBER 'Billing Service' owner = 'Platform team' IN super_memory"),
+        r#"SELECT memory.upsert_fact('super_memory', 'Billing Service', 'owner', '"Platform team"'::jsonb) AS fact_id"#
+    );
+    assert_eq!(
+        tr("REMEMBER 'Billing Service' 'on call' = 'Arjun' IN super_memory FOR GROUP platform"),
+        r#"SELECT memory.upsert_fact('super_memory', 'Billing Service', 'on call', '"Arjun"'::jsonb, p_owner => 'platform') AS fact_id"#
+    );
+    assert!(tr("REMEMBER 'Project Falcon' deadline = 'March' IN super_memory FOR ME").ends_with("p_owner => agentsql.principal()) AS fact_id"));
+    assert!(tr("REMEMBER 'order A-1' amount = 42 IN m").contains("'42'::jsonb"));
+    assert_eq!(tr("SHARE FACT 'f1' WITH GROUP platform"), "SELECT memory.share_fact('f1'::uuid, NULL, 'platform') AS fact_id");
+    assert_eq!(tr("SHARE FACT 'f1' WITH EVERYONE"), "SELECT memory.share_fact('f1'::uuid, NULL, NULL) AS fact_id");
+    assert_eq!(tr("FORGET RUN 'r1'"), "SELECT memory.forget_run('r1'::uuid) AS forgotten");
+    assert_eq!(tr("ALIAS ENTITY 'Ledger' AS 'Ledger DB'"), "SELECT memory.alias_entity('Ledger', 'Ledger DB') AS result");
+    assert_eq!(tr("UNALIAS ENTITY 'Ledger' FROM 'Ledger DB'"), "SELECT memory.unalias_entity('Ledger', 'Ledger DB') AS result");
+    assert_eq!(
+        tr("SHOW FACTS ABOUT 'order_id=A-1042' get_order.status IN refund_memory AS OF '2026-11-24'").replace("get_order", "x"),
+        tr("SHOW FACTS ABOUT 'order_id=A-1042' 'x.status' IN refund_memory AS OF '2026-11-24'").replace("get_order", "x")
+    );
+    assert_eq!(
+        tr("SHOW FACTS ABOUT 'Billing Service' IN super_memory"),
+        "SELECT subject, predicate, object, confidence, source, valid_from, valid_to FROM memory.query_facts('super_memory', 'Billing Service', NULL, NULL)"
+    );
+    assert_eq!(
+        tr("SHOW CONTEXT FOR 'who should I ask about a billing outage?'"),
+        "SELECT line, entity, hops FROM memory.context('who should I ask about a billing outage?', p_scope => NULL)"
+    );
+    assert_eq!(
+        tr("SHOW NEIGHBORS OF ENTITY 'Billing Service' DEPTH 1 VIA (owner) AS OF '2026-11-24'"),
+        "SELECT depth, rel, kind, name, confidence, valid_from FROM memory.neighbors(memory.graph_node('entity', 'Billing Service'), 1, ARRAY['owner']::text[], 'both', '2026-11-24'::timestamptz)"
+    );
+    assert_eq!(
+        tr("SHOW LINEAGE OF FILE 't1:reports/q3.md'"),
+        "SELECT depth, rel, kind, name, valid_from FROM memory.lineage(memory.graph_node('file', 't1:reports/q3.md'))"
+    );
+    assert_eq!(
+        tr("SHOW WHY STEP 's1'"),
+        "SELECT decision, decided_by, informed_by, detail, made_at FROM memory.why(memory.graph_node('step', 's1'))"
+    );
+    assert!(translate("SHOW NEIGHBORS OF 'x'").unwrap_err().contains("ENTITY, STEP"));
+}
+
+#[test]
+fn memory_plans_and_feedback() {
+    assert_eq!(tr("SHOW MEMORY STATS FOR support_memory"), "SELECT memory.stats('support_memory') AS stats");
+    assert_eq!(tr("SHOW MEMORY STATS FOR support_memory BY BATCH 10"), "SELECT * FROM memory.stats_series('support_memory', 10)");
+    assert_eq!(
+        tr("SHOW PLAN FOR 'Order Z-9 arrived broken' IN support_memory"),
+        "SELECT match_kind, similarity, score, uses, gherkin FROM memory.match_plan('Order Z-9 arrived broken', 'support_memory', 'auto')"
+    );
+    assert_eq!(
+        tr("SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory"),
+        "SELECT * FROM memory.match_procedure('issue_refund', 'Order B-9 arrived broken', 'refund_memory')"
+    );
+    assert_eq!(tr("RATE RUN 'r1' FAILURE BECAUSE 'refund reversed'"), "SELECT agentsql.record_outcome('r1'::uuid, false, NULL, 'refund reversed')");
+    assert_eq!(tr("RETIRE PLAN 'p1'"), "SELECT memory.retire_plan('p1'::uuid)");
+    assert_eq!(tr("REWORD PLANS IN refund_memory"), "SELECT memory.queue_extraction('refund_memory') AS queued");
+    assert_eq!(tr("PROMOTE PLAN 'p1'"), "SELECT memory.promote_plan('p1'::uuid)");
+    assert_eq!(tr("RATE RUN 'r1' SUCCESS SCORE 0.9"), "SELECT agentsql.record_outcome('r1'::uuid, true, 0.9, NULL)");
+}
+
+#[test]
+fn evals_and_versions() {
+    assert_eq!(tr("CREATE DATASET refund_cases"), "SELECT agentsql.create_dataset('refund_cases', NULL)");
+    assert_eq!(
+        tr(r#"ADD CASE TO DATASET refund_cases INPUT 'Order A-1042 arrived broken' EXPECT (decision = 'refunded')
+              WITH (mocks = JSON '[{"tool": "issue_refund", "args_match": {}, "result": {"ok": true}}]',
+                    expected_trajectory = JSON '{"must_call": ["issue_refund"]}')"#),
+        r#"SELECT agentsql.add_case('refund_cases', '"Order A-1042 arrived broken"'::jsonb, '{"decision":"refunded"}'::jsonb, '{"expected_trajectory":{"must_call":["issue_refund"]},"mocks":[{"args_match":{},"result":{"ok":true},"tool":"issue_refund"}]}'::jsonb) AS case_id"#
+    );
+    assert_eq!(
+        tr("ADD CASES TO DATASET refund_cases FROM RUNS WHERE agent_name = 'support' AND status = 'succeeded'"),
+        "SELECT agentsql.dataset_from_runs('refund_cases', 'agent_name = ''support'' AND status = ''succeeded''') AS added"
+    );
+    assert_eq!(
+        tr("CREATE SCORER decision_exact KIND exact WITH (field = 'decision')"),
+        r#"SELECT agentsql.create_scorer('decision_exact', 'exact', '{"field":"decision"}'::jsonb)"#
+    );
+    assert_eq!(
+        tr("CREATE EVAL refund_accuracy FOR AGENT support ON DATASET refund_cases
+              SCORERS (decision_exact WEIGHT 0.6, right_path WEIGHT 0.3, cheap_enough WEIGHT 0.1) THRESHOLD 0.8"),
+        r#"SELECT agentsql.create_eval('refund_accuracy', 'support', 'refund_cases', '[{"scorer":"decision_exact","weight":0.6},{"scorer":"right_path","weight":0.3},{"scorer":"cheap_enough","weight":0.1}]'::jsonb, 0.8, 'weighted_mean', '{"memory":"off","repeats":1,"sandbox":"stub"}'::jsonb)"#
+    );
+    assert!(tr("CREATE EVAL e FOR AGENT a ON DATASET d SCORERS (s) WITH (repeats = 3, aggregate = min)").contains(r#"0.9, 'min', '{"memory":"off","repeats":3,"sandbox":"stub"}'::jsonb"#));
+    assert_eq!(tr("ACTIVATE AGENT support VERSION 5"), "SELECT agentsql.activate_agent_version('support', 5)");
+}
+
+#[test]
+fn budgets_automations_and_mocks() {
+    assert_eq!(
+        tr("CREATE BUDGET research_daily FOR AGENT researcher LIMIT 25 PER DAY"),
+        "SELECT agentsql.create_budget('research_daily', 'agent', 'researcher', 25, 'day', 'deny')"
+    );
+    assert_eq!(
+        tr("CREATE BUDGET tenant_monthly FOR TENANT LIMIT 500 PER MONTH ON EXCEED WARN"),
+        "SELECT agentsql.create_budget('tenant_monthly', 'tenant', agentsql.tenant(), 500, 'month', 'warn')"
+    );
+    assert_eq!(
+        tr("CREATE AUTOMATION dispatch ON ride INSERT MATCHING (status = 'requested')
+              DO claim_nearest_driver (lat = '$row.pickup_lat', ride_id = '$row.id')
+              THEN assign_ride (id = '$row.id', driver = '$result.owner')
+              DESCRIPTION 'Send each request to the nearest available driver'"),
+        r#"SELECT agentsql.create_automation('dispatch', 'ride', 'insert', '{"status":"requested"}'::jsonb, 0, 'claim_nearest_driver', '{"lat":"$row.pickup_lat","ride_id":"$row.id"}'::jsonb, 'Send each request to the nearest available driver', '{"action":"assign_ride","args":{"driver":"$result.owner","id":"$row.id"}}'::jsonb) AS version"#
+    );
+    assert!(tr("CREATE AUTOMATION expire ON ride INSERT MATCHING (status = 'requested') AFTER 10 MINUTES DO expire_ride (id = '$row.id')")
+        .contains(r#"'{"status":"requested"}'::jsonb, 600, 'expire_ride'"#));
+    assert_eq!(tr("DISABLE AUTOMATION dispatch"), "SELECT agentsql.set_automation_enabled('dispatch', false)");
+    assert_eq!(
+        tr(r#"CREATE MOCK FOR TOOL fraud_check MATCHING (order_id = 'A-1') RETURNS JSON '{"risk": 0.05}'"#),
+        r#"SELECT agentsql.create_mock('fraud_check', '{"order_id":"A-1"}'::jsonb, '{"risk":0.05}'::jsonb, NULL, 100) AS mock_id"#
+    );
+    assert!(tr("CREATE MOCK FOR TOOL issue_refund FAILS WITH 'gateway timeout' PRIORITY 10").contains("NULL, '\"gateway timeout\"'::jsonb, 10)"));
+    assert_eq!(tr("SHOW REPLAY 'r2'"), "SELECT agentsql.replay_diff('r2'::uuid) AS diff");
+}
+
+#[test]
+fn conversations_and_allowlists() {
+    assert_eq!(tr("START THREAD WITH AGENT support TITLE 'Refund for Ada'"), "SELECT agentsql.start_thread('support', 'Refund for Ada') AS thread_id");
+    assert_eq!(tr("SEND MESSAGE 'My parcel arrived broken' TO THREAD 't1'"), "SELECT agentsql.send_message('t1'::uuid, 'My parcel arrived broken') AS sent");
+    assert_eq!(tr("SHOW MESSAGES IN THREAD 't1'"), "SELECT seq, role, content, run_id, created_at FROM agentsql.thread_messages('t1'::uuid, 0)");
+    assert_eq!(tr("ANSWER RUN 'r1' WITH 'The West'"), "SELECT agentsql.answer_question('r1'::uuid, 'The West') AS answered");
+    assert_eq!(tr("ALLOW PYTHON PACKAGE pandas"), "SELECT agentsql.allow_python_package('pandas') AS package");
+    assert_eq!(
+        tr("ALLOW HOST 'api.weather.example' WITH SECRETS (WEATHER_KEY) NOTE 'Forecasts'"),
+        "SELECT agentsql.allow_connector_host('api.weather.example', ARRAY['WEATHER_KEY']::text[], 'Forecasts')"
+    );
+    assert_eq!(tr("DISALLOW HOST 'api.weather.example'"), "SELECT agentsql.disallow_connector_host('api.weather.example') AS removed");
+    assert_eq!(
+        tr("SHOW CONNECTION TOOLS FOR AGENT super_agent"),
+        "SELECT unnest(agentsql.connection_tools(agentsql.tenant(), 'super_agent')) AS tool"
+    );
+    // still a connection's details
+    assert!(tr("SHOW CONNECTION github").contains("show_connection('github')"));
+    // Postgres statements that start the same way are left alone
+    unchanged("START TRANSACTION");
+    unchanged("SHOW plan_cache_mode");
+}

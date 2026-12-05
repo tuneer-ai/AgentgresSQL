@@ -36,4 +36,4 @@ A model working step by step can lose the thread on long tasks, or go down a wro
 
 They cost a few extra model calls, which is why they're options rather than always on.
 
-See also: [the agent options](../sql-reference.md#agent-loop-options-create-agent-options-jsonb).
+See also: [the agent options](../options-and-errors.md#agent-options).

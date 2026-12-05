@@ -16,8 +16,8 @@ Spend is added up across the run and its subagents. When the budget is reached, 
 ## Per day, week or month
 
 ```sql
-SELECT agentsql.create_budget('research_daily', 'agent', 'researcher', 25, 'day', 'deny');
-SELECT agentsql.create_budget('tenant_monthly', 'tenant', 'default', 500, 'month', 'warn');
+CREATE BUDGET research_daily FOR AGENT researcher LIMIT 25 PER DAY;
+CREATE BUDGET tenant_monthly FOR TENANT LIMIT 500 PER MONTH ON EXCEED WARN;
 ```
 
 Checked when a run starts: `deny` refuses new runs over the limit; `warn` lets them start and records it.

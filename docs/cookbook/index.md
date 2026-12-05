@@ -1,6 +1,6 @@
 # Cookbook
 
-Recipes for the things people do with Agentgres. Each one says what it's for, gives the SQL (and the Studio steps where there are some), and explains what happens. Examples use the native statements; through [agentsql-proxy](any-sql-client.md) they work in any Postgres client, and each is also a plain SQL function.
+Recipes for the things people do with Agentgres. Each one says what it's for, gives the SQL (and the Studio steps where there are some), and explains what happens. Examples use Agentgres statements; through [agentsql-proxy](any-sql-client.md) they work in any Postgres client.
 
 ## Give agents abilities
 

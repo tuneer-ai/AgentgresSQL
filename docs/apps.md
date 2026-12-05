@@ -22,8 +22,6 @@ WITH POLICY (
 );
 ```
 
-→ `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)`
-
 - **Columns** use a fixed set of types: `text`, `varchar(n)`, `uuid`, `integer`, `bigint`, `smallint`, `numeric[(p,s)]`, `real`, `double precision`, `boolean`, `date`, `timestamp`, `timestamptz`, `jsonb`, or an array of one (`text[]`). A column may be `PRIMARY KEY`, `NOT NULL`, have a `DEFAULT` (a value, or `now()`, `current_date`, `gen_random_uuid()` or `agentsql_app.viewer()`) and a list of allowed values (`CHECK IN (…)`). Without a primary key, an `id uuid` key is added.
 - A number column may have `min` and `max` (`stock` never below 0, a rating from 1 to 5). A column may be **computed** from the row's other columns (`"computed": "quantity * unit_price"`, `GENERATED ALWAYS AS … STORED`): nobody sets it, and it can't use `now()`, the viewer or queries.
 - **READ USING** says which rows a viewer sees; **WRITE USING** which rows they may insert, change or delete. Without WRITE USING, nobody can write the entity's rows through actions. Both are conditions on the row's columns that may use `agentsql_app.viewer()` (who is calling), `agentsql_app.in_group(g)` and common functions (`lower`, `coalesce`, `now`, …). They can't call anything else: no `set_config`, nothing in Agentgres's own schemas, no comments, `;` or `$`.
@@ -88,8 +86,6 @@ CREATE ACTION reopen ON ticket PARAMS (id uuid)
 - `REQUIRES (cond)` becomes a `BEFORE CALL` policy that denies (the condition is a policy check, with `:param` bindings).
 - `APPROVAL FROM role [WITHIN 'interval'] [WHEN (cond)]` becomes a policy that waits for an approval.
 
-→ `agentsql.create_action(name, entity, kind, params, description, body, target, requires, ensures, approval, options)`
-
 ## How a call runs
 
 Every call to an action (or any tool bound to an entity) runs in one transaction, as the `agentsql_app` role, with:
@@ -137,8 +133,6 @@ CREATE SURFACE triage_queue DESCRIPTION 'Open tickets to triage' AS $${
 PIN SURFACE triage_queue;
 ```
 
-→ `agentsql.create_surface(name, spec, description, options)`, `pin_surface(name, version)`, `unpin_surface(name)`, `accept_surface(name, version)`, `get_surface(name, version)`.
-
 - **data**: named sources, each a read action (`get` or `list`, or a read tool bound to an entity) with fixed arguments.
 - **data**: a source may add `"every": seconds` (2 or more) to reload on a timer: for connectors, whose data lives elsewhere. Sources that read entities update **live** (below).
 - **Components**:
@@ -171,17 +165,16 @@ PIN SURFACE triage_queue;
 When a row of an entity **enters** a state, call an action or connector, now or after a delay, as the person whose change started it:
 
 ```sql
-SELECT agentsql.create_automation(
-  'dispatch', 'ride', 'insert', '{"status": "requested"}', 0,          -- name, entity, event (insert|update|change), match, after_seconds
-  'claim_nearest_driver', '{"lat": "$row.pickup_lat", "lng": "$row.pickup_lng", "ride_id": "$row.id"}',
-  'Send each request to the nearest available driver',
-  '{"action": "assign_ride", "args": {"id": "$row.id", "driver": "$result.owner", "driver_id": "$result.id"}}');   -- then (optional)
+CREATE AUTOMATION dispatch ON ride INSERT MATCHING (status = 'requested')     -- INSERT | UPDATE | CHANGE
+  DO claim_nearest_driver (lat = '$row.pickup_lat', lng = '$row.pickup_lng', ride_id = '$row.id')
+  THEN assign_ride (id = '$row.id', driver = '$result.owner', driver_id = '$result.id')   -- optional
+  DESCRIPTION 'Send each request to the nearest available driver';
 ```
 
 - **Entering a state**: an insert that matches, or an update after which the row matches and before which it didn't. A later change while still in the state doesn't fire again. An empty `match` fires on every change.
-- **Delays** (`after_seconds`, up to 7 days): pair with a `when` guard so the action does nothing if the row moved on (`expire_ride` is `update when {status: requested}`).
+- **Delays** (`AFTER 10 MINUTES`, up to 7 days): pair with a `when` guard so the action does nothing if the row moved on (`expire_ride` is `update when {status: requested}`).
 - **As whom**: the row's trigger records each change in `agentsql_events.row_changes`, stamped (by a trigger, not by the writer) with the viewer when an action made it. The executor turns changes into jobs (`agentsql.automation_jobs`) and starts each due job as a direct run of the tenant's `apps` agent, as that person: the action passes the gate and row-level security like any call of theirs, so an automation can do only what its starter could. A change made outside an action (an administrator's SQL) has no person: its jobs are skipped with a note. Automations started by automations stop 5 deep.
-- `set_automation_enabled(name, enabled)`; `define_automation` for agents with `build_apps` (`{name, description, entity, event, match, after_seconds, action, args, then}`).
+- `DISABLE AUTOMATION dispatch` / `ENABLE AUTOMATION dispatch`; `define_automation` for agents with `build_apps` (`{name, description, entity, event, match, after_seconds, action, args, then}`).
 - Executors run automations by default (option `automations: false` turns it off for one).
 
 ## Connectors
@@ -189,15 +182,15 @@ SELECT agentsql.create_automation(
 A connector is an external API (geocoding, payments, messages, a CRM) that screens and automations can call like an action: a tool of kind `http`, `mcp` or `function` with `app = true`.
 
 ```sql
-SELECT agentsql.create_tool('geocode', 'http', '[{"name":"address","type":"string"}]', 'Coordinates of an address', NULL,
-  '{"method": "GET", "url": "https://geo.example.com/search?q={{address}}"}', '{"app": true}');
+CREATE TOOL geocode KIND http PARAMS (address text) DESCRIPTION 'Coordinates of an address'
+  TARGET HTTP GET 'https://geo.example.com/search?q={{address}}' WITH (app);
 ```
 
 Agents with `build_apps` make them with `define_connector {name, description, url, method, params, headers, body, select}`, only to hosts an administrator allowed, and only with the secrets allowed there:
 
 ```sql
-SELECT agentsql.allow_connector_host('api.weather.example', ARRAY['WEATHER_KEY'], 'Forecasts');   -- ADMIN
-SELECT agentsql.disallow_connector_host('api.weather.example');
+ALLOW HOST 'api.weather.example' WITH SECRETS (WEATHER_KEY) NOTE 'Forecasts';   -- ADMIN
+DISALLOW HOST 'api.weather.example';
 ```
 
 `url` is `https://<allowed host>/…` with `{{param}}` only after the host; headers and body may use `{{param}}` and `{{env:VAR}}` for allowed variables. A connector that isn't `GET` writes (and is sent with an idempotency key).
