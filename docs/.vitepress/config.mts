@@ -31,6 +31,7 @@ const guide = [
 ];
 const features = [{ text: 'Features in depth', items: [
   { text: 'Overview', link: '/features/' },
+  { text: 'All features', link: '/features/all' },
   { text: 'Policies and approvals', link: '/features/policies' },
   { text: 'Memory', link: '/features/memory' },
   { text: 'Facts and the context graph', link: '/features/context-graph' },

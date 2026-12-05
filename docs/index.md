@@ -10,6 +10,9 @@ hero:
       text: Get started
       link: /guide/
     - theme: alt
+      text: All features
+      link: /features/all
+    - theme: alt
       text: Cookbook
       link: /cookbook/
     - theme: alt
@@ -20,8 +23,8 @@ features:
   - title: Guide
     details: What Agentgres is, how to install it, your first agent in ten minutes, Studio, Pingu, and going to production.
     link: /guide/
-  - title: Features in depth
-    details: Policies and approvals, memory, the context graph, evals, connections, skills and apps, each explained with the why and screenshots.
+  - title: Features
+    details: The full feature list, and each part (policies and approvals, memory, the context graph, evals, connections, skills, apps, parallel work) explained with the why and screenshots.
     link: /features/
   - title: Cookbook
     details: "A recipe for each use case: APIs, your apps, files, approvals, budgets, memory, evals, apps over your data, and more."
