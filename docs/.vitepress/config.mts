@@ -119,7 +119,7 @@ export default defineConfig({
     languageAlias: { plpgsql: 'sql' },
   },
   themeConfig: {
-    logo: '/favicon.svg',
+    logo: '/logo.svg',
     nav: [
       { text: 'Guide', link: '/guide/', activeMatch: '^/guide/' },
       { text: 'Features', link: '/features/', activeMatch: '^/features/' },
