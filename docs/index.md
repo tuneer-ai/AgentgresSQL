@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Agentgres
-titleTemplate: The open agent platform that breaks down silos
+titleTemplate: Every run, a head start for the next
 sidebar: false
 aside: false
 ---

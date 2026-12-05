@@ -70,18 +70,16 @@ async function copy() {
     <!-- hero -->
     <section class="hero wrap">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="dot" /> Open source · control plane + runtime · in your Postgres</p>
-        <h1>The open agent platform that <span class="grad">breaks down silos</span>.</h1>
+        <p class="eyebrow"><span class="dot" /> Open agent platform · control plane + runtime · in your Postgres</p>
+        <h1>Every run, <span class="grad">a head start</span> for the next.</h1>
         <p class="lede">
-          Most agent stacks are silos: a framework, a vector store, a workflow engine and a rules service, each with its
-          own copy of your data, and agents that start from zero every time. Agentgres runs it all in the Postgres you
-          already have. Agents work on live data under your rules, and every run compounds: what worked, what was
-          learned, and the tools and skills one agent builds are shared for every agent and person to use.
+          Put AI agents to work on real data, safely, in the Postgres you already run. Every action is checked and
+          recorded, and what one run learns, every agent reuses.
         </p>
         <ul class="pillars">
-          <li><b>One database</b><span>agents, data, rules, memory</span></li>
-          <li><b>Compounding</b><span>each run makes the next one better</span></li>
-          <li><b>Open collaboration</b><span>agents and people share their work</span></li>
+          <li><b>Safe on real data</b><span>rules checked before every action</span></li>
+          <li><b>Compounding</b><span>each run starts ahead of the last</span></li>
+          <li><b>Open collaboration</b><span>agents and people share what they learn</span></li>
         </ul>
         <div class="ctas">
           <a class="btn primary" :href="withBase('/guide/')">Get started</a>
@@ -214,7 +212,7 @@ a { text-decoration: none; }
 .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--vp-c-text-2); border: 1px solid var(--vp-c-divider);
   background: var(--vp-c-bg-soft); padding: 4px 12px; border-radius: 999px; margin: 0 0 20px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.15); }
-h1 { font-size: 52px; line-height: 1.08; font-weight: 700; letter-spacing: -0.025em; margin: 0; color: var(--vp-c-text-1); }
+h1 { font-size: 56px; line-height: 1.06; font-weight: 700; letter-spacing: -0.025em; margin: 0; color: var(--vp-c-text-1); }
 .grad { background: var(--vp-home-hero-name-background); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .lede { font-size: 17px; line-height: 1.65; color: var(--vp-c-text-2); margin: 20px 0 20px; max-width: 540px; }
 .pillars { list-style: none; padding: 0; margin: 0 0 28px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 560px; }
