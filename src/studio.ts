@@ -27,6 +27,7 @@ import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
 import { callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
+import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
 import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
 
@@ -77,7 +78,11 @@ export const QUERIES: Record<string, Handler> = {
            AND s.tool_name = ANY (c.tools) AND s.created_at > now() - interval '30 days') AS calls_30d,
         (SELECT max(s.created_at) FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.tenant_id = c.tenant_id AND s.tool_name = ANY (c.tools)) AS last_used
       FROM agentsql.connections c WHERE c.tenant_id = agentsql.tenant() ORDER BY c.title`);
-    return { catalog: CONNECTORS, connections: list, key: process.env.AGENTSQL_SECRET_KEY ? 'env' : fs.existsSync(secretKeyFile()) ? 'file' : 'none', key_file: secretKeyFile() };
+    // services that sign in with your own client (Google): whether it's set up here, and how to set it up
+    const catalog = CONNECTORS.map((k) => { const app = k.oauth_app ? OAUTH_APPS[k.oauth_app] : undefined;
+      return app ? { ...k, app: { label: app.label, ready: !!appCredentials(app), env: app.env, console: app.console, docs: app.docs,
+        redirect: process.env.AGENTSQL_OAUTH_REDIRECT || null } } : k; });
+    return { catalog, connections: list, key: process.env.AGENTSQL_SECRET_KEY ? 'env' : fs.existsSync(secretKeyFile()) ? 'file' : 'none', key_file: secretKeyFile() };
   },
   connection: async (a, c) => {
     const conn = (await rows(c, `SELECT name, connector, title, url, transport, auth, header, status, error, tools, agents, created_by, created_at, updated_at

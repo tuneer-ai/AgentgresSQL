@@ -4,6 +4,8 @@
  * A connection is an MCP server: one from the catalog (src/connectors.ts) or a custom URL. Connecting it
  *   - with OAuth: Agentgres registers itself as a client (dynamic client registration), the person signs in at
  *     the service, the service sends them back to Studio's /oauth/callback with a code, and the tokens are saved;
+ *     for services that only take a client you registered yourself (Google Workspace), with that client instead
+ *     (src/oauth-apps.ts);
  *   - with an API token: the token is saved and sent in a header;
  *   - with no sign-in (open servers): nothing is saved.
  * Credentials are encrypted (src/secrets.ts). Then the server's tools are listed and each is registered as an
@@ -19,13 +21,15 @@ import { AgentSQL } from './client.js';
 import { systemDb, type Db } from './db.js';
 import { connectorById, type Connector } from './connectors.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
+import { OAUTH_APPS, appCredentials, authorizeUrl, exchangeCode, freshTokens, pkce, setupMessage, type AppTokens, type OAuthApp } from './oauth-apps.js';
 
 export interface ConnectionRow {
   tenant_id: string; name: string; connector: string | null; title: string; url: string;
   transport: 'auto' | 'http' | 'sse'; auth: 'none' | 'token' | 'oauth'; header: string | null; secret: string | null;
   oauth_state: string | null; status: 'pending' | 'connected' | 'error'; error: string | null; tools: string[]; agents: string[] | null;
 }
-interface OAuthSecret { redirect: string; client?: any; tokens?: any; verifier?: string }
+/** `app`: signed in with our own client for that app (oauth-apps.ts), not the MCP SDK's flow */
+interface OAuthSecret { redirect: string; client?: any; tokens?: any; verifier?: string; app?: string }
 interface TokenSecret { token: string }
 
 const NAME = /^[a-z][a-z0-9_]{0,31}$/;
@@ -72,7 +76,7 @@ export class StoredOAuth {
 export async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 'auth' | 'header' | 'name'>, creds: { token?: string; oauth?: StoredOAuth }) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const headers: Record<string, string> = {};
-  if (row.auth === 'token' && creds.token) {
+  if (creds.token) {   // an API token, or the access token of an app sign-in
     const h = row.header || 'Authorization';
     headers[h] = /^authorization$/i.test(h) && !/^\w+\s/.test(creds.token) ? `Bearer ${creds.token}` : creds.token;
   }
@@ -106,12 +110,29 @@ async function saveSecret(db: Db, tenant: string, name: string, value: unknown) 
   await db.query(`UPDATE agentsql.connections SET secret = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`, [tenant, name, encryptSecret(value)]);
 }
 
-/** The credentials for a saved connection: a token, or an OAuth provider over its tokens (which it refreshes and saves). */
-export function credentialsFor(db: Db, row: ConnectionRow): { token?: string; oauth?: StoredOAuth } {
+/** The app a connection signs in with its own client for, and that client here (an error says how to set it up). */
+function appFor(row: Pick<ConnectionRow, 'connector' | 'title'>, st?: OAuthSecret): { app: OAuthApp; creds: ReturnType<typeof appCredentials> } | undefined {
+  const id = st?.app ?? connectorById(row.connector)?.oauth_app;
+  const app = id ? OAUTH_APPS[id] : undefined;
+  return app ? { app, creds: appCredentials(app) } : undefined;
+}
+
+/**
+ * The credentials for a saved connection: a token; an OAuth provider over its tokens (which it refreshes and saves);
+ * or, for an app sign-in, a current access token (renewed here, and saved, when it's about to expire).
+ */
+export async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ token?: string; oauth?: StoredOAuth }> {
   if (row.auth === 'token') return { token: decryptSecret<TokenSecret>(row.secret)?.token };
   if (row.auth === 'oauth') {
     const st = decryptSecret<OAuthSecret>(row.secret);
     if (!st?.tokens) throw new Error(`${row.title} is not signed in: connect it on the Connections page`);
+    const a = appFor(row, st);
+    if (a) {
+      if (!a.creds) throw new Error(setupMessage(a.app, row.title));
+      const { tokens, refreshed } = await freshTokens(a.app, a.creds, st.tokens as AppTokens);
+      if (refreshed) await saveSecret(db, row.tenant_id, row.name, { ...st, tokens });
+      return { token: tokens.access_token };
+    }
     return { oauth: new StoredOAuth(st, (s) => saveSecret(db, row.tenant_id, row.name, s)) };
   }
   return {};
@@ -154,6 +175,15 @@ export async function startConnect(client: AgentSQL, input: ConnectInput, redire
   const row = (await loadRow(db, tenant, name))!;
   if (auth !== 'oauth') return { name, status: 'connected', tools: await syncTools(client, row) };
 
+  // a service that takes only a client you registered (Google): sign in with it, PKCE, asking for its scopes
+  const a = appFor({ connector: cat?.id ?? null, title });
+  if (a) {
+    if (!a.creds) { const msg = setupMessage(a.app, title); await fail(db, tenant, name, msg); throw new Error(msg); }
+    const { verifier, challenge } = pkce();
+    await saveSecret(db, tenant, name, { redirect, verifier, app: a.app.id } satisfies OAuthSecret);
+    return { name, status: 'pending', authorize_url: authorizeUrl(a.app, a.creds, { redirect, scopes: cat?.scopes ?? [], state: state!, challenge }) };
+  }
+
   const st: OAuthSecret = { redirect };
   const provider = new StoredOAuth(st, (s) => saveSecret(db, tenant, name, s), state!);
   const { auth: runAuth } = await import('@modelcontextprotocol/sdk/client/auth.js');
@@ -187,6 +217,19 @@ export async function finishConnect(anyDb: Db, q: { code?: string | null; state?
     throw new Error(msg);
   }
   const st = decryptSecret<OAuthSecret>(row.secret)!;
+  const a = appFor(row, st);
+  if (a) {
+    try {
+      if (!a.creds) throw new Error(setupMessage(a.app, row.title));
+      if (!st.verifier) throw new Error('sign-in was not started here: connect again');
+      const tokens = await exchangeCode(a.app, a.creds, { code: q.code, verifier: st.verifier, redirect: st.redirect });
+      await saveSecret(db, row.tenant_id, row.name, { redirect: st.redirect, app: st.app, tokens } satisfies OAuthSecret);
+    } catch (e) {
+      await fail(db, row.tenant_id, row.name, e);
+      throw e;
+    }
+    return { name: row.name, title: row.title, tools: await syncTools(client, (await loadRow(db, row.tenant_id, row.name))!) };
+  }
   const provider = new StoredOAuth(st, (s) => saveSecret(db, row.tenant_id, row.name, s), q.state);
   const { auth: runAuth } = await import('@modelcontextprotocol/sdk/client/auth.js');
   try {
@@ -212,7 +255,7 @@ export async function syncTools(client: AgentSQL, row: ConnectionRow): Promise<n
   const db = client.db;
   let mcp: any;
   try {
-    mcp = await openClient(row, credentialsFor(db, row));
+    mcp = await openClient(row, await credentialsFor(db, row));
     const tools: any[] = [];
     let cursor: string | undefined;
     do {
@@ -265,7 +308,14 @@ export function connectionResolver(db: Db) {
       `SELECT * FROM agentsql.connections WHERE tenant_id = $1 AND name = $2`, [tenant, name]);
     if (!row) return undefined;
     if (row.status !== 'connected') throw new Error(`${row.title} is not connected${row.error ? ` (${row.error})` : ''}: connect it again on the Connections page`);
-    return { key: `${tenant}/${name}/${new Date(row.updated_at).getTime()}`, open: () => openClient(row, credentialsFor(db, row)) };
+    // an app sign-in's access token goes in a header for the life of the client: once it's about to expire, a new
+    // key makes the adapter open a new client, which renews the token first
+    let due = '';
+    if (row.auth === 'oauth' && connectorById(row.connector)?.oauth_app) {
+      const exp = decryptSecret<OAuthSecret>(row.secret)?.tokens?.expires_at;
+      if (exp && exp - 60_000 <= Date.now()) due = `/renew-${exp}`;
+    }
+    return { key: `${tenant}/${name}/${new Date(row.updated_at).getTime()}${due}`, open: async () => openClient(row, await credentialsFor(db, row)) };
   };
 }
 
