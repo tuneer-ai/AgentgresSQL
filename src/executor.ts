@@ -75,9 +75,9 @@ export function skillBuiltins(skills: { name: string }[]): ToolDef[] {
 /** Built-in to-do tool, offered to agents that keep a plan (plan_first, todo or plan_approval). */
 export const UPDATE_PLAN_TOOL: ToolDef = {
   name: 'update_plan', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Replace your to-do list; send the whole list each time. Each item is one concrete step, with the file it produces (output, '
-    + 'or "answer" for the last step) and the files it reads (inputs). Mark a step in_progress when you start it and done when it is finished: '
-    + 'a step whose output file doesn\'t exist yet stays in progress. Change, reorder or drop steps when the plan changes.',
+  description: 'Replace your to-do list (send the whole list each time). Each item is one concrete step, with the file it produces (output, '
+    + 'or "answer" for the last step) and the files it reads (inputs). Mark a step in_progress when you start it and done when its output '
+    + 'file exists. Change, reorder or drop steps when the plan changes.',
   params_schema: { type: 'object', properties: {
     items: { type: 'array', items: { type: 'object', properties: {
       task: { type: 'string', description: 'The step, as an instruction, e.g. "Count companies per city"' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] },
@@ -89,7 +89,7 @@ export const UPDATE_PLAN_TOOL: ToolDef = {
 /** Built-in question tool, offered to runs on a conversation thread and to agents with option ask_user. */
 export const ASK_USER_TOOL: ToolDef = {
   name: 'ask_user', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Ask the user a question and wait for the answer. Use it when you need information only the user has, or a choice only they can make. Ask one clear question.',
+  description: 'Ask the user one clear question and wait for the answer: for information only they have, or a choice only they can make.',
   params_schema: { type: 'object', properties: {
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' }, description: 'Suggested answers, if the choice is between a few options' } }, required: ['question'] },
@@ -107,8 +107,8 @@ export const SEARCH_TOOLS_TOOL: ToolDef = {
 /** Built-in feed search, offered to every run once agents have posted something to the feed. */
 export const SEARCH_FEED_TOOL: ToolDef = {
   name: 'search_feed', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Search the tools, skills and agents agents here have made, by what you want to do. Results say what each does and how it went '
-    + 'recently; what you find is yours from your next turn (load a skill with load_skill, call an agent with {task}).',
+  description: 'Search the tools, skills and agents made here, by what you want to do. Results say what each does and how it has done lately; '
+    + 'what you find is usable from your next turn (load a skill with load_skill, call an agent with {task}).',
   params_schema: { type: 'object', required: ['query'], properties: {
     query: { type: 'string', description: 'What you want to do, in a sentence' },
     kind: { type: 'string', enum: ['tool', 'skill', 'agent'], description: 'Only this kind of post' },
@@ -119,11 +119,10 @@ const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'what
 export const BUILD_TOOL_TOOL: ToolDef = {
   name: 'build_tool', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Write a tool when none you have does what you need and it will be used more than once: a Python or JavaScript '
-    + 'function run in a sandbox (no network, no files; the standard library, plus approved Python packages listed in packages). Search the feed first (search_feed): another agent may '
-    + 'have built what you need. What you build is registered in the tools catalog and posted to the feed, with what it does and how '
-    + 'it was used, so other runs and agents find and reuse it. It is also available for reuse after the run. Call it from your next turn. '
-    + 'Building one with the name of a tool you built before replaces it. The arguments are in input (a dict in Python, an object in '
-    + 'JavaScript), and the value of the last expression is the result: no return statement. Test it by calling it once.',
+    + 'function run in a sandbox (no network, no files; the standard library plus approved Python packages, listed in packages). Check search_feed '
+    + 'first: another agent may have built it. The tool goes into the catalog and the feed, so other runs and agents can reuse it, and you '
+    + 'can call it from your next turn. Reusing a name you built replaces that tool. The arguments are in input (a dict in Python, an object in '
+    + 'JavaScript); the value of the last expression is the result (no return statement). Test it by calling it once.',
   params_schema: { type: 'object', required: ['name', 'description', 'code'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. parse_invoice_lines' },
     description: { type: 'string', description: 'What it does and returns, for whoever calls it' },
@@ -194,7 +193,7 @@ export const DEFINE_AUTOMATION_TOOL: ToolDef = {
     entity: { type: 'string', description: 'Whose rows it watches' },
     event: { type: 'string', enum: ['insert', 'update', 'change'], description: 'Default change (either)' },
     match: { type: 'object', description: '{column: value}: the state a row enters, e.g. {"status": "done"}; empty: every change' },
-    after_seconds: { type: 'integer', description: 'Wait this long first (0 to 604800). Guard the action with when so it does nothing if the row moved on' },
+    after_seconds: { type: 'integer', description: 'Wait this long first (0 to 604800, a week). Give the action a when, so it does nothing if the row has moved on' },
     action: { type: 'string', description: 'An action or connector' },
     args: { type: 'object', description: '{param: "$row.<column>" or a value}' },
     then: { type: 'object', description: 'Optional {action, args}: args may use "$result.<path>" and "$row.<column>"' } } },
@@ -313,7 +312,7 @@ export const WRITE_SKILL_TOOL: ToolDef = {
 export const CREATE_AGENT_TOOL: ToolDef = {
   name: 'create_agent', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Create an agent for a recurring kind of work best handed off whole: instructions plus any catalog tools and skills. '
-    + 'Not for the request in front of you: do that yourself. Refused unless a similar request has come up before. '
+    + 'Not for the request in front of you: do that yourself. Refused unless a similar request has succeeded before. '
     + 'Posted to the feed; call it by name with {task}. Recreating a name you created changes it.',
   params_schema: { type: 'object', required: ['name', 'description', 'instructions'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. invoice_auditor' },

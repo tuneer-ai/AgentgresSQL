@@ -372,7 +372,8 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
 .tabs button:hover { color: var(--text); }
 
-.code { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 12px 14px; overflow: auto; white-space: pre; line-height: 1.6; color: var(--code-text); margin: 0; max-height: 560px; }
+/* (not the tool-kind icons that share the class name: a kind is also called code) */
+.code:not(.ai-icon):not(.act-k):not(.ic-box) { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 12px 14px; overflow: auto; white-space: pre; line-height: 1.6; color: var(--code-text); margin: 0; max-height: 560px; }
 .code.wrap { white-space: pre-wrap; word-break: break-word; }
 .code.has-copy { padding-right: 40px; }
 .code-box { position: relative; }

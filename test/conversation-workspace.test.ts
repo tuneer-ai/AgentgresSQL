@@ -55,6 +55,9 @@ describe("Pingu's next steps", () => {
     // and the final_answer tool tells the model about them
     const schema = (await c.sql(`SELECT output_schema FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].output_schema;
     expect(schema.properties.next_steps).toMatchObject({ type: 'array', items: { type: 'string' } });
+    // its own tools stay in view however many connected or built tools there are (tool search never hides them)
+    const ag = (await c.sql(`SELECT tools, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
+    expect(ag.options.tool_search_core).toEqual(ag.tools);
     await c.close();
   }, 120000);
 });

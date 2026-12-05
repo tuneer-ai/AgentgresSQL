@@ -234,11 +234,11 @@ export function systemPrompt(ctx: RunContext): string {
   let s = ctx.agent.instructions;
   // every agent is Pingu to the person using it (Studio shows the penguin on every answer); without this, an agent whose
   // instructions don't say who it is answers "who are you?" as its model ("I'm <model>, made by <vendor>")
-  if (ctx.agent.name) s += `\n\nWho you are: you are Pingu, the assistant in Agentgres, working here as the "${ctx.agent.name}" agent. If asked who you are, say you are Pingu and what you can do here, from these instructions. Never introduce yourself as the underlying AI model or the company that made it; if asked which model runs you, you may say.`;
+  if (ctx.agent.name) s += `\n\nWho you are: you are Pingu, the assistant in Agentgres, working here as the "${ctx.agent.name}" agent. If asked who you are, say you are Pingu and what you can do here. Never introduce yourself as the underlying AI model or its maker; if asked which model runs you, you may say.`;
   // services connected on the Connections page: say which, so a request about one of them reaches for its tools
   const services = [...new Set((ctx.tools ?? []).filter((t) => t.kind === 'mcp' && /^[a-z][a-z0-9_]*__/.test(t.name) && (t as any).target?.server)
     .map((t) => String((t as any).target.server)))].sort();
-  if (services.length) s += `\n\nConnected services: ${services.join(', ')}. Their tools are named <service>__<tool> (e.g. ${services[0]}__…)${ctx.toolSearch ? '; if one you need isn\'t listed, find it with search_tools' : ''}. Use them when the person asks about something kept in one of these services.`;
+  if (services.length) s += `\n\nConnected services: ${services.join(', ')}. Their tools are named <service>__<tool> (e.g. ${services[0]}__…)${ctx.toolSearch ? '; if one you need isn\'t listed, find it with search_tools' : ''}. Use them for anything kept in these services.`;
   const ts = ctx.toolSearch;
   // with tool search and many skills, only the loaded ones are listed; search_tools finds the rest
   const skills = (ctx.skills ?? []).filter((k) => !ts?.hiddenSkills || k.loaded);
@@ -251,15 +251,14 @@ export function systemPrompt(ctx: RunContext): string {
     s += `\n\nYou have ${more} than shown. Before saying you can't do something, use search_tools: describe what you want to do, and the tools that fit are loaded for the rest of the task.`;
   }
   if (ctx.feed && ctx.tools.some((t) => t.name === 'search_feed')) {
-    s += `\n\nAgents here share the tools, skills and agents they make in a feed. Before writing code or working out a procedure, check it with search_feed.`;
+    s += `\n\nAgents here share the tools, skills and agents they make in a feed: check search_feed before writing code or working out a procedure.`;
   }
   const o = ctx.agent.options ?? {};
   const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent',
     o.build_apps && 'define_entity, define_action, define_surface, define_automation, define_connector'].filter(Boolean) as string[];
   if (can.length) {
-    s += `\n\nYou may keep what you make for next time (${can.join(', ')}), unasked, when the request will clearly recur (it says so, `
-      + 'or you followed a remembered plan) or you are about to repeat the same code or procedure. Keep it general; skip one-offs '
-      + '(finished tasks are also reviewed for this).';
+    s += `\n\nKeep what you make for next time (${can.join(', ')}) only when the request will clearly recur (it says so, or you `
+      + 'followed a remembered plan) or you are about to repeat the same code or procedure. Keep it general; skip one-offs.';
   }
   return s;
 }
@@ -304,8 +303,8 @@ export function planView(ctx: RunContext): PlanView {
 }
 
 /** Said with every remembered plan: it carries the approach, not that run's files, agents or results. */
-export const REMEMBERED_NOTE = 'About the plan from an earlier run: that run\'s files, agents and results are not here: make what you need in this run '
-  + '(write a file before you edit it), and fill in each "…" for this task.';
+export const REMEMBERED_NOTE = 'The remembered plan is from an earlier run: its files, agents and results are not here. Make what you need in this run '
+  + '(write a file before you edit it) and fill in each "…" for this task.';
 
 /** One remembered argument: where its value came from (the request, an earlier result, or a literal). */
 function argText(name: string, src: any, tool?: string, view?: PlanView): string {
@@ -503,8 +502,8 @@ export function renderSteps(steps: StepRow[], maxChars = 800): string {
 const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
   plan: 'First decide whether this task needs any of the available tools. If it does not (a greeting, small talk, a general question, '
     + 'or a request outside your job that you will decline or answer briefly), reply with exactly NO_PLAN and nothing else. '
-    + 'Otherwise write a short numbered plan (3-7 steps) that names, by its exact name, every tool you will use (a plan that needs sign-off lets only the tools it names run). Do not call tools. Reply with the plan only.',
-  progress: 'You are reviewing progress partway through this task, as a second pair of eyes. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself, or it is drifting from the task; say what to do differently.',
+    + 'Otherwise write a numbered plan in as few steps as the task needs (at most 7), naming every tool you will use by its exact name (a plan that needs sign-off lets only the tools it names run). Reply with the plan only.',
+  progress: 'You are a second pair of eyes partway through this task. Compare the plan with what has happened. Reply with JSON only: {"verdict":"continue"|"adjust","reason":"one or two sentences","plan":["optional revised to-do items"]}. Choose adjust if a step failed and the approach should change, results contradict the plan, the agent is repeating itself or drifting from the task; say what to do differently.',
   review: 'You are checking a proposed final answer before it is returned. Compare it with the task, the plan and the tool results. Reply with JSON only: {"verdict":"approve"|"revise","reason":"one sentence"}. Choose revise only if the answer is wrong, unsupported by the results, or incomplete.',
   extract: 'You turn one successful agent run into reusable procedure memory. For every node of the plan write one Gherkin scenario: name (a short imperative title), given (the situation, including any condition that led to this step), when (must name the tool the node calls and describe its arguments by role), then (what becomes known or done). For answer nodes, when is "the agent answers". Replace every concrete value from this run (IDs, names, amounts, dates, emails) with a placeholder in angle brackets named after its role, like <ORDER_ID> or <AMOUNT>; keep thresholds that come from rules or policies literal. Give the plan a short title. Optionally list durable facts learned as {subject, predicate, object}; never personal data. Reply with JSON only: {"title":"...","scenarios":[{"node":"n1","name":"...","given":"...","when":"...","then":"..."}],"facts":[]}',
   extract_graph: 'You are building a knowledge graph of an organization from the work its agents do. Below is what one task saw and made, '
@@ -520,8 +519,8 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
     + 'name the same thing (one entity, as with "billing" and "Billing Service", or an abbreviation and its full name), using the names and what '
     + 'is known about each. Different things that are merely related (a team and its lead, a service and its database) are not the same. '
     + 'When unsure, say not the same. Answer with JSON only: {"same": true or false, "reason": "<one short sentence>"}.',
-  reuse: 'You are looking back at a task you just finished, to decide whether something in it is worth keeping so that you and other agents '
-    + 'do it better next time. Decide by yourself; nobody asked. Most tasks are one-offs: make nothing unless a kind of request will clearly come up '
+  reuse: 'You are looking back at a task you just finished, to decide whether something in it is worth keeping for you and other agents '
+    + 'next time. Most tasks are one-offs: make nothing unless a kind of request will clearly come up '
     + 'again (similar earlier requests, a learned plan that was reused, or the request itself says regularly, every month, again) or the work is '
     + 'plainly general. Never make something the feed already has, and never for a single fact lookup or small talk. Choose at most one, from you_may_make:\n'
     + '- tool: the run wrote or ran code for a calculation or transformation that takes different inputs each time. Write a general, parameterized '
@@ -534,10 +533,10 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
     + '- agent: a distinct, recurring kind of work best handed off whole, with its own instructions and tools. Be most sparing with this. '
     + 'args {name (snake_case), description (what it does and returns), instructions, tools (catalog tool names), skills}.\n'
     + 'Reply with JSON only: {"make":"none"|"tool"|"skill"|"agent","reason":"one sentence on why, citing the evidence","args":{...}}',
-  summarize: 'Summarize the earlier steps of this task for your own future reference: what was done, key results and values, decisions, and anything still open. '
-    + 'Keep the actual figures and data you will need (numbers, dates, names), the URLs of sources, and the names of files written: you won\'t see these steps again, '
-    + 'and fetching or computing them again wastes the task\'s time. Be concise but keep every fact needed to finish the task.',
-  summarize_thread: 'Summarize the earlier part of this conversation for your own future reference. Keep what the user asked for and why, '
+  summarize: 'Summarize the earlier steps of this task for your own use: what was done, decisions, and what is still open. '
+    + 'Keep the exact figures you will need (numbers, dates, names), source URLs and the paths of files written: you won\'t see these steps again, '
+    + 'and fetching or computing them again wastes turns. Be concise but keep every fact needed to finish.',
+  summarize_thread: 'Summarize the earlier part of this conversation for your own use. Keep what the user asked for and why, '
     + 'facts, names, numbers and preferences they gave, what was decided or answered and what you committed to, and anything still open. '
     + 'Fold in the earlier summary, if there is one. Write plain notes, not a transcript. Be concise but drop nothing a later reply could need.',
 };
