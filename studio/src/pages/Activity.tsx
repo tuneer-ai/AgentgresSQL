@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { SurfaceView } from '../surface';
 import { BookOpen, Brain, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Hand, ListChecks, LoaderCircle, ShieldAlert } from 'lucide-react';
 import { AgentAvatar, KindIcon, Markdown, Value, dur, href, useQuery } from '../ui';
+import { describe, summarize } from '../activity-words';
 
 /** A step as it arrives live (thread events) or from the run query. */
 export type ActStep = {
@@ -19,19 +20,10 @@ type Item =
 
 const HIDDEN = new Set(['update_plan', 'final_answer']);
 const BUILTIN_KIND: Record<string, string> = { load_skill: 'skill', read_skill_file: 'skill', ask_user: 'builtin', search_feed: 'builtin', build_tool: 'code', write_skill: 'skill', create_agent: 'agent' };
-const VERB: Record<string, string> = { sql: 'Queried', code: 'Ran', function: 'Called', http: 'Called', mcp: 'Called', agent: 'Asked', skill: 'Read skill', builtin: 'Used' };
 
-const TOOL_VERB: Record<string, string> = { load_skill: 'Loaded', read_skill_file: 'Read', ask_user: 'Asked', search_feed: 'Searched', build_tool: 'Built', write_skill: 'Wrote', create_agent: 'Created' };
-const verbOf = (name: string, kind: string) => TOOL_VERB[name] ?? VERB[kind] ?? 'Used';
 const nameOf = (s: ActStep) => s.tool ?? s.tool_name ?? '';
 const errText = (s: ActStep) => s.message ?? (typeof s.error === 'string' ? s.error : s.error?.message)
   ?? s.policy_result?.find((p: any) => p.outcome && p.outcome !== 'pass')?.message;
-const argSummary = (a: any) => {
-  if (!a || typeof a !== 'object') return '';
-  const parts = Object.entries(a).filter(([, v]) => v !== null && v !== undefined && typeof v !== 'object').map(([k, v]) => `${k}: ${String(v)}`);
-  const s = parts.join(' · ');
-  return s.length > 80 ? s.slice(0, 78) + '…' : s;
-};
 
 function items(steps: ActStep[], streaming?: string): Item[] {
   const out: Item[] = [];
@@ -67,12 +59,13 @@ export function RunActivity({ runId, live, thinking, running, nested }: { runId:
 
   const isOpen = open ?? !!running;
   const bad = calls.filter((c) => ['failed', 'blocked'].includes(c.step.status));
-  const names = [...new Set(calls.map((c) => nameOf(c.step)))];
+  // plain words, not tool names: "Reading the PRD…" while it works, "Read files and ran Python" when it's done
+  const words = (x: ActStep) => describe(nameOf(x), x.args, kindOf(x), tools.find((t) => t.name === nameOf(x)), agentOf(x));
   const last = steps[steps.length - 1];
   const title = running
     ? (thinking?.trim() && (!last || ['committed', 'failed', 'blocked'].includes(last.status)) ? 'Thinking'
-      : last && !['committed', 'failed', 'blocked'].includes(last.status) && nameOf(last) ? `${verbOf(nameOf(last), kindOf(last))} ${nameOf(last)}` : 'Working')
-    : names.length ? `Used ${names.length <= 3 ? names.join(', ') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`}` : 'Thought it through';
+      : last && !['committed', 'failed', 'blocked'].includes(last.status) && nameOf(last) && !HIDDEN.has(nameOf(last)) ? words(last).doing : 'Working')
+    : summarize(calls.map((c) => words(c.step).gist)) || 'Thought it through';
   const n = calls.reduce((a, c) => a + c.count, 0);
   const meta = running ? '' : [n ? `${n} call${n === 1 ? '' : 's'}` : '', full?.started_at ? dur(full.started_at, full.ended_at) : ''].filter(Boolean).join(' · ');
   const kinds = [...new Set(calls.map((c) => kindOf(c.step)))].slice(0, 4);
@@ -99,11 +92,12 @@ export function RunActivity({ runId, live, thinking, running, nested }: { runId:
   </div>;
 }
 
-const ms = (a: string, b: string) => { const d = new Date(b).getTime() - new Date(a).getTime(); return d < 1000 ? `${Math.max(0, d)} ms` : `${(d / 1000).toFixed(1)} s`; };
 
 function ThoughtRow({ text, plan, streaming }: { text: string; plan?: boolean; streaming?: boolean }) {
   const [more, setMore] = useState(false);
   const long = text.length > 280 || text.split('\n').length > 4;
+  // a short line between calls is the agent saying what it's doing: shown as a plain line, like a narrator
+  if (!plan && !long) return <div className={`narration ${streaming ? 'live' : ''}`}><Markdown className={`md ${streaming ? 'cursor' : ''}`} text={text} /></div>;
   return <div className="ai thought-row">
     <span className="ai-icon">{plan ? <ListChecks size={13} /> : <Brain size={13} />}</span>
     <div className="ai-main">
@@ -116,6 +110,7 @@ function ThoughtRow({ text, plan, streaming }: { text: string; plan?: boolean; s
 
 function ToolRow({ s, count, kind, agent, nested, childRun, tools }: { s: ActStep; count: number; kind: string; agent?: string; nested?: Nested; childRun?: string; tools?: any[] }) {
   const [open, setOpen] = useState(false);
+  const words = describe(nameOf(s), s.args, kind, tools?.find((t) => t.name === nameOf(s)), agent);
   const sub = kind === 'agent' ? (nested?.[s.step_id] ?? []) : [];
   const working = s.status === 'running';
   const pending = !['committed', 'failed', 'blocked', 'awaiting_approval', 'cancelled', 'compensated'].includes(s.status);
@@ -123,15 +118,15 @@ function ToolRow({ s, count, kind, agent, nested, childRun, tools }: { s: ActSte
   // a repeat handed the earlier result (not an error: nothing went wrong, and nothing ran twice)
   const reused = s.status === 'committed' && (s.policy_result ?? []).some((p: any) => p.outcome === 'reuse');
   const policies = (s.policy_result ?? []).filter((p: any) => p.outcome && p.outcome !== 'pass');
-  const time = s.latency_ms != null ? `${s.latency_ms} ms` : s.started_at && s.ended_at ? ms(s.started_at, s.ended_at) : '';
+  // how long it took, when that's worth saying (a second or more); the details have the rest
+  const took = s.latency_ms ?? (s.started_at && s.ended_at ? new Date(s.ended_at).getTime() - new Date(s.started_at).getTime() : null);
+  const time = took != null && took >= 1000 ? `${(took / 1000).toFixed(took < 10000 ? 1 : 0)} s` : '';
   return <div className={`ai tool-row ${s.status}`}>
     <span className={`ai-icon ${kind}`}>{kind === 'agent' && agent ? <AgentAvatar name={agent} size={20} /> : pending ? <LoaderCircle size={13} className="spin" /> : <KindIcon kind={kind} size={13} />}</span>
     <div className="ai-main">
       <button className="ai-head" onClick={() => setOpen(!open)}>
-        <span className="ai-verb">{verbOf(nameOf(s), kind)}</span>
-        <code className="ai-name">{nameOf(s)}</code>
+        <span className="ai-what">{pending ? words.doing : words.done}</span>
         {count > 1 && <span className="ai-count">×{count}</span>}
-        <span className="ai-args">{argSummary(s.args)}</span>
         {s.status === 'failed' && <span className="ai-st bad">failed</span>}
         {s.status === 'blocked' && <span className="ai-st bad"><ShieldAlert size={11} />blocked</span>}
         {s.status === 'awaiting_approval' && <span className="ai-st warn"><Hand size={11} />needs approval</span>}
@@ -142,6 +137,7 @@ function ToolRow({ s, count, kind, agent, nested, childRun, tools }: { s: ActSte
       {/* a subagent at work: its steps as they happen, so a long wait shows what it is doing */}
       {kind === 'agent' && working && !open && <SubSteps live={sub} tools={tools ?? []} nested={nested} working />}
       {open && <div className="ai-detail">
+        <div className="row small muted">Tool <code>{nameOf(s)}</code></div>
         {s.args !== undefined && <div><div className="ai-label">Input</div><Value v={s.args ?? {}} tool={nameOf(s)} /></div>}
         {s.result !== undefined && s.result !== null && <div><div className="ai-label">Output</div><Value v={s.result} tool={nameOf(s)} /></div>}
         {err && <div><div className="ai-label">{s.status === 'blocked' ? 'Why it was blocked' : reused ? 'Not run again' : 'Error'}</div><div className={`ai-err ${reused ? 'reused' : ''}`}>{err}</div></div>}
