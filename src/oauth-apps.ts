@@ -1,7 +1,9 @@
 /**
  * Sign-in with an OAuth client you register yourself, for services whose sign-in server doesn't let apps register
  * themselves (no dynamic client registration). Google is one: its Workspace MCP servers (Gmail, Drive, Docs, Sheets,
- * Slides, Calendar, Chat, Tasks, People) take tokens from a client made in your Google Cloud project.
+ * Slides, Calendar, Chat, Tasks, People) take tokens from a client made in your Google Cloud project. Microsoft is
+ * another: Microsoft 365 (Work IQ) and Entra take tokens from an app registered in your Entra tenant
+ * (AGENTSQL_MICROSOFT_TENANT_ID names the tenant; without it, any work or school account's).
  *
  * The client ID and secret come from the environment where connections are made and used (Studio and executors):
  * AGENTSQL_<APP>_CLIENT_ID and AGENTSQL_<APP>_CLIENT_SECRET. They're never stored in the database. Sign-in is the
@@ -19,6 +21,10 @@ export interface OAuthApp {
   token: string;
   /** added to every sign-in address */
   params: Record<string, string>;
+  /** asked for with every service's own scopes (Microsoft: offline_access, for a refresh token) */
+  scopes?: string[];
+  /** the endpoints name a tenant ({tenant}), from <env>_TENANT_ID, else this */
+  tenant?: string;
   /** where to make the client, and the guide */
   console: string;
   docs: string;
@@ -33,6 +39,14 @@ export const OAUTH_APPS: Record<string, OAuthApp> = {
     console: 'https://console.cloud.google.com/auth/clients',
     docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers',
   },
+  microsoft: {
+    id: 'microsoft', label: 'Microsoft', env: 'AGENTSQL_MICROSOFT',
+    authorize: 'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize', token: 'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token',
+    // a single-tenant app (the usual registration) only gets tokens from its own tenant's endpoints
+    tenant: 'organizations', scopes: ['offline_access'], params: { prompt: 'select_account' },
+    console: 'https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
+    docs: 'https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview',
+  },
 };
 
 export interface AppCredentials { client_id: string; client_secret: string }
@@ -44,12 +58,13 @@ export function appCredentials(app: OAuthApp): AppCredentials | undefined {
 }
 
 const endpoint = (app: OAuthApp, which: 'authorize' | 'token') =>
-  process.env[`${app.env}_${which === 'authorize' ? 'AUTH' : 'TOKEN'}_URL`] || app[which];
+  process.env[`${app.env}_${which === 'authorize' ? 'AUTH' : 'TOKEN'}_URL`]
+  || app[which].replace('{tenant}', encodeURIComponent(process.env[`${app.env}_TENANT_ID`]?.trim() || app.tenant || 'common'));
 
 /** What to tell someone when the app's client isn't set up where the connection is made. */
 export function setupMessage(app: OAuthApp, title: string): string {
-  return `${title} signs in with your own ${app.label} OAuth client: set ${app.env}_CLIENT_ID and ${app.env}_CLIENT_SECRET where Studio and `
-    + `executors run (make the client at ${app.console}; guide: ${app.docs})`;
+  return `${title} signs in with your own ${app.label} OAuth client: set ${app.env}_CLIENT_ID and ${app.env}_CLIENT_SECRET`
+    + `${app.tenant ? ` (and ${app.env}_TENANT_ID)` : ''} where Studio and executors run (make the client at ${app.console}; guide: ${app.docs})`;
 }
 
 export function pkce(): { verifier: string; challenge: string } {
@@ -60,7 +75,8 @@ export function pkce(): { verifier: string; challenge: string } {
 /** The address that sends the person to sign in. */
 export function authorizeUrl(app: OAuthApp, creds: AppCredentials, o: { redirect: string; scopes: string[]; state: string; challenge: string }): string {
   const u = new URL(endpoint(app, 'authorize'));
-  const q = { client_id: creds.client_id, redirect_uri: o.redirect, response_type: 'code', scope: o.scopes.join(' '), state: o.state,
+  const scopes = [...new Set([...o.scopes, ...(app.scopes ?? [])])];
+  const q = { client_id: creds.client_id, redirect_uri: o.redirect, response_type: 'code', scope: scopes.join(' '), state: o.state,
     code_challenge: o.challenge, code_challenge_method: 'S256', ...app.params };
   for (const [k, v] of Object.entries(q)) u.searchParams.set(k, v);
   return u.toString();
@@ -89,5 +105,5 @@ export async function freshTokens(app: OAuthApp, creds: AppCredentials, t: AppTo
   if (!t.expires_at || t.expires_at - 60_000 > Date.now()) return { tokens: t, refreshed: false };
   if (!t.refresh_token) throw new Error(`the ${app.label} sign-in expired and can't be renewed: connect it again`);
   const n = await tokenRequest(app, creds, { grant_type: 'refresh_token', refresh_token: t.refresh_token });
-  return { tokens: { ...n, refresh_token: n.refresh_token ?? t.refresh_token }, refreshed: true };   // Google keeps the refresh token
+  return { tokens: { ...n, refresh_token: n.refresh_token ?? t.refresh_token }, refreshed: true };   // Google keeps the refresh token; Microsoft sends a new one
 }

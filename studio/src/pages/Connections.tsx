@@ -16,10 +16,10 @@ type Conn = { name: string; connector: string | null; title: string; url: string
   agents: string[] | null; calls_30d: number; last_used?: string; updated_at: string };
 type Cat = { id: string; site?: string; title: string; description: string; publisher: string; category: string; url: string; auth: string; token_help?: string; docs?: string; color: string; featured?: number;
   /** signs in with your own OAuth client (Google): whether it's set up where Studio runs, and how to set it up */
-  app?: { label: string; ready: boolean; env: string; console: string; docs: string; redirect: string | null }; scopes?: string[]; apis?: string[] };
+  app?: { id: string; label: string; ready: boolean; env: string; console: string; docs: string; redirect: string | null }; scopes?: string[]; apis?: string[] };
 type Entry = Cat & { conn?: Conn; custom?: boolean };
 
-const CATEGORIES = ['All', 'Google Workspace', 'Productivity', 'Development', 'Data', 'Design', 'Payments', 'Sales & support', 'Meetings', 'Knowledge'];
+const CATEGORIES = ['All', 'Google Workspace', 'Microsoft 365', 'Productivity', 'Development', 'Data', 'Design', 'Payments', 'Sales & support', 'Meetings', 'Knowledge'];
 
 /** The site whose icon a connection shows: the catalog's, or a custom server's own domain (mcp.example.com → example.com). */
 export const iconSite = (e: { site?: string; url?: string }) => {
@@ -175,7 +175,7 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
         {needsToken && <Field label={<><KeyRound size={13} style={{ verticalAlign: -2 }} /> API token</>} hint={e.token_help ?? 'It is stored encrypted; agents never see it.'}>
           <input className="input mono" type="password" autoComplete="off" value={token} onChange={(x) => setToken(x.target.value)} placeholder="Paste the token" /></Field>}
         {e.app && !e.app.ready && <AppSetup e={e} />}
-        {e.app?.ready && e.scopes && <div className="muted small">It asks for: {e.scopes.map((s) => s.replace('https://www.googleapis.com/auth/', '')).join(', ')}.</div>}
+        {e.app?.ready && e.scopes && <div className="muted small">It asks for: {e.scopes.map(scopeName).join(', ')}.</div>}
         {!needsToken && e.auth !== 'none' && (!e.app || e.app.ready) && <div className="muted small">You'll sign in at {e.publisher} and approve access. {MASCOT_NAME} only gets what you approve there; you can disconnect at any time.</div>}
       </>}
 
@@ -198,15 +198,29 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
   </Modal>;
 }
 
-/** How to set up your own OAuth client for a service that only signs in with one (Google Workspace). */
+/** A scope as its console shows it: Google's without the address, Microsoft's without the API's id. */
+const scopeName = (s: string) => s.replace('https://www.googleapis.com/auth/', '').replace(/^[0-9a-f-]{36}\//, '');
+
+/** How to set up your own OAuth client for a service that only signs in with one (Google Workspace, Microsoft 365). */
 function AppSetup({ e }: { e: Entry }) {
   const a = e.app!;
   const redirect = a.redirect ?? `${location.origin}/oauth/callback`;
+  if (a.id === 'microsoft') return <div className="info-box small stack" style={{ gap: 6 }}>
+    <b>{e.title} needs an app registered in your Microsoft Entra tenant (once, for every Microsoft service).</b>
+    <ol style={{ margin: 0, paddingLeft: 18 }}>
+      <li><a href={a.console} target="_blank" rel="noreferrer">Register an app</a> for your organization only, with a <b>Web</b> redirect URI <span className="mono">{redirect}</span>.</li>
+      <li>Under <b>Certificates &amp; secrets</b>, make a client secret.</li>
+      <li>Under <b>API permissions</b>, add the delegated permissions {e.apis?.map((x, i) => <span key={x}>{i ? ', ' : ''}<span className="mono">{x}</span></span>)}, and grant admin consent.</li>
+      <li>Set <span className="mono">{a.env}_CLIENT_ID</span>, <span className="mono">{a.env}_CLIENT_SECRET</span> and <span className="mono">{a.env}_TENANT_ID</span> (the directory ID) where Studio and your executors run, and restart them.</li>
+    </ol>
+    {e.id === 'microsoft_365' && <div className="muted">Work IQ needs Microsoft 365 Copilot licenses, and its tenant set up by an admin.</div>}
+    <a href={e.docs ?? a.docs} target="_blank" rel="noreferrer">Microsoft's guide <ExternalLink size={12} /></a>
+  </div>;
   return <div className="info-box small stack" style={{ gap: 6 }}>
     <b>{e.title} needs a {a.label} OAuth client of your own (once, for every {a.label} service).</b>
     <ol style={{ margin: 0, paddingLeft: 18 }}>
       <li>In your Google Cloud project, turn on {e.apis?.map((x, i) => <span key={x}>{i ? ' and ' : ''}<span className="mono">{x}</span></span>)}.</li>
-      <li>Set up the OAuth consent screen (Internal if you can) and add these scopes: <span className="mono">{(e.scopes ?? []).map((s) => s.replace('https://www.googleapis.com/auth/', '')).join(', ')}</span>.</li>
+      <li>Set up the OAuth consent screen (Internal if you can) and add these scopes: <span className="mono">{(e.scopes ?? []).map(scopeName).join(', ')}</span>.</li>
       <li><a href={a.console} target="_blank" rel="noreferrer">Create a client</a> of type <b>Web application</b>, tick <b>Use this client for an AI-powered agent</b>,
         and add the redirect URI <span className="mono">{redirect}</span>.</li>
       <li>Set <span className="mono">{a.env}_CLIENT_ID</span> and <span className="mono">{a.env}_CLIENT_SECRET</span> where Studio and your executors run, and restart them.</li>

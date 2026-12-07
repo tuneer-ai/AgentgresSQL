@@ -25,7 +25,7 @@ export interface FakeService {
   lastAuthorize?: URLSearchParams;
 }
 
-export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { token?: string; client?: { id: string; secret: string } } = {}): Promise<FakeService> {
+export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { token?: string; client?: { id: string; secret: string }; scopes?: string[] } = {}): Promise<FakeService> {
   const calls: FakeService['calls'] = [];
   const issued = { access: 0, refresh: 0, registrations: 0 };
   const clients = new Map<string, any>();
@@ -65,7 +65,7 @@ export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { toke
     const u = new URL(rq.url ?? '/', base);
     try {
       if (mode === 'oauth') {
-        if (u.pathname.startsWith('/.well-known/oauth-protected-resource')) return json(res, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
+        if (u.pathname.startsWith('/.well-known/oauth-protected-resource')) return json(res, 200, { resource: `${base}/mcp`, authorization_servers: [base], ...(opts.scopes ? { scopes_supported: opts.scopes } : {}) });
         if (u.pathname === '/.well-known/oauth-authorization-server') return json(res, 200, {
           issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`,
           response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],

@@ -12,6 +12,7 @@ import { Executor } from '../src/executor.js';
 import { ScriptedModel, systemPrompt } from '../src/models.js';
 import { connectionName, connectionToolName, finishConnect, startConnect } from '../src/connections.js';
 import { CONNECTORS, connectorById } from '../src/connectors.js';
+import { OAUTH_APPS, authorizeUrl } from '../src/oauth-apps.js';
 import { ACTIONS, QUERIES, createStudio } from '../src/studio.js';
 import { decryptSecret, encryptSecret } from '../src/secrets.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
@@ -235,6 +236,47 @@ describe('connections', () => {
       for (const k of [...Object.keys(env), 'AGENTSQL_GOOGLE_CLIENT_ID', 'AGENTSQL_GOOGLE_CLIENT_SECRET']) delete process.env[k];
     }
   }, 120000);
+
+  it('Microsoft 365: signs in with an app in your Entra tenant, asks for offline access, reads scopes from the server when the catalog has none', async () => {
+    const client = { id: '11111111-2222-3333-4444-555555555555', secret: 'msecret' };
+    const svc = await fakeService('oauth', { client, scopes: ['e8c77dc2-69b3-43f4-bc51-3213c9d915b4/MCP.Server.Access', 'User.Read'] }); services.push(svc);
+    const env = { AGENTSQL_MICROSOFT_AUTH_URL: `${svc.base}/authorize`, AGENTSQL_MICROSOFT_TOKEN_URL: `${svc.base}/token` };
+    Object.assign(process.env, env);
+    try {
+      await expect(startConnect(c, { connector: 'microsoft_365', url: svc.url }, redirect))
+        .rejects.toThrow(/AGENTSQL_MICROSOFT_CLIENT_ID and AGENTSQL_MICROSOFT_CLIENT_SECRET \(and AGENTSQL_MICROSOFT_TENANT_ID\)/);
+      Object.assign(process.env, { AGENTSQL_MICROSOFT_CLIENT_ID: client.id, AGENTSQL_MICROSOFT_CLIENT_SECRET: client.secret });
+
+      // Work IQ: the scope its metadata publishes, and offline_access for a refresh token
+      const start = await startConnect(c, { connector: 'microsoft_365', url: svc.url }, redirect);
+      const q = new URL(start.authorize_url!).searchParams;
+      expect(q.get('scope')!.split(' ')).toEqual(['fdcc1f02-fc51-4226-8753-f668596af7f7/WorkIQAgent.Ask', 'offline_access']);
+      expect(Object.fromEntries(['client_id', 'prompt', 'code_challenge_method'].map((k) => [k, q.get(k)]))).toEqual({
+        client_id: client.id, prompt: 'select_account', code_challenge_method: 'S256' });
+      expect(await finishConnect(c.db, await signIn(start.authorize_url!))).toEqual({ name: 'microsoft_365', title: 'Microsoft 365', tools: 2 });
+      expect(decryptSecret<any>((await c.sql(`SELECT secret FROM agentsql.connections WHERE name = 'microsoft_365'`)).rows[0].secret))
+        .toMatchObject({ app: 'microsoft', tokens: { refresh_token: expect.any(String) } });
+      expect((await runCalls('helper', [{ name: 'microsoft_365__list_issues', args: {} }]))[0].status).toBe('committed');
+
+      // Entra & Intune lists no scopes: they come from the server's /.well-known/oauth-protected-resource
+      const entra = await startConnect(c, { connector: 'microsoft_entra', url: svc.url }, redirect);
+      expect(new URL(entra.authorize_url!).searchParams.get('scope')!.split(' '))
+        .toEqual(['e8c77dc2-69b3-43f4-bc51-3213c9d915b4/MCP.Server.Access', 'User.Read', 'offline_access']);
+    } finally {
+      for (const k of [...Object.keys(env), 'AGENTSQL_MICROSOFT_CLIENT_ID', 'AGENTSQL_MICROSOFT_CLIENT_SECRET']) delete process.env[k];
+    }
+  }, 120000);
+
+  it('Microsoft sign-in goes to your tenant (or any work account without one)', () => {
+    const creds = { client_id: 'c', client_secret: 's' };
+    const at = () => new URL(authorizeUrl(OAUTH_APPS.microsoft, creds, { redirect: 'http://x/cb', scopes: ['a'], state: 's', challenge: 'c' }));
+    expect(at().pathname).toBe('/organizations/oauth2/v2.0/authorize');
+    process.env.AGENTSQL_MICROSOFT_TENANT_ID = '9188040d-6c67-4c5b-b112-36a304b66dad';
+    try { expect(at().href).toMatch(/^https:\/\/login\.microsoftonline\.com\/9188040d-6c67-4c5b-b112-36a304b66dad\/oauth2\/v2\.0\/authorize\?/); }
+    finally { delete process.env.AGENTSQL_MICROSOFT_TENANT_ID; }
+    // Google's addresses don't change
+    expect(new URL(authorizeUrl(OAUTH_APPS.google, creds, { redirect: 'http://x/cb', scopes: ['a'], state: 's', challenge: 'c' })).host).toBe('accounts.google.com');
+  });
 
   it('the catalog has every Google Workspace server, each with its scopes, signing in with your own client', () => {
     const g = CONNECTORS.filter((k) => k.category === 'Google Workspace');

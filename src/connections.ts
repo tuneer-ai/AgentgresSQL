@@ -144,6 +144,24 @@ export interface ConnectInput {
 }
 
 /**
+ * The scopes an MCP server asks for, from its protected-resource metadata (RFC 9728): for a catalog service that signs
+ * in with your own client but whose scopes it doesn't list, so the request matches what the server publishes.
+ */
+export async function serverScopes(url: string): Promise<string[]> {
+  const u = new URL(url);
+  const path = u.pathname.replace(/\/$/, '');
+  for (const at of [...(path && path !== '/' ? [`${u.origin}/.well-known/oauth-protected-resource${path}`] : []), `${u.origin}/.well-known/oauth-protected-resource`]) {
+    try {
+      const r = await fetch(at, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) continue;
+      const m: any = await r.json();
+      if (Array.isArray(m.scopes_supported) && m.scopes_supported.length) return m.scopes_supported.filter((x: unknown) => typeof x === 'string');
+    } catch { /* try the next address */ }
+  }
+  throw new Error(`${u.host} doesn't say which permissions it needs (no scopes in its /.well-known/oauth-protected-resource)`);
+}
+
+/**
  * Start (or finish) connecting. OAuth: returns the address to send the person to; after they sign in, the service
  * sends them to /oauth/callback (finishConnect). A token or an open server: connects now and registers the tools.
  * `redirect` is Studio's /oauth/callback address as the browser sees it.
@@ -175,13 +193,16 @@ export async function startConnect(client: AgentSQL, input: ConnectInput, redire
   const row = (await loadRow(db, tenant, name))!;
   if (auth !== 'oauth') return { name, status: 'connected', tools: await syncTools(client, row) };
 
-  // a service that takes only a client you registered (Google): sign in with it, PKCE, asking for its scopes
+  // a service that takes only a client you registered (Google, Microsoft): sign in with it, PKCE, asking for its
+  // scopes (the catalog's, or what the server publishes)
   const a = appFor({ connector: cat?.id ?? null, title });
   if (a) {
     if (!a.creds) { const msg = setupMessage(a.app, title); await fail(db, tenant, name, msg); throw new Error(msg); }
+    let scopes = cat?.scopes;
+    if (!scopes) try { scopes = await serverScopes(url); } catch (e) { await fail(db, tenant, name, e); throw e; }
     const { verifier, challenge } = pkce();
     await saveSecret(db, tenant, name, { redirect, verifier, app: a.app.id } satisfies OAuthSecret);
-    return { name, status: 'pending', authorize_url: authorizeUrl(a.app, a.creds, { redirect, scopes: cat?.scopes ?? [], state: state!, challenge }) };
+    return { name, status: 'pending', authorize_url: authorizeUrl(a.app, a.creds, { redirect, scopes, state: state!, challenge }) };
   }
 
   const st: OAuthSecret = { redirect };

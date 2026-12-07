@@ -5,7 +5,7 @@
  * its url here. Anything not listed can be added on the page as a custom connector (any MCP URL).
  *
  * Some services take sign-in only from an OAuth client you register yourself (`oauth_app`, src/oauth-apps.ts):
- * Google's Workspace MCP servers are, with the scopes each asks for.
+ * Google's Workspace MCP servers are, with the scopes each asks for, and Microsoft's.
  *
  * Tiles show the service's own site icon, loaded by the browser from a favicon service when it's online, and a
  * monogram on the service's color when it isn't (or the icon can't be loaded).
@@ -17,7 +17,7 @@ export interface Connector {
   title: string;
   description: string;
   publisher: string;
-  category: 'Google Workspace' | 'Productivity' | 'Development' | 'Data' | 'Design' | 'Payments' | 'Sales & support' | 'Meetings' | 'Knowledge';
+  category: 'Google Workspace' | 'Microsoft 365' | 'Productivity' | 'Development' | 'Data' | 'Design' | 'Payments' | 'Sales & support' | 'Meetings' | 'Knowledge';
   url: string;
   auth: ConnectorAuth;
   /** for a token: the header it goes in (default Authorization: Bearer …), and where to make one */
@@ -30,9 +30,9 @@ export interface Connector {
   /** shown in "Most used" before anything has been used */
   featured?: number;
   /** sign-in with your own OAuth client for this app (src/oauth-apps.ts), asking for these scopes */
-  oauth_app?: 'google';
+  oauth_app?: 'google' | 'microsoft';
   scopes?: string[];
-  /** the Google Cloud services to turn on for it */
+  /** Google: the Cloud services to turn on for it. Microsoft: the API permissions to add to the app registration */
   apis?: string[];
 }
 
@@ -69,8 +69,27 @@ const GOOGLE: Connector[] = [
     [`${G}directory.readonly`, `${G}userinfo.profile`, `${G}contacts.readonly`], '#1a73e8'),
 ];
 
+// Microsoft's hosted MCP servers, signed in with an app registered in your Entra tenant (src/oauth-apps.ts).
+// Microsoft 365 is Work IQ: one server for mail, calendar, Teams, SharePoint, OneDrive and Word, and Microsoft 365
+// Copilot (Microsoft's per-workload servers are the legacy path). Its scope is the one its protected-resource
+// metadata publishes. Entra & Intune is the MCP Server for IT Admins; its scopes are read from the server when
+// connecting. It asks for each write through a confirmation Agentgres doesn't answer, so writes are refused: reads only.
+const MICROSOFT: Connector[] = [
+  { id: 'microsoft_365', site: 'microsoft365.com', title: 'Microsoft 365', publisher: 'Microsoft', category: 'Microsoft 365',
+    description: 'Outlook mail and calendar, Teams, SharePoint, OneDrive and Word, and Microsoft 365 Copilot (Work IQ: needs Microsoft 365 Copilot licenses)',
+    url: 'https://workiq.svc.cloud.microsoft/mcp', auth: 'oauth', oauth_app: 'microsoft',
+    scopes: ['fdcc1f02-fc51-4226-8753-f668596af7f7/WorkIQAgent.Ask'], apis: ['Work IQ: WorkIQAgent.Ask'],
+    docs: 'https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview', color: '#d83b01', featured: 13 },
+  { id: 'microsoft_entra', site: 'entra.microsoft.com', title: 'Microsoft Entra & Intune', publisher: 'Microsoft', category: 'Microsoft 365',
+    description: 'Look up users, groups, sign-ins, policies and devices in Microsoft Entra ID and Intune (read only)',
+    url: 'https://mcp.svc.cloud.microsoft/admin', auth: 'oauth', oauth_app: 'microsoft',
+    apis: ['MCP.Server.Access', 'User.Read', 'and the read permissions the questions need (User.Read.All, Group.Read.All, AuditLog.Read.All, Policy.Read.All, DeviceManagementManagedDevices.Read.All…)'],
+    docs: 'https://learn.microsoft.com/en-us/graph/mcp-server/overview', color: '#0078d4' },
+];
+
 export const CONNECTORS: Connector[] = [
   ...GOOGLE,
+  ...MICROSOFT,
   { id: 'notion', site: 'notion.so', title: 'Notion', description: 'Search, read and update pages and databases in your Notion workspace', publisher: 'Notion', category: 'Productivity',
     url: 'https://mcp.notion.com/mcp', auth: 'oauth', docs: 'https://developers.notion.com/docs/mcp', color: '#191919', featured: 1 },
   { id: 'github', site: 'github.com', title: 'GitHub', description: 'Read code, issues and pull requests; open issues and PRs', publisher: 'GitHub', category: 'Development',

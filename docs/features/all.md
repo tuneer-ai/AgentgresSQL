@@ -182,8 +182,8 @@ Everything Agentgres does, in one list. Each section links to the page that expl
 
 ## Connections
 
-- **A catalog of 41 hosted MCP servers:** Google Workspace (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat, Tasks and Contacts), Notion, GitHub, Linear, Jira and Confluence, Stripe, Supabase, Sentry, Asana, Airtable, Intercom and more, plus any MCP address.
-- **Google Workspace** signs in with an OAuth client you create once in Google Cloud. Agentgres asks for offline access and renews tokens itself.
+- **A catalog of 43 hosted MCP servers:** Google Workspace (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat, Tasks and Contacts), Microsoft 365 (Outlook, Teams, SharePoint, OneDrive and Word through Work IQ, and Entra & Intune), Notion, GitHub, Linear, Jira and Confluence, Stripe, Supabase, Sentry, Asana, Airtable, Intercom and more, plus any MCP address.
+- **Google Workspace** signs in with an OAuth client you create once in Google Cloud, and **Microsoft 365** with an app you register once in Microsoft Entra. Agentgres asks for offline access and renews tokens itself.
 - **Sign in, not keys:** OAuth on the service's own page (with your own client where the service requires one), or a token for services without it.
 - **Credentials encrypted** with AES-256, using a key that isn't in the database.
 - **Tools added automatically,** marked as reading or changing things, and refreshed on demand.

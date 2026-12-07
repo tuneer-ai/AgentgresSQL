@@ -124,10 +124,48 @@ CREATE CONNECTION google_calendar FROM CATALOG;
 
 Google's sign-in and MCP servers were built against Google's published documentation and tested with a stand-in server. They haven't been tried against a live Google account yet.
 
+## Microsoft 365
+
+Two of Microsoft's hosted MCP servers are in the catalog, under **Microsoft 365**:
+
+| Service | What it reaches | Server |
+|---|---|---|
+| **Microsoft 365** | Outlook mail and calendar, Teams chats and channels, SharePoint, OneDrive and Word, and Microsoft 365 Copilot | Work IQ, `https://workiq.svc.cloud.microsoft/mcp` ([Microsoft's guide](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview)) |
+| **Microsoft Entra & Intune** | Users, groups, sign-ins, policies and devices (read only) | MCP Server for IT Admins, `https://mcp.svc.cloud.microsoft/admin` ([Microsoft's guide](https://learn.microsoft.com/en-us/graph/mcp-server/overview)) |
+
+Work IQ is one server for all of Microsoft 365. It works with Microsoft 365 data by path (`fetch /me/messages`), and can ask Microsoft 365 Copilot. Microsoft's separate Mail, Calendar and Teams servers are its legacy path, so they're not in the catalog.
+
+Like Google, Microsoft doesn't let apps register themselves for sign-in. These use **an app you register once** in your Microsoft Entra tenant, shared by both services:
+
+1. **Register an app** in the Entra admin center (App registrations), for your organization only. Add a **Web** redirect URI: Studio's `/oauth/callback` address, for example `https://studio.example.com/oauth/callback`, or `http://localhost:7700/oauth/callback` on your own machine.
+2. **Make a client secret** under Certificates & secrets.
+3. **Add delegated API permissions, and grant admin consent:**
+   - for Microsoft 365, `WorkIQAgent.Ask` under **Work IQ** (APIs my organization uses);
+   - for Entra & Intune, `MCP.Server.Access` and `User.Read`, plus the read permissions your questions need, such as `User.Read.All`, `Group.Read.All`, `AuditLog.Read.All`, `Policy.Read.All` or `DeviceManagementManagedDevices.Read.All`.
+4. **Set `AGENTSQL_MICROSOFT_CLIENT_ID`, `AGENTSQL_MICROSOFT_CLIENT_SECRET` and `AGENTSQL_MICROSOFT_TENANT_ID`** (the directory ID) where Studio and your executors run, and restart them.
+
+Then connect each service as usual. Until the app is set up, the service's dialog shows these steps instead of a sign-in button.
+
+- **What Work IQ needs from Microsoft.** Each person using it needs a Microsoft 365 Copilot license. Work IQ calls are billed as Copilot Credits, so your tenant needs a usage-based billing plan in Copilot Studio with the people assigned to it. An admin enables the tenant for Work IQ once ([Microsoft's steps](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/enable-work-iq)).
+- **Each person signs in as themselves.** Work IQ and Entra act as the signed-in person, within their Microsoft 365 permissions, sensitivity labels and Entra roles.
+- **Kept signed in.** Agentgres asks for `offline_access`, so it gets a refresh token, and renews the access token before it expires.
+- **Scopes.** Microsoft 365 asks for `WorkIQAgent.Ask`, the scope Work IQ publishes. Entra & Intune asks for what its server publishes, read when you connect.
+- **Entra & Intune is read only here.** The server asks the person to confirm each change through MCP elicitation, which Agentgres doesn't answer, so changes are refused. Use Agentgres policies and approvals for what needs a person.
+- **Tenant.** Without `AGENTSQL_MICROSOFT_TENANT_ID`, sign-in goes to Microsoft's `organizations` endpoint, which only works for apps registered for any organization. `AGENTSQL_MICROSOFT_AUTH_URL` and `AGENTSQL_MICROSOFT_TOKEN_URL` override the addresses (for a proxy).
+
+In SQL:
+
+```sql
+CREATE CONNECTION microsoft_365 FROM CATALOG;     -- then SHOW CONNECTIONS for the sign-in link
+CREATE CONNECTION microsoft_entra FROM CATALOG;
+```
+
+Microsoft's sign-in and MCP servers were built against Microsoft's published documentation and each server's own metadata, and tested with a stand-in server. They haven't been tried against a live Microsoft 365 tenant yet.
+
 ## The catalog
 
 The catalog is in `src/connectors.ts`. Each entry has a URL, an auth type, the service's website and a color.
 
 Tiles show the service's own site icon. The browser loads it from Google's favicon service using only the service's domain; nothing about you or your connections is sent. When the browser is offline, or the icon can't be loaded, the tile shows a monogram on the service's color instead. A custom connection uses its server's domain (`mcp.example.com` becomes `example.com`). One running on this machine gets a monogram. The services change their addresses from time to time (Atlassian moved from `/v1/sse` to `/v2/mcp`). When one stops working, update its URL there, or add it as a custom connection in the meantime.
 
-Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead. Google is another; its services sign in with a client you make (see [Google Workspace](#google-workspace)).
+Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead. Google and Microsoft are others; their services sign in with a client you register (see [Google Workspace](#google-workspace) and [Microsoft 365](#microsoft-365)).
