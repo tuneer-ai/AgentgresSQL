@@ -622,9 +622,14 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 button.ai-head:hover { background: var(--hover); }
 .ai-head.static { cursor: default; }
 .ai-verb { color: var(--muted); font-weight: 500; white-space: nowrap; }
-.ai-name { font-family: var(--mono); font-size: 12px; color: var(--text); font-weight: 600; white-space: nowrap; }
+/* what a step did, in plain words (activity-words.ts); the tool's name is in its details */
+.ai-what { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.tool-row.running .ai-what, .tool-row.allowed .ai-what, .tool-row.proposed .ai-what { color: var(--muted); }
+/* a short line from the agent between calls ("Checking the PRD for the entity list."), like a narrator */
+.narration { color: var(--muted); font-size: 13.5px; line-height: 1.55; padding: 4px 0 4px 30px; }
+.narration .md p { margin: 0; }
+.narration.live { color: var(--text-2); }
 .ai-count { font-size: 11.5px; font-weight: 600; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
-.ai-args { color: var(--faint); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .ai-st { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 0 7px; line-height: 18px; white-space: nowrap; border: 1px solid; }
 .ai-st.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad-line); }
 .ai-st.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
