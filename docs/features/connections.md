@@ -22,7 +22,7 @@ Connections use **MCP** (the Model Context Protocol), a common way for services 
 
 ## How it works
 
-**1. You pick a service.** Studio's **Connections** page lists hosted MCP servers run by the services themselves (41 in the catalog, including Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat, Tasks and Contacts), grouped by category, plus **Add custom** for any MCP server address.
+**1. You pick a service.** Studio's **Connections** page lists hosted MCP servers run by the services themselves (43 in the catalog, including Google Workspace and Microsoft 365), grouped by category, plus **Add custom** for any MCP server address.
 
 **2. You sign in, or give a token.**
 
@@ -102,6 +102,8 @@ CREATE POLICY few_issues_per_task ON TOOL linear__create_issue
 **A service in the catalog stopped working.** Services sometimes move their MCP address. Check the service's docs; you can add the new address with **Add custom** while the catalog is updated.
 
 **How do I connect Gmail, Drive or Calendar?** They're under **Google Workspace**. Google only lets apps sign in with an OAuth client you create, so you set one up once in your Google Cloud project and give it to Studio and your executors (`AGENTSQL_GOOGLE_CLIENT_ID`, `AGENTSQL_GOOGLE_CLIENT_SECRET`). Studio shows the steps in each Google service's dialog; the details are in the [Google Workspace reference](../connections.md#google-workspace).
+
+**How do I connect Outlook, Teams or SharePoint?** They're under **Microsoft 365**: one service, Work IQ, reaches mail, calendar, Teams, SharePoint, OneDrive and Word. Microsoft only lets apps sign in with an app you register in your Entra tenant, so you register one once and give it to Studio and your executors (`AGENTSQL_MICROSOFT_CLIENT_ID`, `AGENTSQL_MICROSOFT_CLIENT_SECRET`, `AGENTSQL_MICROSOFT_TENANT_ID`). Work IQ also needs Microsoft 365 Copilot licenses. Details: [Microsoft 365 reference](../connections.md#microsoft-365).
 
 **Why isn't Microsoft 365 listed?** The catalog lists services that run their own MCP server that agents can sign in to. Others can be added with **Add custom** when they offer one.
 

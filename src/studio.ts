@@ -78,9 +78,9 @@ export const QUERIES: Record<string, Handler> = {
            AND s.tool_name = ANY (c.tools) AND s.created_at > now() - interval '30 days') AS calls_30d,
         (SELECT max(s.created_at) FROM agentsql.steps s JOIN agentsql.runs r USING (run_id) WHERE r.tenant_id = c.tenant_id AND s.tool_name = ANY (c.tools)) AS last_used
       FROM agentsql.connections c WHERE c.tenant_id = agentsql.tenant() ORDER BY c.title`);
-    // services that sign in with your own client (Google): whether it's set up here, and how to set it up
+    // services that sign in with your own client (Google, Microsoft): whether it's set up here, and how to set it up
     const catalog = CONNECTORS.map((k) => { const app = k.oauth_app ? OAUTH_APPS[k.oauth_app] : undefined;
-      return app ? { ...k, app: { label: app.label, ready: !!appCredentials(app), env: app.env, console: app.console, docs: app.docs,
+      return app ? { ...k, app: { id: app.id, label: app.label, ready: !!appCredentials(app), env: app.env, console: app.console, docs: app.docs,
         redirect: process.env.AGENTSQL_OAUTH_REDIRECT || null } } : k; });
     return { catalog, connections: list, key: process.env.AGENTSQL_SECRET_KEY ? 'env' : fs.existsSync(secretKeyFile()) ? 'file' : 'none', key_file: secretKeyFile() };
   },

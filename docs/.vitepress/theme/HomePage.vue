@@ -28,7 +28,7 @@ const groups = [
     items: [
       { t: 'Policies & approvals', d: 'Allow, deny or ask a person, per action, with rules that query your data.', link: '/features/policies' },
       { t: 'Evals', d: 'Test agents against cases before a change ships, and score live runs.', link: '/features/evals' },
-      { t: 'Connections', d: 'Google Workspace, GitHub and more, with each person\'s own sign-in.', link: '/features/connections' },
+      { t: 'Connections', d: 'Google Workspace, Microsoft 365, GitHub and more, with each person\'s own sign-in.', link: '/features/connections' },
     ],
   },
   {
@@ -135,7 +135,7 @@ async function copy() {
         <img :src="withBase('/pingu.webp')" alt="Pingu, the Agentgres penguin" width="112" height="112" />
         <ul>
           <li>Documents, decks, spreadsheets and analysis from a chat</li>
-          <li>Works in Google Workspace with each person's own sign-in</li>
+          <li>Works in Google Workspace and Microsoft 365 with each person's own sign-in</li>
           <li>Remembers people and how they like things, privately</li>
           <li>Builds live apps when a file isn't enough</li>
         </ul>

@@ -14,7 +14,7 @@ Every agent in your workspace introduces itself as Pingu; the agent's own name i
 | Make documents, spreadsheets, slides, charts | Python in a sandbox, with the file libraries; what it delivers goes to `outputs/` and shows as cards in the chat (the files its answer names first); its working files go to `work/`, out of the way |
 | Look at screenshots and images | `view_image` sends the picture itself to the model |
 | Search the web and read pages | SearXNG (self-hosted, no key) and a page fetch limited to public `https://` addresses |
-| Use Gmail, Google Drive, Calendar, Notion, GitHub, Linear, Jira, Stripe… | Whatever you've connected on the **Connections** page. Pingu always has every connection |
+| Use Gmail, Google Drive, Calendar, Outlook, Teams, SharePoint, Notion, GitHub, Linear, Jira, Stripe… | Whatever you've connected on the **Connections** page. Pingu always has every connection |
 | Remember things | Facts about the work (shared), about you (yours), or for your team; it recalls them later |
 | Know who you are | What you tell it about yourself is kept as yours and shown at the start of your tasks |
 | Find earlier conversations | Searches your own past chats |
