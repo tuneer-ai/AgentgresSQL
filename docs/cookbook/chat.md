@@ -18,9 +18,9 @@ agentsql chat support --db "$DB" --no-executor    # executors elsewhere do the w
 ## SQL
 
 ```sql
-SELECT agentsql.start_thread('support', 'Refund for Ada');           -- → thread_id
-SELECT agentsql.send_message('<thread_id>', 'My parcel arrived broken');
-SELECT seq, role, content FROM agentsql.thread_messages('<thread_id>');
+START THREAD WITH AGENT support TITLE 'Refund for Ada';           -- → thread_id
+SEND MESSAGE 'My parcel arrived broken' TO THREAD 'thread-id';
+SHOW MESSAGES IN THREAD 'thread-id';
 ```
 
 A message is the answer to the agent's open question, is queued for the run in progress, or starts a new run with the conversation as history. Live events are `NOTIFY`d on `agentsql_thread_<thread id without dashes>`.

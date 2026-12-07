@@ -89,6 +89,9 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
     if grants::is_access(&words(tokens, 64)) {
         return true;
     }
+    if more::is_more(&w) {
+        return true;
+    }
     let s = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
     match s(0) {
         "CREATE" => {
@@ -99,6 +102,8 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
                 "ENTITY" | "ACTION" | "SURFACE" => true,
                 "CONNECTION" => true,
                 "MEMORY" => s(i + 1) == "SCOPE",
+                // evals, budgets, automations and mocks (translate/more.rs)
+                k if more::CREATES.contains(&k) => true,
                 // AgentSQL: CREATE POLICY p ON TOOL t …   Postgres RLS: CREATE POLICY p ON table [AS|FOR|TO|USING|WITH …]
                 "POLICY" => match s(i + 3) {
                     "TOOL" | "AGENT" | "SKILL" => {
@@ -1391,12 +1396,16 @@ impl<'a> P<'a> {
 
 fn translate_statement(tokens: Vec<TokenWithSpan>, src: &str, index: &LineIndex) -> Result<String, String> {
     let dialect = PostgreSqlDialect {};
+    let w = words(&tokens, 8);
+    let create_more = w.first().map(String::as_str) == Some("CREATE")
+        && more::CREATES.contains(&w.get(if w.get(1).map(String::as_str) == Some("OR") { 3 } else { 1 }).map(String::as_str).unwrap_or(""));
     let df = DFParserBuilder::new(tokens).with_dialect(&dialect).build().map_err(|e| e.to_string())?;
     let mut p = P { p: df.parser, src, index };
-    p.statement()
+    if create_more || more::is_more(&w) { p.more() } else { p.statement() }
 }
 
 mod grants;
+mod more;
 
 #[cfg(test)]
 mod tests;

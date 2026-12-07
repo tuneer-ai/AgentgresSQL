@@ -18,19 +18,14 @@ SELECT * FROM orders;                      -- ordinary SQL passes through untouc
 
 ## How it works
 
-- The proxy speaks the Postgres protocol. Agentgres statements (`CREATE AGENT`, `RUN AGENT`, `SHOW RUNS`, `GRANT … ON AGENT`…) are rewritten into calls to the `agentsql.*` functions; everything else is forwarded byte for byte.
+- The proxy speaks the Postgres protocol. Agentgres statements (`CREATE AGENT`, `RUN AGENT`, `SHOW RUNS`, `GRANT … ON AGENT`…) are translated for Postgres; everything else is forwarded byte for byte.
 - Sessions and transactions behave as usual: `BEGIN; CREATE TOOL …; CREATE AGENT …; COMMIT;` is one transaction.
 - A malformed statement is an ordinary Postgres syntax error, with its position.
-- See what a statement becomes, without a database:
+- Check a statement without a database:
 
 ```bash
 agentsql-proxy translate "RUN AGENT summarizer WITH INPUT 'hello'"
-# SELECT agentsql.run_agent('summarizer', agentsql.to_input('hello'), '{}'::jsonb) AS run_id
 ```
-
-## No proxy?
-
-Call the functions directly: `CREATE AGENT …` is `SELECT agentsql.create_agent(…)`, `RUN AGENT …` is `SELECT agentsql.run_agent(…)`. [Every statement and the SQL it becomes](../native-sql-catalog.md) lists them all.
 
 ## Results in reports
 
