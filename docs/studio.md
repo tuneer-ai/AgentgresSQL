@@ -4,7 +4,7 @@ A web console for building and running agents. It covers every Agentgres primiti
 
 Every form shows the Agentgres statement it stands for, so anything you click together you can also put in a migration or run from `psql`. A SQL console is included for everything else.
 
-The studio is a thin layer over the database. It shows only what the tables hold, and every action is a SQL function or client call that you could run yourself.
+The studio is a thin layer over the database. It shows only what the tables hold, and every action is a statement or client call that you could run yourself.
 
 ## Contents
 

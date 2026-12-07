@@ -5,10 +5,10 @@
 ## Facts
 
 ```sql
-SELECT memory.upsert_fact('super_memory', 'Billing Service', 'owner', '"Platform team"');                             -- everyone's
-SELECT memory.upsert_fact('super_memory', 'Billing Service', 'on call', '"Arjun"', p_owner => 'platform');            -- the platform group's
-SELECT memory.upsert_fact('super_memory', 'Project Falcon', 'deadline', '"March"', p_owner => agentsql.principal());   -- mine
-SELECT memory.share_fact('<fact_id>', NULL, 'platform');   -- one of mine, with my team
+REMEMBER 'Billing Service' owner = 'Platform team' IN super_memory;                  -- everyone's
+REMEMBER 'Billing Service' 'on call' = 'Arjun' IN super_memory FOR GROUP platform;   -- the platform group's
+REMEMBER 'Project Falcon' deadline = 'March' IN super_memory FOR ME;                 -- mine
+SHARE FACT 'fact-id' WITH GROUP platform;   -- one of mine, with my team
 ```
 
 Each person sees what's shared, their own, and their groups'. When a group's fact differs from everyone's, both are shown, labelled, the more specific first. A newer fact replaces the old one; the old one stays as history.
@@ -20,13 +20,13 @@ Pingu does this by itself: *"Remember that the billing service is owned by the p
 Everything agents do and learn is connected: conversations, runs, tools, files, facts, and the things facts are about.
 
 ```sql
-SELECT line FROM memory.context('who should I ask about a billing outage?');
+SHOW CONTEXT FOR 'who should I ask about a billing outage?';
 --  billing service — owner: platform team (since 2026-12-02)
 --  Billing Service — depends on: Ledger DB (since 2026-12-02)
 
-SELECT depth, rel, kind, name FROM memory.neighbors(memory.graph_node('entity', 'billing service'), 2);
-SELECT memory.alias_entity('Ledger', 'Ledger DB');            -- two names, one thing
-SELECT decision, decided_by, informed_by FROM memory.why(memory.graph_node('step', '<step_id>'));   -- why did this happen?
+SHOW NEIGHBORS OF ENTITY 'billing service' DEPTH 2;
+ALIAS ENTITY 'Ledger' AS 'Ledger DB';              -- two names, one thing
+SHOW WHY STEP 'step-id';   -- why did this happen?
 ```
 
 Turn it on for an agent:

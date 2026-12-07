@@ -6,10 +6,8 @@ An export takes everything the agent needs: subagents, every tool it or its skil
 
 ```bash
 agentsql export support --db "$DEV_DB" --format agentsql --out support.agentsql.sql   # readable statements, for git
-agentsql export support --db "$DEV_DB" --format sql --out support.sql                 # plain SQL functions
 agentsql export support --db "$DEV_DB" --format json --out agentsql.json             # a bundle
 
-agentsql import support.sql --db "$PROD_DB"
 agentsql import support.agentsql.sql --db "$PROD_DB" --proxy "$PROD_PROXY"
 ```
 

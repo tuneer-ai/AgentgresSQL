@@ -7,17 +7,18 @@ Memory makes agents cheaper and more reliable with use: it learns which procedur
 Give an agent a memory scope. Runs read and write memory by default (`memory_mode` `read_write`); a run can opt out with `{"memory":"off"}`.
 
 ```sql
-SELECT agentsql.create_agent('refund_agent', 'claude', 'Handle refund requests…', ARRAY['get_order','fraud_check','issue_refund'], NULL,
-  '{"memory_scope":"refund_memory","plan_first":true}');
+CREATE AGENT refund_agent MODEL claude TOOLS (get_order, fraud_check, issue_refund)
+  INSTRUCTIONS 'Handle refund requests…'
+  WITH (memory_scope = 'refund_memory', plan_first);
 
 -- optional: tune the scope
-SELECT memory.create_scope('refund_memory', '{
-  "extractor_model": "haiku",      -- a cheap model writes the Gherkin in the background
-  "facts": true,                   -- remember what read tools returned
-  "decay_days": 90,                -- older evidence counts less
-  "promote_after": 1, "min_success": 0.6, "retire_below": 0.4,
-  "min_similarity": 0.6, "structural_min_similarity": 0.3
-}');
+CREATE MEMORY SCOPE refund_memory WITH (
+  extractor_model = haiku,         -- a cheap model writes the Gherkin in the background
+  facts,                           -- remember what read tools returned
+  decay_days = 90,                 -- older evidence counts less
+  promote_after = 1, min_success = 0.6, retire_below = 0.4,
+  min_similarity = 0.6, structural_min_similarity = 0.3
+);
 ```
 
 Only **live** runs teach memory (not `shadow` or `stub` runs, and not evals).
@@ -70,7 +71,7 @@ Separators, in order of preference: one categorical value per branch (`tier = 'g
 
 ### 3. Gherkin, written by a cheap model (optional, in the background)
 
-Every plan gets template Gherkin immediately. With `extractor_model` set, a job is queued, and an executor runs it when idle (or `agentsql memory extract --db …`). Without `extractor_model` no jobs are queued and plans keep the template wording. Plans learned before you set it are not reworded automatically: run `SELECT memory.queue_extraction('scope')`, or in the studio use Memory → Scope settings, then *Write wording*. The model sees the plan nodes, the trace (args and results), the answer and the policies on those tools, and writes one scenario per node plus a title.
+Every plan gets template Gherkin immediately. With `extractor_model` set, a job is queued, and an executor runs it when idle (or `agentsql memory extract --db …`). Without `extractor_model` no jobs are queued and plans keep the template wording. Plans learned before you set it are not reworded automatically: run `REWORD PLANS IN refund_memory`, or in the studio use Memory → Scope settings, then *Write wording*. The model sees the plan nodes, the trace (args and results), the answer and the policies on those tools, and writes one scenario per node plus a title.
 
 Before the wording is used, values from the run are replaced with placeholders named after their argument (`A-1042` → `<ORDER_ID>`, `42` → `<AMOUNT>`, emails → `<EMAIL>`), and the database checks that:
 
@@ -90,20 +91,20 @@ SELECT status, error, cost_usd FROM memory.extraction_jobs ORDER BY created_at D
 With `facts: true`, results of **read** tools become facts. The subject is the call's arguments, the predicate is `tool.field`:
 
 ```sql
-SELECT * FROM memory.query_facts('refund_memory', 'order_id=A-1042');
+SHOW FACTS ABOUT 'order_id=A-1042' IN refund_memory;
 --  order_id=A-1042 | get_order.amount | 42     | tool
 --  order_id=A-1042 | get_order.tier   | "gold" | tool
 --  order_id=A-1042 | fraud_check.risk | 0.05   | tool
 
-SELECT memory.upsert_fact('refund_memory', 'order_id=A-1042', 'get_order.status', '"returned"');   -- supersedes "delivered"
-SELECT * FROM memory.query_facts('refund_memory', 'order_id=A-1042', 'get_order.status', now() - interval '1 day');  -- as of yesterday
+REMEMBER 'order_id=A-1042' get_order.status = 'returned' IN refund_memory;            -- supersedes "delivered"
+SHOW FACTS ABOUT 'order_id=A-1042' get_order.status IN refund_memory AS OF '2026-12-03';   -- what it was then
 ```
 
 Values that look like personal data (emails, card or social-security numbers, fields named email, phone, address…) and secrets are skipped; writing one directly fails with `MEM201`. `allow_pii: true` lifts the personal-data check (never the secrets check). `fact_ttl_days` hides older facts.
 
 ## What the next run gets
 
-At run start the executor calls `memory.match_plan` with the agent's `memory_match` option (default `auto`, which tries each kind in turn):
+At run start the executor looks for a plan, with the agent's `memory_match` option (default `auto`, which tries each kind in turn):
 
 | `runs.plan_source` | When | What the model sees |
 |---|---|---|
@@ -117,7 +118,7 @@ A remembered plan never bypasses policy: every step is still proposed and gated.
 **Procedures** answer "how was this tool used in situations like this?":
 
 ```sql
-SELECT * FROM memory.match_procedure('issue_refund', 'Order B-9 arrived broken', 'refund_memory');
+SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory;
 -- args: {"amount":{"from":"n1","tool":"get_order","path":"0.amount"},"order_id":{"from":"input"}}
 -- after_tool: fraud_check · uses: 12 · success_rate: 0.93
 ```
@@ -158,19 +159,19 @@ agentsql embeddings backfill --db <spec>   # embed everything now instead of in 
 
 - **Score** = (Σ w·success + 1) / (Σ w + 2), where w = exp(−age in days / `decay_days`). Evidence from long ago counts less, so a plan that stopped being used drifts back to 0.5.
 - **candidate → active** after `promote_after` uses with score ≥ `min_success`; only active and promoted plans are reused as identical.
-- **retired** when the score is below `retire_below` after 10 uses, or by `memory.retire_plan` (a manual retirement sticks).
-- **promoted** by `memory.promote_plan`; preferred over other identical plans.
-- **Feedback:** `agentsql.record_outcome(run_id, success, …)` or `memory.record_feedback(run_id, success)` rescores the plans built from a run (for example when a refund is later reversed).
-- **Forgetting:** `memory.forget_run(run_id)` removes the run's provenance, facts and extraction jobs; plans left with no evidence are deleted.
+- **retired** when the score is below `retire_below` after 10 uses, or by `RETIRE PLAN 'plan-id'` (a manual retirement sticks).
+- **promoted** by `PROMOTE PLAN 'plan-id'`; preferred over other identical plans.
+- **Feedback:** `RATE RUN 'run-id' SUCCESS` (or `FAILURE`) rescores the plans built from a run (for example when a refund is later reversed).
+- **Forgetting:** `FORGET RUN 'run-id'` removes the run's provenance, facts and extraction jobs; plans left with no evidence are deleted.
 
 ## Measuring it
 
 ```sql
-SELECT memory.stats('refund_memory');
+SHOW MEMORY STATS FOR refund_memory;
 -- reuse_rate, runs_by_plan_source, success_rate_by_source, cost_per_success_by_source,
 -- avg_model_calls_by_source, plans_by_status, branching_goals, extraction {jobs, cost_usd}, facts
 
-SELECT * FROM memory.stats_series('refund_memory', 10);   -- per batch of 10 finished runs
+SHOW MEMORY STATS FOR refund_memory BY BATCH 10;   -- per batch of 10 finished runs
 ```
 
 `npm run bench:memory` runs a fixed workload of 48 refund requests with memory off and on and writes [memory-benchmark.md](memory-benchmark.md) with this chart:
@@ -198,11 +199,11 @@ step that made it and when it held, so a superseded fact stays as history.
 
 ```sql
 -- what is known about the billing service, and what it's connected to two hops out
-SELECT depth, rel, kind, name FROM memory.neighbors(memory.graph_node('entity', 'billing service'), 2);
+SHOW NEIGHBORS OF ENTITY 'billing service' DEPTH 2;
 -- where a file came from: the step that wrote it, its run, the conversation
-SELECT depth, rel, kind, name FROM memory.lineage(memory.graph_node('file', '<thread_id>:reports/q3.md'));
+SHOW LINEAGE OF FILE 'thread-id:outputs/q3.md';
 -- what the graph said last Tuesday
-SELECT name FROM memory.neighbors(memory.graph_node('entity', 'billing service'), 1, ARRAY['owner'], 'both', '2026-11-24');
+SHOW NEIGHBORS OF ENTITY 'billing service' VIA (owner) AS OF '2026-11-24';
 ```
 
 Two names for one thing are linked `same_as`: automatically when their embeddings are nearly identical, after a
@@ -210,12 +211,12 @@ model's check when they're close, or by hand. And an agent can be given what's k
 
 ```sql
 -- what bears on a question: the entities it names, out along what connects them, best first
-SELECT line FROM memory.context('who should I ask about a billing outage?');
+SHOW CONTEXT FOR 'who should I ask about a billing outage?';
 --  billing service — owner: platform team (since 2026-12-02)
 --  Billing Service — depends on: Ledger DB (since 2026-12-02)
 --  Ledger DB — hosted on: Aurora us-east-1 (since 2026-12-02)
-SELECT memory.alias_entity('Ledger', 'Ledger DB');      -- one thing, two names
-SELECT memory.unalias_entity('Ledger', 'Ledger DB');    -- not the same, for good
+ALIAS ENTITY 'Ledger' AS 'Ledger DB';        -- one thing, two names
+UNALIAS ENTITY 'Ledger' FROM 'Ledger DB';    -- not the same, for good
 ```
 
 Decisions are recorded too: each action an agent takes (a tool that changes something, a delegation, its answer, a
@@ -223,7 +224,7 @@ plan change), each policy outcome, approval and answer from a person, with what 
 
 ```sql
 -- why was this refund issued? the decisions on the step, who made them, and what the agent had in view
-SELECT decision, decided_by, informed_by, detail FROM memory.why(memory.graph_node('step', '<step_id>'));
+SHOW WHY STEP 'step-id';
 --  refund_cap asked for approval of issue_refund | policy:refund_cap |                      |
 --  alice approved issue_refund: photos verified   | alice             | refund_cap asked …   |
 --  called issue_refund                            | agent:refund_agent| refund_agent run     | the goal: Order A-2001 is damaged…
@@ -247,14 +248,14 @@ What an agent remembers is either shared by everyone who uses it or one person's
 and their own, in every lookup and in Studio:
 
 ```sql
-SELECT memory.upsert_fact('super_memory', 'Project Falcon', 'deadline', '"March"', p_owner => agentsql.principal());   -- mine
-SELECT memory.upsert_fact('super_memory', 'Billing Service', 'owner', '"Platform team"');                             -- everyone's
-SELECT memory.upsert_fact('super_memory', 'Billing Service', 'on call', '"Arjun"', p_owner => 'platform');            -- my team's
-SELECT memory.share_fact('<fact_id>', NULL, 'platform');   -- one of mine, with my team
-SELECT memory.share_fact('<fact_id>');                     -- with everyone
+REMEMBER 'Project Falcon' deadline = 'March' IN super_memory FOR ME;                 -- mine
+REMEMBER 'Billing Service' owner = 'Platform team' IN super_memory;                  -- everyone's
+REMEMBER 'Billing Service' 'on call' = 'Arjun' IN super_memory FOR GROUP platform;   -- my team's
+SHARE FACT 'fact-id' WITH GROUP platform;     -- one of mine, with my team
+SHARE FACT 'fact-id' WITH EVERYONE;           -- with everyone
 ```
 
-Groups come from your directory (`agentsql.principal_groups()`; agentsql-managed fills it). Each person sees what's
+Groups come from your directory (agentsql-managed fills it). Each person sees what's
 shared, their own and their groups'. When their group's fact differs from everyone's, they see both, labelled, theirs
 first.
 

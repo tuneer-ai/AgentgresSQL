@@ -17,13 +17,13 @@ RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
 psql / any Postgres client
    │  Postgres wire protocol
 agentsql-proxy
-   ├─ Agentgres statement → parsed with DataFusion's SQL parser → SELECT agentsql.create_agent(…) → Postgres
+   ├─ Agentgres statement → parsed with DataFusion's SQL parser → the Agentgres call it means → Postgres
    └─ anything else       → forwarded byte for byte → Postgres
 ```
 
 - The proxy rewrites the SQL text of simple queries and of `Parse` messages (extended protocol). Every other message, including authentication, results, errors, `COPY` and notifications, is forwarded unchanged.
 - Each client gets its own Postgres connection, so sessions and transactions behave as usual. `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is one transaction.
-- Agent statements become calls to the `agentsql.*` functions. They run in Postgres, so the policy gate, versioning and validation are exactly the same as when you call the functions yourself. The proxy never executes anything on its own.
+- Statements become calls into the Agentgres schema and run in Postgres, so the policy gate, versioning and validation apply exactly as they do from Studio or TypeScript. The proxy never executes anything on its own.
 - Ordinary SQL is never reinterpreted. A statement is only translated when it starts with Agentgres syntax. Postgres statements that share a keyword stay with Postgres: `CREATE POLICY p ON accounts …` (row-level security) and `SHOW search_path` are passed through.
 - A malformed Agentgres statement produces a normal Postgres syntax error (SQLSTATE `42601`) with the position, and the session carries on.
 - Parsing uses DataFusion's `DFParser` (Apache DataFusion's SQL front end, built on sqlparser-rs) with the PostgreSQL dialect.
@@ -51,11 +51,10 @@ psql "postgres://user:pass@127.0.0.1:6432/mydb"
 
 Use your normal Postgres user and password: authentication is done by Postgres itself. The database needs the Agentgres schema (`agentsql migrate`; see [migrations](migrations.md)). Migrations can go through the proxy too.
 
-To see what a statement becomes, without a database:
+To check a statement without a database (it prints what it's translated to, or the syntax error):
 
 ```bash
 agentsql-proxy translate "RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken'"
-# SELECT agentsql.run_agent('refund_agent', agentsql.to_input('Order A-1042 arrived broken'), '{}'::jsonb) AS run_id
 ```
 
 ### TLS
@@ -74,7 +73,7 @@ psql "postgres://user@proxy.example.com:6432/mydb?sslmode=verify-full&sslrootcer
 - **GSSAPI encryption** isn't supported. Clients fall back to TLS or plain text.
 
 **Limits in this version:**
-- `PGlite` (embedded mode) can't use the proxy. In Node, call the SQL functions or use the TypeScript client.
+- `PGlite` (embedded mode) can't use the proxy. In Node, use the TypeScript client.
 
 ## Grammar
 
@@ -113,7 +112,7 @@ CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5', max_tok
 CREATE MODEL IF NOT EXISTS claude PROVIDER bedrock WITH (region = 'us-east-2', model_id = 'us.anthropic.claude-sonnet-4-5-v1');
 ```
 
-→ `agentsql.create_model(name, provider, options, secret_ref)`. With `IF NOT EXISTS` nothing happens when the tenant already has a model of that name (exports use it, so importing never replaces the target's own model).
+With `IF NOT EXISTS` nothing happens when the tenant already has a model of that name (exports use it, so importing never replaces the target's own model).
 
 ### Memory scopes
 
@@ -125,7 +124,7 @@ CREATE MEMORY SCOPE [IF NOT EXISTS] name [WITH (…)]
 CREATE MEMORY SCOPE IF NOT EXISTS refund_memory WITH (min_success = 0.7, extractor_model = haiku);
 ```
 
-→ `memory.create_scope(name, options)`; the options are those of [docs/memory.md](memory.md).
+The options are those of [memory](memory.md).
 
 ### Tools
 
@@ -176,11 +175,10 @@ CREATE TOOL dev_tool KIND function PARAMS (text text) TARGET COMMAND 'python3 ha
 
 For `KIND function`, `TARGET HTTP` is an endpoint that receives the function request; `signing_secret` and `headers` go into it. See [Writing tools](tools.md) for the function protocol and tool folders.
 
-`idempotency_arg`, `headers`, `body` and `select` given in `WITH` go into the target, as do `cwd`, `env` and `inherit_env` for a `TARGET COMMAND`. `language` and `memory_mb` (and `timeout_ms` for code tools) go into the sandbox settings. If `DESCRIPTION` is left out, the tool's name is used.
+`idempotency_arg`, `headers`, `body`, `select`, `limit` and `as_text` given in `WITH` go into the target, as do `cwd`, `env` and `inherit_env` for a `TARGET COMMAND`. `language` and `memory_mb` (and `timeout_ms` for code tools) go into the sandbox settings. If `DESCRIPTION` is left out, the tool's name is used.
 
 Header values may hold secrets as `{{env:VAR}}`, and a command's `env` values may be `env:VAR` references; see [Writing tools](tools.md#http-tools). `max_result_bytes` caps what the model sees of a result (default 32768, `0` for no limit). An unknown or misplaced option fails with `AS105`, for example `WITH (langauge = python)` or `language` on an `http` tool.
 
-→ `agentsql.create_tool(name, kind, params, description, body, target, options)`
 
 ### Agents
 
@@ -205,11 +203,10 @@ CREATE AGENT pingu_helper MODEL claude INSTRUCTIONS 'Answer briefly.'
   WITH (context_graph, graph_extraction, todo, about_user_sql = 'SELECT line FROM workspace.profile_lines(:tenant_id, ''super_memory'', :invoker)');
 ```
 
-`MODEL` and `INSTRUCTIONS` are required. Options are the agent options in the [SQL reference](sql-reference.md), for example: `memory_scope`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `plan_first`, `todo`, `plan_approval`, `self_check`, `review_on_error`, `review_every`, `reviewer_model`, `checks`, `compact_at_tokens`, `require_eval`, `max_repeated_failures` (see [recovery](recovery.md)).
+`MODEL` and `INSTRUCTIONS` are required. Options are the [agent options](options-and-errors.md#agent-options), for example: `memory_scope`, `max_steps`, `max_depth`, `max_fanout`, `budget_usd`, `timeout`, `plan_first`, `todo`, `plan_approval`, `self_check`, `review_on_error`, `review_every`, `reviewer_model`, `checks`, `compact_at_tokens`, `require_eval`, `max_repeated_failures` (see [recovery](recovery.md)).
 
 Every `CREATE` makes a new version, so `OR REPLACE` is accepted but changes nothing. If the agent has an eval gate, the new version is a candidate until it passes.
 
-→ `agentsql.create_agent(name, model, instructions, tools, output_schema, options)`
 
 ### Policies
 
@@ -235,9 +232,8 @@ CREATE POLICY fraud_first ON TOOL issue_refund
 CREATE POLICY no_pii_out ON ALL AGENTS BEFORE OUTPUT CHECK (NOT contains_pii(:output::text));
 ```
 
-The condition is the same SQL as in `agentsql.create_policy`, with the same bind variables and built-in functions. On a tool, the phase defaults to `BEFORE CALL` and binds such as `:amount` are typed from that tool's parameters. The default outcome is `ELSE DENY`. A new policy version must pass its policy tests before it takes effect.
+The condition is SQL, with the [bind variables and built-in functions](options-and-errors.md#policy-expressions) of a policy expression. On a tool, the phase defaults to `BEFORE CALL` and binds such as `:amount` are typed from that tool's parameters. The default outcome is `ELSE DENY`. A new policy version must pass its policy tests before it takes effect.
 
-→ `agentsql.create_policy(name, target, phase, check, on_fail, options)`
 
 ### Policy tests
 
@@ -304,7 +300,7 @@ AS $$# Data analysis
 2. Calculate, then check the numbers another way.$$;
 ```
 
-→ `agentsql.create_skill(name, description, body, options)`. Every `CREATE SKILL` makes a new version.
+Every `CREATE SKILL` makes a new version.
 
 ```sql
 ATTACH SKILL refund_procedure TO AGENT refund_agent;
@@ -352,9 +348,8 @@ PIN SURFACE triage_queue VERSION 2;      -- people see version 2 until unpinned
 UNPIN SURFACE triage_queue;
 ```
 
-→ `agentsql.create_surface(name, spec, description, options)`, `agentsql.pin_surface`, `agentsql.unpin_surface`, `agentsql.accept_surface`.
 
-→ `agentsql.create_entity(name, columns, description, schema, read_using, write_using, options)` and `agentsql.create_action(name, entity, kind, params, description, body, target, requires, ensures, approval, options)`. What the clauses mean, and what conditions may contain: [apps.md](apps.md).
+What the clauses mean, and what conditions may contain: [apps.md](apps.md).
 
 ### Connections
 
@@ -388,7 +383,103 @@ Reaching a service takes the network and the key that encrypts credentials, and 
 - **A service with a token:** give it as `env:NAME`, an environment variable where Studio or the executor runs. A token typed into SQL would be kept in your history and in the server's logs, so it's refused.
 - **`SHARE WITH`** always keeps `super_agent`.
 
-→ `agentsql.create_connection(name, connector, url, options)`, `agentsql.refresh_connection(name)`, `agentsql.share_connection(name, agents)`, `agentsql.drop_connection(name, if_exists)`, `agentsql.show_connections()`, `agentsql.show_connection(name)`.
+
+### Memory: facts, plans and feedback
+
+```sql
+REMEMBER 'Billing Service' owner = 'Platform team' IN super_memory;                  -- everyone's
+REMEMBER 'Billing Service' 'on call' = 'Arjun' IN super_memory FOR GROUP platform;   -- a group's
+REMEMBER 'Project Falcon' deadline = 'March' IN super_memory FOR ME;                 -- mine
+SHARE FACT 'fact-id' WITH GROUP platform;        -- or WITH EVERYONE
+SHOW FACTS ABOUT 'Billing Service' [owner] IN super_memory [AS OF '2026-11-24'];
+
+SHOW MEMORY STATS FOR support_memory [BY BATCH 10];                    -- reuse rate, cost per success, plans
+SHOW PLAN FOR 'Order Z-9 arrived broken' IN support_memory [MODE m];    -- what the next run would get
+SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory;
+RATE RUN 'run-id' SUCCESS | FAILURE [SCORE 0.9] [BECAUSE 'refund reversed'];   -- rescores the plans it used
+FORGET RUN 'run-id';                             -- removes what a run taught: plans, facts, provenance
+RETIRE PLAN 'plan-id';  PROMOTE PLAN 'plan-id';  -- stop reusing a plan, or prefer it
+REWORD PLANS IN refund_memory;                   -- have the extractor model reword older plans
+```
+
+A fact's value is text, a number, `true`/`false`, or `JSON '…'`. A predicate with spaces is quoted (`'on call'`). Saying the same subject and predicate again replaces the value; `SHOW FACTS … AS OF` shows what was true then. `MODE` is `auto` (default), `identical`, `closest` or `structural`.
+
+### The context graph
+
+```sql
+SHOW CONTEXT FOR 'who should I ask about a billing outage?' [IN super_memory];
+SHOW NEIGHBORS OF ENTITY 'Billing Service' [DEPTH 2] [VIA (owner, depends_on)] [AS OF '2026-11-24'];
+SHOW LINEAGE OF FILE 'thread-id:outputs/q3.md';     -- what it came from
+SHOW WHY STEP 'step-id';                            -- the decision, who made it, what informed it
+ALIAS ENTITY 'Ledger' AS 'Ledger DB';               -- one thing, two names
+UNALIAS ENTITY 'Ledger' FROM 'Ledger DB';           -- not the same, for good
+```
+
+A node is `ENTITY`, `STEP`, `FILE`, `RUN`, `TOOL`, `AGENT`, `FACT` or `DECISION`, then its name or id.
+
+### Evals
+
+```sql
+CREATE DATASET refund_cases [DESCRIPTION '…'];
+ADD CASE TO DATASET refund_cases INPUT 'Order A-1042 arrived broken' [EXPECT (decision = 'refunded')]
+  [WITH (mocks = JSON '[…]', expected_trajectory = JSON '{"must_call": ["issue_refund"]}', expected_policy = JSON '{…}', tags = (…), weight = 1)];
+ADD CASES TO DATASET refund_cases FROM RUNS WHERE agent_name = 'support' AND status = 'succeeded';
+CREATE SCORER decision_exact KIND exact [WITH (field = 'decision')];
+CREATE EVAL refund_accuracy FOR AGENT support ON DATASET refund_cases
+  SCORERS (decision_exact WEIGHT 0.6, right_path WEIGHT 0.3, cheap_enough WEIGHT 0.1) [THRESHOLD 0.8]
+  [WITH (aggregate = min, repeats = 3)];
+ACTIVATE AGENT support VERSION 5;               -- refused until its required eval has passed
+```
+
+`INPUT` is text, or `JSON '…'` for structured input. Scorer kinds: `exact`, `numeric`, `schema`, `trajectory`, `policy`, `cost`, `sql`. Run an eval with `agentsql eval refund_accuracy` or from Studio's **Evals** page.
+
+### Mocks and replays
+
+```sql
+CREATE MOCK FOR TOOL fraud_check [MATCHING (order_id = 'A-1')] RETURNS JSON '{"risk": 0.05}' [PRIORITY n];
+CREATE MOCK FOR TOOL issue_refund FAILS WITH 'gateway timeout';
+REPLAY RUN 'run-id' WITH (agent_version = 5, sandbox = stub);
+SHOW REPLAY 'replay-run-id';                    -- same path? cost difference? step by step
+```
+
+### Budgets
+
+```sql
+CREATE BUDGET research_daily FOR AGENT researcher LIMIT 25 PER DAY;              -- US dollars
+CREATE BUDGET tenant_monthly FOR TENANT LIMIT 500 PER MONTH ON EXCEED WARN;     -- DENY is the default
+```
+
+### Automations
+
+```sql
+CREATE AUTOMATION dispatch ON ride INSERT MATCHING (status = 'requested')
+  DO claim_nearest_driver (lat = '$row.pickup_lat', lng = '$row.pickup_lng', ride_id = '$row.id')
+  THEN assign_ride (id = '$row.id', driver = '$result.owner')
+  DESCRIPTION 'Send each request to the nearest available driver';
+CREATE AUTOMATION expire_unaccepted ON ride INSERT MATCHING (status = 'requested') AFTER 10 MINUTES
+  DO expire_ride (id = '$row.id');
+DISABLE AUTOMATION dispatch;  ENABLE AUTOMATION dispatch;
+```
+
+The event is `INSERT`, `UPDATE` or `CHANGE`; `AFTER` takes seconds, minutes, hours or days (up to 7 days). `$row.…` is the changed row, `$result.…` the first action's result. See [Apps](apps.md#automations).
+
+### Conversations
+
+```sql
+START THREAD WITH AGENT support [TITLE 'Refund for Ada'];     -- → thread_id
+SEND MESSAGE 'My parcel arrived broken' TO THREAD 'thread-id';
+SHOW MESSAGES IN THREAD 'thread-id' [AFTER n];
+ANSWER RUN 'run-id' WITH 'A-1042';                  -- a run that asked a question outside a thread
+```
+
+### Allowlists
+
+```sql
+ALLOW PYTHON PACKAGE pandas;                                        -- ADMIN
+ALLOW HOST 'api.weather.example' [WITH SECRETS (WEATHER_KEY)] [NOTE 'Forecasts'];   -- ADMIN: for connectors agents build
+DISALLOW HOST 'api.weather.example';
+SHOW CONNECTION TOOLS FOR AGENT super_agent;        -- the tools an agent gets from connections
+```
 
 ### Access
 
@@ -429,4 +520,4 @@ SHOW APPROVALS;             -- pending approvals
 SHOW AGENTS; SHOW TOOLS; SHOW POLICIES; SHOW MODELS; SHOW SKILLS;
 ```
 
-Everything else is ordinary SQL over the `agentsql` and `memory` schemas. See the [SQL reference](sql-reference.md).
+Everything else is ordinary SQL over the `agentsql` views (`agentsql.v_runs`, `agentsql.v_failures`, `agentsql.v_approvals_pending`). Options, policy expressions and error codes: [Options, expressions and errors](options-and-errors.md).
