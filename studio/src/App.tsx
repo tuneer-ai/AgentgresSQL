@@ -51,7 +51,7 @@ function Root() {
 function Login({ onDone }: { onDone: () => void }) {
   const [t, setT] = useState('');
   return <div className="login card">
-    <h2>Agentgres Studio</h2>
+    <div className="login-brand"><img src="/favicon.svg" alt="" width="44" height="44" /><h2>Igloo</h2></div>
     <p className="muted small">Paste the access token that <code>agentsql studio</code> printed when it started (or open the link it printed).</p>
     <input className="input mono" autoFocus value={t} onChange={(e) => setT(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (auth.set(t.trim()), onDone())} placeholder="token" />
     <div className="mt"><Btn kind="primary" onClick={() => { auth.set(t.trim()); onDone(); }}>Open</Btn></div>
@@ -125,7 +125,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
     <a className={`nav-item ${page === to.split('/')[0] ? 'active' : ''}`} href={`#/${to}`}>{icon}<span>{label}</span>{count ? <span className={`count ${warn ? 'warn' : ''}`}>{count}</span> : null}</a>;
   return <aside className="sidebar">
     <div className="side-head">
-      <div className="brand"><div className="brand-mark"><Database size={15} strokeWidth={2.4} /></div><div className="brand-name">Agentgres<span>Studio</span></div></div>
+      <div className="brand"><img className="brand-mark" src="/favicon.svg" alt="" width="28" height="28" /><div className="brand-name">Igloo</div></div>
       <button className="icon-btn" onClick={onCollapse} title="Hide sidebar"><PanelLeft size={17} /></button>
     </div>
     <div className="ws" title="Workspace"><div className="avatar">{tenant.slice(0, 1).toUpperCase()}</div><span className="grow ellipsis">{tenant === 'default' ? 'Personal workspace' : tenant}</span><ChevronsUpDown size={14} className="muted" /></div>

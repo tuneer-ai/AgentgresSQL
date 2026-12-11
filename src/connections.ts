@@ -416,7 +416,7 @@ export class ConnectionWorker {
         } else {
           const ref = row.request.token_ref as string | undefined;
           const token = ref ? process.env[ref.slice(4)] : undefined;
-          if (ref && !token) throw new Error(`${ref.slice(4)} is not set where the connection is made (Studio or the executor): set it there and run CREATE CONNECTION again`);
+          if (ref && !token) throw new Error(`${ref.slice(4)} is not set where the connection is made (Igloo or the executor): set it there and run CREATE CONNECTION again`);
           const r = await startConnect(client, { connector: row.connector ?? undefined, name: row.name, url: row.connector ? undefined : row.url, title: row.title,
             auth: row.auth, token, header: row.header ?? undefined, transport: row.transport }, await this.redirect());
           await this.db.query(`UPDATE agentsql.connections SET request = NULL, sign_in = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`,
