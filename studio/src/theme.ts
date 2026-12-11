@@ -7,6 +7,7 @@ export type Theme = 'light' | 'dark';
 /** Background options per theme: the first is the default. `bg` and `side` are only for the swatches. */
 export const BACKGROUNDS: Record<Theme, { id: string; label: string; bg: string; side: string }[]> = {
   dark: [
+    { id: 'ink', label: 'Ink', bg: '#0f1116', side: '#171b23' },
     { id: 'graphite', label: 'Graphite', bg: '#09090b', side: '#111114' },
     { id: 'midnight', label: 'Midnight', bg: '#0a0e1a', side: '#172033' },
     { id: 'slate', label: 'Slate', bg: '#121418', side: '#20242b' },
@@ -30,7 +31,7 @@ const put = (k: string, v: string) => { try { localStorage.setItem(k, v); } catc
 
 export function readChoice(): ThemeChoice {
   const v = get(KEY);
-  return v === 'light' || v === 'dark' || v === 'system' ? v : 'system';
+  return v === 'light' || v === 'dark' || v === 'system' ? v : 'dark';   // dark by default, like the docs
 }
 export const readBg = (t: Theme) => { const v = get(BG_KEY(t)); return BACKGROUNDS[t].some((b) => b.id === v) ? v! : BACKGROUNDS[t][0].id; };
 

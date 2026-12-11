@@ -82,7 +82,7 @@ export function Connections() {
       actions={<Btn icon={<Plus size={15} />} onClick={() => setCustom(true)}>Add custom</Btn>} />
     <ErrorBox error={error} />
     {data?.key === 'file' && connected.length > 0 && <div className="info-box small">Credentials are encrypted with the key in <span className="mono">{data.key_file}</span>.
-      Executors on other machines need the same key: set <span className="mono">AGENTSQL_SECRET_KEY</span> on Studio and on them.</div>}
+      Executors on other machines need the same key: set <span className="mono">AGENTSQL_SECRET_KEY</span> on Igloo and on them.</div>}
     <div className="conn-tools">
       <label className="conn-search"><Search size={15} /><input placeholder="Search connections" value={q} onChange={(e) => setQ(e.target.value)} /></label>
       <div className="conn-cats">{CATEGORIES.map((c) => <button key={c} className={`chip-btn ${cat === c ? 'on' : ''}`} onClick={() => setCat(c)}>{c}</button>)}</div>
@@ -211,7 +211,7 @@ function AppSetup({ e }: { e: Entry }) {
       <li><a href={a.console} target="_blank" rel="noreferrer">Register an app</a> for your organization only, with a <b>Web</b> redirect URI <span className="mono">{redirect}</span>.</li>
       <li>Under <b>Certificates &amp; secrets</b>, make a client secret.</li>
       <li>Under <b>API permissions</b>, add the delegated permissions {e.apis?.map((x, i) => <span key={x}>{i ? ', ' : ''}<span className="mono">{x}</span></span>)}, and grant admin consent.</li>
-      <li>Set <span className="mono">{a.env}_CLIENT_ID</span>, <span className="mono">{a.env}_CLIENT_SECRET</span> and <span className="mono">{a.env}_TENANT_ID</span> (the directory ID) where Studio and your executors run, and restart them.</li>
+      <li>Set <span className="mono">{a.env}_CLIENT_ID</span>, <span className="mono">{a.env}_CLIENT_SECRET</span> and <span className="mono">{a.env}_TENANT_ID</span> (the directory ID) where Igloo and your executors run, and restart them.</li>
     </ol>
     {e.id === 'microsoft_365' && <div className="muted">Work IQ needs Microsoft 365 Copilot licenses, and its tenant set up by an admin.</div>}
     <a href={e.docs ?? a.docs} target="_blank" rel="noreferrer">Microsoft's guide <ExternalLink size={12} /></a>
@@ -223,7 +223,7 @@ function AppSetup({ e }: { e: Entry }) {
       <li>Set up the OAuth consent screen (Internal if you can) and add these scopes: <span className="mono">{(e.scopes ?? []).map(scopeName).join(', ')}</span>.</li>
       <li><a href={a.console} target="_blank" rel="noreferrer">Create a client</a> of type <b>Web application</b>, tick <b>Use this client for an AI-powered agent</b>,
         and add the redirect URI <span className="mono">{redirect}</span>.</li>
-      <li>Set <span className="mono">{a.env}_CLIENT_ID</span> and <span className="mono">{a.env}_CLIENT_SECRET</span> where Studio and your executors run, and restart them.</li>
+      <li>Set <span className="mono">{a.env}_CLIENT_ID</span> and <span className="mono">{a.env}_CLIENT_SECRET</span> where Igloo and your executors run, and restart them.</li>
     </ol>
     <a href={a.docs} target="_blank" rel="noreferrer">Google's guide <ExternalLink size={12} /></a>
   </div>;

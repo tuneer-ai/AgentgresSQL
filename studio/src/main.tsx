@@ -1,6 +1,8 @@
 import { createRoot } from 'react-dom/client';
-import '@fontsource/cantarell/400.css';
-import '@fontsource/cantarell/700.css';
+// the docs' type: DM Sans for text, DM Serif Display for the big headings, JetBrains Mono for code
+import '@fontsource-variable/dm-sans';
+import '@fontsource-variable/dm-sans/wght-italic.css';
+import '@fontsource/dm-serif-display/400.css';
 import '@fontsource-variable/jetbrains-mono';
 import { App } from './App';
 import { applyTheme } from './theme';

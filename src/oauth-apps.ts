@@ -64,7 +64,7 @@ const endpoint = (app: OAuthApp, which: 'authorize' | 'token') =>
 /** What to tell someone when the app's client isn't set up where the connection is made. */
 export function setupMessage(app: OAuthApp, title: string): string {
   return `${title} signs in with your own ${app.label} OAuth client: set ${app.env}_CLIENT_ID and ${app.env}_CLIENT_SECRET`
-    + `${app.tenant ? ` (and ${app.env}_TENANT_ID)` : ''} where Studio and executors run (make the client at ${app.console}; guide: ${app.docs})`;
+    + `${app.tenant ? ` (and ${app.env}_TENANT_ID)` : ''} where Igloo and executors run (make the client at ${app.console}; guide: ${app.docs})`;
 }
 
 export function pkce(): { verifier: string; challenge: string } {

@@ -307,7 +307,7 @@ async function main() {
       const port = Number(flags.port ?? 7700);
       const host = flags.host ?? '127.0.0.1';
       server.listen(port, host, () => {
-        console.log(`Agentgres Studio on http://${host}:${port}/?token=${token}`);
+        console.log(`Igloo on http://${host}:${port}/?token=${token}`);
         console.log(`  executor: ${ex ? 'running in this process' : 'none (start one, or pass --executor)'}; SQL console: ${consoleDb ? 'native SQL through the proxy' : 'plain SQL (pass --proxy for native statements)'}`);
       });
       const shutdown = async () => { server.close(); await ex?.stop(); await consoleDb?.close(); await c.close(); process.exit(0); };

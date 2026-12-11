@@ -515,7 +515,7 @@ export const ACTIONS: Record<string, Handler> = {
   // in (the service sends it back to /oauth/callback); a token or an open server is connected right away
   connect: async (a, c) => {
     const origin = String(a.origin ?? '');
-    if (!/^https?:\/\/[^/]+$/.test(origin)) throw new HttpError(400, 'origin (where Studio is open, e.g. http://localhost:7700) is required');
+    if (!/^https?:\/\/[^/]+$/.test(origin)) throw new HttpError(400, 'origin (where Igloo is open, e.g. http://localhost:7700) is required');
     secretKey(true);   // make the key file now, if there's no key yet
     try {
       return await startConnect(c.client, { connector: a.connector || undefined, name: a.name || undefined, title: a.title || undefined, url: a.url || undefined,

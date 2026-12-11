@@ -54,13 +54,13 @@ export function decryptSecret<T = any>(sealed: string | null | undefined): T | u
   if (!sealed) return undefined;
   if (!sealed.startsWith(PREFIX)) throw new SecretKeyError('unknown secret format');
   const key = secretKey(false);
-  if (!key) throw new SecretKeyError(`no secret key here: set AGENTSQL_SECRET_KEY (the one Studio uses), or put its key file at ${secretKeyFile()}`);
+  if (!key) throw new SecretKeyError(`no secret key here: set AGENTSQL_SECRET_KEY (the one Igloo uses), or put its key file at ${secretKeyFile()}`);
   const b = Buffer.from(sealed.slice(PREFIX.length), 'base64');
   try {
     const d = crypto.createDecipheriv('aes-256-gcm', key, b.subarray(0, 12));
     d.setAuthTag(b.subarray(12, 28));
     return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
   } catch {
-    throw new SecretKeyError('this credential was saved with a different secret key: set AGENTSQL_SECRET_KEY to the one Studio uses, or connect again');
+    throw new SecretKeyError('this credential was saved with a different secret key: set AGENTSQL_SECRET_KEY to the one Igloo uses, or connect again');
   }
 }

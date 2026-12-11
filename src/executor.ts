@@ -246,7 +246,7 @@ export const DEFINE_ENTITY_TOOL: ToolDef = {
 /** Built-in (agent option build_apps): define a surface, a screen over actions, shown in Studio. */
 export const DEFINE_SURFACE_TOOL: ToolDef = {
   name: 'define_surface', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 30000, retry: {}, sandbox: {}, body: null, target: null,
-  description: 'Define a surface: a screen people use in Studio (and full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
+  description: 'Define a surface: a screen people use in Igloo (and full screen on a phone at #/app/<name>), built from components over your actions and connectors. '
     + 'spec = {title, data, root}. data names read actions (get or list, or read connectors) as sources: {"rides": {"action": "my_rides", "args": {}}}; '
     + 'screens update live when rows of those entities change; add "every": seconds to reload a connector source on a timer. '
     + 'root is a component: column/row/card {children, title?}; heading/text/badge {text}; '
@@ -646,7 +646,7 @@ export class Executor {
         : what === 'define_connector' ? `Defined. Screens and automations can call ${r.name}; call it from your next turn to test it.`
         : what === 'define_surface' ? (r.status === 'draft'
           ? `Saved as draft version ${r.version}: the surface is pinned, so the person using it decides whether to switch to it.`
-          : `Saved. It is shown in Studio under Surfaces as ${r.name}.`)
+          : `Saved. It is shown in Igloo under Surfaces as ${r.name}.`)
         : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
