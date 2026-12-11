@@ -1,8 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Agentgres">
   <rect x="1.5" y="1.5" width="61" height="61" rx="12" fill="#171b23" stroke="#2c323d" stroke-width="3"/>
-  <!-- a database: the top, the sides, the base -->
-  <ellipse cx="32" cy="18" rx="15" ry="5.5" fill="none" stroke="#72f2ce" stroke-width="3.6"/>
-  <path d="M17 18v26c0 3 6.7 5.5 15 5.5s15-2.5 15-5.5V18" fill="none" stroke="#72f2ce" stroke-width="3.6" stroke-linejoin="round"/>
-  <!-- checked inside it: every action passes the database's rules first -->
-  <path d="M24.5 33.5l5.2 5.2 10-10.4" fill="none" stroke="#e5eaef" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- the database: its back rim first, Pingu inside, then the front so Pingu stands in it -->
+  <path d="M16 15v32c0 3 7.2 5.5 16 5.5s16-2.5 16-5.5V15a16 5.5 0 0 0-32 0z" fill="#72f2ce" opacity=".07"/>
+  <path d="M16 15a16 5.5 0 0 1 32 0" fill="none" stroke="#72f2ce" stroke-width="3" opacity=".55"/>
+  <!-- a disk ring, as database icons have, behind Pingu -->
+  <path d="M16 31c0 3 7.2 5.5 16 5.5s16-2.5 16-5.5" fill="none" stroke="#72f2ce" stroke-width="2.4" opacity=".45"/>
+  <!-- Pingu -->
+  <g>
+    <ellipse cx="24.2" cy="38.5" rx="2.6" ry="6" transform="rotate(18 24.2 38.5)" fill="#7f8a9c"/>
+    <ellipse cx="39.8" cy="38.5" rx="2.6" ry="6" transform="rotate(-18 39.8 38.5)" fill="#7f8a9c"/>
+    <ellipse cx="32" cy="38.5" rx="9" ry="10" fill="#94a0b2"/>
+    <ellipse cx="32" cy="40.5" rx="6.2" ry="7.4" fill="#f4f7fa"/>
+    <circle cx="32" cy="27" r="8" fill="#94a0b2"/>
+    <ellipse cx="32" cy="28.6" rx="6" ry="5.2" fill="#f4f7fa"/>
+    <circle cx="29.5" cy="27.8" r="1.6" fill="#0f1116"/><circle cx="34.5" cy="27.8" r="1.6" fill="#0f1116"/>
+    <circle cx="30" cy="27.2" r=".55" fill="#fff"/><circle cx="35" cy="27.2" r=".55" fill="#fff"/>
+    <path d="M30.6 30.2h2.8L32 32z" fill="#f59e0b" stroke="#f59e0b" stroke-width=".6" stroke-linejoin="round"/>
+    <ellipse cx="28.8" cy="48.6" rx="2.4" ry="1.1" fill="#f59e0b"/><ellipse cx="35.2" cy="48.6" rx="2.4" ry="1.1" fill="#f59e0b"/>
+  </g>
+  <!-- the database's front: rim, sides, base -->
+  <path d="M16 15a16 5.5 0 0 0 32 0" fill="none" stroke="#72f2ce" stroke-width="3.4"/>
+  <path d="M16 15v32c0 3 7.2 5.5 16 5.5s16-2.5 16-5.5V15" fill="none" stroke="#72f2ce" stroke-width="3.4" stroke-linejoin="round"/>
 </svg>
