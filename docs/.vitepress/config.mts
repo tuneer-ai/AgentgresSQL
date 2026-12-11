@@ -157,6 +157,7 @@ export default defineConfig({
     // each section once, in reading order (the site's sidebar repeats them under several paths)
     sidebar: [...guide, ...capabilities, ...operate, ...reference],
   })] },
+  appearance: 'dark',   // the Tuneer.AI look is dark; the toggle still offers light
   themeConfig: {
     logo: '/logo.svg',
     nav: [

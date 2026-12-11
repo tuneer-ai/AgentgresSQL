@@ -1,67 +1,93 @@
-/* Agentgres: the same look as Studio (Pingu): its fonts, backgrounds, text and purple. Values from studio/src/styles.css. */
+/* Agentgres docs: the Tuneer.AI look. Near-black ink, mint accent, a high-contrast serif for headlines (DM Serif
+   Display), DM Sans for text, JetBrains Mono for code and the letter-spaced labels. Square-cornered buttons.
+   Dark is the default (config.mts); light keeps the same structure on paper white with a deeper mint. */
 :root {
-  --vp-font-family-base: Cantarell, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --ag-serif: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+  --vp-font-family-base: 'DM Sans Variable', 'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --vp-font-family-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --ag-radius: 3px;
 
   /* light */
-  --vp-c-bg: #fbfbfc;
-  --vp-c-bg-alt: #f5f5f7;
+  --ag-mint: #0f9f7d;
+  --ag-sql: #2f5f9a;
+  --vp-c-bg: #fbfcfc;
+  --vp-c-bg-alt: #f3f5f6;
   --vp-c-bg-elv: #ffffff;
-  --vp-c-bg-soft: #f4f4f6;
-  --vp-c-text-1: #09090b;
-  --vp-c-text-2: #3f3f46;
-  --vp-c-text-3: #71717a;
-  --vp-c-divider: rgba(9, 9, 11, 0.08);
-  --vp-c-border: rgba(9, 9, 11, 0.15);
-  --vp-c-gutter: rgba(9, 9, 11, 0.08);
-  --vp-c-default-soft: #ebebef;
-  --vp-code-bg: #f4f4f6;
-  --vp-code-color: #5b4bd6;
-  --vp-code-block-bg: #f7f7f9;
-  --vp-code-block-divider-color: rgba(9, 9, 11, 0.08);
-  --vp-nav-bg-color: rgba(251, 251, 252, 0.78);
-  --vp-sidebar-bg-color: #f5f5f7;
-  --vp-local-nav-bg-color: #fbfbfc;
+  --vp-c-bg-soft: #f1f4f5;
+  --vp-c-text-1: #0f1116;
+  --vp-c-text-2: #3b414d;
+  --vp-c-text-3: #6b7280;
+  --vp-c-divider: #e3e7ea;
+  --vp-c-border: #d5dadf;
+  --vp-c-gutter: #e3e7ea;
+  --vp-c-default-soft: #e9edf0;
+  --vp-code-bg: #eef2f3;
+  --vp-code-color: #0b7f64;
+  --vp-code-block-bg: #f3f5f6;
+  --vp-code-block-divider-color: #e3e7ea;
+  --vp-nav-bg-color: rgba(251, 252, 252, 0.85);
+  --vp-sidebar-bg-color: #f6f8f8;
+  --vp-local-nav-bg-color: #fbfcfc;
 
-  --vp-c-brand-1: #6d5ce8;
-  --vp-c-brand-2: #5d4bdc;
-  --vp-c-brand-3: #6d5ce8;
-  --vp-c-brand-soft: rgba(109, 92, 232, 0.1);
-  --vp-home-hero-name-color: transparent;
-  --vp-home-hero-name-background: linear-gradient(135deg, #7c6cf2 0%, #3b82f6 100%);
+  --vp-c-brand-1: #0b8a6c;
+  --vp-c-brand-2: #0f9f7d;
+  --vp-c-brand-3: #0f9f7d;
+  --vp-c-brand-soft: rgba(15, 159, 125, 0.12);
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-home-hero-name-color: var(--vp-c-brand-1);
+  --vp-home-hero-name-background: none;
 }
 .dark {
-  --vp-c-bg: #09090b;
-  --vp-c-bg-alt: #0c0c0f;
-  --vp-c-bg-elv: #111114;
-  --vp-c-bg-soft: #18181c;
-  --vp-c-text-1: #fafafa;
-  --vp-c-text-2: #d4d4d8;
-  --vp-c-text-3: #a1a1aa;
-  --vp-c-divider: rgba(255, 255, 255, 0.075);
-  --vp-c-border: rgba(255, 255, 255, 0.14);
-  --vp-c-gutter: #000000;
-  --vp-c-default-soft: #1f1f24;
-  --vp-code-bg: #18181c;
-  --vp-code-color: #c4bcff;
-  --vp-code-block-bg: #0d0d10;
-  --vp-code-block-divider-color: rgba(255, 255, 255, 0.075);
-  --vp-nav-bg-color: rgba(9, 9, 11, 0.72);
-  --vp-sidebar-bg-color: #0c0c0f;
-  --vp-local-nav-bg-color: #09090b;
+  --ag-mint: #72f2ce;
+  --ag-sql: #739aca;
+  --vp-c-bg: #0f1116;
+  --vp-c-bg-alt: #0c0e12;
+  --vp-c-bg-elv: #171b23;
+  --vp-c-bg-soft: #151920;
+  --vp-c-text-1: #e5eaef;
+  --vp-c-text-2: #a3aab6;
+  --vp-c-text-3: #6b7280;
+  --vp-c-divider: #202226;
+  --vp-c-border: #272b33;
+  --vp-c-gutter: #0a0b0e;
+  --vp-c-default-soft: #1d2129;
+  --vp-code-bg: #171b23;
+  --vp-code-color: #72f2ce;
+  --vp-code-block-bg: #12151b;
+  --vp-code-block-divider-color: #202226;
+  --vp-nav-bg-color: rgba(15, 17, 22, 0.86);
+  --vp-sidebar-bg-color: #0c0e12;
+  --vp-local-nav-bg-color: #0f1116;
 
-  --vp-c-brand-1: #a094ff;
-  --vp-c-brand-2: #8b7cf6;
-  --vp-c-brand-3: #7c6cf2;
-  --vp-c-brand-soft: rgba(124, 108, 242, 0.15);
-  --vp-home-hero-name-background: linear-gradient(135deg, #8b7cf6 0%, #5b8def 100%);
+  --vp-c-brand-1: #72f2ce;
+  --vp-c-brand-2: #5fe0bd;
+  --vp-c-brand-3: #72f2ce;
+  --vp-c-brand-soft: rgba(114, 242, 206, 0.12);
+  --vp-button-brand-text: #0f1116;
+  --vp-button-brand-hover-text: #0f1116;
+  --vp-button-brand-bg: #72f2ce;
+  --vp-button-brand-hover-bg: #8af5d7;
+  --vp-button-brand-active-bg: #5fe0bd;
 }
-/* Studio's text sits a little tighter; its headings are bold Cantarell */
-.vp-doc h1, .vp-doc h2, .vp-doc h3, .VPHero .name, .VPHero .text { letter-spacing: -0.01em; }
+
+/* headlines in the serif; the rest of the text in DM Sans */
+.vp-doc h1, .vp-doc h2, .VPHero .name, .VPHero .text { font-family: var(--ag-serif); font-weight: 400; letter-spacing: -0.005em; }
+.vp-doc h1 { font-size: 40px; line-height: 1.1; }
+.vp-doc h2 { font-size: 30px; line-height: 1.2; border-top-color: var(--vp-c-divider); }
+.vp-doc h3 { letter-spacing: -0.01em; }
+.vp-doc a { text-decoration-color: color-mix(in srgb, var(--vp-c-brand-1) 45%, transparent); text-underline-offset: 3px; }
+
+/* square corners, as on the Tuneer site */
+.VPButton, .vp-doc .custom-block, .vp-doc div[class*='language-'], .VPLocalSearchBox .shell, .DocSearch-Button { border-radius: var(--ag-radius) !important; }
+.vp-doc :not(pre) > code { border-radius: var(--ag-radius); }
+
+/* the site title: the logo, then Agentgres in the text font, a little tighter */
+.VPNavBarTitle .title { font-weight: 600; letter-spacing: -0.01em; }
 
 /* wide reference tables scroll instead of squeezing */
 .vp-doc table { display: block; overflow-x: auto; }
 
 /* screenshots: a frame, so they stand apart from the page */
-.vp-doc img { border: 1px solid var(--vp-c-divider); border-radius: 10px; box-shadow: 0 6px 24px -12px rgba(0, 0, 0, .25); margin: 12px 0 20px; }
+.vp-doc img { border: 1px solid var(--vp-c-divider); border-radius: var(--ag-radius); box-shadow: 0 6px 24px -12px rgba(0, 0, 0, .35); margin: 12px 0 20px; }
 .vp-doc table img { margin: 4px 0; }

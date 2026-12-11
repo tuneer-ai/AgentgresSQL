@@ -4,14 +4,19 @@ import { withBase } from 'vitepress';
 
 const REPO = 'https://github.com/tuneer-ai/AgentgresSQL';
 
-// One refund, as the rows it leaves behind: what the agent proposed, what the database's rules said, what happened.
-const ledger = [
-  { seq: 1, step: 'get_order(A-2001)', gate: 'allowed', state: 'committed', tone: 'ok' },
-  { seq: 2, step: 'fraud_check → risk 0.08', gate: 'allowed', state: 'committed', tone: 'ok' },
-  { seq: 3, step: 'issue_refund($900)', gate: 'refund_cap: approval', state: 'waiting', tone: 'wait' },
-  { seq: 4, step: 'Ana approved it', gate: 'decision', state: 'recorded', tone: 'info' },
-  { seq: 5, step: 'issue_refund($900)', gate: 'approved', state: 'committed', tone: 'ok' },
-  { seq: 6, step: 'answer: refunded', gate: 'output checked', state: 'done', tone: 'done' },
+// One refund, as a live run: what the agent proposed, what the database's rules said, and what happened. Each line
+// is a row in agentsql.steps.
+const session = [
+  { t: 'cmd', x: "run refund_agent 'Order A-2001 arrived broken, refund $900'" },
+  { t: 'muted', x: 'Looking up the order…' },
+  { t: 'ok', x: 'get_order(A-2001) · allowed · committed' },
+  { t: 'ok', x: 'fraud_check → risk 0.08 · committed' },
+  { t: 'sql', x: 'issue_refund($900)' },
+  { t: 'sql', x: '  CHECK (:amount <= 500 OR approval_granted())', indent: true },
+  { t: 'wait', x: 'Held by refund_cap: waiting for a person' },
+  { t: 'ok', x: 'Ana approved: photos verified' },
+  { t: 'ok', x: 'issue_refund($900) · committed, never repeated' },
+  { t: 'ok', x: 'Plan remembered: the next refund starts here' },
 ];
 
 const loop = [
@@ -64,47 +69,53 @@ async function copy() {
   try { await navigator.clipboard.writeText(quick.join('\n')); copied.value = true; setTimeout(() => (copied.value = false), 1600); } catch { /* no clipboard */ }
 }
 </script>
-
 <template>
   <div class="ag-home">
     <!-- hero -->
     <section class="hero wrap">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="dot" /> Open source · control plane + runtime · in your Postgres</p>
-        <h1>Every run, <span class="grad">a head start</span> for the next.</h1>
+        <p class="eyebrow">Open agent control plane + runtime · in Postgres</p>
+        <h1>Every run, a <em>head start</em> for the next.</h1>
         <p class="lede">
           Agentgres is an open agent platform that brings agents, data, rules, and memory together in the PostgreSQL
           database customers already use, eliminating the need for separate frameworks, vector stores, workflow engines,
           and rules services—each with its own copy of the data. Agents work on live systems under each organization’s
           rules, and every run compounds: what worked, what was learned, and the tools and skills one agent builds become
           available to every agent and person. With one database, compounding knowledge, and open collaboration,
-          Agentgres helps teams build agents that start from everything the organization has already learned—not from zero.
+          <strong>Agentgres helps teams build agents that start from everything the organization has already learned—not from zero.</strong>
         </p>
-        <ul class="pillars">
-          <li><b>One database</b><span>agents, data, rules and memory</span></li>
-          <li><b>Compounding knowledge</b><span>each run starts ahead of the last</span></li>
-          <li><b>Open collaboration</b><span>what one agent builds, all can use</span></li>
-        </ul>
         <div class="ctas">
-          <a class="btn primary" :href="withBase('/guide/')">Get started</a>
+          <a class="btn primary" :href="withBase('/guide/')">Get started →</a>
           <a class="btn" :href="withBase('/guide/pingu')">Meet Pingu</a>
           <a class="btn ghost" :href="REPO">GitHub ↗</a>
         </div>
+        <div class="stats">
+          <div><b>96%</b><span>of runs reused a learned plan</span></div>
+          <div><b>−19%</b><span>model calls per run</span></div>
+          <div><b>1</b><span>database for agents, data, rules and memory</span></div>
+        </div>
       </div>
-      <figure class="ledger" aria-label="An agent run, as rows">
-        <div class="ledger-head">
-          <span class="lights"><i /><i /><i /></span>
-          <code>SELECT * FROM steps WHERE run_id = 'r-7f3a';</code>
-        </div>
-        <div class="rows">
-          <div class="row th"><span>#</span><span>step</span><span class="gate">gate</span><span>status</span></div>
-          <div v-for="(r, i) in ledger" :key="r.seq" class="row" :class="r.tone" :style="{ animationDelay: `${0.35 + i * 0.55}s` }">
-            <span class="seq">{{ r.seq }}</span><span class="step">{{ r.step }}</span>
-            <span class="gate">{{ r.gate }}</span><span class="state">{{ r.state }}</span>
+      <div class="panel-wrap">
+        <figure class="panel" aria-label="A refund agent's run, line by line">
+          <div class="panel-head"><span class="lights"><i /><i /><i /></span><span>Agentgres — live run</span></div>
+          <div class="lines">
+            <div v-for="(l, i) in session" :key="i" class="line" :class="l.t" :style="{ animationDelay: `${0.3 + i * 0.42}s` }">
+              <template v-if="l.t === 'cmd'">&gt; {{ l.x }}</template>
+              <template v-else-if="l.t === 'ok'"><span class="mark">✓</span> {{ l.x }}</template>
+              <template v-else-if="l.t === 'wait'"><span class="mark">⏸</span> {{ l.x }}</template>
+              <template v-else>{{ l.x }}</template>
+            </div>
           </div>
-        </div>
-        <figcaption>A refund over $500 waited for a person. The rule is one line of SQL; the proof is the rows.</figcaption>
-      </figure>
+        </figure>
+        <p class="panel-note">↑ a sample run: every line is a row you can query</p>
+      </div>
+    </section>
+
+    <!-- three ideas -->
+    <section class="wrap pillars">
+      <div><p class="label">One database</p><p>Agents, data, rules and memory in the Postgres you already run. No separate vector store, workflow engine or rules service.</p></div>
+      <div><p class="label">Compounding knowledge</p><p>Plans that worked, facts and decisions are kept, so each run starts ahead of the last.</p></div>
+      <div><p class="label">Open collaboration</p><p>The tools, skills and agents one agent builds are shared for every agent and person to use.</p></div>
     </section>
 
     <!-- the loop -->
@@ -168,21 +179,23 @@ async function copy() {
       </div>
       <div class="term">
         <button class="copy" type="button" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
-        <pre><code><span v-for="l in quick" :key="l" class="cmd">{{ l }}</span></code></pre>
+        <pre><code><span v-for="l in quick" :key="l" class="shell">{{ l }}</span></code></pre>
       </div>
     </section>
 
     <!-- proof -->
-    <section class="wrap">
-      <h2>Measured, and honest about it</h2>
-      <p class="sub">From our memory benchmark: the same 48 refund requests, with memory on and off.</p>
-      <div class="stats">
-        <div class="stat"><b>96%</b><span>of runs reused a learned plan</span></div>
-        <div class="stat"><b>−19%</b><span>model calls per run (3.84 vs 4.75)</span></div>
-        <div class="stat"><b>−9%</b><span>cost per successful run</span></div>
-        <a class="stat link" :href="withBase('/guide/compare')"><b>vs</b><span>LangGraph, Temporal, DBOS and Claude Code, including what they do better</span></a>
+    <section class="wrap proof">
+      <div>
+        <h2>Measured, and honest about it</h2>
+        <p class="sub">The numbers above come from our memory benchmark: the same 48 refund requests, with memory on and off
+          (96% of runs reused a plan; 3.84 model calls per run instead of 4.75; 9% lower cost per success). The model was
+          scripted and cost estimated from prompt size, so they show relative effort, not real spend.
+          <a :href="`${REPO}/blob/main/docs/memory-benchmark.md`">Method and numbers</a>.</p>
       </div>
-      <p class="fine">Scripted model, cost estimated from prompt size: these show relative effort, not real spend. <a :href="`${REPO}/blob/main/docs/memory-benchmark.md`">Method and numbers</a>.</p>
+      <a class="compare" :href="withBase('/guide/compare')">
+        <span class="label">How Agentgres compares</span>
+        <strong>LangGraph, Temporal, DBOS and Claude Code, including what they do better →</strong>
+      </a>
     </section>
 
     <!-- close -->
@@ -199,144 +212,139 @@ async function copy() {
 </template>
 
 <style scoped>
-.ag-home code, .ag-home pre { font-variant-ligatures: none; }
-.ag-home { --ok: #22c55e; --wait: #f59e0b; --info: #60a5fa; padding-bottom: 48px; }
+.ag-home { --ok: var(--ag-mint); --wait: #f5b84b; padding-bottom: 56px; }
+.ag-home code, .ag-home pre, .ag-home .lines { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
 .wrap { max-width: 1152px; margin: 0 auto; padding: 0 24px; }
-.ag-home > section { margin-top: 104px; }
-h2 { font-size: 30px; line-height: 1.2; font-weight: 700; letter-spacing: -0.015em; margin: 0 0 10px; color: var(--vp-c-text-1); }
-.sub { color: var(--vp-c-text-2); max-width: 680px; margin: 0 0 28px; line-height: 1.6; }
-a { text-decoration: none; }
-
+.ag-home > section { margin-top: 112px; }
+.ag-home > .hero { margin-top: 72px; }
 /* grid items shrink to their column: a long code line scrolls instead of widening the page */
-.hero > *, .doors > *, .try > *, .groups > *, .stats > * { min-width: 0; }
+.hero > *, .doors > *, .try > *, .groups > *, .proof > *, .pillars > * { min-width: 0; }
+h2 { font-family: var(--ag-serif); font-weight: 400; font-size: 38px; line-height: 1.12; letter-spacing: -0.005em; margin: 0 0 12px; color: var(--vp-c-text-1); }
+.sub { color: var(--vp-c-text-2); max-width: 700px; margin: 0 0 28px; line-height: 1.65; }
+.sub a, .fine a { color: var(--vp-c-brand-1); }
+a { text-decoration: none; }
+/* the mono, letter-spaced labels of the Tuneer site */
+.eyebrow, .label, .tag, .gname, .panel-head, .panel-note, .loop .n {
+  font-family: var(--vp-font-family-mono); text-transform: uppercase; letter-spacing: 0.16em; }
 
 /* hero */
-.ag-home > .hero { margin-top: 64px; }
-.hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
-.eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--vp-c-text-2); border: 1px solid var(--vp-c-divider);
-  background: var(--vp-c-bg-soft); padding: 4px 12px; border-radius: 999px; margin: 0 0 20px; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.15); }
-h1 { font-size: 56px; line-height: 1.06; font-weight: 700; letter-spacing: -0.025em; margin: 0; color: var(--vp-c-text-1); }
-.grad { background: var(--vp-home-hero-name-background); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.lede { font-size: 16px; line-height: 1.65; color: var(--vp-c-text-2); margin: 20px 0 20px; max-width: 540px; }
-.pillars { list-style: none; padding: 0; margin: 0 0 28px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 560px; }
-.pillars li { margin: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-soft); }
-.pillars b { display: block; font-size: 14px; color: var(--vp-c-text-1); }
-.pillars span { display: block; font-size: 12.5px; line-height: 1.4; color: var(--vp-c-text-3); margin-top: 2px; }
-.ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+.hero { display: grid; grid-template-columns: 1.02fr 1fr; gap: 64px; align-items: start; }
+.eyebrow { font-size: 12px; color: var(--ag-mint); margin: 8px 0 28px; }
+h1 { font-family: var(--ag-serif); font-weight: 400; font-size: 68px; line-height: 1.02; letter-spacing: -0.01em; margin: 0; color: var(--vp-c-text-1); }
+h1 em { font-family: var(--vp-font-family-base); font-style: italic; font-weight: 600; letter-spacing: -0.035em; color: var(--ag-mint); }
+.lede { font-size: 16.5px; line-height: 1.75; color: var(--vp-c-text-3); margin: 32px 0 36px; max-width: 560px; }
+.lede strong { color: var(--vp-c-text-1); font-weight: 500; }
+.ctas { display: flex; flex-wrap: wrap; gap: 14px; }
 .ctas.center { justify-content: center; }
-.btn { display: inline-block; padding: 10px 20px; border-radius: 999px; font-weight: 600; font-size: 15px; border: 1px solid var(--vp-c-border);
-  color: var(--vp-c-text-1); background: var(--vp-c-bg-soft); transition: border-color .2s, transform .2s; }
-.btn:hover { border-color: var(--vp-c-brand-1); transform: translateY(-1px); }
-.btn.primary { background: var(--vp-c-brand-3); border-color: transparent; color: #fff; }
+.btn { display: inline-block; padding: 11px 24px; border-radius: var(--ag-radius); font-weight: 500; font-size: 15px; border: 1px solid var(--vp-c-border);
+  color: var(--vp-c-text-1); background: transparent; transition: border-color .2s, background .2s; }
+.btn:hover { border-color: var(--vp-c-text-3); }
+.btn.primary { background: var(--vp-c-brand-3); border-color: var(--vp-c-brand-3); color: var(--vp-button-brand-text); }
 .btn.primary:hover { background: var(--vp-c-brand-2); }
-.btn.ghost { background: transparent; border-color: transparent; color: var(--vp-c-text-2); }
+.btn.ghost { border-color: transparent; color: var(--vp-c-text-3); }
+.btn.ghost:hover { color: var(--vp-c-text-1); }
+.stats { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 48px; margin-top: 56px; padding-top: 32px; border-top: 1px solid var(--vp-c-divider); }
+.stats b { display: block; font-family: var(--ag-serif); font-weight: 400; font-size: 38px; line-height: 1; color: var(--vp-c-text-1); }
+.stats span { display: block; margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--vp-c-text-3); max-width: 150px; }
 
-/* the ledger */
-.ledger { margin: 0; border: 1px solid var(--vp-c-divider); border-radius: 16px; background: var(--vp-c-bg-elv); overflow: hidden;
-  box-shadow: 0 24px 60px -24px rgba(109, 92, 232, 0.35); }
-.ledger-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-soft); }
-.ledger-head code { font-family: var(--vp-font-family-mono); font-size: 12px; color: var(--vp-c-text-2); background: none; padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lights { display: inline-flex; gap: 6px; }
-.lights i { width: 10px; height: 10px; border-radius: 50%; background: var(--vp-c-default-soft); }
-.rows { padding: 8px 0; font-family: var(--vp-font-family-mono); font-size: 12.5px; }
-.row { display: grid; grid-template-columns: 28px 1.5fr 1.25fr 84px; gap: 10px; padding: 8px 16px; align-items: center;
-  opacity: 0; transform: translateY(6px); animation: rowin .45s ease forwards; border-left: 2px solid transparent; }
-.row.th { opacity: 1; transform: none; animation: none; color: var(--vp-c-text-3); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-.row .seq { color: var(--vp-c-text-3); }
-.row .step { color: var(--vp-c-text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .gate { color: var(--vp-c-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .state { justify-self: start; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--vp-c-default-soft); color: var(--vp-c-text-2); }
-.row.ok .state { color: var(--ok); background: rgba(34, 197, 94, 0.12); }
-.row.wait { border-left-color: var(--wait); background: rgba(245, 158, 11, 0.06); }
-.row.wait .state { color: var(--wait); background: rgba(245, 158, 11, 0.14); }
-.row.info .state { color: var(--info); background: rgba(96, 165, 250, 0.14); }
-.row.done .state { color: #fff; background: var(--vp-c-brand-3); }
-.ledger figcaption { padding: 12px 16px 14px; font-size: 13px; color: var(--vp-c-text-3); border-top: 1px solid var(--vp-c-divider); }
-@keyframes rowin { to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .row { animation: none; opacity: 1; transform: none; } }
+/* the live run panel */
+.panel-wrap { padding-top: 14px; }
+.panel { margin: 0; background: var(--vp-c-bg-elv); border: 1px solid var(--vp-c-divider); border-top: 3px solid var(--ag-mint); border-radius: 0; padding: 0 28px 24px; }
+.panel-head { display: flex; align-items: center; gap: 16px; padding: 20px 0 16px; border-bottom: 1px solid var(--vp-c-divider); font-size: 11px; color: var(--vp-c-text-3); }
+.lights { display: inline-flex; gap: 7px; }
+.lights i { width: 8px; height: 8px; border-radius: 50%; background: var(--vp-c-default-soft); }
+.lights i:first-child { background: var(--ag-mint); }
+.lines { padding-top: 18px; font-size: 13.5px; line-height: 1.85; }
+.line { color: var(--vp-c-text-2); opacity: 0; transform: translateY(4px); animation: linein .4s ease forwards; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line.cmd { color: var(--ag-mint); }
+.line.muted { color: var(--vp-c-text-3); }
+.line.ok { color: var(--ag-mint); }
+.line.ok .mark, .line.wait .mark { display: inline-block; width: 16px; }
+.line.sql { color: var(--ag-sql); font-family: var(--vp-font-family-mono); font-size: 12.5px; white-space: pre; }
+.line.wait { color: var(--wait); }
+.panel-note { font-size: 10.5px; color: var(--vp-c-text-3); margin: 14px 0 0; letter-spacing: 0.08em; text-transform: none; }
+@keyframes linein { to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .line { animation: none; opacity: 1; transform: none; } }
+
+/* three ideas */
+.pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--vp-c-divider); border: 1px solid var(--vp-c-divider); padding: 0 !important; max-width: 1104px; }
+.pillars > div { background: var(--vp-c-bg); padding: 28px; }
+.pillars .label { font-size: 11.5px; color: var(--ag-mint); margin: 0 0 10px; }
+.pillars p:not(.label) { margin: 0; color: var(--vp-c-text-2); line-height: 1.65; font-size: 15px; }
 
 /* the loop */
 .band h2, .band .sub { text-align: center; margin-left: auto; margin-right: auto; }
-.loop { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; position: relative; counter-reset: none; }
-.loop::before { content: ''; position: absolute; top: 19px; left: 10%; right: 10%; height: 2px;
-  background: linear-gradient(90deg, var(--vp-c-brand-soft), var(--vp-c-brand-1), var(--vp-c-brand-soft)); }
+.loop { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(5, 1fr); position: relative; }
+.loop::before { content: ''; position: absolute; top: 19px; left: 10%; right: 10%; height: 1px; background: var(--vp-c-border); }
 .loop li { position: relative; text-align: center; padding: 0 12px; margin: 0; }
-.loop .n { position: relative; display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; font-weight: 700;
-  background: var(--vp-c-bg); border: 2px solid var(--vp-c-brand-1); color: var(--vp-c-brand-1); }
-.loop li:nth-child(2) .n { background: var(--vp-c-brand-3); color: #fff; border-color: var(--vp-c-brand-3); box-shadow: 0 0 0 6px var(--vp-c-brand-soft); }
-.loop strong { display: block; margin: 12px 0 6px; font-size: 16px; color: var(--vp-c-text-1); }
-.loop p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--vp-c-text-2); }
+.loop .n { position: relative; display: inline-grid; place-items: center; width: 40px; height: 40px; font-size: 13px; letter-spacing: 0;
+  background: var(--vp-c-bg); border: 1px solid var(--vp-c-border); color: var(--vp-c-text-2); }
+.loop li:nth-child(2) .n { background: var(--ag-mint); color: #0f1116; border-color: var(--ag-mint); }
+.loop strong { display: block; margin: 14px 0 6px; font-size: 16px; color: var(--vp-c-text-1); font-weight: 600; }
+.loop p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--vp-c-text-3); }
 
 /* doors */
 .doors { display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px; }
-.door { border: 1px solid var(--vp-c-divider); border-radius: 16px; padding: 28px; background: var(--vp-c-bg-soft); display: flex; flex-direction: column; }
-.door h3 { margin: 4px 0 10px; font-size: 22px; line-height: 1.3; color: var(--vp-c-text-1); }
-.door > p { color: var(--vp-c-text-2); line-height: 1.6; margin: 0 0 16px; }
-.tag { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--vp-c-brand-1); font-weight: 700; margin: 0; }
-.code { margin: 0 0 18px; padding: 16px 18px; border-radius: 12px; background: var(--vp-code-block-bg); border: 1px solid var(--vp-c-divider);
-  font-family: var(--vp-font-family-mono); font-size: 12.5px; line-height: 1.7; color: var(--vp-c-text-1); overflow-x: auto; }
-.more { margin-top: auto; color: var(--vp-c-brand-1); font-weight: 600; font-size: 15px; }
-.more:hover { text-decoration: underline; }
-.pingu { position: relative; background: radial-gradient(120% 80% at 100% 0%, var(--vp-c-brand-soft), transparent 60%), var(--vp-c-bg-soft); }
-.pingu img { position: absolute; top: 20px; right: 20px; border-radius: 24px; }
-.pingu h3 { padding-right: 120px; }
+.door { border: 1px solid var(--vp-c-divider); padding: 32px; background: var(--vp-c-bg-elv); display: flex; flex-direction: column; }
+.door h3 { margin: 10px 0 12px; font-family: var(--ag-serif); font-weight: 400; font-size: 28px; line-height: 1.15; color: var(--vp-c-text-1); }
+.door > p { color: var(--vp-c-text-2); line-height: 1.65; margin: 0 0 18px; }
+.tag { font-size: 11.5px; color: var(--ag-mint); margin: 0; }
+.code { margin: 0 0 20px; padding: 18px 20px; background: var(--vp-code-block-bg); border: 1px solid var(--vp-c-divider);
+  font-family: var(--vp-font-family-mono); font-size: 12.5px; line-height: 1.75; color: var(--ag-sql); overflow-x: auto; }
+.more { margin-top: auto; color: var(--vp-c-brand-1); font-weight: 500; font-size: 15px; }
+.more:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pingu { position: relative; }
+.pingu img { position: absolute; top: 24px; right: 24px; border-radius: 6px; }
+.pingu h3 { padding-right: 124px; }
 .pingu ul { margin: 18px 0 24px; padding: 0; list-style: none; color: var(--vp-c-text-2); line-height: 1.6; font-size: 15px; }
 .pingu li { position: relative; padding-left: 22px; margin: 0 0 10px; }
-.pingu li::before { content: ''; position: absolute; left: 4px; top: 8px; width: 7px; height: 7px; border-radius: 50%; background: var(--vp-c-brand-1); }
+.pingu li::before { content: '✓'; position: absolute; left: 0; color: var(--ag-mint); }
 
 /* what's inside */
-.groups { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 24px; }
-.gname { margin: 0; font-weight: 700; font-size: 18px; color: var(--vp-c-text-1); }
-.gblurb { margin: 2px 0 14px; color: var(--vp-c-text-3); font-size: 14px; }
-.card { display: block; padding: 16px 18px; margin-bottom: 12px; border-radius: 12px; border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-elv);
-  transition: border-color .2s, transform .2s; }
-.card:hover { border-color: var(--vp-c-brand-1); transform: translateY(-2px); }
-.card strong { display: block; color: var(--vp-c-text-1); margin-bottom: 4px; }
-.card span { color: var(--vp-c-text-2); font-size: 14px; line-height: 1.55; }
-.all { margin: 8px 0 0; }
-.try .more { display: inline-block; }
-.all a { color: var(--vp-c-brand-1); font-weight: 600; }
+.groups { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 28px; }
+.gname { margin: 0; font-size: 12px; color: var(--ag-mint); }
+.gblurb { margin: 6px 0 16px; color: var(--vp-c-text-3); font-size: 14px; }
+.card { display: block; padding: 18px 20px; margin-bottom: 12px; border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-elv); transition: border-color .2s; }
+.card:hover { border-color: var(--ag-mint); }
+.card strong { display: block; color: var(--vp-c-text-1); margin-bottom: 4px; font-weight: 600; }
+.card span { color: var(--vp-c-text-3); font-size: 14px; line-height: 1.55; }
+.all { margin: 10px 0 0; }
+.all a { color: var(--vp-c-brand-1); font-weight: 500; }
 
 /* try it */
-.try { display: grid; grid-template-columns: 1fr 1.1fr; gap: 40px; align-items: center; }
-.term { position: relative; border-radius: 14px; background: #0d0d10; border: 1px solid rgba(255, 255, 255, .08); padding: 18px 20px; }
-.term pre { margin: 0; font-family: var(--vp-font-family-mono); font-size: 13.5px; line-height: 1.9; color: #e4e4e7; overflow-x: auto; }
-.cmd { display: block; }
-.cmd::before { content: '$ '; color: #8b7cf6; }
-.copy { position: absolute; top: 10px; right: 10px; font-size: 12px; padding: 4px 10px; border-radius: 8px; color: #d4d4d8;
-  background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .1); cursor: pointer; }
-.copy:hover { background: rgba(255, 255, 255, .12); }
+.try { display: grid; grid-template-columns: 1fr 1.1fr; gap: 48px; align-items: center; }
+.try .more { display: inline-block; }
+.term { position: relative; background: #0b0d11; border: 1px solid #202226; border-top: 3px solid var(--ag-mint); padding: 20px 22px; }
+.term pre { margin: 0; font-family: var(--vp-font-family-mono); font-size: 13.5px; line-height: 1.9; color: #e5eaef; overflow-x: auto; }
+.shell { display: block; }
+.shell::before { content: '$ '; color: #72f2ce; }
+.copy { position: absolute; top: 12px; right: 12px; font-family: var(--vp-font-family-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .12em;
+  padding: 4px 10px; color: #a3aab6; background: transparent; border: 1px solid #272b33; cursor: pointer; }
+.copy:hover { color: #72f2ce; border-color: #72f2ce; }
 
 /* proof */
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
-.stat { border: 1px solid var(--vp-c-divider); border-radius: 14px; padding: 20px; background: var(--vp-c-bg-soft); }
-.stat b { display: block; font-size: 36px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em;
-  background: var(--vp-home-hero-name-background); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.stat span { display: block; margin-top: 8px; color: var(--vp-c-text-2); font-size: 14px; line-height: 1.5; }
-.stat.link { transition: border-color .2s; }
-.stat.link:hover { border-color: var(--vp-c-brand-1); }
-.fine { margin-top: 14px; font-size: 13px; color: var(--vp-c-text-3); }
-.fine a { color: var(--vp-c-brand-1); }
+.proof { display: grid; grid-template-columns: 1.4fr 1fr; gap: 40px; align-items: center; }
+.compare { display: block; padding: 28px; border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-elv); transition: border-color .2s; }
+.compare:hover { border-color: var(--ag-mint); }
+.compare .label { display: block; font-size: 11.5px; color: var(--ag-mint); margin-bottom: 10px; }
+.compare strong { color: var(--vp-c-text-1); font-weight: 500; line-height: 1.5; }
 
 /* close */
-.closer { text-align: center; padding: 56px 24px; border-radius: 24px; border: 1px solid var(--vp-c-divider);
-  background: radial-gradient(80% 120% at 50% 0%, var(--vp-c-brand-soft), transparent 70%), var(--vp-c-bg-soft); max-width: 1104px; }
-.closer img { margin: 0 auto 16px; }
-.closer h2 { max-width: 640px; margin: 0 auto 24px; }
+.closer { text-align: center; padding: 64px 24px; border: 1px solid var(--vp-c-divider); border-top: 3px solid var(--ag-mint); background: var(--vp-c-bg-elv); max-width: 1104px; }
+.closer img { margin: 0 auto 18px; }
+.closer h2 { max-width: 640px; margin: 0 auto 28px; }
 
 @media (max-width: 960px) {
-  .hero, .doors, .try { grid-template-columns: 1fr; }
-  .groups { grid-template-columns: 1fr; }
-  .stats { grid-template-columns: repeat(2, 1fr); }
-  .pillars { grid-template-columns: 1fr; }
+  .hero, .doors, .try, .proof { grid-template-columns: 1fr; gap: 40px; }
+  .groups, .pillars { grid-template-columns: 1fr; }
   .loop { grid-template-columns: 1fr; gap: 20px; }
   .loop::before { display: none; }
-  h1 { font-size: 40px; }
+  h1 { font-size: 48px; }
+  h2 { font-size: 32px; }
 }
 @media (max-width: 520px) {
-  .row { grid-template-columns: 22px 1fr 76px; }
-  .row .gate { display: none; }
+  .stats { grid-template-columns: 1fr 1fr; gap: 28px; }
+  .panel { padding: 0 18px 20px; }
   .pingu img { position: static; margin-bottom: 8px; }
   .pingu h3 { padding-right: 0; }
 }
