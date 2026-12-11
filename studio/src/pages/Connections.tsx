@@ -16,10 +16,11 @@ type Conn = { name: string; connector: string | null; title: string; url: string
   agents: string[] | null; calls_30d: number; last_used?: string; updated_at: string };
 type Cat = { id: string; site?: string; title: string; description: string; publisher: string; category: string; url: string; auth: string; token_help?: string; docs?: string; color: string; featured?: number;
   /** signs in with your own OAuth client (Google): whether it's set up where Studio runs, and how to set it up */
-  app?: { id: string; label: string; ready: boolean; env: string; console: string; docs: string; redirect: string | null }; scopes?: string[]; apis?: string[] };
+  app?: { id: string; label: string; ready: boolean; env: string; console: string; docs: string; redirect: string | null; setup?: string[] }; scopes?: string[]; apis?: string[] };
 type Entry = Cat & { conn?: Conn; custom?: boolean };
 
-const CATEGORIES = ['All', 'Google Workspace', 'Microsoft 365', 'Productivity', 'Development', 'Data', 'Design', 'Payments', 'Sales & support', 'Meetings', 'Knowledge'];
+const CATEGORIES = ['All', 'Google Workspace', 'Microsoft 365', 'Google Cloud', 'Productivity', 'Development', 'Data', 'Analytics', 'Design', 'Payments', 'Sales & support',
+  'Marketing', 'Meetings', 'Search & web', 'Knowledge'];
 
 /** The site whose icon a connection shows: the catalog's, or a custom server's own domain (mcp.example.com → example.com). */
 export const iconSite = (e: { site?: string; url?: string }) => {
@@ -201,7 +202,7 @@ function ConnectDialog({ e, onClose, onChanged }: { e: Entry; onClose: () => voi
 /** A scope as its console shows it: Google's without the address, Microsoft's without the API's id. */
 const scopeName = (s: string) => s.replace('https://www.googleapis.com/auth/', '').replace(/^[0-9a-f-]{36}\//, '');
 
-/** How to set up your own OAuth client for a service that only signs in with one (Google Workspace, Microsoft 365). */
+/** How to set up your own OAuth client for a service that only signs in with one (Google, Microsoft, Slack, HubSpot, Box, Dropbox). */
 function AppSetup({ e }: { e: Entry }) {
   const a = e.app!;
   const redirect = a.redirect ?? `${location.origin}/oauth/callback`;
@@ -216,10 +217,24 @@ function AppSetup({ e }: { e: Entry }) {
     {e.id === 'microsoft_365' && <div className="muted">Work IQ needs Microsoft 365 Copilot licenses, and its tenant set up by an admin.</div>}
     <a href={e.docs ?? a.docs} target="_blank" rel="noreferrer">Microsoft's guide <ExternalLink size={12} /></a>
   </div>;
+  // Slack, HubSpot, Box, Dropbox: the app's own steps, then the scopes it needs (if the catalog lists them)
+  if (a.setup) return <div className="info-box small stack" style={{ gap: 6 }}>
+    <b>{e.title} needs a {a.label} app of your own (once).</b>
+    <ol style={{ margin: 0, paddingLeft: 18 }}>
+      {a.setup.map((s, i) => <li key={i}>{s.replaceAll('{redirect}', redirect).replaceAll('{env}', a.env)}</li>)}
+    </ol>
+    {!!e.apis?.length && <div>Scopes: <span className="mono">{e.apis.join(', ')}</span></div>}
+    <a href={a.console} target="_blank" rel="noreferrer">Open {a.label} <ExternalLink size={12} /></a>
+    <a href={e.docs ?? a.docs} target="_blank" rel="noreferrer">{a.label}'s guide <ExternalLink size={12} /></a>
+  </div>;
+  const cloud = e.category === 'Google Cloud';
   return <div className="info-box small stack" style={{ gap: 6 }}>
     <b>{e.title} needs a {a.label} OAuth client of your own (once, for every {a.label} service).</b>
     <ol style={{ margin: 0, paddingLeft: 18 }}>
-      <li>In your Google Cloud project, turn on {e.apis?.map((x, i) => <span key={x}>{i ? ' and ' : ''}<span className="mono">{x}</span></span>)}.</li>
+      {cloud
+        ? <li>In your Google Cloud project, turn on the {e.apis?.map((x) => <span key={x} className="mono">{x}</span>)} API and its MCP server
+          (<span className="mono">gcloud beta services mcp enable {e.apis?.[0]}</span>), and give the people who'll use it the MCP Tool User role.</li>
+        : <li>In your Google Cloud project, turn on {e.apis?.map((x, i) => <span key={x}>{i ? ' and ' : ''}<span className="mono">{x}</span></span>)}.</li>}
       <li>Set up the OAuth consent screen (Internal if you can) and add these scopes: <span className="mono">{(e.scopes ?? []).map(scopeName).join(', ')}</span>.</li>
       <li><a href={a.console} target="_blank" rel="noreferrer">Create a client</a> of type <b>Web application</b>, tick <b>Use this client for an AI-powered agent</b>,
         and add the redirect URI <span className="mono">{redirect}</span>.</li>

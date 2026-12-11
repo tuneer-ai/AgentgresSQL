@@ -2,13 +2,14 @@
 
 The **Connections** page in Studio lets you connect outside services, such as Notion, GitHub, Linear, Jira and Stripe, so Pingu and your other agents can use them. You sign in once. After that, the service's tools are available to every agent, or only to the agents you choose. Every call still goes through your policies.
 
-A connection is a remote [MCP](https://modelcontextprotocol.io) server. The catalog lists hosted servers run by the services themselves. To connect anything else, use **Add custom** and give its MCP URL.
+A connection is a remote [MCP](https://modelcontextprotocol.io) server. The catalog lists hosted servers run by the services themselves; [Integrations](integrations.md) lists all of them, the ones you connect by address, and the ones that can't be connected yet. To connect anything else, use **Add custom** and give its MCP URL.
 
 ## Connecting
 
 | The service uses | What happens |
 |---|---|
 | **Sign-in (OAuth)** | Agentgres registers itself with the service as a client. A window opens where you sign in and approve access. The service sends you back to Studio at `/oauth/callback`, and the window closes. |
+| **Sign-in with your own client** | For services that don't let apps register themselves (Google, Microsoft, Slack, HubSpot, Box, Dropbox): you make a client once in the service's console and set its ID and secret where Studio and executors run. Then it's the same sign-in window. |
 | **An API token** | You paste the token. It's tested, then saved. |
 | **Nothing** (open servers) | It connects right away. |
 
@@ -162,10 +163,51 @@ CREATE CONNECTION microsoft_entra FROM CATALOG;
 
 Microsoft's sign-in and MCP servers were built against Microsoft's published documentation and each server's own metadata, and tested with a stand-in server. They haven't been tried against a live Microsoft 365 tenant yet.
 
+## Google Cloud
+
+Google Cloud's remote MCP servers are in the catalog, under **Google Cloud**: BigQuery, Cloud Storage, Cloud SQL, AlloyDB, Spanner, Firestore, Bigtable, Knowledge Catalog (Dataplex), Managed Service for Apache Spark (Dataproc), Pub/Sub, Cloud Run, GKE, Compute Engine, Cloud Logging, Cloud Monitoring, Cloud Trace, Error Reporting, Resource Manager and IAM ([Google's list](https://docs.cloud.google.com/mcp/supported-products)).
+
+They sign in with **the same Google OAuth client as Google Workspace** (`AGENTSQL_GOOGLE_CLIENT_ID` and `AGENTSQL_GOOGLE_CLIENT_SECRET`), as the person who connects, so agents act within that person's IAM roles. For each service:
+
+1. **Turn on the API and its MCP server** in the project: `gcloud beta services mcp enable bigquery.googleapis.com --project=PROJECT_ID` (Studio shows the service name).
+2. **Grant the people who'll use it the MCP Tool User role** (`roles/mcp.toolUser`), plus the roles the work needs, such as BigQuery Job User.
+3. **Add the scope to the consent screen.** BigQuery asks for `https://www.googleapis.com/auth/bigquery`; the others ask for `https://www.googleapis.com/auth/cloud-platform`.
+
+```sql
+CREATE CONNECTION bigquery FROM CATALOG;
+CREATE CONNECTION cloud_logging FROM CATALOG;
+```
+
+Two Google servers take an API key instead, sent in the `X-Goog-Api-Key` header: **Google Maps (Grounding Lite)**, for places, weather and routes, and **Google Developer Knowledge**, which searches Google's developer documentation. Restrict the key to that one API.
+
+```sql
+CREATE CONNECTION google_maps FROM CATALOG WITH (token = 'env:MAPS_API_KEY');
+```
+
+## Slack, HubSpot, Box and Dropbox
+
+These services don't let apps register themselves either, so each signs in with **an app you make once** in its own console. Studio shows the steps for each, with your redirect address filled in.
+
+| Service | Make | Set | Notes |
+|---|---|---|---|
+| **Slack** | A Slack app for your workspace ([api.slack.com/apps](https://api.slack.com/apps)), with the redirect URL Studio's `/oauth/callback` and the user token scopes Studio lists. Turn on its MCP server under **Agents & AI Apps** and install it. | `AGENTSQL_SLACK_CLIENT_ID`, `AGENTSQL_SLACK_CLIENT_SECRET` | Slack only lets internal or Marketplace apps use its MCP server. Sign-in uses Slack's user sign-in (`oauth/v2_user`), so agents act as the person who connected. Leave token rotation off: the user token then doesn't expire. |
+| **HubSpot** | An MCP auth app in your HubSpot account (**Development → MCP Auth Apps**), with the redirect URL. | `AGENTSQL_HUBSPOT_CLIENT_ID`, `AGENTSQL_HUBSPOT_CLIENT_SECRET` | HubSpot decides the scopes from its tools, so none are asked for. Sign-in and tokens go through `mcp.hubspot.com` itself, with PKCE. |
+| **Box** | Integration credentials on the **Box MCP server** integration in the Box Admin Console, with the redirect URI and the scopes `root_readwrite` and `ai.readwrite`. | `AGENTSQL_BOX_CLIENT_ID`, `AGENTSQL_BOX_CLIENT_SECRET` | A Box admin enables MCP for the enterprise first. People still only reach content they can open in Box. |
+| **Dropbox** | A Dropbox app ([dropbox.com/developers/apps](https://www.dropbox.com/developers/apps)), scoped access, with the redirect URI and the permissions your agents need. | `AGENTSQL_DROPBOX_CLIENT_ID` (app key), `AGENTSQL_DROPBOX_CLIENT_SECRET` (app secret) | Agentgres asks for offline access, so it gets a refresh token: Dropbox's access tokens last a few hours. |
+
+Like Google and Microsoft, the client secret is read from the environment and never stored, and `AGENTSQL_<APP>_AUTH_URL` and `AGENTSQL_<APP>_TOKEN_URL` override the sign-in and token addresses (for a proxy). These sign-ins were built against each service's published documentation and tested with a stand-in server; they haven't been tried against live accounts yet.
+
+```sql
+CREATE CONNECTION slack FROM CATALOG;      -- then SHOW CONNECTIONS for the sign-in link
+CREATE CONNECTION hubspot FROM CATALOG;
+```
+
 ## The catalog
 
 The catalog is in `src/connectors.ts`. Each entry has a URL, an auth type, the service's website and a color.
 
 Tiles show the service's own site icon. The browser loads it from Google's favicon service using only the service's domain; nothing about you or your connections is sent. When the browser is offline, or the icon can't be loaded, the tile shows a monogram on the service's color instead. A custom connection uses its server's domain (`mcp.example.com` becomes `example.com`). One running on this machine gets a monogram. The services change their addresses from time to time (Atlassian moved from `/v1/sse` to `/v2/mcp`). When one stops working, update its URL there, or add it as a custom connection in the meantime.
 
-Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead. Google and Microsoft are others; their services sign in with a client you register (see [Google Workspace](#google-workspace) and [Microsoft 365](#microsoft-365)).
+Some services don't let clients register themselves for OAuth. GitHub is one; it's in the catalog with an API token instead, as are PagerDuty, Smartsheet and Firecrawl. Google, Microsoft, Slack, HubSpot, Box and Dropbox are others; their services sign in with a client you register (see [Google Workspace](#google-workspace), [Microsoft 365](#microsoft-365), [Google Cloud](#google-cloud) and [Slack, HubSpot, Box and Dropbox](#slack-hubspot-box-and-dropbox)). A token sent in a header other than `Authorization` (Google's API keys use `X-Goog-Api-Key`) is set by the entry's `header`.
+
+The full list, by category, is on [Integrations](integrations.md).

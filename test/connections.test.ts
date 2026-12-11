@@ -12,7 +12,7 @@ import { Executor } from '../src/executor.js';
 import { ScriptedModel, systemPrompt } from '../src/models.js';
 import { connectionName, connectionToolName, finishConnect, startConnect } from '../src/connections.js';
 import { CONNECTORS, connectorById } from '../src/connectors.js';
-import { OAUTH_APPS, authorizeUrl } from '../src/oauth-apps.js';
+import { OAUTH_APPS, authorizeUrl, exchangeCode } from '../src/oauth-apps.js';
 import { ACTIONS, QUERIES, createStudio } from '../src/studio.js';
 import { decryptSecret, encryptSecret } from '../src/secrets.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
@@ -286,5 +286,66 @@ describe('connections', () => {
       expect(k.url, k.id).toMatch(/^https:\/\/[a-z]+(mcp)?\.googleapis\.com\/mcp\/v1(self)?$/);
       expect(k.scopes!.length, k.id).toBeGreaterThan(0);
     }
+  });
+
+  it('Google Cloud servers sign in with the same Google client; Maps and Developer Knowledge take an API key in their header', () => {
+    const g = CONNECTORS.filter((k) => k.category === 'Google Cloud' && k.auth === 'oauth');
+    expect(g.length).toBeGreaterThan(10);
+    for (const k of g) {
+      expect(k, k.id).toMatchObject({ oauth_app: 'google', publisher: 'Google Cloud' });
+      expect(k.url, k.id).toMatch(/^https:\/\/[a-z]+\.googleapis\.com\/(storage\/)?mcp$/);
+      expect(k.apis![0], k.id).toBe(new URL(k.url).host);
+      expect(k.scopes!.length, k.id).toBe(1);
+    }
+    expect(connectorById('bigquery')!.scopes).toEqual(['https://www.googleapis.com/auth/bigquery']);
+    for (const id of ['google_maps', 'google_developer_knowledge']) expect(connectorById(id), id).toMatchObject({ auth: 'token', header: 'X-Goog-Api-Key' });
+  });
+
+  it('every app a catalog entry signs in with exists, and lists its scopes unless the server publishes them', () => {
+    for (const k of CONNECTORS.filter((c) => c.oauth_app)) {
+      expect(OAUTH_APPS[k.oauth_app!], k.id).toBeDefined();
+      expect(k.auth, k.id).toBe('oauth');
+      if (k.id !== 'microsoft_entra') expect(Array.isArray(k.scopes), k.id).toBe(true);   // Entra's come from its server
+    }
+    for (const app of ['slack', 'hubspot', 'box', 'dropbox']) expect(OAUTH_APPS[app].setup!.join(' '), app).toContain('{redirect}');
+  });
+
+  it('Slack, HubSpot, Box and Dropbox sign in at their own addresses, each the way it expects', () => {
+    const creds = { client_id: 'c', client_secret: 's' };
+    const at = (app: string, scopes: string[]) => new URL(authorizeUrl(OAUTH_APPS[app], creds, { redirect: 'http://x/cb', scopes, state: 's', challenge: 'c' }));
+    const slack = at('slack', connectorById('slack')!.scopes!);
+    expect(slack.origin + slack.pathname).toBe('https://slack.com/oauth/v2_user/authorize');
+    expect(slack.searchParams.get('scope')).toBe(connectorById('slack')!.scopes!.join(','));   // Slack's are comma separated
+    const hubspot = at('hubspot', connectorById('hubspot')!.scopes!);
+    expect(hubspot.origin + hubspot.pathname).toBe('https://mcp.hubspot.com/oauth/authorize/user');
+    expect(hubspot.searchParams.has('scope')).toBe(false);   // HubSpot decides them from the tools
+    expect(hubspot.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(at('box', ['root_readwrite', 'ai.readwrite']).searchParams.get('scope')).toBe('root_readwrite ai.readwrite');
+    const dropbox = at('dropbox', []);
+    expect(dropbox.host).toBe('www.dropbox.com');
+    expect(dropbox.searchParams.get('token_access_type')).toBe('offline');
+    expect(dropbox.searchParams.has('scope')).toBe(false);
+  });
+
+  it('the Integrations page lists every catalog entry', () => {
+    const page = fs.readFileSync(new URL('../docs/integrations.md', import.meta.url), 'utf8');
+    for (const k of CONNECTORS) expect(page, k.id).toContain(`| \`${k.id}\` |`);
+  });
+
+  it('a Slack sign-in exchanges the code at oauth.v2.user.access and keeps the user token', async () => {
+    const sent: any[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      sent.push({ url: String(url), body: Object.fromEntries(new URLSearchParams(init.body)) });
+      return new Response(JSON.stringify({ ok: true, access_token: 'xoxp-1', token_type: 'user', scope: 'search:read.public' }), { status: 200 });
+    }) as any;
+    try {
+      const t = await exchangeCode(OAUTH_APPS.slack, { client_id: 'c', client_secret: 's' }, { code: 'k', verifier: 'v', redirect: 'http://x/cb' });
+      expect(t).toMatchObject({ access_token: 'xoxp-1' });
+      expect(sent[0]).toMatchObject({ url: 'https://slack.com/api/oauth.v2.user.access', body: { grant_type: 'authorization_code', code: 'k', client_id: 'c', client_secret: 's' } });
+      // Slack answers errors with HTTP 200 and ok: false
+      globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error: 'invalid_code' }), { status: 200 })) as any;
+      await expect(exchangeCode(OAUTH_APPS.slack, { client_id: 'c', client_secret: 's' }, { code: 'k', verifier: 'v', redirect: 'http://x/cb' })).rejects.toThrow(/invalid_code/);
+    } finally { globalThis.fetch = real; }
   });
 });
