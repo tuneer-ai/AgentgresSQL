@@ -66,7 +66,7 @@ const capabilities = [
   ] },
   { text: 'Integrations', collapsed: false, items: [
     f('Connections', 'connections'), r('Connect your apps', 'connect-your-apps'), r('Use an MCP server you run', 'use-an-mcp-server'),
-    { text: 'Reference: connections', link: '/connections' },
+    { text: 'Reference: connections', link: '/connections' }, { text: 'All integrations', link: '/integrations' },
   ] },
   { text: 'Skills', collapsed: false, items: [f('Skills', 'skills'), r('Teach a procedure', 'teach-a-procedure')] },
   { text: 'Apps and automations', collapsed: false, items: [
@@ -101,7 +101,7 @@ const reference = [
     { text: 'Options, expressions, errors', link: '/options-and-errors' },
   ] },
   { text: 'Topics', items: [
-    { text: 'Tools', link: '/tools' }, { text: 'Connections', link: '/connections' }, { text: 'Conversations', link: '/conversations' },
+    { text: 'Tools', link: '/tools' }, { text: 'Connections', link: '/connections' }, { text: 'Integrations', link: '/integrations' }, { text: 'Conversations', link: '/conversations' },
     { text: 'Memory and the context graph', link: '/memory' }, { text: 'Apps', link: '/apps' }, { text: 'Recovery', link: '/recovery' },
     { text: 'Studio', link: '/studio' }, { text: 'Migrations', link: '/migrations' },
   ] },
@@ -177,7 +177,7 @@ export default defineConfig({
       ] },
       { text: 'Pingu', link: '/guide/pingu', activeMatch: '^/guide/pingu' },
       { text: 'Operate', link: '/operate/', activeMatch: '^/(operate/|migrations|guide/(production|troubleshooting))' },
-      { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|options-and-errors|tools|connections|conversations|memory|apps|studio)' },
+      { text: 'Reference', link: '/reference', activeMatch: '^/(reference|native-sql|options-and-errors|tools|connections|integrations|conversations|memory|apps|studio)' },
     ],
     sidebar: {
       '/guide/production': operate,

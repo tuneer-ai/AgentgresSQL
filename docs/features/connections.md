@@ -22,12 +22,12 @@ Connections use **MCP** (the Model Context Protocol), a common way for services 
 
 ## How it works
 
-**1. You pick a service.** Studio's **Connections** page lists hosted MCP servers run by the services themselves (43 in the catalog, including Google Workspace and Microsoft 365), grouped by category, plus **Add custom** for any MCP server address.
+**1. You pick a service.** Studio's **Connections** page lists hosted MCP servers run by the services themselves (90 in the catalog, including Google Workspace, Microsoft 365 and Google Cloud; see [Integrations](../integrations.md)), grouped by category, plus **Add custom** for any MCP server address.
 
 **2. You sign in, or give a token.**
 
 - **Sign-in (OAuth):** Agentgres registers itself with the service as an app, opens the service's sign-in page in a small window, and you approve. The service sends you back to Studio, which finishes the connection and closes the window.
-- **Sign-in with your own client:** Google doesn't let apps register themselves, so Gmail, Drive and the other Google services sign in with an OAuth client you create once in Google Cloud and give to Studio and your executors.
+- **Sign-in with your own client:** Google, Microsoft, Slack, HubSpot, Box and Dropbox don't let apps register themselves, so their services sign in with an OAuth client (app) you create once in the service's console and give to Studio and your executors.
 - **API token:** for services that don't offer sign-in to apps (GitHub uses a personal access token), you paste a token.
 - **Nothing:** some servers are open (public documentation, for example).
 

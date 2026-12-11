@@ -3,7 +3,8 @@
  * themselves (no dynamic client registration). Google is one: its Workspace MCP servers (Gmail, Drive, Docs, Sheets,
  * Slides, Calendar, Chat, Tasks, People) take tokens from a client made in your Google Cloud project. Microsoft is
  * another: Microsoft 365 (Work IQ) and Entra take tokens from an app registered in your Entra tenant
- * (AGENTSQL_MICROSOFT_TENANT_ID names the tenant; without it, any work or school account's).
+ * (AGENTSQL_MICROSOFT_TENANT_ID names the tenant; without it, any work or school account's). Slack, HubSpot, Box and
+ * Dropbox are others: each takes a client (app) you make in its own console.
  *
  * The client ID and secret come from the environment where connections are made and used (Studio and executors):
  * AGENTSQL_<APP>_CLIENT_ID and AGENTSQL_<APP>_CLIENT_SECRET. They're never stored in the database. Sign-in is the
@@ -25,9 +26,14 @@ export interface OAuthApp {
   scopes?: string[];
   /** the endpoints name a tenant ({tenant}), from <env>_TENANT_ID, else this */
   tenant?: string;
+  /** how the scopes are joined in the sign-in address (Slack takes commas) */
+  scopeSeparator?: string;
   /** where to make the client, and the guide */
   console: string;
   docs: string;
+  /** the steps to make the client, shown on the Connections page ({redirect} and {env} are filled in); Google's and
+   * Microsoft's have their own */
+  setup?: string[];
 }
 
 export const OAUTH_APPS: Record<string, OAuthApp> = {
@@ -46,6 +52,57 @@ export const OAUTH_APPS: Record<string, OAuthApp> = {
     tenant: 'organizations', scopes: ['offline_access'], params: { prompt: 'select_account' },
     console: 'https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
     docs: 'https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview',
+  },
+  // Slack's MCP server takes user tokens from a Slack app you register (no dynamic registration), through its user
+  // sign-in (oauth/v2_user), which returns the user token at the top level. Scopes are comma separated.
+  slack: {
+    id: 'slack', label: 'Slack', env: 'AGENTSQL_SLACK',
+    authorize: 'https://slack.com/oauth/v2_user/authorize', token: 'https://slack.com/api/oauth.v2.user.access',
+    scopeSeparator: ',', params: {},
+    console: 'https://api.slack.com/apps', docs: 'https://docs.slack.dev/ai/slack-mcp-server/',
+    setup: [
+      'Create a Slack app at api.slack.com/apps for your workspace (an internal app: Slack only lets Marketplace or internal apps use its MCP server).',
+      'Under OAuth & Permissions, add the redirect URL {redirect} and the user token scopes listed below. Leave token rotation off.',
+      'Under Agents & AI Apps, turn on the MCP server for the app, and install it to your workspace.',
+      'Set {env}_CLIENT_ID and {env}_CLIENT_SECRET (Basic Information) where Studio and your executors run, and restart them.',
+    ],
+  },
+  // HubSpot's remote MCP server signs in through itself (mcp.hubspot.com/oauth), with an MCP auth app you create in
+  // your HubSpot account. It decides the scopes from the tools, so none are asked for.
+  hubspot: {
+    id: 'hubspot', label: 'HubSpot', env: 'AGENTSQL_HUBSPOT',
+    authorize: 'https://mcp.hubspot.com/oauth/authorize/user', token: 'https://mcp.hubspot.com/oauth/v3/token', params: {},
+    console: 'https://app.hubspot.com/l/mcp-auth-apps/',
+    docs: 'https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server',
+    setup: [
+      'In HubSpot, go to Development → MCP Auth Apps (MCP Connectors) and create one.',
+      'Add the redirect URL {redirect}.',
+      'Set {env}_CLIENT_ID and {env}_CLIENT_SECRET from the app’s details where Studio and your executors run, and restart them.',
+    ],
+  },
+  // Box's MCP server takes tokens from integration credentials a Box admin adds to the Box MCP server integration.
+  box: {
+    id: 'box', label: 'Box', env: 'AGENTSQL_BOX',
+    authorize: 'https://account.box.com/api/oauth2/authorize', token: 'https://api.box.com/oauth2/token', params: {},
+    console: 'https://app.box.com/master/integrations', docs: 'https://developer.box.com/guides/box-mcp/remote/',
+    setup: [
+      'In the Box Admin Console, open Integrations, find Box MCP server and click Configure.',
+      'Under Additional Configuration, add Integration Credentials, with the redirect URI {redirect} and the scopes listed below.',
+      'Set {env}_CLIENT_ID and {env}_CLIENT_SECRET where Studio and your executors run, and restart them.',
+    ],
+  },
+  // Dropbox's MCP server registers only some clients itself; any other connects with a token from a Dropbox app you
+  // make. Offline access gives a refresh token (Dropbox's access tokens last hours).
+  dropbox: {
+    id: 'dropbox', label: 'Dropbox', env: 'AGENTSQL_DROPBOX',
+    authorize: 'https://www.dropbox.com/oauth2/authorize', token: 'https://api.dropboxapi.com/oauth2/token',
+    params: { token_access_type: 'offline' },
+    console: 'https://www.dropbox.com/developers/apps', docs: 'https://help.dropbox.com/integrations/connect-dropbox-mcp-server',
+    setup: [
+      'Create an app at dropbox.com/developers/apps (Scoped access, Full Dropbox), and give it the permissions your agents need.',
+      'Under OAuth 2, add the redirect URI {redirect}.',
+      'Set {env}_CLIENT_ID (App key) and {env}_CLIENT_SECRET (App secret) where Studio and your executors run, and restart them.',
+    ],
   },
 };
 
@@ -76,8 +133,9 @@ export function pkce(): { verifier: string; challenge: string } {
 export function authorizeUrl(app: OAuthApp, creds: AppCredentials, o: { redirect: string; scopes: string[]; state: string; challenge: string }): string {
   const u = new URL(endpoint(app, 'authorize'));
   const scopes = [...new Set([...o.scopes, ...(app.scopes ?? [])])];
-  const q = { client_id: creds.client_id, redirect_uri: o.redirect, response_type: 'code', scope: scopes.join(' '), state: o.state,
-    code_challenge: o.challenge, code_challenge_method: 'S256', ...app.params };
+  // a service that decides the scopes itself (HubSpot, Dropbox's app permissions) is asked for none
+  const q = { client_id: creds.client_id, redirect_uri: o.redirect, response_type: 'code', ...(scopes.length ? { scope: scopes.join(app.scopeSeparator ?? ' ') } : {}),
+    state: o.state, code_challenge: o.challenge, code_challenge_method: 'S256', ...app.params };
   for (const [k, v] of Object.entries(q)) u.searchParams.set(k, v);
   return u.toString();
 }
