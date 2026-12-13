@@ -9,3 +9,6 @@ deploy/searxng/.secret
 # the documentation site
 docs/.vitepress/dist
 docs/.vitepress/cache
+
+# desktop installers (npm run desktop:dist)
+release/

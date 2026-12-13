@@ -16,6 +16,8 @@ concurrency:
 env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
   ONNXRUNTIME_NODE_INSTALL: skip
+  # the desktop app's Electron isn't needed to test the library
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 jobs:
   test:
     runs-on: ubuntu-latest

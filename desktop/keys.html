@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>API keys</title>
+<style>
+  :root { color-scheme: light dark; --muted: #8a8f98; --border: #8884; --accent: #5b8def; }
+  body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 22px 24px 18px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 14px; color: var(--muted); }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; }
+  label { display: block; margin: 0 0 10px; font-size: 13px; }
+  input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px; background: transparent; font: 13px ui-monospace, Menlo, monospace; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; gap: 12px; }
+  .note { font-size: 12px; color: var(--muted); }
+  button { padding: 8px 16px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+  <h1>API keys</h1>
+  <p id="intro">Agentgres needs a model to answer. Enter an Anthropic API key (or an OpenRouter key, with OpenRouter's address), or AWS credentials for Amazon Bedrock. You can change them any time from File → API keys.</p>
+  <form id="f"></form>
+  <div class="row">
+    <span class="note" id="where"></span>
+    <button type="submit" form="f">Save</button>
+  </div>
+  <script src="keys.js"></script>
+</body>
+</html>

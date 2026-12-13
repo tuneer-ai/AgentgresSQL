@@ -679,7 +679,9 @@ async function fetchWithin(f: typeof fetch, url: string, init: RequestInit, ms: 
   } finally { clearTimeout(t); }
 }
 
-/** Anthropic Messages API provider. Reads the API key from the model's secret_ref (`env:VAR`) or ANTHROPIC_API_KEY. */
+/** Anthropic Messages API provider. Reads the API key from the model's secret_ref (`env:VAR`) or ANTHROPIC_API_KEY.
+ *  Any service with an Anthropic-compatible Messages API works too (OpenRouter, a gateway): the model's base_url
+ *  option, or ANTHROPIC_BASE_URL, is where requests go (https://openrouter.ai/api for OpenRouter). */
 export class AnthropicModel implements ModelProvider {
   constructor(private opts: {
     apiKey?: string; baseUrl?: string; fetchImpl?: typeof fetch; maxRetries?: number;
@@ -691,10 +693,18 @@ export class AnthropicModel implements ModelProvider {
     streamBetas?: string[];
   } = {}) {}
 
+  private base(ctx: RunContext): string {
+    // a model's own base_url only goes with its own key (secret_ref): the executor's ANTHROPIC_API_KEY is only ever
+    // sent where the executor says (ANTHROPIC_BASE_URL)
+    const own = ctx.model?.secret_ref?.startsWith('env:') ? ctx.model?.options?.base_url : undefined;
+    const b = this.opts.baseUrl ?? own ?? process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com';
+    return String(b).replace(/\/+$/, '').replace(/\/v1$/, '');   // https://openrouter.ai/api/v1 means the same
+  }
+
   private key(ctx: RunContext) {
     const m = ctx.model;
     // in an enforced tenant a model's key comes from the executor's list too, like a tool's secrets
-    if (ctx.enforced && m?.secret_ref?.startsWith('env:') && !secretAllowed(m.secret_ref.slice(4), 'https://api.anthropic.com', true)) {
+    if (ctx.enforced && m?.secret_ref?.startsWith('env:') && !secretAllowed(m.secret_ref.slice(4), this.base(ctx), true)) {
       throw new Error(`model ${m.name}: secret ${m.secret_ref} may not be used: list it in the executor's AGENTSQL_SECRET_ENV`);
     }
     const key = this.opts.apiKey
@@ -713,7 +723,7 @@ export class AnthropicModel implements ModelProvider {
       const t = setTimeout(() => ac.abort(), lim);
       let res: Response;
       try {
-        res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
+        res = await (this.opts.fetchImpl ?? fetch)(`${this.base(ctx)}/v1/messages`, {
           method: 'POST', signal: ac.signal,
           headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01' },
           body: JSON.stringify(body),
@@ -775,7 +785,7 @@ export class AnthropicModel implements ModelProvider {
     let res: Response;
     for (let attempt = 0; ; attempt++) {
       try {
-        res = await fetchWithin(this.opts.fetchImpl ?? fetch, `${this.opts.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
+        res = await fetchWithin(this.opts.fetchImpl ?? fetch, `${this.base(ctx)}/v1/messages`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-api-key': this.key(ctx), 'anthropic-version': '2023-06-01', ...this.betaHeader(ctx) },
           body: JSON.stringify({ ...body, stream: true }),

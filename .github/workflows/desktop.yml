@@ -1,0 +1,75 @@
+name: Desktop installers
+# Builds the Agentgres desktop app for macOS, Windows and Linux and publishes the installers to a GitHub Release.
+# Push a version tag (git tag v0.4.0 && git push origin v0.4.0, matching package.json's version), or run it by hand
+# to build without publishing (the installers are attached to the run).
+#
+# Signing, when these repository secrets are set (without them the installers are unsigned):
+#   macOS:   MAC_CERT_P12 (base64 Developer ID Application .p12), MAC_CERT_PASSWORD,
+#            APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID (notarization)
+#   Windows: WIN_CERT_P12 (base64 code-signing .pfx), WIN_CERT_PASSWORD
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the release and upload the installers
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+          - { os: windows-latest, arch: x64 }
+          - { os: ubuntu-latest, arch: x64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # electron-builder's own fpm (for the .deb) is x64 only
+      - if: runner.os == 'Linux' && matrix.arch == 'arm64'
+        run: sudo apt-get install -y ruby ruby-dev && sudo gem install fpm && echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+      - name: Build the installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          WIN_CERT_P12: ${{ secrets.WIN_CERT_P12 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # the certificate for this system, if there is one; otherwise build unsigned
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$MAC_CERT_P12" ]; then export CSC_LINK="$MAC_CERT_P12" CSC_KEY_PASSWORD="$MAC_CERT_PASSWORD"
+          elif [ "$RUNNER_OS" = Windows ] && [ -n "$WIN_CERT_P12" ]; then export CSC_LINK="$WIN_CERT_P12" CSC_KEY_PASSWORD="$WIN_CERT_PASSWORD"
+          else export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
+          # notarize only with the Apple account set
+          if [ -z "$APPLE_ID" ]; then unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; fi
+          publish=never
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then publish=always; fi
+          npx electron-builder --${{ matrix.arch }} --publish "$publish"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: agentgres-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/*.yml
+          if-no-files-found: error

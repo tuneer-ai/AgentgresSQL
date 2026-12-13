@@ -17,6 +17,7 @@ const guide = [
   ] },
   { text: 'Get started', items: [
     { text: 'Install and run', link: '/guide/install' },
+    { text: 'The desktop app', link: '/guide/desktop' },
     { text: 'Choose how', link: '/guide/start' },
     { text: 'With Studio (no code)', link: '/guide/start-studio' },
     { text: 'With SQL', link: '/guide/start-sql' },

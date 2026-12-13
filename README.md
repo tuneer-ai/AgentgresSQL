@@ -108,6 +108,8 @@ If the executor dies at any point, the lease expires and any other executor cont
 
 ## Quick start
 
+**Just want to use it?** Download the [desktop app](https://github.com/tuneer-ai/agentgresSQL/releases/latest) for macOS, Windows or Linux: Studio, Pingu and an embedded database in one installer, with nothing else to install ([docs/guide/desktop.md](docs/guide/desktop.md)).
+
 **Requirements:** Node.js 20+. Postgres is optional — the default is embedded PGlite.
 
 ```bash

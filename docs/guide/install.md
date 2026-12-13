@@ -1,5 +1,9 @@
 # Install and run
 
+::: tip Just want to use it?
+Download the [desktop app](desktop.md): Studio, Pingu and a database in one installer for macOS, Windows and Linux. No Node, Postgres or terminal.
+:::
+
 ## Try it in two minutes
 
 You need Node.js 20 or later. No database or API key is needed for the demo: it uses an embedded database (PGlite) and a scripted model.
