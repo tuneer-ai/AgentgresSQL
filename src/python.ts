@@ -273,7 +273,8 @@ export class PythonSandbox {
     const require = createRequire(import.meta.url);
     // real paths: Node's permission model checks the resolved path, and on macOS the temp folder
     // (/var/folders/...) is a symlink to /private/var/folders/...; so is node_modules under pnpm
-    const dir = fs.realpathSync(path.dirname(require.resolve('pyodide/package.json')));
+    // in the desktop app Pyodide is unpacked next to the app's archive (app.asar.unpacked), where a child process can read it
+    const dir = fs.realpathSync(path.dirname(require.resolve('pyodide/package.json')).replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2'));
     const runner = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsql-py-'))), 'runner.mjs');
     fs.writeFileSync(runner, RUNNER);
     const pkgs = this.opts.packages ?? [];
@@ -285,6 +286,8 @@ export class PythonSandbox {
       `--max-old-space-size=${this.opts.heapMb ?? 2048}`, runner,
     ], {
       env: { AGENTSQL_PYODIDE_DIR: dir, AGENTSQL_PYODIDE_MJS: pathToFileURL(path.join(dir, 'pyodide.mjs')).href, PATH: '',
+             // in the desktop app process.execPath is Electron: this makes it run the sandbox as plain Node
+             ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
              ...(pkgDir ? { AGENTSQL_PY_PACKAGES: JSON.stringify(pkgs), AGENTSQL_PY_WHEELS: JSON.stringify(wheels), AGENTSQL_PY_PACKAGE_DIR: pkgDir } : {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

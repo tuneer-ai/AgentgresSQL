@@ -1,0 +1,68 @@
+# The desktop installers: npm run desktop:dist builds them for this computer; .github/workflows/desktop.yml builds
+# every platform on a version tag and publishes them to GitHub Releases. See docs/guide/desktop.md.
+# Each installer is built on its own system and architecture (the native modules are per platform).
+appId: ai.tuneer.agentgres
+productName: Agentgres
+copyright: Copyright © Tuneer.AI
+directories:
+  output: release
+  buildResources: desktop/build
+extraMetadata:
+  main: desktop/main.js
+  author: { name: Tuneer.AI, email: hello@tuneer.ai }
+  homepage: https://github.com/tuneer-ai/agentgresSQL
+files:
+  - desktop/**
+  - "!desktop/build/**"
+  - dist/src/**
+  - dist/studio/**
+  - sql/**
+  - evals/extraction/**
+  - package.json
+  - "!**/*.map"
+  - "!**/*.d.ts"
+# PGlite, Pyodide and QuickJS load their WebAssembly from disk, and the local embedding model is native code:
+# these can't be read from inside the asar archive.
+asarUnpack:
+  - node_modules/@electric-sql/pglite/**
+  - node_modules/pyodide/**
+  - node_modules/quickjs-emscripten*/**
+  - node_modules/@jitl/**
+  - node_modules/onnxruntime-node/**
+  - node_modules/onnxruntime-common/**
+  - node_modules/@huggingface/transformers/**
+  - node_modules/sharp/**
+  - node_modules/@img/**
+  - node_modules/pdfjs-dist/**
+publish:
+  provider: github
+  owner: tuneer-ai
+  repo: agentgresSQL
+  releaseType: release
+# the local embedding model ships native code for every system: keep only this installer's
+mac:
+  files: ["!node_modules/onnxruntime-node/bin/*/linux/**", "!node_modules/onnxruntime-node/bin/*/win32/**"]
+  category: public.app-category.developer-tools
+  target: [dmg, zip]         # zip: what the updater downloads
+  hardenedRuntime: true
+  entitlements: desktop/build/entitlements.mac.plist
+  entitlementsInherit: desktop/build/entitlements.mac.plist
+  notarize: true             # used when APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID are set
+dmg:
+  artifactName: Agentgres-${version}-mac-${arch}.dmg
+win:
+  files: ["!node_modules/onnxruntime-node/bin/*/linux/**", "!node_modules/onnxruntime-node/bin/*/darwin/**"]
+  target: [nsis]
+  artifactName: Agentgres-${version}-windows-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+linux:
+  files: ["!node_modules/onnxruntime-node/bin/*/darwin/**", "!node_modules/onnxruntime-node/bin/*/win32/**"]
+  category: Development
+  executableName: agentgres
+  target: [AppImage, deb]
+  artifactName: Agentgres-${version}-linux-${arch}.${ext}
+  maintainer: Tuneer.AI <hello@tuneer.ai>

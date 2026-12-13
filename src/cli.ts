@@ -7,18 +7,18 @@ import { AgentSQL } from './client.js';
 import { openDb } from './db.js';
 import { migrationStatus, newMigration, runMigrations } from './migrations.js';
 import { Executor } from './executor.js';
-import { createEmbedder, EmbeddingWorker } from './embeddings.js';
-import { AnthropicModel, BedrockModel, ScriptedModel, providerRegistry } from './models.js';
+import { EmbeddingWorker } from './embeddings.js';
+import { AnthropicModel, BedrockModel, ScriptedModel } from './models.js';
 import { runEval } from './evals.js';
 import { runChat } from './chat.js';
 import { createGateway } from './gateway.js';
 import { createStudio } from './studio.js';
+import { embedderFor, localExecutor } from './runtime.js';
 import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql, type SqlFormat } from './sql-export.js';
 import crypto from 'node:crypto';
 import { defaultExtractionCases, runExtractionEval } from './extraction-eval.js';
 import { exportSkill, importSkill } from './skills.js';
-import type { McpServerConfig } from './tools.js';
 import { deployLambda, draftSpec, installedVersions, loadTool, packageLambda, placement, registration, runToolTests, scaffold, type Placement, type ToolDraft } from './toolkit.js';
 import { defaultPackageDir, fetchPackages, installedPackages, missingPackages, parseRequirement, resolveFromPyPI, resolvePackages } from './pypackages.js';
 
@@ -96,37 +96,6 @@ function parse(argv: string[]) {
 async function open(flags: Record<string, string>) {
   return AgentSQL.open(flags.db ?? process.env.AGENTSQL_DB ?? 'pglite', { tenant: flags.tenant, principal: flags.principal });
 }
-function mcpConfig(flags: Record<string, string>): Record<string, McpServerConfig> | undefined {
-  return flags.mcp ? JSON.parse(fs.readFileSync(flags.mcp, 'utf8')) : undefined;
-}
-/** The embedding model: --embedder or AGENTSQL_EMBEDDER; local by default (a small model run in-process). */
-function embedder(flags: Record<string, string>) {
-  return createEmbedder(flags.embedder ?? process.env.AGENTSQL_EMBEDDER ?? 'local');
-}
-
-function executor(client: AgentSQL, flags: Record<string, string>) {
-  let warned = false;
-  return new Executor({
-    ...(flags.id ? { id: flags.id } : {}),   // a name for this executor (e.g. the server's), recorded on the runs it does
-    embedder: embedder(flags),
-    db: client.db,
-    connectionWorker: flags.connection_worker !== 'off',   // Studio runs its own (its page is the sign-in callback)
-    model: providerRegistry({ anthropic: new AnthropicModel(), bedrock: new BedrockModel(), scripted: new ScriptedModel({}) }),
-    mcpServers: mcpConfig(flags),
-    functions: { allowLocalCommands: !!flags['allow-local-functions'] || process.env.AGENTSQL_ALLOW_LOCAL_FUNCTIONS === '1' },
-    concurrency: flags.concurrency ? Number(flags.concurrency) : 10,
-    onEvent: (e) => {
-      if (!flags.quiet) { console.log(JSON.stringify({ t: new Date().toISOString(), ...e })); return; }
-      // even when quiet, say when the database is unreachable (first failure) and when it is back
-      if (e.type === 'db_error' && e.failures === 1) console.error(`executor: database unavailable, retrying: ${e.error}`);
-      if (e.type === 'db_recovered') console.error('executor: database reachable again');
-      // say once if the embedding model can't be used; search then matches words only
-      if (e.type === 'embedding_error' && !warned) { warned = true; console.error(`executor: embedding model ${e.model} unavailable, searching by words until it works: ${e.error}`); }
-      if (e.type === 'embedded' && warned) { warned = false; console.error(`executor: embedding model ${e.model} working`); }
-    },
-  });
-}
-
 async function main() {
   const { pos, flags } = parse(process.argv.slice(2));
   const cmd = pos[0];
@@ -159,7 +128,7 @@ async function main() {
     }
     case 'executor': {
       const c = await open(flags);
-      const ex = executor(c, flags);
+      const ex = localExecutor(c, flags);
       ex.start();
       console.log(`executor ${ex.id} running; Ctrl-C to stop`);
       const shutdown = async () => { await ex.stop(); await c.close(); process.exit(0); };
@@ -171,7 +140,7 @@ async function main() {
       const c = await open(flags);
       try {
         if (pos[1] === 'backfill') {
-          const e = embedder(flags);
+          const e = embedderFor(flags);
           if (!e) throw new Error('no embedder (--embedder off)');
           const w = new EmbeddingWorker(c.db, e);
           let total = 0; let n: number;
@@ -189,7 +158,7 @@ async function main() {
     }
     case 'eval': {
       const c = await open(flags);
-      const ex = executor(c, { ...flags, quiet: 'true' });
+      const ex = localExecutor(c, { ...flags, quiet: 'true' });
       const r = await runEval(c, ex, pos[1]);
       console.log(JSON.stringify(r, null, 2));
       await ex.stop(); await c.close();
@@ -279,14 +248,14 @@ async function main() {
       }
       if (!pos[1] && !flags.thread) throw new Error('usage: agentsql chat <agent> --db <spec>  (or agentsql chat --demo)');
       const c = await open(flags);
-      const ex = flags['no-executor'] ? undefined : executor(c, { ...flags, quiet: 'true' });
+      const ex = flags['no-executor'] ? undefined : localExecutor(c, { ...flags, quiet: 'true' });
       await runChat({ client: c, agent: pos[1], threadId: flags.thread, executor: ex, verbose: !!flags.verbose });
       await c.close();
       return;
     }
     case 'serve': {
       const c = await open(flags);
-      const ex = flags.executor ? executor(c, flags) : undefined;
+      const ex = flags.executor ? localExecutor(c, flags) : undefined;
       ex?.start();
       const server = createGateway({ client: c, token: flags.token ?? process.env.AGENTSQL_GATEWAY_TOKEN, corsOrigin: flags.cors });
       const port = Number(flags.port ?? 8080);
@@ -299,11 +268,11 @@ async function main() {
     }
     case 'studio': {
       const c = await open(flags);
-      const ex = flags.executor ? executor(c, { ...flags, quiet: flags.verbose ? '' : 'true', connection_worker: 'off' }) : undefined;
+      const ex = flags.executor ? localExecutor(c, { ...flags, quiet: flags.verbose ? '' : 'true', connection_worker: 'off' }) : undefined;
       ex?.start();
       const consoleDb = flags.proxy ? await openDb(flags.proxy, { tenant: flags.tenant, principal: flags.principal }, { max: 2 }) : undefined;
       const token = flags.token ?? process.env.AGENTSQL_STUDIO_TOKEN ?? crypto.randomBytes(12).toString('hex');
-      const server = createStudio({ client: c, token, consoleDb, executor: ex, makeExecutor: () => executor(c, { ...flags, quiet: 'true' }) });
+      const server = createStudio({ client: c, token, consoleDb, executor: ex, makeExecutor: () => localExecutor(c, { ...flags, quiet: 'true' }) });
       const port = Number(flags.port ?? 7700);
       const host = flags.host ?? '127.0.0.1';
       server.listen(port, host, () => {
@@ -329,7 +298,7 @@ async function main() {
       }
       const c = await open(flags);
       if (pos[1] === 'extract') {
-        const ex = executor(c, flags);
+        const ex = localExecutor(c, flags);
         console.log(JSON.stringify({ processed: await ex.extractMemory() }));
         await ex.stop();
       } else if (pos[1] === 'stats') {
