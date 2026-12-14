@@ -134,6 +134,10 @@ BEGIN
     PERFORM agentsql.raise('AS101', format('no connection %s', p_name));
   END IF;
   DELETE FROM agentsql.connections x WHERE x.tenant_id = c.tenant_id AND x.name = p_name;   -- the guard checks who may
+  -- its own views go with it
+  DELETE FROM agentsql.app_state s WHERE s.tenant_id = c.tenant_id
+     AND s.app IN (SELECT a.name FROM agentsql.apps a WHERE a.tenant_id = c.tenant_id AND a.kind = 'vendor' AND a.connection = p_name);
+  DELETE FROM agentsql.apps a WHERE a.tenant_id = c.tenant_id AND a.kind = 'vendor' AND a.connection = p_name;
   UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = c.tenant_id AND t.name = ANY (c.tools) AND t.kind = 'mcp' AND t.is_current;
   RETURN true;
 END $$;

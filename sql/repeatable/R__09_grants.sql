@@ -137,6 +137,9 @@ BEGIN
     own := agentsql.object_owner(p_tenant, p_kind, p_name);
     IF own IS NOT NULL AND own <> 'PUBLIC' AND own = ANY (who) THEN RETURN true; END IF;
   END IF;
+  -- an agent owns the app it made, and the person it was made for may see it and delete it; changing it (ALTER) stays
+  -- with its owner, since a shared app's code decides what other people's clicks do
+  IF p_kind = 'app' AND p_priv IN ('VIEW', 'DROP') AND agentsql.app_made_for(p_tenant, p_name) = p_principal THEN RETURN true; END IF;
   RETURN EXISTS (
     SELECT 1 FROM agentsql.grants g
     WHERE g.tenant_id = p_tenant AND g.grantee = ANY (who) AND g.object_kind = p_kind AND g.object_name IN (p_name, '*')
@@ -146,6 +149,12 @@ BEGIN
            OR (p_priv LIKE 'CREATE TOOL:%' AND p_priv NOT IN ('CREATE TOOL:sql', 'CREATE TOOL:function') AND g.privilege = 'CREATE TOOL'))
       AND (NOT p_grant_option OR g.grant_option));
 END $$;
+
+-- Who an app was made for: the person whose run made its newest version (NULL for a vendor app or one a person made).
+CREATE OR REPLACE FUNCTION agentsql.app_made_for(p_tenant text, p_name text) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT r.invoker FROM agentsql.apps a JOIN agentsql.runs r ON r.run_id = a.made_in_run AND r.tenant_id = a.tenant_id
+   WHERE a.tenant_id = p_tenant AND a.name = p_name ORDER BY a.version DESC LIMIT 1
+$$;
 
 CREATE OR REPLACE FUNCTION agentsql.is_admin(p_tenant text, p_principal text) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT agentsql.has_privilege(p_tenant, p_principal, 'tenant', '*', 'ADMIN')
