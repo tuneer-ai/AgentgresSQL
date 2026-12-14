@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
+import { iglooTheme } from './host-styles';
 import { APP_SANDBOX, appDocument } from '@lib/app-sandbox';
 import { KIT_PLACEHOLDER } from '@lib/app-kit-placeholder';
 import { api } from '../api';
@@ -58,7 +59,7 @@ export function AppFrame({ name, version, input, result, fill, preview, bare, on
     const bridge = new AppBridge(null, { name: 'Igloo', version: '1.0.0' }, {
       openLinks: {}, downloadFile: {}, serverTools: {}, serverResources: {}, logging: {},
       message: { text: {} }, updateModelContext: { text: {}, structuredContent: {} },
-    }, { hostContext: { theme, displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], platform: 'web',
+    }, { hostContext: { theme, ...iglooTheme(), displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], platform: 'web',
       locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, userAgent: 'Igloo',
       containerDimensions: { width: iframe.clientWidth, maxHeight: fill ? innerHeight : 2000 } } });
     bridge.oncalltool = async (p) => {
@@ -115,7 +116,7 @@ export function AppFrame({ name, version, input, result, fill, preview, bare, on
     return () => { bridgeRef.current = null; void bridge.close(); };
   }, [doc]);
 
-  useEffect(() => { bridgeRef.current?.setHostContext({ theme, displayMode: mode }); }, [theme, mode]);
+  useEffect(() => { bridgeRef.current?.setHostContext({ theme, ...iglooTheme(), displayMode: mode }); }, [theme, mode]);
   // point to edit (generated apps): the kit outlines parts while picking and names the one clicked
   useEffect(() => { frame.current?.contentWindow?.postMessage({ igloo: 'pick', on: !!picking }, '*'); }, [picking, doc]);
   useEffect(() => {

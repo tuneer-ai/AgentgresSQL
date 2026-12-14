@@ -81,7 +81,7 @@ A generated app is an app like any other:
 - **The main list.** Ordered by what needs you, without boxes. Each row's second line says what matters about it. Values can be edited in place, and you can select rows to act on them together or ask Pingu about them; the answer appears on the page.
 - **Everything else:** boards, tables, sheets, dialogs, a ⌘K command bar, toasts and charts. Motion is gentle and is turned off for people who ask for reduced motion.
 
-The type is Instrument Serif for the brief and Inter Tight for everything else, and the theme follows Igloo's light or dark mode. The full API and the quality bar Pingu builds to are in `examples/skills/build-ui/SKILL.md`.
+An app looks like Igloo: Igloo sends its colours and fonts in the MCP Apps standard theme variables (`hostContext.styles`), and the kit takes every colour from them, in light and dark. Vendor views that follow the standard match Igloo too. The full API and the quality bar Pingu builds to are in `examples/skills/build-ui/SKILL.md`.
 
 **Words written from data.** Apps have no model of their own. A `Brief`, or a question about selected rows, is a run of the tenant's `app_writer` agent as the person:
 

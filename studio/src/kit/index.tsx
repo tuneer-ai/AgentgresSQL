@@ -5,7 +5,7 @@ import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { createRoot } from 'react-dom/client';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { App as Bridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
+import { App as Bridge, PostMessageTransport, applyHostStyleVariables, type McpUiHostContext } from '@modelcontextprotocol/ext-apps';
 import * as Lucide from './icons';
 import { ChartView } from '../visual/Chart';
 import { toChart } from '@lib/visual-spec';
@@ -28,14 +28,20 @@ const pickPath = (v: any, path?: string) => (!path ? v : path.split('.').reduce(
 function mount(App: () => ReactNode) {
   const bridge = new Bridge({ name: 'igloo-app', version: '1.0.0' }, {});
   const root = createRoot(document.getElementById('root')!);
-  const render = (h: Host) => { document.documentElement.dataset.theme = h.theme; root.render(<HostContext.Provider value={h}><Toasts><App /></Toasts></HostContext.Provider>); };
   let host: Host = { bridge, theme: 'dark', mode: 'inline' };
-  bridge.onhostcontextchanged = (c) => { host = { ...host, theme: c.theme === 'light' ? 'light' : c.theme === 'dark' ? 'dark' : host.theme, mode: c.displayMode ?? host.mode }; render(host); };
+  // the host's theme: light or dark, and its colours and fonts as the standard variables (kit.css reads them)
+  const follow = (c: McpUiHostContext | undefined) => {
+    host = { ...host, theme: c?.theme === 'light' ? 'light' : c?.theme === 'dark' ? 'dark' : host.theme, mode: c?.displayMode ?? host.mode };
+    document.documentElement.dataset.theme = host.theme;
+    if (c?.styles?.variables) applyHostStyleVariables(c.styles.variables);
+    const extra = c?.['igloo/variables'];
+    if (extra && typeof extra === 'object') applyHostStyleVariables(extra as Parameters<typeof applyHostStyleVariables>[0]);
+    root.render(<HostContext.Provider value={host}><Toasts><App /></Toasts></HostContext.Provider>);
+  };
+  bridge.onhostcontextchanged = (c) => follow(c);
   bridge.connect(new PostMessageTransport(window.parent, window.parent)).then(() => {
-    const c = bridge.getHostContext();
-    host = { ...host, theme: c?.theme === 'light' ? 'light' : 'dark', mode: c?.displayMode ?? 'inline' };
     bridge.setupSizeChangedNotifications();
-    render(host);
+    follow(bridge.getHostContext());
   }, (e: Error) => { document.getElementById('root')!.textContent = `This app couldn't reach Igloo: ${e.message}`; });
 }
 
