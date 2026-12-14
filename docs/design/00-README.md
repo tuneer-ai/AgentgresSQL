@@ -31,7 +31,7 @@
 | 17 | `17-builtin-tools-gap-analysis.md` | Built-in tools and skills compared with a general-purpose assistant's: what exists, what's missing, recommended order |
 | 18 | `18-apps.md` | Agentgres Apps (proposal): a meta API and meta UI. Entities, actions (tools bound to entities) and A2UI surfaces that agents build, share through the feed and a registry, with HA, real-time and consumer-app extensions |
 | 19 | `19-context-graph.md` | A context graph over runs, steps, facts, files and the feed: nodes and edges with provenance and validity, traversal in SQL, context for runs, decision traces, Studio view, phased plan |
-| 20 | `20-generative-ui-and-mcp-apps.md` | Vendor UIs in the chat (MCP Apps) and screens Pingu builds over connected tools (generative UI), both governed: every call from a UI is a run as the viewer. Foundations, catalog and sandbox, bridge handlers, surface additions, phases, tests, open decisions |
+| 20 | `20-generative-ui-and-mcp-apps.md` | Apps from a sentence: pick connections, describe the app, and Pingu generates a modern app (React on Igloo's UI kit) that runs as a sandboxed MCP App, like vendor UIs (MCP Apps); every call from a UI is a governed run as the viewer. Quality bar, architecture, manifest, quality loop, phases, tests, open decisions |
 
 `AgentSQL-design-packet-combined.md` contains all documents in one file.
 
