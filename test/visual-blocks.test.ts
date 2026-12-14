@@ -1,0 +1,74 @@
+/** Visual blocks in answers (studio/src/visual/spec.ts): what a model writes in ```chart, ```dashboard and ```whiteboard is read, checked and normalized. */
+import { describe, expect, it } from 'vitest';
+import { chartCsv, fmt, isVisualLang, niceTicks, parseVisual, readJson } from '../studio/src/visual/spec.js';
+
+describe('visual blocks', () => {
+  it('knows which fences are drawn', () => {
+    expect(['chart', 'dashboard', 'whiteboard', 'mermaid'].every(isVisualLang)).toBe(true);
+    expect(isVisualLang('json')).toBe(false);
+    expect(isVisualLang(undefined)).toBe(false);
+  });
+
+  it('reads a chart from labels and series', () => {
+    const r = parseVisual('chart', '{"type": "bar", "title": "Revenue", "labels": ["Q1", "Q2"], "series": {"2025": [1, 2], "2026": [3, "4"]}, "unit": "$"}');
+    expect(r.ok && r.value).toMatchObject({ type: 'bar', title: 'Revenue', labels: ['Q1', 'Q2'], unit: '$',
+      series: [{ name: '2025', values: [1, 2] }, { name: '2026', values: [3, 4] }] });
+  });
+
+  it('reads a chart from rows, finding x and the number columns', () => {
+    const r = parseVisual('chart', JSON.stringify({ type: 'line', data: [{ day: 'Mon', api: 120, db: 40 }, { day: 'Tue', api: 130, db: null }] }));
+    expect(r.ok && r.value).toMatchObject({ labels: ['Mon', 'Tue'], series: [{ name: 'api', values: [120, 130] }, { name: 'db', values: [40, null] }] });
+  });
+
+  it('accepts a list of series and a bare list of values', () => {
+    const a = parseVisual('chart', '{"type": "area", "labels": ["a", "b"], "series": [{"name": "x", "values": [1, 2]}]}');
+    expect(a.ok && a.value.series).toEqual([{ name: 'x', values: [1, 2] }]);
+    const b = parseVisual('chart', '{"type": "pie", "labels": ["a", "b"], "series": [3, 4]}');
+    expect(b.ok && b.value.series[0].values).toEqual([3, 4]);
+  });
+
+  it('tolerates trailing commas and comments, and says when JSON is unfinished', () => {
+    expect(parseVisual('chart', '{\n// revenue\n"labels": ["a"], "series": {"x": [1],},\n}').ok).toBe(true);
+    const r = readJson('{"type": "bar", "labels": ["a"');
+    expect(r).toMatchObject({ ok: false, incomplete: true });
+  });
+
+  it('says what is wrong with a chart it cannot draw', () => {
+    const bad = (s: string) => { const r = parseVisual('chart', s); return r.ok ? '' : r.error; };
+    expect(bad('{"type": "radar", "series": [1]}')).toMatch(/type is one of/);
+    expect(bad('{"type": "bar", "labels": ["a"]}')).toMatch(/series/);
+    expect(bad('{"type": "bar", "series": {"x": ["n/a"]}}')).toMatch(/no numbers/);
+    expect(bad('{"type": "scatter", "labels": ["a", "b"], "series": [1, 2]}')).toMatch(/numeric x/);
+    expect(bad(JSON.stringify({ series: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`s${i}`, [1]])) }))).toMatch(/at most 8 series/);
+  });
+
+  it('reads a dashboard of cards, charts and tables', () => {
+    const r = parseVisual('dashboard', JSON.stringify({ title: 'Ops', cards: [{ label: 'Runs', value: 12480, note: '+8%' }, ['Failures', '1.2%']],
+      charts: [{ type: 'donut', labels: ['a', 'b'], series: [1, 2] }], tables: [{ title: 'Top', rows: [{ agent: 'pingu', runs: 3 }] }] }));
+    expect(r.ok && r.value).toMatchObject({ title: 'Ops', cards: [{ label: 'Runs', value: '12480', note: '+8%' }, { label: 'Failures', value: '1.2%' }],
+      charts: [{ type: 'donut' }], tables: [{ title: 'Top', columns: ['agent', 'runs'] }] });
+    const bad = parseVisual('dashboard', JSON.stringify({ charts: [{ type: 'bar' }] }));
+    expect(!bad.ok && bad.error).toMatch(/^chart 1: /);
+  });
+
+  it('reads a whiteboard as columns of notes, a Mermaid diagram, or Excalidraw elements', () => {
+    expect(parseVisual('whiteboard', '{"title": "Retro", "columns": {"Went well": ["a", "b"], "Ideas": "c"}}')).toEqual({ ok: true,
+      value: { kind: 'columns', title: 'Retro', columns: [['Went well', ['a', 'b']], ['Ideas', ['c']]] } });
+    expect(parseVisual('whiteboard', '{"mermaid": "flowchart LR\\n A --> B"}')).toMatchObject({ ok: true, value: { kind: 'mermaid', mermaid: 'flowchart LR\n A --> B' } });
+    expect(parseVisual('whiteboard', 'flowchart LR\n  A --> B')).toMatchObject({ ok: true, value: { kind: 'mermaid' } });
+    expect(parseVisual('whiteboard', '{"elements": [{"type": "rectangle", "x": 0, "y": 0}]}')).toMatchObject({ ok: true, value: { kind: 'elements' } });
+    expect(parseVisual('whiteboard', '{"title": "x"}').ok).toBe(false);
+  });
+
+  it('makes tidy axes and readable numbers', () => {
+    expect(niceTicks(0, 2.4e6)).toEqual([0, 500000, 1000000, 1500000, 2000000, 2500000]);
+    expect(niceTicks(23, 161)[0]).toBeLessThanOrEqual(23);
+    expect(niceTicks(5, 5).length).toBeGreaterThan(1);
+    expect([fmt(1.5e6, '$'), fmt(-2500, '$'), fmt(12480), fmt(0.125, '%'), fmt(120, ' ms'), fmt(null)]).toEqual(['$1.5M', '-$2500', '12.5K', '0.13%', '120 ms', '—']);
+  });
+
+  it('exports a chart as CSV', () => {
+    const r = parseVisual('chart', '{"labels": ["a, b", "c"], "series": {"x": [1, null]}, "x_label": "item"}');
+    expect(r.ok && chartCsv(r.value)).toBe('item,x\n"a, b",1\nc,');
+  });
+});

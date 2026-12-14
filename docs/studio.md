@@ -104,6 +104,26 @@ Press **⌘K** (Ctrl+K) anywhere to jump to an agent, tool, skill, policy, run o
 
 Text from agents and people is rendered as Markdown: answers in chat and the feed, run output, thoughts, questions, replies, agent instructions and skill files (with a Source view). Code is highlighted wherever it appears: code blocks in answers, SQL, JSON, Python, JavaScript and other files in tool arguments and results (by file name, field or content), learned plans (Gherkin), and the code inputs in the SQL console and the tool, policy, eval and model forms.
 
+### Charts, diagrams and whiteboards in answers
+
+An answer can draw what it explains. Four fenced blocks are rendered in place, in the chat, the feed and Markdown files; Pingu's instructions tell it when to use them (only with real numbers, and a file when one is asked for):
+
+| Block | What it shows | Spec |
+|---|---|---|
+| ` ```chart ` | Bar, stacked, horizontal bar, line, area, scatter, pie or donut, with a hover tooltip, a legend that hides series, a table view and CSV/SVG download | JSON: `{"type", "title", "labels": [...], "series": {"name": [numbers]}, "unit"}`, or `"data": [rows]` with `"x"` and `"y"` |
+| ` ```dashboard ` | Headline cards, a grid of charts and tables | JSON: `{"title", "cards": [{"label", "value", "note"}], "charts": [...], "tables": [{"title", "rows"}]}` |
+| ` ```mermaid ` | Architectures (`architecture-beta`, flowcharts with subgraphs), flows, sequences, data models, timelines; SVG download, the source, and **Whiteboard** to open it as editable shapes | Mermaid |
+| ` ```whiteboard ` | An editable Excalidraw board: drag, draw, add notes, full screen, PNG/SVG export. **Save** attaches it to the conversation as `uploads/<name>.excalidraw`, so the agent reads your edits next turn; `.excalidraw` files open as boards in the file panel | JSON: `{"title", "columns": {"Column": ["note", ...]}}`, `{"mermaid": "..."}` or `{"elements": [Excalidraw elements]}`; or plain Mermaid |
+
+```chart
+{"type": "line", "title": "p95 latency", "unit": " ms", "data": [{"day": "Mon", "api": 120, "db": 40}, {"day": "Tue", "api": 135, "db": 42}], "x": "day"}
+```
+
+- Charts use one value axis (never two scales), up to eight series in a fixed, colour-blind-checked palette stepped separately for light and dark; a pie or donut with more than eight slices folds the smallest into Other. Text is never coloured by series: each series' identity is its swatch.
+- While an answer streams, a block waits ("Drawing…") until it is complete. A finished block that can't be drawn says why and shows its source.
+- Nothing runs from a block: charts and dashboards are drawn by Studio, Mermaid runs in strict mode (no scripts or HTML labels), and Excalidraw and Mermaid are loaded only when a block needs them. Excalidraw's fonts ship with Studio, so whiteboards work offline and in the desktop app (Chinese, Japanese and Korean text falls back to system fonts).
+- The file-making route stays: `filekit.save_chart`, `save_dashboard`, `save_diagram` and `save_board` in `run_python` make files to download or share.
+
 ## Moving agents between databases
 
 Export an agent from one Agentgres database and import it into another, such as from development to production. An export takes everything the agent needs:

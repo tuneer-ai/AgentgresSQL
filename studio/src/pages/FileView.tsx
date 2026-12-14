@@ -1,10 +1,14 @@
 import { readDocx, readPptx, readXlsx, type DocBlock, type Slide } from '../office';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Braces, ChevronDown, ChevronRight, FileArchive, FileCode2, FileText, Globe, Image as ImageIcon, Table2, Workflow } from 'lucide-react';
 import { CodeBlock, Markdown, langOfPath } from '../rich';
+import { renderMermaid } from '../visual/mermaid';
+import { toWhiteboard } from '../visual/spec';
+
+const WhiteboardView = lazy(() => import('../visual/Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
 /** What a file is, from its name (and, for images saved as text, its content). */
-export type FileKind = 'markdown' | 'html' | 'svg' | 'csv' | 'tsv' | 'json' | 'jsonl' | 'mermaid' | 'image' | 'pdf' | 'binary' | 'code' | 'text';
+export type FileKind = 'markdown' | 'html' | 'svg' | 'csv' | 'tsv' | 'json' | 'jsonl' | 'mermaid' | 'whiteboard' | 'image' | 'pdf' | 'binary' | 'code' | 'text';
 const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico'];
 
 export function fileKind(path: string, content = '', encoding?: string): FileKind {
@@ -19,6 +23,7 @@ export function fileKind(path: string, content = '', encoding?: string): FileKin
   if (ext === 'json' || ext === 'geojson') return 'json';
   if (ext === 'jsonl' || ext === 'ndjson') return 'jsonl';
   if (ext === 'mmd' || ext === 'mermaid') return 'mermaid';
+  if (ext === 'excalidraw') return 'whiteboard';
   if (IMG_EXT.includes(ext) || /^data:image\//.test(content.slice(0, 20))) return 'image';
   return langOfPath(path) && langOfPath(path) !== 'plaintext' ? 'code' : 'text';
 }
@@ -28,12 +33,12 @@ export const hasPreview = (k: FileKind) => !['code', 'text', 'binary'].includes(
 export const isBinaryKind = (k: FileKind, encoding?: string) => k === 'pdf' || k === 'binary' || encoding === 'base64';
 
 export function FileIcon({ kind, size = 18 }: { kind: FileKind; size?: number }) {
-  const I = { markdown: FileText, html: Globe, svg: ImageIcon, image: ImageIcon, pdf: FileText, binary: FileArchive, csv: Table2, tsv: Table2, json: Braces, jsonl: Braces, mermaid: Workflow, code: FileCode2, text: FileText }[kind];
+  const I = { markdown: FileText, html: Globe, svg: ImageIcon, image: ImageIcon, pdf: FileText, binary: FileArchive, csv: Table2, tsv: Table2, json: Braces, jsonl: Braces, mermaid: Workflow, whiteboard: Workflow, code: FileCode2, text: FileText }[kind];
   return <I size={size} />;
 }
 
 export const MIME: Record<FileKind, string> = { markdown: 'text/markdown', html: 'text/html', svg: 'image/svg+xml', csv: 'text/csv', tsv: 'text/tab-separated-values',
-  json: 'application/json', jsonl: 'application/x-ndjson', mermaid: 'text/plain', image: 'application/octet-stream', pdf: 'application/pdf',
+  json: 'application/json', jsonl: 'application/x-ndjson', mermaid: 'text/plain', whiteboard: 'application/json', image: 'application/octet-stream', pdf: 'application/pdf',
   binary: 'application/octet-stream', code: 'text/plain', text: 'text/plain' };
 
 /** MIME types of binary files by extension, for downloads and previews. */
@@ -67,6 +72,7 @@ export function FilePreview({ path, content, encoding, bytes }: { path: string; 
     case 'json': return <JsonPreview text={content} path={path} />;
     case 'jsonl': return <JsonlPreview text={content} path={path} />;
     case 'mermaid': return <MermaidPreview code={content} path={path} />;
+    case 'whiteboard': return <BoardPreview content={content} path={path} />;
     default: return <Source path={path} content={content} />;
   }
 }
@@ -260,8 +266,13 @@ function JsonLeaf({ v }: { v: unknown }) {
 }
 
 /* ------------------------------------------------------------------ Mermaid (loaded only when a diagram is opened) */
-let mermaidLoad: Promise<any> | null = null;
-let mermaidTheme = '';
+/* An .excalidraw file (a whiteboard saved from the chat, or one an agent wrote): editable, like in the chat */
+function BoardPreview({ content, path }: { content: string; path: string }) {
+  const board = useMemo(() => { try { const r = toWhiteboard({ ...JSON.parse(content), title: path.split('/').pop() }, content); return r.ok ? r.value : null; } catch { return null; } }, [content, path]);
+  if (!board) return <><Note>This isn't a whiteboard Excalidraw can open.</Note><Source path={path} content={content} /></>;
+  return <Suspense fallback={<span className="muted small">Loading the whiteboard…</span>}><WhiteboardView board={board} /></Suspense>;
+}
+
 function MermaidPreview({ code, path }: { code: string; path: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState('');
@@ -269,9 +280,7 @@ function MermaidPreview({ code, path }: { code: string; path: string }) {
   useEffect(() => {
     let live = true;
     setErr('');
-    (mermaidLoad ??= import('mermaid').then((m) => m.default)).then(async (mermaid) => {
-      if (mermaidTheme !== theme) { mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme, fontFamily: 'Cantarell, sans-serif' }); mermaidTheme = theme; }
-      const { svg } = await mermaid.render(`mmd-${Math.random().toString(36).slice(2)}`, code);
+    renderMermaid(code, theme === 'default' ? 'light' : 'dark').then((svg) => {
       if (live && ref.current) ref.current.innerHTML = svg;
     }).catch((e: unknown) => { if (live) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
     return () => { live = false; };

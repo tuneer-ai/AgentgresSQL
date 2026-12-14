@@ -6,6 +6,7 @@ import { nativeSql } from '@lib/native-sql';
 import { RunActivity, RunSurfaces } from './Activity';
 import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind, resultFiles } from './FileView';
 import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
+import { VisualContext } from '../visual/Visual';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -297,7 +298,7 @@ export function Thread({ id }: { id: string }) {
   return <div className={`chat ${file ? 'with-panel' : ''}`}>
    <div className="chat-col">
     <div className="chat-scroll">
-      <div className="chat-inner">
+      <VisualContext.Provider value={{ threadId: id }}><div className="chat-inner">
         <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span>{agentName && <a className="muted small" href={href(`agents/${agentName}`)}><AgentAvatar name={agentName} size={16} />{agentName}</a>}</div>
         {messages.map((m, i) => <div key={m.seq}>
           {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead agent={agentName} state="done" animate={seenLive.current.has(m.run_id)} />}
@@ -310,7 +311,7 @@ export function Thread({ id }: { id: string }) {
         {live.map((r) => <div key={r}>
           {agentName && <TurnHead agent={agentName} state={mascotState(r)} />}
           <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} nested={nested} />
-          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><Markdown className="text answer cursor" text={stream[r]} /></div>}
+          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><VisualContext.Provider value={{ threadId: id, live: true }}><Markdown className="text answer cursor" text={stream[r]} /></VisualContext.Provider></div>}
         </div>)}
         {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !question && <div>
           <TurnHead agent={agentName} state="thinking" /><RunActivity runId="" running />
@@ -319,7 +320,7 @@ export function Thread({ id }: { id: string }) {
         {question && <QuestionCard q={question} onAnswer={(t) => { setMsg(''); setJustAnswered(`${question.run_id}|${question.question}`);
           void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
         <div ref={end} />
-      </div>
+      </div></VisualContext.Provider>
     </div>
     <div className="chat-foot">
       {search?.has_search && !search.reachable && <div className="composer-note" role="status">
@@ -411,7 +412,7 @@ function RunFiles({ runId, answer, onOpen, open }: { runId: string; answer: stri
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 const FILE_KIND_LABEL: Record<string, string> = { markdown: 'Markdown', html: 'HTML page', svg: 'SVG image', image: 'Image', pdf: 'PDF', binary: 'File', csv: 'CSV table', tsv: 'TSV table',
-  json: 'JSON', jsonl: 'JSON lines', mermaid: 'Mermaid diagram', code: 'Code', text: 'Text' };
+  json: 'JSON', jsonl: 'JSON lines', mermaid: 'Mermaid diagram', whiteboard: 'Whiteboard', code: 'Code', text: 'Text' };
 
 const VIDEO_EXT = /\.(mp4|webm|mov|m4v|ogv)$/i;
 /** A large binary file in the file store: fetched for its preview when it's small enough to show, else a card. */

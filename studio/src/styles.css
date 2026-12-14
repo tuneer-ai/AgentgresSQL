@@ -890,3 +890,48 @@ button.ai-head:hover { background: var(--hover); }
 /* the login card: Igloo's icon beside its name */
 .login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .login-brand h2 { margin: 0; }
+
+/* ------------------------------------------------------------------ visual blocks in answers (studio/src/visual) */
+.viz { margin: 12px 0; border: 1px solid var(--border); border-radius: var(--r); background: var(--panel); padding: 14px 16px; position: relative; }
+.viz-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.viz-titles { min-width: 0; }
+.viz-title { font-weight: 600; font-size: 14px; color: var(--text); }
+.viz-title.big { font-size: 18px; }
+.viz-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.viz-tools { display: flex; gap: 2px; flex: none; }
+.viz-tools .icon-btn { display: inline-flex; align-items: center; gap: 4px; }
+.viz-ext { font-size: 11px; color: var(--muted); }
+.viz-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 6px; }
+.viz-key { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); background: none; border: 0; padding: 2px 0; cursor: pointer; }
+.viz-key.off { color: var(--faint); text-decoration: line-through; }
+.viz-key.off .viz-swatch { opacity: .3; }
+.viz-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; display: inline-block; }
+.viz-plot { position: relative; width: 100%; }
+.viz-plot svg { display: block; overflow: visible; }
+.viz-tip { position: absolute; pointer-events: none; z-index: 5; min-width: 140px; background: var(--raise); border: 1px solid var(--border-2); border-radius: 8px; padding: 8px 10px; box-shadow: var(--shadow-md); font-size: 12px; }
+.viz-tip-t { color: var(--muted); margin-bottom: 4px; }
+.viz-tip-r { display: flex; align-items: center; gap: 6px; color: var(--text-2); }
+.viz-tip-n { flex: 1; }
+.viz-tip-r b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.viz-table { max-height: 360px; overflow: auto; }
+.viz-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.viz-chart.compact { margin: 0; border: 0; padding: 0; background: none; }
+.viz-dash .viz-text { color: var(--text-2); margin: 0 0 12px; }
+.viz-cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 12px; }
+.viz-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
+.viz-card-l { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.viz-card-v { font-size: 22px; font-weight: 650; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.viz-card-n { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.viz-card-n.up { color: var(--good); } .viz-card-n.down { color: var(--bad); }
+.viz-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); margin-bottom: 12px; }
+.viz-panel { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; min-width: 0; }
+.viz-grid .viz-panel { margin-bottom: 0; }
+.viz-svg { display: flex; justify-content: center; overflow: auto; }
+.viz-svg svg { max-width: 100%; height: auto; }
+.viz-error { border-color: var(--warn-line); }
+.viz-error > .small { color: var(--warn); margin-bottom: 8px; }
+.viz-wait-box { padding: 18px 16px; }
+.viz-board .viz-canvas { height: 440px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
+.viz-board.full { position: fixed; inset: 0; z-index: 100; margin: 0; border-radius: 0; display: flex; flex-direction: column; }
+.viz-board.full .viz-canvas { flex: 1; height: auto; }
+.viz-wait { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--muted); font-size: 13px; }
