@@ -4,7 +4,7 @@
 // for two or more series (click to hide one), a table view and CSV/SVG downloads.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, Table2, BarChart3 } from 'lucide-react';
-import { chartCsv, fmt, niceTicks, type Chart, type Dashboard } from './spec';
+import { chartCsv, fmt, niceTicks, type Chart, type Dashboard } from '@lib/visual-spec';
 
 const SERIES = {
   light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],

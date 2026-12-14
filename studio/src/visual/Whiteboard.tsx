@@ -6,7 +6,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Download, Maximize2, Minimize2, Save } from 'lucide-react';
 import { api } from '../api';
 import { useMode, download, fileName } from './Chart';
-import type { Whiteboard } from './spec';
+import type { Whiteboard } from '@lib/visual-spec';
 
 // fonts are served with Studio (vite.config.ts copies them into the build and serves them in development),
 // so whiteboards work offline and in the desktop app
@@ -28,9 +28,21 @@ async function seed(b: Whiteboard): Promise<{ elements: any[]; files?: any }> {
     return { elements: full ? ex.restoreElements(b.elements as any, null) : ex.convertToExcalidrawElements(b.elements as any, { regenerateIds: false }), files: b.files };
   }
   if (b.kind === 'mermaid') {
+    // shapes you can move, for the kinds the converter knows (flowcharts, sequences, classes, ER, states)
     const { parseMermaidToExcalidraw } = await import('@excalidraw/mermaid-to-excalidraw');
-    const { elements, files } = await parseMermaidToExcalidraw(b.mermaid, { themeVariables: { fontSize: '16px' } } as any);
-    return { elements: ex.convertToExcalidrawElements(elements as any, { regenerateIds: true }), files };
+    const r = await parseMermaidToExcalidraw(b.mermaid, { themeVariables: { fontSize: '16px' } } as any).catch(() => null);
+    const asImage = !r || !r.elements.length || (r.elements.length === 1 && r.elements[0].type === 'image');
+    if (!asImage) return { elements: ex.convertToExcalidrawElements(r!.elements as any, { regenerateIds: true }), files: r!.files };
+    // anything else (architecture, C4, timelines, or a flowchart it can't take apart) goes on the board as a picture
+    // of the diagram, drawn by Studio's Mermaid: the converter's own picture is HTML inside SVG, which browsers
+    // refuse to load as an image when a label has a line break
+    const { renderMermaid, svgDataUrl } = await import('./mermaid');
+    const img = svgDataUrl(await renderMermaid(b.mermaid, 'light'));
+    const id = `mermaid-${Date.now().toString(36)}`;
+    return {
+      elements: ex.convertToExcalidrawElements([{ type: 'image', x: 0, y: 0, width: img.width, height: img.height, fileId: id, status: 'saved' } as any]),
+      files: { [id]: { id, mimeType: 'image/svg+xml', dataURL: img.dataURL, created: Date.now() } },
+    };
   }
   // sticky notes in columns: a heading per column, notes stacked under it
   const W = 220; const H = 96; const GAP = 20; const sk: any[] = [];

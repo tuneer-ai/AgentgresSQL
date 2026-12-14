@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
@@ -311,7 +311,7 @@ export function Thread({ id }: { id: string }) {
         {live.map((r) => <div key={r}>
           {agentName && <TurnHead agent={agentName} state={mascotState(r)} />}
           <RunActivity runId={r} live={byRun[r]} thinking={think[r]} running={!stream[r]} nested={nested} />
-          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><VisualContext.Provider value={{ threadId: id, live: true }}><Markdown className="text answer cursor" text={stream[r]} /></VisualContext.Provider></div>}
+          {stream[r] !== undefined && stream[r] !== '' && <div className="msg agent"><VisualContext.Provider value={{ threadId: id, runId: r, live: true }}><Markdown className="text answer cursor" text={stream[r]} /></VisualContext.Provider></div>}
         </div>)}
         {!live.length && messages[messages.length - 1]?.role === 'user' && agentName && !question && <div>
           <TurnHead agent={agentName} state="thinking" /><RunActivity runId="" running />
@@ -350,6 +350,7 @@ type RunFile = { path: string; content: string; bytes: number; truncated?: boole
 
 function Message({ m, last, onRetry, onOpen, open, onNext }: { m: any; last?: boolean; onRetry: () => void; onOpen: (f: RunFile) => void; open: RunFile | null;
   onNext?: (text: string) => void }) {
+  const visual = useContext(VisualContext);
   if (m.role === 'user') {
     const att = String(m.content ?? '').match(ATTACHED);
     const text = att ? String(m.content).replace(ATTACHED, '') : m.content;
@@ -362,7 +363,7 @@ function Message({ m, last, onRetry, onOpen, open, onNext }: { m: any; last?: bo
   if (m.role === 'system') return <div className="msg system"><div className="text">{m.content}</div></div>;
   return <div className="msg agent">
     {m.meta?.kind === 'question' && <div className="who"><Badge kind="info"><HelpCircle size={11} />question</Badge></div>}
-    <Markdown className="text answer" text={m.content ?? ''} />
+    <VisualContext.Provider value={{ ...visual, runId: m.run_id }}><Markdown className="text answer" text={m.content ?? ''} /></VisualContext.Provider>
     {m.meta?.output && Object.keys(m.meta.output).some((k) => k !== 'answer' && k !== 'next_steps') && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
     {m.run_id && <RunFiles runId={m.run_id} answer={m.content ?? ''} onOpen={onOpen} open={open} />}
     {last && onNext && <NextSteps steps={m.meta?.output?.next_steps} onPick={onNext} />}

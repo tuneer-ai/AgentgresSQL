@@ -24,7 +24,7 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Check, Copy } from 'lucide-react';
 import { VisualBlock } from './visual/Visual';
-import { isVisualLang } from './visual/spec';
+import { isVisualLang } from '@lib/visual-spec';
 
 for (const [name, lang] of Object.entries({ bash, css, diff, gherkin, go, ini, java, javascript, json, markdown, plaintext, python, rust, shell, sql: sqlLang, typescript, xml, yaml })) hljs.registerLanguage(name, lang);
 hljs.registerAliases(['csv', 'tsv', 'text', 'txt'], { languageName: 'plaintext' });

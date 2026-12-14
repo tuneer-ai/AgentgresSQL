@@ -1,4 +1,4 @@
-// Visual blocks in answers: a model writes a fenced block (```chart, ```dashboard, ```whiteboard, ```mermaid) and the
+// Visual blocks in answers (drawn by Studio, studio/src/visual; checked by the executor, src/visual-check.ts): a model writes a fenced block (```chart, ```dashboard, ```whiteboard, ```mermaid) and the
 // chat draws it in place. This file reads and checks the specs; it has no React, so tests can run it.
 //
 //   ```chart      {"type": "bar", "title": "…", "labels": ["Q1", "Q2"], "series": {"Revenue": [12, 18]}}
@@ -135,6 +135,24 @@ export function toWhiteboard(v: any, raw: string): Parsed<Whiteboard> {
   return { ok: false, error: 'a whiteboard is {columns: {"Column": ["note", …]}}, {mermaid: "flowchart LR …"} or {elements: […]}' };
 }
 
+/**
+ * A block that points to a spec file instead of holding it: {"src": "work/dashboard.json"} (any other keys, such as a
+ * title, override the file's). Agents write the file from the code that computed the numbers, so no number is retyped.
+ */
+export function srcOf(lang: string, code: string): { src: string; extra: Record<string, unknown> } | null {
+  if (lang === 'mermaid' || !/^\s*\{/.test(code)) return null;
+  const j = readJson(code);
+  if (!j.ok || !j.value || typeof j.value !== 'object' || typeof j.value.src !== 'string' || !j.value.src.trim()) return null;
+  const { src, ...extra } = j.value;
+  return { src: src.trim().replace(/^\.\//, ''), extra };
+}
+
+/** The workspace file a src names: by its path, or under outputs/ or work/, or by its name. */
+export function findSrc<T extends { path: string }>(files: T[], src: string): T | undefined {
+  return files.find((f) => f.path === src) ?? files.find((f) => f.path === `outputs/${src}` || f.path === `work/${src}`)
+    ?? files.find((f) => f.path.endsWith(`/${src}`));
+}
+
 /** Read a visual block. Whiteboards may also be plain Mermaid text. */
 export function parseVisual(lang: 'chart', src: string): Parsed<Chart>;
 export function parseVisual(lang: 'dashboard', src: string): Parsed<Dashboard>;
@@ -175,4 +193,24 @@ export function chartCsv(c: Chart): string {
   const q = (s: unknown) => { const t = s === null || s === undefined ? '' : String(s); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   return [[c.x_label ?? 'label', ...c.series.map((s) => s.name)].map(q).join(','),
     ...c.labels.map((l, i) => [l, ...c.series.map((s) => s.values[i])].map(q).join(','))].join('\n');
+}
+
+// ---------------------------------------------------------------- Mermaid repairs
+const SEQ_ARROW = /(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)/;
+/**
+ * Fix what models often get wrong in Mermaid without changing the diagram: in a sequence diagram a ";" ends a
+ * statement, so one inside a message or note ("Persist plan; state = PLANNED") breaks the parse. It is written as
+ * Mermaid's code for it (#59;), which shows as ";".
+ */
+export function repairMermaid(code: string): string {
+  const lines = code.split('\n');
+  const head = lines.findIndex((l) => l.trim() && !l.trim().startsWith('%%') && !/^\s*---/.test(l) && !/^\s*[a-zA-Z_]+:\s/.test(l));
+  if (head < 0 || !/^\s*sequenceDiagram\b/.test(lines[head])) return code;
+  return lines.map((l, i) => {
+    if (i <= head) return l;
+    const isMsg = /^\s*note\b/i.test(l) || SEQ_ARROW.test(l.split(':')[0]);
+    const c = l.indexOf(':');
+    if (!isMsg || c < 0) return l;
+    return l.slice(0, c + 1) + l.slice(c + 1).replace(/;/g, '#59;');
+  }).join('\n');
 }

@@ -11,6 +11,7 @@ import { FunctionToolAdapter, type FunctionAdapterOptions } from './functions.js
 import { ConnectionWorker, connectionResolver } from './connections.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 import { EntityToolAdapter } from './apps.js';
+import { answerTextOf, checkVisuals } from './visual-check.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -1202,6 +1203,19 @@ export class Executor {
     return true;
   }
 
+  /** A file in the run's workspace (its conversation's, or its own), by path, under outputs/ or work/, or by name. */
+  private async workspaceFile(run: RunRow, src: string): Promise<string | undefined> {
+    try {
+      if (!(await this.db.query(`SELECT to_regclass('workspace.files') IS NOT NULL AS ok`)).rows[0].ok) return undefined;
+      const r = await this.db.query(`SELECT f.content FROM workspace.files f WHERE f.tenant_id = $1
+          AND f.root_run_id::text IN ($2, $3) AND (f.path = $4 OR f.path = 'outputs/' || $4 OR f.path = 'work/' || $4 OR f.path LIKE '%/' || $4)
+          AND coalesce(to_jsonb(f)->>'encoding', 'utf8') <> 'base64'
+        ORDER BY (f.path = $4) DESC, f.updated_at DESC LIMIT 1`,
+        [run.tenant_id, String((run as any).thread_id ?? (run as any).root_run_id ?? run.run_id), String((run as any).root_run_id ?? run.run_id), src.replace(/^\.\//, '')]);
+      return r.rows[0]?.content;
+    } catch { return undefined; }
+  }
+
   /**
    * Agent option checks: test-like checks on a proposed final answer, run before any model review.
    * Each check is SQL (a boolean expression over :output and :input, run read-only) or JavaScript in
@@ -1211,8 +1225,18 @@ export class Executor {
   private async runChecks(ctx: RunContext, output: unknown): Promise<'pass' | 'revise' | 'stop'> {
     const o = ctx.agent.options ?? {};
     const checks: any[] = Array.isArray(o.checks) ? o.checks : [];
-    if (!checks.length) return 'pass';
     const results: { name: string; ok: boolean; message?: string }[] = [];
+    // visual blocks (charts, dashboards, whiteboards, Mermaid) must draw: one that can't goes back to the agent
+    // with what is wrong (agent option check_visuals: false turns this off)
+    // after max_visual_revisions tries (2) the answer goes through: the chat shows what can't be drawn, with its source
+    const visualTries = ctx.steps.filter((s) => s.kind === 'check' && s.args?.phase === 'checks'
+      && (s.args?.results ?? []).some((r: any) => r.name === 'visual_blocks' && !r.ok)).length;
+    if (o.check_visuals !== false && visualTries < Number(o.max_visual_revisions ?? 2)) {
+      const text = answerTextOf(output);
+      const problems = /```|~~~/.test(text) ? await checkVisuals(text, (src) => this.workspaceFile(ctx.run, src)).catch(() => [] as string[]) : [];
+      if (problems.length) results.push({ name: 'visual_blocks', ok: false, message: `${problems.join('; ')}. Fix the block${problems.length > 1 ? 's' : ''} and answer again` });
+    }
+    if (!checks.length && !results.length) return 'pass';
     for (const c of checks) {
       const name = String(c.name ?? (c.sql ? 'sql_check' : 'code_check'));
       if (c.sql) {

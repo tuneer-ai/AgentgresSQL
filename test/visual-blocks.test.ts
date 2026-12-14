@@ -1,6 +1,6 @@
 /** Visual blocks in answers (studio/src/visual/spec.ts): what a model writes in ```chart, ```dashboard and ```whiteboard is read, checked and normalized. */
 import { describe, expect, it } from 'vitest';
-import { chartCsv, fmt, isVisualLang, niceTicks, parseVisual, readJson } from '../studio/src/visual/spec.js';
+import { chartCsv, fmt, isVisualLang, niceTicks, parseVisual, readJson } from '../src/visual-spec.js';
 
 describe('visual blocks', () => {
   it('knows which fences are drawn', () => {
@@ -70,5 +70,34 @@ describe('visual blocks', () => {
   it('exports a chart as CSV', () => {
     const r = parseVisual('chart', '{"labels": ["a, b", "c"], "series": {"x": [1, null]}, "x_label": "item"}');
     expect(r.ok && chartCsv(r.value)).toBe('item,x\n"a, b",1\nc,');
+  });
+});
+
+describe('diagrams run top to bottom', () => {
+  it('turns left-to-right flowcharts and their subgraphs, and leaves the rest', async () => {
+    const { topDown } = await import('../studio/src/visual/mermaid.js');
+    expect(topDown('---\ntitle: Ingest\n---\nflowchart LR\n  subgraph A\n    direction LR\n    x --> y\n  end\n  A --> B')).toBe(
+      '---\ntitle: Ingest\n---\nflowchart TB\n  subgraph A\n    direction TB\n    x --> y\n  end\n  A --> B');
+    expect(topDown('graph RL\n  a --> b')).toBe('graph TB\n  a --> b');
+    expect(topDown('flowchart TD\n  a --> b')).toBe('flowchart TD\n  a --> b');
+    expect(topDown('stateDiagram-v2\n  direction LR\n  [*] --> A')).toBe('stateDiagram-v2\n  direction TB\n  [*] --> A');
+    expect(topDown('sequenceDiagram\n  A->>B: hi')).toBe('sequenceDiagram\n  A->>B: hi');
+    expect(topDown('architecture-beta\n  service db(database)[DB]')).toBe('architecture-beta\n  service db(database)[DB]');
+    expect(topDown('%%{init: {}}%%\nflowchart LR\n a-->b')).toBe('%%{init: {}}%%\nflowchart TB\n a-->b');
+  });
+});
+
+describe('blocks that point to a spec file', () => {
+  it('reads {"src": …} and finds the file the run wrote', async () => {
+    const { srcOf, findSrc } = await import('../src/visual-spec.js');
+    expect(srcOf('dashboard', '{"src": "work/dashboard.json"}')).toEqual({ src: 'work/dashboard.json', extra: {} });
+    expect(srcOf('chart', '{"src": "./chart.json", "title": "Slowest"}')).toEqual({ src: 'chart.json', extra: { title: 'Slowest' } });
+    expect(srcOf('chart', '{"type": "bar", "series": [1]}')).toBeNull();
+    expect(srcOf('mermaid', '{"src": "x"}')).toBeNull();
+    const files = [{ path: 'outputs/report.md' }, { path: 'work/dashboard.json' }, { path: 'work/deep/chart.json' }];
+    expect(findSrc(files, 'work/dashboard.json')?.path).toBe('work/dashboard.json');
+    expect(findSrc(files, 'dashboard.json')?.path).toBe('work/dashboard.json');
+    expect(findSrc(files, 'chart.json')?.path).toBe('work/deep/chart.json');
+    expect(findSrc(files, 'missing.json')).toBeUndefined();
   });
 });

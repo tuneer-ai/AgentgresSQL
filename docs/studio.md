@@ -121,6 +121,8 @@ An answer can draw what it explains. Four fenced blocks are rendered in place, i
 
 - Charts use one value axis (never two scales), up to eight series in a fixed, colour-blind-checked palette stepped separately for light and dark; a pie or donut with more than eight slices folds the smallest into Other. Text is never coloured by series: each series' identity is its swatch.
 - While an answer streams, a block waits ("Drawing…") until it is complete. A finished block that can't be drawn says why and shows its source.
+- **Checked before you see it.** The executor reads every block the way the chat will (Mermaid diagrams with Mermaid's own parser) before it accepts an answer: one that can't be drawn goes back to the agent with the error, the line and a hint (agent option `check_visuals`). A `;` inside a sequence-diagram message, which Mermaid reads as the end of a statement, is repaired rather than rejected.
+- **Numbers from code, not retyped.** A chart or dashboard block may point to a spec file the run wrote: `{"src": "work/dashboard.json"}` (made by `filekit.save_dashboard` or `save_chart` with a `.json` path). The chat draws the file; other keys in the block (a title) override its own.
 - Nothing runs from a block: charts and dashboards are drawn by Studio, Mermaid runs in strict mode (no scripts or HTML labels), and Excalidraw and Mermaid are loaded only when a block needs them. Excalidraw's fonts ship with Studio, so whiteboards work offline and in the desktop app (Chinese, Japanese and Korean text falls back to system fonts).
 - The file-making route stays: `filekit.save_chart`, `save_dashboard`, `save_diagram` and `save_board` in `run_python` make files to download or share.
 

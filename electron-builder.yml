@@ -21,6 +21,13 @@ files:
   - package.json
   - "!**/*.map"
   - "!**/*.d.ts"
+  # Mermaid is here only to check diagrams in answers (src/visual-check.ts): Node loads its core build; the browser
+  # builds (Studio bundles its own) are about 77 MB
+  - "!node_modules/mermaid/dist/mermaid.js"
+  - "!node_modules/mermaid/dist/mermaid.min.js"
+  - "!node_modules/mermaid/dist/mermaid.esm*.mjs"
+  - "!node_modules/mermaid/dist/chunks/mermaid.esm/**"
+  - "!node_modules/mermaid/dist/chunks/mermaid.esm.min/**"
 # PGlite, Pyodide and QuickJS load their WebAssembly from disk, and the local embedding model is native code:
 # these can't be read from inside the asar archive.
 asarUnpack:

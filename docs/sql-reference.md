@@ -79,6 +79,7 @@ Views: `agentsql.v_runs`, `agentsql.v_approvals_pending`, `agentsql.v_failures`.
 | `plan_approval`, `plan_approver_role`, `plan_approval_ttl`, `max_plan_revisions` | false, null, 7 days, 3 | Plan waits for sign-off before any action; `'new_only'` skips sign-off for remembered plans. A request that needs no tools gets no plan; tool calls are blocked until a plan is committed |
 | `review_on_error`, `review_every`, `max_progress_reviews` | false, 0, 5 | Mid-run progress reviews (`continue`/`adjust`) |
 | `checks`, `max_revisions` | [], 2 | Output checks: `{name, sql}` (boolean over `:output`, `:input`, read-only) or `{name, code}` (JS with `output`, `input`, `results`) |
+| `check_visuals`, `max_visual_revisions` | true, 2 | The answer's ```` ```chart ````, ```` ```dashboard ````, ```` ```whiteboard ```` and ```` ```mermaid ```` blocks must draw (Mermaid diagrams with Mermaid's own parser): a broken one goes back to the agent as a `visual_blocks` check with the error and a hint. After `max_visual_revisions` tries the answer is accepted anyway (the chat shows what can't be drawn); the run never fails for it |
 | `reviewer_model` | null | Model row used for progress and final reviews |
 | `ask_user` | false | The `ask_user` built-in outside conversation threads (answer with `answer_question`) |
 | `max_repeated_failures` | 3 | Block a tool after this many identical failures in a row; `0` turns it off |
