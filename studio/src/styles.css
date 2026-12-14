@@ -935,3 +935,15 @@ button.ai-head:hover { background: var(--hover); }
 .viz-board.full { position: fixed; inset: 0; z-index: 100; margin: 0; border-radius: 0; display: flex; flex-direction: column; }
 .viz-board.full .viz-canvas { flex: 1; height: auto; }
 .viz-wait { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--muted); font-size: 13px; }
+.viz-diagram { position: relative; }
+.viz-diagram-box { overflow: auto; border-radius: 8px; display: flex; }
+.viz-diagram-box.pan { cursor: grab; border: 1px solid var(--border); }
+.viz-diagram-box.pan:active { cursor: grabbing; }
+.viz-diagram-host { margin: auto; padding: 8px; user-select: none; }
+.viz-zoom { position: absolute; right: 6px; top: 6px; z-index: 3; display: flex; align-items: center; gap: 1px; background: var(--raise); border: 1px solid var(--border); border-radius: 8px; padding: 2px; opacity: .85; }
+.viz-zoom:hover { opacity: 1; }
+.viz-zoom-pct { background: none; border: 0; color: var(--text-2); font-size: 11.5px; min-width: 42px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.viz-hint { font-size: 11px; color: var(--faint); margin-top: 6px; }
+.viz-diagram.full { position: fixed; inset: 0; z-index: 100; background: var(--bg); display: flex; flex-direction: column; padding: 12px; }
+.viz-diagram.full .viz-diagram-box { flex: 1; }
+.viz-diagram.full .viz-zoom { right: 18px; top: 18px; }

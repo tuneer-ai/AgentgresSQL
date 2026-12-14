@@ -2,7 +2,8 @@ import { readDocx, readPptx, readXlsx, type DocBlock, type Slide } from '../offi
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Braces, ChevronDown, ChevronRight, FileArchive, FileCode2, FileText, Globe, Image as ImageIcon, Table2, Workflow } from 'lucide-react';
 import { CodeBlock, Markdown, langOfPath } from '../rich';
-import { renderMermaid } from '../visual/mermaid';
+import { renderMermaid, topDown } from '../visual/mermaid';
+import { DiagramView } from '../visual/Diagram';
 import { toWhiteboard } from '../visual/spec';
 
 const WhiteboardView = lazy(() => import('../visual/Whiteboard').then((m) => ({ default: m.WhiteboardView })));
@@ -274,19 +275,17 @@ function BoardPreview({ content, path }: { content: string; path: string }) {
 }
 
 function MermaidPreview({ code, path }: { code: string; path: string }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const [svg, setSvg] = useState('');
   const [err, setErr] = useState('');
-  const theme = document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
+  const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
   useEffect(() => {
     let live = true;
     setErr('');
-    renderMermaid(code, theme === 'default' ? 'light' : 'dark').then((svg) => {
-      if (live && ref.current) ref.current.innerHTML = svg;
-    }).catch((e: unknown) => { if (live) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
+    renderMermaid(topDown(code), theme).then((s) => { if (live) setSvg(s); }).catch((e: unknown) => { if (live) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
     return () => { live = false; };
   }, [code, theme]);
   if (err) return <><Note>The diagram couldn't be drawn: {err}</Note><Source path={path} content={code} /></>;
-  return <div className="fv-mermaid" ref={ref}><span className="muted small">Drawing the diagram…</span></div>;
+  return svg ? <DiagramView svg={svg} maxHeight={null} /> : <span className="muted small">Drawing the diagram…</span>;
 }
 
 /**

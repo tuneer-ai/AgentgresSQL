@@ -1,10 +1,11 @@
 // A visual block in an answer: ```chart, ```dashboard, ```whiteboard or ```mermaid drawn in place. While the answer
 // is still streaming, an unfinished block waits ("Drawing…"); a finished one that can't be drawn says why and shows
 // its source, so nothing is lost.
-import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import { Code2, Download, PenTool } from 'lucide-react';
 import { ChartView, DashboardView, download, fileName, useMode } from './Chart';
-import { renderMermaid } from './mermaid';
+import { renderMermaid, topDown } from './mermaid';
+import { DiagramView } from './Diagram';
 import { parseVisual, type VisualLang, type Whiteboard } from './spec';
 
 const WhiteboardView = lazy(() => import('./Whiteboard').then((m) => ({ default: m.WhiteboardView })));
@@ -34,7 +35,6 @@ function JsonBlock({ lang, code, threadId, live, fallback }: { lang: Exclude<Vis
 
 function MermaidBlock({ code, threadId, live, fallback }: { code: string; threadId?: string; live?: boolean; fallback: React.ReactNode }) {
   const mode = useMode();
-  const ref = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState('');
   const [err, setErr] = useState('');
   const [source, setSource] = useState(false);
@@ -43,11 +43,9 @@ function MermaidBlock({ code, threadId, live, fallback }: { code: string; thread
   useEffect(() => {
     if (live) return;
     let on = true; setErr('');
-    renderMermaid(code, mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
+    renderMermaid(topDown(code), mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
     return () => { on = false; };
   }, [code, mode, live]);
-  // the SVG comes from Mermaid in strict mode (no scripts or HTML labels); it is set as markup to keep its styles
-  useEffect(() => { if (ref.current && svg) ref.current.innerHTML = svg; }, [svg, source]);
   if (live) return <Wait what="diagram" />;
   if (err) return <Problem what="diagram" error={err} fallback={fallback} />;
   return <div className="viz viz-mermaid">
@@ -59,7 +57,7 @@ function MermaidBlock({ code, threadId, live, fallback }: { code: string; thread
         <button className="icon-btn" title="Open on an editable whiteboard" onClick={() => setBoard(!board)}><PenTool size={14} /><span className="viz-ext">{board ? 'Close board' : 'Whiteboard'}</span></button>
       </div>
     </div>
-    {source ? fallback : <div className="viz-svg" ref={ref}>{!svg && <span className="muted small">Drawing the diagram…</span>}</div>}
-    {board && <Suspense fallback={<Wait what="whiteboard" />}><WhiteboardView board={{ kind: 'mermaid', title, mermaid: code }} threadId={threadId} /></Suspense>}
+    {source ? fallback : svg ? <DiagramView svg={svg} maxHeight={null} /> : <div className="viz-svg"><span className="muted small">Drawing the diagram…</span></div>}
+    {board && <Suspense fallback={<Wait what="whiteboard" />}><WhiteboardView board={{ kind: 'mermaid', title, mermaid: topDown(code) }} threadId={threadId} /></Suspense>}
   </div>;
 }

@@ -72,3 +72,17 @@ describe('visual blocks', () => {
     expect(r.ok && chartCsv(r.value)).toBe('item,x\n"a, b",1\nc,');
   });
 });
+
+describe('diagrams run top to bottom', () => {
+  it('turns left-to-right flowcharts and their subgraphs, and leaves the rest', async () => {
+    const { topDown } = await import('../studio/src/visual/mermaid.js');
+    expect(topDown('---\ntitle: Ingest\n---\nflowchart LR\n  subgraph A\n    direction LR\n    x --> y\n  end\n  A --> B')).toBe(
+      '---\ntitle: Ingest\n---\nflowchart TB\n  subgraph A\n    direction TB\n    x --> y\n  end\n  A --> B');
+    expect(topDown('graph RL\n  a --> b')).toBe('graph TB\n  a --> b');
+    expect(topDown('flowchart TD\n  a --> b')).toBe('flowchart TD\n  a --> b');
+    expect(topDown('stateDiagram-v2\n  direction LR\n  [*] --> A')).toBe('stateDiagram-v2\n  direction TB\n  [*] --> A');
+    expect(topDown('sequenceDiagram\n  A->>B: hi')).toBe('sequenceDiagram\n  A->>B: hi');
+    expect(topDown('architecture-beta\n  service db(database)[DB]')).toBe('architecture-beta\n  service db(database)[DB]');
+    expect(topDown('%%{init: {}}%%\nflowchart LR\n a-->b')).toBe('%%{init: {}}%%\nflowchart TB\n a-->b');
+  });
+});
