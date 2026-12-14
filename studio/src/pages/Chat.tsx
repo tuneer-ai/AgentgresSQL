@@ -7,7 +7,7 @@ import { RunActivity, RunSurfaces } from './Activity';
 import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind, resultFiles } from './FileView';
 import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 import { VisualContext } from '../visual/Visual';
-import { AppHostContext } from '../apps/AppFrame';
+import { AppFrame, AppHostContext } from '../apps/AppFrame';
 import { RunAppViews } from '../apps/AppViews';
 
 const LAST = 'agentsql.studio.agent';
@@ -532,6 +532,14 @@ function MapApprovalCard({ aps, who, onDone }: { aps: any[]; who?: string; onDon
   </div>;
 }
 
+/** The pending call shown in its service's own view (Slack's draft, an Asana task), so the approver sees what it will do.
+ *  It's a preview: nothing the view asks for runs. */
+function PendingCallView({ tool, args }: { tool: string; args: Record<string, unknown> }) {
+  const view = useQuery<{ name: string } | null>('tool_view', { tool }).data;
+  if (!view) return null;
+  return <AppFrame name={view.name} input={args} preview="This is a preview of a call waiting for approval: nothing runs from here." />;
+}
+
 function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () => void }) {
   const [reason, setReason] = useState('');
   const [by, setBy] = useState(who ?? '');
@@ -545,6 +553,7 @@ function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () =
     {req.kind === 'tool_draft'
       ? <Markdown text={`**${req.tool}**: ${req.description ?? ''}\n\nPackages: ${(req.packages ?? []).join(', ')} (not approved for the sandbox: ${(req.not_allowed ?? []).join(', ')})\n\n\`\`\`python\n${req.code ?? ''}\n\`\`\`\n\nAfter approving, deploy it: \`agentsql tool deploy-draft ${req.tool} --db … --role … --subnets … --security-groups …\``} />
       : req.plan ? <Markdown className="plan-md" text={Array.isArray(req.plan) ? req.plan.map((p: string, i: number) => `${i + 1}. ${p}`).join('\n') : text(req.plan)} /> : <Json v={req.args ?? req} max={1200} />}
+    {ap.tool_name && req.args && <PendingCallView tool={ap.tool_name} args={req.args} />}
     {Array.isArray(req.allowed_tools) && <p className="muted">Approving lets the agent use: {req.allowed_tools.length ? req.allowed_tools.join(', ') : 'no tools'}</p>}
     <div className="row mt wrap">
       <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />

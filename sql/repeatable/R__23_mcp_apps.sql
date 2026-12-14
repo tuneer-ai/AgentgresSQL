@@ -39,16 +39,27 @@ BEGIN
 END $$;
 
 -- An app for viewing: the current version, or the one asked for. Needs VIEW when grants are enforced.
+-- The run an agent made an app in, and the person it was made for: they may see it (an agent owns what it makes, so
+-- without this the person who asked for an app couldn't open it until someone granted it), and Igloo opens the
+-- conversation it came from beside it.
+CREATE OR REPLACE FUNCTION agentsql.app_origin(p_name text) RETURNS TABLE (made_for text, thread_id uuid) LANGUAGE sql STABLE AS $$
+  SELECT r.invoker, coalesce(r.thread_id, (SELECT x.thread_id FROM agentsql.runs x WHERE x.run_id = r.root_run_id))
+    FROM agentsql.apps a JOIN agentsql.runs r ON r.run_id = a.made_in_run AND r.tenant_id = a.tenant_id
+   WHERE a.tenant_id = agentsql.tenant() AND a.name = p_name ORDER BY a.version DESC LIMIT 1
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.get_app(p_name text, p_version int DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
-DECLARE a agentsql.apps;
+DECLARE a agentsql.apps; o record;
 BEGIN
-  PERFORM agentsql.require('app', p_name, 'VIEW');
+  SELECT * INTO o FROM agentsql.app_origin(p_name);
+  IF o.made_for IS NULL OR o.made_for IS DISTINCT FROM agentsql.principal() THEN PERFORM agentsql.require('app', p_name, 'VIEW'); END IF;
   SELECT * INTO a FROM agentsql.apps x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_name
     AND (CASE WHEN p_version IS NULL THEN x.is_current ELSE x.version = p_version END);
   IF a.name IS NULL THEN PERFORM agentsql.raise('AS101', format('no app %s', p_name)); END IF;
   RETURN jsonb_build_object('name', a.name, 'version', a.version, 'kind', a.kind, 'title', a.title, 'description', a.description,
     'connection', a.connection, 'uri', a.uri, 'html', a.html, 'source', a.source, 'manifest', a.manifest, 'meta', a.meta, 'sha256', a.sha256,
     'status', a.status, 'pinned', a.pinned, 'owner', a.owner, 'made_by_agent', a.made_by_agent, 'intent', a.intent, 'created_at', a.created_at,
+    'made_for', o.made_for, 'thread_id', o.thread_id,
     'versions', (SELECT coalesce(jsonb_agg(jsonb_build_object('version', x.version, 'status', x.status, 'created_at', x.created_at) ORDER BY x.version), '[]')
                  FROM agentsql.apps x WHERE x.tenant_id = a.tenant_id AND x.name = a.name));
 END $$;
@@ -135,13 +146,21 @@ CREATE OR REPLACE FUNCTION agentsql.app_for_tool(p_tenant text, p_tool text) RET
   WHERE t.tenant_id = p_tenant AND t.name = p_tool AND t.is_current LIMIT 1
 $$;
 
--- A run's steps that have a vendor view, for the conversation to show them in.
+-- A run's apps, for the conversation to show: vendor views of its tool calls, and apps it defined.
+DROP FUNCTION IF EXISTS agentsql.run_app_views(uuid);
 CREATE OR REPLACE FUNCTION agentsql.run_app_views(p_run uuid)
-RETURNS TABLE (step_id uuid, tool_name text, app text, args jsonb, result jsonb, ui jsonb, status text) LANGUAGE plpgsql STABLE AS $$
+RETURNS TABLE (step_id uuid, tool_name text, app text, version int, args jsonb, result jsonb, ui jsonb, status text) LANGUAGE plpgsql STABLE AS $$
 DECLARE r agentsql.runs := agentsql.require_run_access(p_run, 'trace');
 BEGIN
-  RETURN QUERY SELECT s.step_id, s.tool_name, agentsql.app_for_tool(r.tenant_id, s.tool_name), s.args, s.result, s.ui, s.status
-    FROM agentsql.steps s WHERE s.run_id = p_run AND s.kind = 'tool' AND s.status = 'committed' AND agentsql.app_for_tool(r.tenant_id, s.tool_name) IS NOT NULL
+  RETURN QUERY SELECT s.step_id, s.tool_name,
+      CASE WHEN s.tool_name = 'define_app' THEN s.result->>'name' ELSE agentsql.app_for_tool(r.tenant_id, s.tool_name) END,
+      CASE WHEN s.tool_name = 'define_app' THEN (s.result->>'version')::int END,
+      CASE WHEN s.tool_name = 'define_app' THEN NULL ELSE s.args END,
+      CASE WHEN s.tool_name = 'define_app' THEN NULL ELSE s.result END,
+      s.ui, s.status
+    FROM agentsql.steps s WHERE s.run_id = p_run AND s.kind = 'tool' AND s.status = 'committed'
+      AND ((s.tool_name = 'define_app' AND s.result->>'status' IN ('current', 'draft'))
+           OR (s.tool_name <> 'define_app' AND agentsql.app_for_tool(r.tenant_id, s.tool_name) IS NOT NULL))
     ORDER BY s.seq, s.group_seq;
 END $$;
 
@@ -161,7 +180,8 @@ CREATE OR REPLACE FUNCTION agentsql.show_apps() RETURNS TABLE (name text, title 
 LANGUAGE sql STABLE AS $$
   SELECT a.name, a.title, a.kind, a.version, a.status, a.pinned, a.connection, jsonb_array_length(a.manifest->'tools'), coalesce((a.manifest->>'storage')::boolean, false)
   FROM agentsql.apps a WHERE a.tenant_id = agentsql.tenant() AND a.is_current
-    AND (NOT agentsql.enforced(a.tenant_id) OR agentsql.has_privilege(a.tenant_id, agentsql.principal(), 'app', a.name, 'VIEW'))
+    AND (NOT agentsql.enforced(a.tenant_id) OR agentsql.has_privilege(a.tenant_id, agentsql.principal(), 'app', a.name, 'VIEW')
+         OR (SELECT o.made_for FROM agentsql.app_origin(a.name) o) = agentsql.principal())
   ORDER BY a.name
 $$;
 
@@ -178,4 +198,116 @@ BEGIN
       coalesce((SELECT string_agg(k, ', ') FROM jsonb_object_keys(coalesce(a.meta->'permissions', '{}')) k), 'none'),
       a.sha256, a.created_at
     FROM agentsql.apps a WHERE a.tenant_id = agentsql.tenant() AND a.name = p_name ORDER BY a.version DESC;
+END $$;
+
+-- ---------------------------------------------------------------- agents defining apps (build_apps)
+-- The executor has already built the page (src/app-build.ts); this checks who may, and what the app may call.
+CREATE OR REPLACE FUNCTION agentsql.make_defined_app(r agentsql.runs, a agentsql.agents, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE err text; out jsonb; prev text := current_setting('agentsql.tenant_id', true); nm text := p_args->>'name'; other_owner text; bad text;
+BEGIN
+  PERFORM agentsql.require_unasserted('make_defined_app');   -- executor-only
+  IF coalesce((a.options->>'build_apps')::boolean, false) IS NOT TRUE THEN
+    PERFORM agentsql.raise('AS103', format('agent %s can''t define apps (agent option build_apps is off)', a.name));
+  END IF;
+  err := agentsql.gate_privilege_error(r, jsonb_populate_record(NULL::agentsql.steps,
+           jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_app', 'args', p_args - 'html')));
+  IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
+  SELECT x.owner INTO other_owner FROM agentsql.apps x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.version DESC LIMIT 1;
+  IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name THEN
+    PERFORM agentsql.raise('AS103', format('an app named %s already exists and isn''t one you defined; choose another name', nm));
+  END IF;
+  SELECT string_agg(x, ', ') INTO bad FROM jsonb_array_elements_text(p_args->'tools') x
+   WHERE NOT EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = x AND t.is_current AND agentsql.app_callable(t));
+  IF bad IS NOT NULL THEN
+    PERFORM agentsql.raise('AS103', format('apps call actions, connectors and connected services'' tools; not: %s', bad));
+  END IF;
+  -- views it places: connected services' own interfaces, which the person building it may see
+  SELECT string_agg(x, ', ') INTO bad FROM jsonb_array_elements_text(coalesce(p_args->'views', '[]')) x
+   WHERE NOT EXISTS (SELECT 1 FROM agentsql.apps v WHERE v.tenant_id = r.tenant_id AND v.name = x AND v.kind = 'vendor' AND v.is_current
+                       AND (NOT agentsql.enforced(r.tenant_id) OR agentsql.has_privilege(r.tenant_id, r.invoker, 'app', v.name, 'VIEW')));
+  IF bad IS NOT NULL THEN
+    PERFORM agentsql.raise('AS103', format('views are connected services'' own interfaces (vendor apps you can see); not: %s', bad));
+  END IF;
+  PERFORM agentsql.making_as(r, a, true, prev);
+  PERFORM set_config('agentsql.building_for', left(memory.goal_text(r.input), 1000), true);
+  BEGIN
+    out := agentsql.save_app(jsonb_build_object('name', nm, 'kind', 'generated', 'title', p_args->>'title', 'description', p_args->>'description',
+             'html', p_args->>'html', 'source', jsonb_build_object('files', p_args->'files'),
+             'manifest', jsonb_build_object('tools', p_args->'tools', 'storage', coalesce((p_args->>'storage')::boolean, false),
+                                            'views', coalesce(p_args->'views', '[]'), 'asks', coalesce((p_args->>'asks')::boolean, false))));
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM agentsql.making_as(r, a, false, prev);
+    PERFORM set_config('agentsql.building_for', '', true);
+    RAISE;
+  END;
+  PERFORM agentsql.making_as(r, a, false, prev);
+  PERFORM set_config('agentsql.building_for', '', true);
+  RETURN out;
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.exec_define_app(p_run uuid, executor text, p_args jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; a agentsql.agents;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_define_app');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
+  RETURN agentsql.make_defined_app(r, a, p_args);
+END $$;
+
+-- What people did through an app: each call it made is a run of the apps agent tagged with the app. Whoever may change
+-- the app (ALTER) sees everyone's calls; anyone else sees their own.
+CREATE OR REPLACE FUNCTION agentsql.app_activity(p_name text, p_limit int DEFAULT 50)
+RETURNS TABLE (run_id uuid, created_at timestamptz, who text, tool text, args jsonb, status text, outcome text, version int)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE t text := agentsql.tenant(); me text := agentsql.principal(); everyone boolean;
+BEGIN
+  PERFORM agentsql.get_app(p_name);
+  everyone := NOT agentsql.enforced(t) OR agentsql.has_privilege(t, me, 'app', p_name, 'ALTER');
+  RETURN QUERY
+    SELECT r.run_id, r.created_at, r.invoker, coalesce(r.input->'call'->>'tool', CASE WHEN r.tags ? 'ask' THEN 'wrote: ' || left(r.input->>'question', 60) END),
+           coalesce(r.input->'call'->'args', r.input->'data'), r.status::text,
+           coalesce(r.status_reason, ''), nullif(r.tags->>'app_version', '')::int
+      FROM agentsql.runs r
+     WHERE r.tenant_id = t AND r.tags->>'app' = p_name AND (everyone OR r.invoker = me)
+     ORDER BY r.created_at DESC LIMIT least(greatest(p_limit, 1), 200);
+END $$;
+
+-- An app's words: its opening sentence (what needs the person, written from the data) and answers to questions about
+-- what they selected. Apps have no model of their own, so each is a run of the tenant's app_writer agent, as the
+-- viewer: it has no tools and sees only the data the app passes, which the viewer has already read through the app's
+-- governed calls. The same question about the same data by the same person reuses the answer for 30 minutes.
+CREATE OR REPLACE FUNCTION agentsql.app_writer_agent() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE m text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = 'app_writer') THEN
+    SELECT coalesce((SELECT a.model FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = 'super_agent' AND a.is_current),
+                    (SELECT x.name FROM agentsql.models x WHERE x.tenant_id = agentsql.tenant() AND x.provider <> 'direct' ORDER BY x.created_at LIMIT 1)) INTO m;
+    IF m IS NULL THEN PERFORM agentsql.raise('AS101', 'apps need a model to write with: register one first'); END IF;
+    PERFORM agentsql.create_agent('app_writer', m,
+      'You write the words on an app''s screen from the data the app gives you: either a brief (what matters now) or an answer to the person''s '
+      || 'question about what they selected. Use only the data given. Never invent numbers, names, dates or causes; if the data doesn''t answer it, '
+      || 'say what is missing. Plain prose, at most three sentences unless the question asks for more, no headings, lists or preamble. Lead with '
+      || 'what needs the person''s attention. Write amounts and counts as they appear in the data. Put the single thing to act on between '
+      || '*asterisks*, once.', '{}', NULL,
+      '{"memory_mode": "off", "review_for_reuse": false, "plan_first": false, "self_check": false, "feed": false, "max_steps": 2}');
+  END IF;
+  RETURN 'app_writer';
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.app_ask(p_app text, p_question text, p_data jsonb DEFAULT '{}', p_version int DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE a jsonb := agentsql.get_app(p_app, p_version); k text; hit uuid;
+BEGIN
+  IF NOT coalesce((a->'manifest'->>'asks')::boolean, false) THEN
+    PERFORM agentsql.raise('AS117', format('app %s doesn''t write with a model (its manifest has no asks)', p_app));
+  END IF;
+  IF coalesce(btrim(p_question), '') = '' OR length(p_question) > 600 THEN PERFORM agentsql.raise('AS110', 'a question is 1 to 600 characters'); END IF;
+  IF length(coalesce(p_data, '{}')::text) > 65536 THEN PERFORM agentsql.raise('AS110', 'the data for a question is at most 64 KB: pass what the screen shows, not everything'); END IF;
+  k := encode(sha256(convert_to(p_app || E'\n' || p_question || E'\n' || coalesce(p_data, '{}')::text, 'UTF8')), 'hex');
+  SELECT r.run_id INTO hit FROM agentsql.runs r
+   WHERE r.tenant_id = agentsql.tenant() AND r.invoker = agentsql.principal() AND r.tags->>'ask' = k AND r.status = 'succeeded'
+     AND r.created_at > now() - interval '30 minutes'
+   ORDER BY r.created_at DESC LIMIT 1;
+  IF hit IS NOT NULL THEN RETURN hit; END IF;
+  RETURN agentsql.run_agent(agentsql.app_writer_agent(), jsonb_build_object('question', p_question, 'data', coalesce(p_data, '{}')),
+                            jsonb_build_object('memory', 'off', 'tags', jsonb_build_object('app', p_app, 'app_version', a->'version', 'ask', k)));
 END $$;

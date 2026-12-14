@@ -22,6 +22,7 @@ import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
 import { AppDetail, Apps } from './pages/Apps';
 import { McpAppDetail, McpAppFull } from './apps/AppViews';
+import { NewApp } from './apps/NewApp';
 import { Connections } from './pages/Connections';
 import { SurfaceView } from './surface';
 import { UpdateBanner } from './update';
@@ -78,7 +79,7 @@ function Shell() {
     case 'chat': body = <Thread id={a} />; break;
     case 'inbox': body = <Inbox />; break;
     case 'feed': body = <Feed />; break;
-    case 'apps': body = a === 'app' && b ? <McpAppDetail name={b} version={c} /> : a ? <AppDetail name={a} version={b} /> : <Apps />; break;
+    case 'apps': body = a === 'new' && !b ? <NewApp /> : a === 'app' && b ? <McpAppDetail name={b} version={c} /> : a ? <AppDetail name={a} version={b} /> : <Apps />; break;
     case 'agents': body = a === 'new' ? <AgentBuilder /> : a ? (b === 'edit' ? <AgentBuilder name={a} /> : <AgentDetail name={a} />) : <Agents />; break;
     case 'templates': body = <Templates />; break;
     case 'connections': body = <Connections />; break;

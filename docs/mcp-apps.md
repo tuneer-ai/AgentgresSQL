@@ -44,8 +44,62 @@ GRANT INVOKE ON AGENT apps TO alice;
 GRANT EXECUTE ON TOOL tracker__list_issues TO alice;
 ```
 
+## Apps from a sentence
+
+Pick one or more connections and say what you want: "a board of my open Linear issues by state, drag to move", "Stripe revenue this month next to failed payments I can retry". In Igloo that's **Apps → New app**, or just ask Pingu in a conversation.
+
+Pingu follows the `build-ui` skill:
+
+1. It lists the connections' tools.
+2. It calls each read once to see the real shape of the data.
+3. It writes the app in TSX on **Igloo's UI kit**.
+4. It saves it with `define_app`.
+
+The app appears in the conversation as it's made. **Open the app** shows it full size, with the conversation beside it, so you can keep asking for changes.
+
+`define_app` compiles the files and checks them before anything is saved:
+
+- `App.tsx` is required, at most 20 files and 200 KB.
+- Imports may only be `react`, `igloo` or the app's own files.
+- No `fetch`, `XMLHttpRequest`, `WebSocket` or `EventSource`.
+- Every tool the code names must be in the `tools` it lists.
+
+Problems go back to the agent as `file:line:col: what's wrong`, and it fixes them and calls again. The tools must be actions, connectors or connected services' tools that the person can use. Nothing else can be called.
+
+A generated app is an app like any other:
+
+- **Versions:** the same files give the same version. A change makes a new one, which waits as a draft if the app is pinned.
+- **Owner:** the agent that made it owns it. The person it was made for can open it, and others need `VIEW`.
+- **Calls:** every call runs as whoever is using it.
+- **State:** apps that remember things (a chosen view, notes) list `storage` and use `useAppState`.
+
+**The kit** (`studio/src/kit`, served at `/appkit/kit.js` and `kit.css`) is designed so a generated app leads with what needs the person, not with a grid of boxes:
+
+- **A brief.** One or two sentences written from the app's data, such as "$341k closes this month across five deals, and $22k is already won. *Globex is the one to move*…". Figures are picked out and the one thing to act on is marked.
+- **Needs you.** The few items that need a decision, each with its reason and one suggested action. An action that sends or changes something previews it first, often in the service's own view.
+- **What changed** since you last looked.
+- **The main list.** Ordered by what needs you, without boxes. Each row's second line says what matters about it. Values can be edited in place, and you can select rows to act on them together or ask Pingu about them; the answer appears on the page.
+- **Everything else:** boards, tables, sheets, dialogs, a ⌘K command bar, toasts and charts. Motion is gentle and is turned off for people who ask for reduced motion.
+
+The type is Instrument Serif for the brief and Inter Tight for everything else, and the theme follows Igloo's light or dark mode. The full API and the quality bar Pingu builds to are in `examples/skills/build-ui/SKILL.md`.
+
+**Words written from data.** Apps have no model of their own. A `Brief`, or a question about selected rows, is a run of the tenant's `app_writer` agent as the person:
+
+- **What it sees:** only the data the app passes, which the person has already read through the app's governed calls. It has no tools.
+- **Where it's recorded:** in the runs, and on the app's page under what people did with it.
+- **Repeats:** the same question about the same data within 30 minutes reuses the answer.
+- **Opting in:** an app declares this with `asks` in its manifest (`define_app`'s `asks: true`). Without it, the app can't make these calls.
+- **Which model:** `app_writer` is created on first use with Pingu's model. Change its model like any agent's.
+
+## Composing and changing apps
+
+- **A service's own view inside an app.** A generated app can place a connected service's interface (Slack's draft, an Asana task) with `<VendorView app tool args />`, if it lists it in `views`. Igloo draws the view over that spot in its own sandbox. It isn't nested inside the app, which would give the app's code the vendor's network. The view's tool is called as the person, under the vendor view's own manifest.
+- **Point to edit.** On an app's page, **Point to edit** outlines the part under the pointer. Click it and say what should change. The request goes to the conversation the app came from, with the part's component path (for example `DealDesk › Card › DealRow › Badge`) and what it shows.
+- **Approvals show the vendor's view.** When a call to a tool with an interface waits for approval, the approval shows the call in that interface, fed the pending arguments. It's a preview: nothing the view asks for runs from there.
+- **What people did with it.** An app's page lists the calls made through it: who, which tool, and how each went. Each links to its run. Whoever may change the app (`ALTER`) sees everyone's calls; others see their own.
+
 ## Not yet
 
-- Apps generated from a description over your connections (phase 2 of the design).
-- Embedding vendor views inside generated apps; approvals that preview the vendor view (phase 3).
+- Learning from app use: calls through apps are recorded runs, but they don't yet feed memory or the feed as reusable plans.
+- A quality loop that renders a generated app headless before showing it (load errors, accessibility, a screenshot review). Today the build checks only the source and the compile.
 - Sampling from apps (an app asking for model completions): off until a policy kind exists for it.

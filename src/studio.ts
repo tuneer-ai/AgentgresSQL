@@ -25,7 +25,7 @@ import { parseSkillMd } from './skills.js';
 import { runEval } from './evals.js';
 import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
-import { callAppTool, callSurfaceAction } from './apps.js';
+import { askApp, callAppTool, callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
 import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
@@ -328,6 +328,9 @@ export const QUERIES: Record<string, Handler> = {
   app: async (a, c) => (await rows(c, 'SELECT agentsql.get_app($1, $2) AS a', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].a,
   apps: async (_a, c) => rows(c, 'SELECT * FROM agentsql.show_apps()'),
   run_app_views: async (a, c) => rows(c, 'SELECT * FROM agentsql.run_app_views($1)', [req(a, 'id')]),
+  app_activity: async (a, c) => rows(c, 'SELECT * FROM agentsql.app_activity($1)', [req(a, 'name')]),
+  // the vendor view a tool's calls show in, if the person asking can see it (an approval previews the pending call in it)
+  tool_view: async (a, c) => (await rows(c, `SELECT v.name FROM agentsql.show_apps() v WHERE v.name = agentsql.app_for_tool(agentsql.tenant(), $1)`, [req(a, 'tool')]))[0] ?? null,
   graph_overview: async (_a, c) => (await rows(c, `SELECT memory.graph_overview(12) AS o`))[0].o,
   run_files: async (a, c) => {
     const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws
@@ -679,6 +682,8 @@ export const ACTIONS: Record<string, Handler> = {
   // MCP Apps (R__23): every call an app makes is a direct run as the viewer, through the gate
   app_call: async (a, c) => callAppTool(c.client, req(a, 'app'), req(a, 'tool'), a.args ?? {},
     { executor: c.opts.executor, version: a.version ? Number(a.version) : undefined }),
+  app_ask: async (a, c) => askApp(c.client, req(a, 'app'), req(a, 'question'), a.data ?? {},
+    { executor: c.opts.executor, version: a.version ? Number(a.version) : undefined }),
   app_state_get: async (a, c) => ({ value: (await rows(c, 'SELECT agentsql.app_state_get($1, $2, $3) AS v', [req(a, 'app'), req(a, 'key'), !!a.shared]))[0].v }),
   app_state_set: async (a, c) => { await c.client.sql('SELECT agentsql.app_state_set($1, $2, $3, $4)', [req(a, 'app'), req(a, 'key'), a.value === undefined ? null : j(a.value), !!a.shared]); return { ok: true }; },
   accept_app: async (a, c) => { await c.client.sql('SELECT agentsql.accept_app($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
@@ -862,7 +867,7 @@ export function createStudio(o: StudioOptions): http.Server {
       let file = path.join(dir, rel);
       if (!file.startsWith(dir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dir, 'index.html');   // client-side routes
       const head = { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'accept-ranges': 'bytes',
-        'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable' };
+        'cache-control': file.endsWith('index.html') || rel.startsWith('appkit') ? 'no-cache' : 'public, max-age=31536000, immutable' };   // the kit's names aren't hashed
       // byte ranges: Safari won't play a video without them
       const size = fs.statSync(file).size;
       const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));

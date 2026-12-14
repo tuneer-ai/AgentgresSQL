@@ -243,3 +243,15 @@ export async function callAppTool(client: DirectClient, app: string, tool: strin
   const ui = (await client.sql(`SELECT ui FROM agentsql.steps WHERE run_id = $1 AND kind = 'tool' ORDER BY seq DESC LIMIT 1`, [id])).rows[0]?.ui;
   return { ...r, ...(ui ? { ui } : {}) };
 }
+
+/** An app's words (its brief, or an answer about what the person selected): a run of the app_writer agent as the viewer, which sees
+ *  only the data passed (R__23 app_ask). A repeat of the same question about the same data returns the earlier answer. */
+export async function askApp(client: DirectClient, app: string, question: string, data: unknown, opts: DirectOpts = {}): Promise<{ run_id: string; state: 'done' | 'pending' | 'waiting'; text?: string; error?: string }> {
+  const id = (await client.sql('SELECT agentsql.app_ask($1, $2, $3, $4) AS id', [app, question, JSON.stringify(data ?? {}), opts.version ?? null])).rows[0].id as string;
+  if (opts.executor) await opts.executor.runOne(id, { claimRetries: 20, retryDelayMs: 25 });
+  const r = opts.executor ? await client.getRun(id) : await client.waitFor(id, { timeoutMs: opts.timeoutMs ?? 60000, stopOnWaiting: true });
+  if (r.status === 'succeeded') return { run_id: id, state: 'done', text: String(r.output?.answer ?? '') };
+  if (r.status === 'waiting') return { run_id: id, state: 'waiting', error: 'waiting for an approval' };
+  if (['failed', 'cancelled', 'budget_exceeded', 'timed_out'].includes(r.status)) return { run_id: id, state: 'done', error: (r as any).status_reason ?? r.error ?? r.status };
+  return { run_id: id, state: 'pending' };
+}

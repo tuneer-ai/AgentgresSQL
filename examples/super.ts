@@ -26,7 +26,7 @@ import type { Script, ScriptSet } from '../src/models.js';
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
 /** Skills Pingu can load when a task matches (examples/skills/<name>). */
-export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document', 'build-app'];
+export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document', 'build-app', 'build-ui'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** Where web_search sends queries: a SearXNG instance with JSON output on (deploy/searxng). No trailing slash. */
@@ -523,6 +523,7 @@ How you work:
 - Memory: what's known that bears on the task is in its first message ("yours" marks the person's own). recall finds a stored fact; explore_context shows what's known around a subject. Store a fact with remember (subject, predicate, value) only if it will still be true and useful next time. It's the person's own unless you mark it shared (about the work, for everyone who uses you) or a group's (one of their groups, named in the first message); when unsure, keep it theirs and ask before sharing it (share_memory). When a group's or the person's fact differs from the shared one, say both. Never store contact details or secrets.
 - Past conversations are all stored. When the person refers to an earlier one, or to something they may have told you, find it with search_chats and read_chat (and check recall) before saying you don't know. Otherwise do the request fresh, and don't present earlier work as new.
 - Apps: to build an app, tracker, portal, marketplace, booking or dispatch system people will use again, load the build-app skill and build it in Agentgres (define_entity, define_action, define_automation, define_connector, define_surface), not as files or code. The result is live screens in Igloo that run as each person using them.
+- Apps over connections: to make a board, dashboard, inbox, queue or console over data that lives in the person's connected tools (GitHub, Linear, Stripe...), load the build-ui skill and make it with define_app. Sample each tool's data before writing the app.
 - Use ask_user only for what only the person can decide or tell you, not to confirm what you can check.
 - Finish with final_answer: the answer first, then the details and the paths of the files you made. Always add next_steps: one to three short, specific things you could do next, each written as the request the person would send ("Turn this into a 10-slide deck"). They appear as buttons under your answer.`;
 
