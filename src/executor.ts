@@ -1203,17 +1203,15 @@ export class Executor {
     return true;
   }
 
-  /** A file in the run's workspace (its conversation's, or its own), by path, under outputs/ or work/, or by name. */
   private async workspaceFile(run: RunRow, src: string): Promise<string | undefined> {
-    try {
-      if (!(await this.db.query(`SELECT to_regclass('workspace.files') IS NOT NULL AS ok`)).rows[0].ok) return undefined;
-      const r = await this.db.query(`SELECT f.content FROM workspace.files f WHERE f.tenant_id = $1
-          AND f.root_run_id::text IN ($2, $3) AND (f.path = $4 OR f.path = 'outputs/' || $4 OR f.path = 'work/' || $4 OR f.path LIKE '%/' || $4)
-          AND coalesce(to_jsonb(f)->>'encoding', 'utf8') <> 'base64'
-        ORDER BY (f.path = $4) DESC, f.updated_at DESC LIMIT 1`,
-        [run.tenant_id, String((run as any).thread_id ?? (run as any).root_run_id ?? run.run_id), String((run as any).root_run_id ?? run.run_id), src.replace(/^\.\//, '')]);
-      return r.rows[0]?.content;
-    } catch { return undefined; }
+    // the workspace schema comes with Pingu's setup: other tenants have no files to point to
+    if (!(await this.db.query(`SELECT to_regclass('workspace.files') IS NOT NULL AS ok`)).rows[0].ok) return undefined;
+    const r = await this.db.query(`SELECT f.content FROM workspace.files f WHERE f.tenant_id = $1
+        AND f.root_run_id::text IN ($2, $3) AND (f.path = $4 OR f.path = 'outputs/' || $4 OR f.path = 'work/' || $4 OR f.path LIKE '%/' || $4)
+        AND coalesce(to_jsonb(f)->>'encoding', 'utf8') <> 'base64'
+      ORDER BY (f.path = $4) DESC, f.updated_at DESC LIMIT 1`,
+      [run.tenant_id, String((run as any).thread_id ?? (run as any).root_run_id ?? run.run_id), String((run as any).root_run_id ?? run.run_id), src.replace(/^\.\//, '')]);
+    return r.rows[0]?.content;
   }
 
   /**
@@ -1233,7 +1231,7 @@ export class Executor {
       && (s.args?.results ?? []).some((r: any) => r.name === 'visual_blocks' && !r.ok)).length;
     if (o.check_visuals !== false && visualTries < Number(o.max_visual_revisions ?? 2)) {
       const text = answerTextOf(output);
-      const problems = /```|~~~/.test(text) ? await checkVisuals(text, (src) => this.workspaceFile(ctx.run, src)).catch(() => [] as string[]) : [];
+      const problems = /```|~~~/.test(text) ? await checkVisuals(text, (src) => this.workspaceFile(ctx.run, src)) : [];
       if (problems.length) results.push({ name: 'visual_blocks', ok: false, message: `${problems.join('; ')}. Fix the block${problems.length > 1 ? 's' : ''} and answer again` });
     }
     if (!checks.length && !results.length) return 'pass';

@@ -375,7 +375,7 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .tabs button:hover { color: var(--text); }
 
 /* (not the tool-kind icons that share the class name: a kind is also called code) */
-.code:not(.ai-icon):not(.act-k):not(.ic-box) { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 12px 14px; overflow: auto; white-space: pre; line-height: 1.6; color: var(--code-text); margin: 0; max-height: 560px; }
+.code:not(.ai-icon):not(.ic-box) { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 12px 14px; overflow: auto; white-space: pre; line-height: 1.6; color: var(--code-text); margin: 0; max-height: 560px; }
 .code.wrap { white-space: pre-wrap; word-break: break-word; }
 .code.has-copy { padding-right: 40px; }
 .code-box { position: relative; }
@@ -599,12 +599,6 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .act-chev { color: var(--faint); flex: none; }
 .act-bad { display: inline-flex; align-items: center; gap: 4px; color: var(--bad); font-size: 12px; font-weight: 550; white-space: nowrap; }
 .act-bad.recovered { color: var(--faint); font-weight: 450; }
-.act-kinds { display: inline-flex; flex: none; }
-.act-k { --k: var(--accent); width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: var(--k); background: color-mix(in srgb, var(--k) 16%, var(--panel)); box-shadow: 0 0 0 2px var(--panel); }
-.act-k + .act-k { margin-left: -5px; }
-.act-k.sql, .ai-icon.sql { --k: #14b8a6; } .act-k.code, .ai-icon.code { --k: #a78bfa; } .act-k.function, .ai-icon.function { --k: #f59e0b; }
-.act-k.http, .ai-icon.http { --k: #38bdf8; } .act-k.mcp, .ai-icon.mcp { --k: #22c55e; } .act-k.agent, .ai-icon.agent { --k: #ec4899; }
-.act-k.skill, .ai-icon.skill { --k: #eab308; } .act-k.builtin, .ai-icon.builtin { --k: var(--muted); }
 .act-spark { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: var(--accent); background: var(--accent-bg); flex: none; }
 .shimmer { background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 35%, var(--text) 50%, var(--muted) 65%, var(--muted) 100%); background-size: 250% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 2.2s linear infinite; }
@@ -617,8 +611,6 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .ai:last-of-type::before { display: none; }
 .ai-icon { --k: var(--muted); width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; color: var(--k); background: color-mix(in srgb, var(--k) 13%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k) 22%, transparent); }
 .ai-icon .agent-av { box-shadow: none; }
-.thought-row .ai-icon { --k: var(--accent); }
-.tool-row.failed:not(.quiet) .ai-icon, .tool-row.blocked:not(.quiet) .ai-icon { --k: var(--bad); }
 /* the trace's timeline: a dot per step (no kind icons: the row says what it did), a spinner while a call runs,
    an avatar for another agent's work */
 .ai-icon.dot, .ai-icon.spinning { background: none; box-shadow: none; height: 22px; }

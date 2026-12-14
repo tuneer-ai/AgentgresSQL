@@ -1,7 +1,5 @@
-// An editable whiteboard (Excalidraw) in the chat. Pingu seeds it with sticky-note columns, a Mermaid diagram
-// (converted to shapes you can move) or Excalidraw elements; the person edits it in place, opens it full screen,
-// exports PNG or SVG, and saves it to the conversation as an .excalidraw file that Pingu can read next turn.
-// Excalidraw is large: it is loaded only when a whiteboard is shown.
+// Excalidraw is large: it loads only when a whiteboard is shown. A saved board is attached to the conversation, so
+// the agent reads the person's edits next turn.
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Download, Maximize2, Minimize2, Save } from 'lucide-react';
 import { api } from '../api';
@@ -20,7 +18,6 @@ const Excalidraw = lazy(async () => {
 
 const STICKY = ['#fff3bf', '#d3f9d8', '#d0ebff', '#ffd8e8', '#e5dbff', '#ffe8cc'];
 
-/** The board's starting elements, as Excalidraw elements. */
 async function seed(b: Whiteboard): Promise<{ elements: any[]; files?: any }> {
   const ex = await import('@excalidraw/excalidraw');
   if (b.kind === 'elements') {
@@ -44,7 +41,6 @@ async function seed(b: Whiteboard): Promise<{ elements: any[]; files?: any }> {
       files: { [id]: { id, mimeType: 'image/svg+xml', dataURL: img.dataURL, created: Date.now() } },
     };
   }
-  // sticky notes in columns: a heading per column, notes stacked under it
   const W = 220; const H = 96; const GAP = 20; const sk: any[] = [];
   const top = b.title ? 60 : 0;
   if (b.title) sk.push({ type: 'text', x: 0, y: 0, text: b.title, fontSize: 28, strokeColor: '#1e1e1e' });
