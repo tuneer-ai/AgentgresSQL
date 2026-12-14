@@ -91,6 +91,15 @@ An app looks like Igloo: Igloo sends its colours and fonts in the MCP Apps stand
 - **Opting in:** an app declares this with `asks` in its manifest (`define_app`'s `asks: true`). Without it, the app can't make these calls.
 - **Which model:** `app_writer` is created on first use with Pingu's model. Change its model like any agent's.
 
+## Changing an app
+
+Ask in the app's conversation, or use **Point to edit**. Pingu skips the build steps:
+1. It reads the saved app with `read_app`.
+2. It sends `define_app` only the edits, as exact text to find and its replacement. Everything else (title, tools, views, state, writing) stays as saved.
+3. The edits apply to the newest version, a draft included, so changes made one after another build on each other.
+
+An edit that doesn't match, or a version that doesn't build, saves nothing and goes back to Pingu to fix. An agent can read or change only an app that the person it works for can see.
+
 ## Composing and changing apps
 
 - **A service's own view inside an app.** A generated app can place a connected service's interface (Slack's draft, an Asana task) with `<VendorView app tool args />`, if it lists it in `views`. Igloo draws the view over that spot in its own sandbox. It isn't nested inside the app, which would give the app's code the vendor's network. The view's tool is called as the person, under the vendor view's own manifest.

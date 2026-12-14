@@ -46,7 +46,7 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
   const sendChange = async () => {
     if (!thread || !picked || !change.trim()) return;
     const where = picked.path.length ? picked.path.join(' › ') : 'the part I picked';
-    const ok = await run(() => api.a('send_message', { thread_id: thread, text: `In the app ${name}, change ${where}${picked.text ? ` (it shows “${picked.text}”)` : ''}: ${change.trim()}` }), 'Sent: the new version appears beside it');
+    const ok = await run(() => api.a('send_message', { thread_id: thread, text: `Change the app ${name}, at ${where}${picked.text ? ` (it shows “${picked.text}”)` : ''}: ${change.trim()}` }), 'Sent: the new version appears beside it');
     if (ok !== undefined) { setPicked(null); setChange(''); setTalk(true); }
   };
   return <div className={`app-split ${thread && talk ? 'with-talk' : ''}`}><div className="page wide app-split-main">
