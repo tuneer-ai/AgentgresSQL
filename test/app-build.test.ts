@@ -4,14 +4,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { McpUiHostContextSchema } from '@modelcontextprotocol/ext-apps';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
 import { askApp, callAppTool } from '../src/apps.js';
-import { buildApp, calledTools, placedViews } from '../src/app-build.js';
+import { applyEdits, buildApp, calledTools, placedViews } from '../src/app-build.js';
 import { startConnect } from '../src/connections.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
+import { iglooTheme } from '../studio/src/apps/host-styles.js';
 import { openTestDb } from './helpers.js';
 
 const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgres-key-'));
@@ -61,6 +63,34 @@ describe('building an app', () => {
     expect(calledTools(BOARD).sort()).toEqual(['tracker__list_issues', 'tracker__move_issue']);
   });
 
+  it('gives apps Igloo\'s theme in the standard MCP Apps variables, which the SDK accepts, leaving out tokens it doesn\'t have', () => {
+    const tokens: Record<string, string> = { '--panel': ' #111114', '--text': '#fafafa', '--accent': '#a094ff', '--sans': "'DM Sans Variable', sans-serif", '--accent-strong': '#7c6cf2' };
+    const t = iglooTheme((k) => tokens[k] ?? '');
+    expect(t.styles.variables).toEqual({ '--color-background-primary': '#111114', '--color-text-primary': '#fafafa', '--color-background-inverse': '#fafafa',
+      '--color-text-inverse': '#111114', '--color-ring-primary': '#a094ff', '--font-sans': "'DM Sans Variable', sans-serif" });
+    // Igloo's extras go beside the standard styles: the SDK's schema refuses other keys there, which breaks the handshake
+    expect(McpUiHostContextSchema.safeParse({ theme: 'dark', styles: { variables: { ...t.styles.variables, '--igloo-x': '1' } } }).success).toBe(false);
+    expect(t['igloo/variables']).toEqual({ '--igloo-accent-strong': '#7c6cf2' });
+    expect(McpUiHostContextSchema.safeParse({ theme: 'dark', ...t }).error).toBeUndefined();
+  });
+
+  it('applies edits all or none: each find once in its file; an empty find adds a new file', () => {
+    const files = { 'App.tsx': 'const a = 1;\nconst b = 1;\nconst c = 1;\n', 'Card.tsx': 'x' };
+    expect(applyEdits(files, [{ file: 'App.tsx', find: 'const a = 1;', replace: 'const a = 2;' }, { file: 'Row.tsx', find: '', replace: 'y' }]))
+      .toEqual({ ok: true, files: { 'App.tsx': 'const a = 2;\nconst b = 1;\nconst c = 1;\n', 'Card.tsx': 'x', 'Row.tsx': 'y' } });
+    expect(applyEdits(files, [{ file: 'App.tsx', find: '$&', replace: 'z' }])).toMatchObject({ ok: false });
+    expect(applyEdits(files, [{ file: 'App.tsx', find: 'const a', replace: '$& = $1' }])).toEqual({ ok: true, files: { ...files, 'App.tsx': '$& = $1 = 1;\nconst b = 1;\nconst c = 1;\n' } });
+    const bad = applyEdits(files, [{ file: 'App.tsx', find: 'const a = 1;', replace: 'ok' }, { file: 'App.tsx', find: ' = 1;', replace: '' },
+      { file: 'Nope.tsx', find: 'x', replace: '' }, { file: 'Card.tsx', find: '', replace: 'again' }]);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.problems).toEqual([
+      'edit 2 (App.tsx): find occurs 2 times in App.tsx; it must occur exactly once (copy it from read_app, with enough around it to be unique)',
+      'edit 3 (Nope.tsx): no file Nope.tsx (the app has App.tsx, Card.tsx)',
+      'edit 4 (Card.tsx): find is empty, which adds a file, but Card.tsx exists: give the text to replace']);
+    expect(applyEdits(files, [])).toEqual({ ok: false, problems: ['edits is empty: list at least one {file, find, replace}'] });
+    expect(files['App.tsx']).toBe('const a = 1;\nconst b = 1;\nconst c = 1;\n');
+  });
+
   it('places only the vendor views it lists, and keeps component names for point to edit', async () => {
     const code = `import { VendorView } from 'igloo'; export default function App() { return <VendorView app="tracker__tracker_board" tool="tracker__list_issues" />; }`;
     expect(placedViews(code)).toEqual(['tracker__tracker_board']);
@@ -77,7 +107,8 @@ const redirect = 'http://localhost:7700/oauth/callback';
 /** The agent calls define_app with these arguments; the step's status and message come back. */
 const maker: Script = (s) => {
   const done = s.steps.filter((x) => x.kind === 'tool');
-  if (!done.length) return { toolCalls: [{ name: 'define_app', args: JSON.parse(String(s.input)) }] };
+  const input = typeof s.input === 'string' ? JSON.parse(s.input) : s.input as any;
+  if (!done.length) return { toolCalls: [input.call ? { name: input.call, args: input.args } : { name: 'define_app', args: input }] };
   const d = done[0];
   return { final: { answer: JSON.stringify({ status: d.status, message: d.error?.message ?? null, result: d.result ?? null }) } };
 };
@@ -98,7 +129,7 @@ describe('define_app', () => {
     c = await openTestDb();
     await c.createModel('scripted', 'scripted');
     svc = await fakeService('none', { apps: true });
-    ex = new Executor({ db: c.db, id: 'ex-app-build', model: new ScriptedModel({ maker,
+    ex = new Executor({ db: c.db, id: 'ex-app-build', model: new ScriptedModel({ maker, snoop: maker,
       app_writer: (st) => ({ final: { answer: `Wrote for: ${(typeof st.input === "string" ? JSON.parse(st.input) : st.input as any).question}` } }) }) });
     await c.sql(`SELECT agentsql.create_principal('alice', 'user', NULL), agentsql.create_principal('bob', 'user', NULL)`);
     await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'make apps', tools: [], build_apps: true, max_defined: 20 } as any);
@@ -197,6 +228,52 @@ describe('define_app', () => {
     expect(tools).toEqual([]);
     await c.actAs('alice');
     try { await expect(askApp(c, 'my_board', 'What matters?', {}, { executor: ex })).rejects.toThrow(/has no asks/); } finally { await c.actAs(null); }
+  });
+
+  it('changes a saved app with edits: read_app shows the files, what isn\'t passed stays, and a bad edit saves nothing', async () => {
+    const read = await define({ call: 'read_app', args: { name: 'my_board' } });
+    expect(read.status, read.message ?? '').toBe('committed');
+    expect(read.result).toMatchObject({ name: 'my_board', tools: ['tracker__list_issues', 'tracker__move_issue'], storage: false });
+    const before = read.result.version as number;
+    const title = read.result.files['Title.tsx'] as string;
+    const ok = await define({ name: 'my_board', edits: [{ file: 'Title.tsx', find: title.match(/<span>[^<]*<\/span>/)![0], replace: '<span>Team board</span>' }] });
+    expect(ok.status, ok.message ?? '').toBe('committed');
+    expect(ok.result.version).toBe(before + 1);
+    const saved = (await c.sql(`SELECT title, description, manifest, source FROM agentsql.apps WHERE name = 'my_board' AND version = $1`, [before + 1])).rows[0];
+    expect(saved.source.files['Title.tsx']).toContain('Team board');
+    expect(saved.source.files['App.tsx']).toBe(read.result.files['App.tsx']);
+    expect(saved).toMatchObject({ title: 'My board', description: 'Issues by state', manifest: { tools: ['tracker__list_issues', 'tracker__move_issue'], storage: false } });
+    const bad = await define({ name: 'my_board', edits: [{ file: 'App.tsx', find: 'no such text', replace: 'x' }] });
+    expect(bad.status).toBe('failed');
+    expect(bad.message).toMatch(/edits didn't apply to version \d+; nothing was saved[\s\S]*find occurs 0 times/);
+    const broken = await define({ name: 'my_board', edits: [{ file: 'App.tsx', find: 'export default function App() {', replace: 'export default function App() { fetch("x");' }] });
+    expect(broken.status).toBe('failed');
+    expect(broken.message).toMatch(/didn't build[\s\S]*network/);
+    expect((await c.sql(`SELECT max(version)::int AS v FROM agentsql.apps WHERE name = 'my_board'`)).rows[0].v).toBe(before + 1);
+    const both = await define({ name: 'my_board', edits: [], files: { 'App.tsx': 'x' }, tools: [] });
+    expect(both.status).toBe('blocked');
+    const why = (await c.sql(`SELECT policy_result FROM agentsql.steps WHERE tool_name = 'define_app' ORDER BY created_at DESC LIMIT 1`)).rows[0].policy_result;
+    expect(JSON.stringify(why)).toMatch(/either files .* or edits/);
+  });
+
+  it('won\'t read or edit an app the person can\'t see, or one that isn\'t generated', async () => {
+    expect((await define({ call: 'read_app', args: { name: 'tracker__tracker_board' } })).message).toMatch(/no app tracker__tracker_board made with define_app/);
+    await c.sql(`SELECT agentsql.create_principal('mallory', 'user', NULL)`);
+    await c.createAgent({ name: 'snoop', model: 'scripted', instructions: 'x', tools: [], build_apps: true } as any);
+    const snoop = async (input: unknown) => { await c.actAs('mallory'); try {
+      const id = await c.run('snoop', JSON.stringify(input)); await ex.runUntilIdle(); return JSON.parse((await c.getRun(id)).output!.answer);
+    } finally { await c.actAs(null); } };
+    await c.sql(`SELECT agentsql.set_security_mode('enforced')`);
+    try {
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'snoop', 'mallory')`);
+      expect((await snoop({ call: 'read_app', args: { name: 'my_board' } })).message).toMatch(/AS450: permission denied: mallory needs VIEW on app my_board/);
+      // allowed to make apps, so only not seeing this one stops the edit
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['CREATE APP'], 'tenant', '*', 'mallory'), agentsql.grant_privilege(ARRAY['CREATE APP'], 'tenant', '*', 'agent:snoop')`);
+      const edit = await snoop({ name: 'my_board', edits: [{ file: 'App.tsx', find: 'Board', replace: 'Owned' }] });
+      expect(edit.status).toBe('failed');
+      expect(edit.message).toMatch(/AS450: permission denied: mallory needs VIEW on app my_board/);
+      expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.apps WHERE name = 'my_board' AND source->'files'->>'App.tsx' LIKE '%Owned%'`)).rows[0].n).toBe(0);
+    } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
   });
 
   it('is seen by the person it was made for, with the conversation it came from; others need VIEW', async () => {
