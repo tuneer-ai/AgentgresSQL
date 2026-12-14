@@ -1,6 +1,4 @@
-// A diagram you can read whatever its size. It fits the width when its text stays readable; a wide diagram keeps a
-// readable size instead and scrolls sideways. With no height limit (the chat), a tall diagram runs as long as it is. Zoom with − / + (or Ctrl/⌘ + wheel), drag to pan, click the percentage to fit,
-// and open it full screen.
+// A diagram fits the width only while its text stays readable; a wider one keeps a readable size and scrolls.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Minus, Plus } from 'lucide-react';
 import { svgSize } from './mermaid';
@@ -35,7 +33,6 @@ export function DiagramView({ svg, maxHeight = 560 }: { svg: string; maxHeight?:
     if (s) { s.removeAttribute('style'); s.setAttribute('width', String(size.width * z)); s.setAttribute('height', String(size.height * z)); s.style.maxWidth = 'none'; s.style.display = 'block'; }
   }, [svg, z, size.width, size.height]);
 
-  // Ctrl/⌘ + wheel zooms around the pointer; drag pans
   const onWheel = useCallback((e: WheelEvent) => {
     if (!(e.ctrlKey || e.metaKey) || !box.current) return;
     e.preventDefault();
