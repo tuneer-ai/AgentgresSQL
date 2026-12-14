@@ -23,6 +23,8 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Check, Copy } from 'lucide-react';
+import { VisualBlock } from './visual/Visual';
+import { isVisualLang } from './visual/spec';
 
 for (const [name, lang] of Object.entries({ bash, css, diff, gherkin, go, ini, java, javascript, json, markdown, plaintext, python, rust, shell, sql: sqlLang, typescript, xml, yaml })) hljs.registerLanguage(name, lang);
 hljs.registerAliases(['csv', 'tsv', 'text', 'txt'], { languageName: 'plaintext' });
@@ -108,6 +110,8 @@ const MD: Components = {
     const c = Children.toArray(children)[0] as ReactElement<any> | undefined;
     const lang = /language-([\w+#-]+)/.exec(c?.props?.className ?? '')?.[1]?.toLowerCase();
     const code = textOf(c?.props?.children).replace(/\n$/, '');
+    // charts, dashboards, whiteboards and Mermaid diagrams are drawn; their source stays one click away
+    if (isVisualLang(lang)) return <VisualBlock lang={lang} code={code} fallback={<CodeBlock code={code} lang={lang === 'mermaid' ? undefined : 'json'} label />} />;
     return <CodeBlock code={code} lang={lang ? (hljs.getLanguage(lang) || lang === 'sql' ? lang : undefined) : guessLang(code)} label />;
   },
   code: ({ children }) => <code className="md-code">{children}</code>,
