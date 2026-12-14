@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { SurfaceView } from '../surface';
-import { BookOpen, Brain, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Hand, ListChecks, LoaderCircle, ShieldAlert } from 'lucide-react';
-import { AgentAvatar, KindIcon, Markdown, Value, dur, href, useQuery } from '../ui';
+import { BookOpen, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Hand, LoaderCircle, ShieldAlert } from 'lucide-react';
+import { AgentAvatar, Markdown, Value, dur, href, useQuery } from '../ui';
 import { describe, summarize, failureTones, type FailureTone } from '../activity-words';
 
 /** A step as it arrives live (thread events) or from the run query. */
@@ -71,12 +71,11 @@ export function RunActivity({ runId, live, thinking, running, nested }: { runId:
     : summarize(calls.map((c) => words(c.step).gist)) || 'Thought it through';
   const n = calls.reduce((a, c) => a + c.count, 0);
   const meta = running ? '' : [n ? `${n} call${n === 1 ? '' : 's'}` : '', full?.started_at ? dur(full.started_at, full.ended_at) : ''].filter(Boolean).join(' · ');
-  const kinds = [...new Set(calls.map((c) => kindOf(c.step)))].slice(0, 4);
 
   return <div className={`activity ${isOpen ? 'open' : ''} ${running ? 'running' : ''}`}>
     <button className="act-head" onClick={() => setOpen(!isOpen)}>
       {running ? <span className="act-spark"><LoaderCircle size={14} className="spin" /></span>
-        : <span className="act-kinds">{kinds.length ? kinds.map((k) => <span key={k} className={`act-k ${k}`}><KindIcon kind={k} size={11} /></span>) : <span className="act-k"><Brain size={11} /></span>}</span>}
+        : null}
       <span className={`act-title ${running ? 'shimmer' : ''}`}>{title}{running ? '…' : ''}</span>
       {/* calls that failed or were refused: alarming only if the run didn't succeed. Most are recoveries (Python
           raised and the agent fixed its code, a site refused a fetch and another source was used): while the run
@@ -105,7 +104,7 @@ function ThoughtRow({ text, plan, streaming }: { text: string; plan?: boolean; s
   // a short line between calls is the agent saying what it's doing: shown as a plain line, like a narrator
   if (!plan && !long) return <div className={`narration ${streaming ? 'live' : ''}`}><Markdown className={`md ${streaming ? 'cursor' : ''}`} text={text} /></div>;
   return <div className="ai thought-row">
-    <span className="ai-icon">{plan ? <ListChecks size={13} /> : <Brain size={13} />}</span>
+    <span className="ai-icon dot" />
     <div className="ai-main">
       <div className="ai-head static"><span className="ai-verb">{plan ? 'Planned' : streaming ? 'Thinking' : 'Thought'}</span></div>
       <div className={`ai-thought ${long && !more && !streaming ? 'clamp' : ''}`}><Markdown className={`md ${streaming ? 'cursor' : ''}`} text={text} /></div>
@@ -129,7 +128,9 @@ function ToolRow({ s, count, kind, agent, nested, childRun, tools, tone = 'bad' 
   const took = s.latency_ms ?? (s.started_at && s.ended_at ? new Date(s.ended_at).getTime() - new Date(s.started_at).getTime() : null);
   const time = took != null && took >= 1000 ? `${(took / 1000).toFixed(took < 10000 ? 1 : 0)} s` : '';
   return <div className={`ai tool-row ${s.status} ${quiet ? 'quiet' : ''}`}>
-    <span className={`ai-icon ${kind}`}>{kind === 'agent' && agent ? <AgentAvatar name={agent} size={20} /> : pending ? <LoaderCircle size={13} className="spin" /> : <KindIcon kind={kind} size={13} />}</span>
+    {/* a dot on the timeline: each row already says what it did. A spinner while a call runs, and the avatar when
+        work goes to another agent, are the only marks that add something */}
+    <span className={`ai-icon ${kind === 'agent' && agent ? 'avatar' : pending ? 'spinning' : 'dot'}`}>{kind === 'agent' && agent ? <AgentAvatar name={agent} size={20} /> : pending ? <LoaderCircle size={13} className="spin" /> : null}</span>
     <div className="ai-main">
       <button className="ai-head" onClick={() => setOpen(!open)}>
         <span className="ai-what">{pending ? words.doing : words.done}</span>
