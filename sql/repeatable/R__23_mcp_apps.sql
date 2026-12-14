@@ -242,6 +242,9 @@ BEGIN
   END;
   PERFORM agentsql.making_as(r, a, false, prev);
   PERFORM set_config('agentsql.building_for', '', true);
+  IF out->>'status' IS DISTINCT FROM 'unchanged' THEN
+    PERFORM agentsql.post_to_feed(r, a, 'app', nm, (out->>'version')::int, p_args->>'description');
+  END IF;
   RETURN out;
 END $$;
 

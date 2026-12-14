@@ -2,11 +2,14 @@
 // does with the build-app skill), then used by several people through their screens. Ride hailing with
 // automatic dispatch to the nearest driver, clinic bookings, inventory with orders, and expense approvals:
 // one set of building blocks, no app-specific code.
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
 import { callSurfaceAction } from '../src/apps.js';
+import { QUERIES } from '../src/studio.js';
 import { openTestDb } from './helpers.js';
 import { rideApp } from '../examples/apps/ride-app.js';
 
@@ -58,6 +61,27 @@ describe('ride hailing: riders, drivers, automatic dispatch to the nearest drive
     await ok('eli', 'drive', 'go_online', { name: 'Eli', vehicle: 'Civic', lat: 41.8789, lng: -87.6359 });     // Willis Tower
     await ok('fay', 'drive', 'go_online', { name: 'Fay', vehicle: 'Model 3', lat: 41.9484, lng: -87.6553 });   // Wrigley Field
   }, 120000);
+
+  it('what it made is on the feed, with the run that made it; its actions count uses; search_feed doesn\'t offer it', async () => {
+    const posts = (await c.sql(`SELECT kind, name, made_by_agent, made_in_run FROM agentsql.feed_posts`)).rows;
+    expect(new Set(posts.map((p) => p.kind))).toEqual(new Set(['entity', 'action', 'surface', 'automation']));
+    expect(posts.every((p) => p.made_by_agent === 'pingu')).toBe(true);
+    const made = await (QUERIES.feed({ filter: 'made', limit: '50' }, { client: c, opts: {} } as any) as Promise<any[]>);
+    expect(made.map((p) => p.run_id)).toContain(posts[0].made_in_run);
+    expect(made.flatMap((p) => p.made).map((m: any) => m.kind)).toContain('surface');
+    await ok('quin', 'ride', 'nearby_drivers', { lat: 41.8790, lng: -87.6355 });
+    expect((await c.sql(`SELECT uses FROM agentsql.feed_posts WHERE kind = 'action' AND name = 'nearby_drivers'`)).rows[0].uses).toBeGreaterThan(0);
+    const found = (await c.sql(`SELECT agentsql.feed_search(agentsql.tenant(), 'ride drivers request', NULL, NULL, NULL, 20) AS f`)).rows[0].f ?? [];
+    expect(found).toEqual([]);
+  });
+
+  it('the upgrade posts what agents made before the feed showed apps', async () => {
+    const before = (await c.sql(`SELECT kind, name, version, summary, made_by_agent, made_in_run FROM agentsql.feed_posts ORDER BY kind, name`)).rows;
+    await c.sql(`DELETE FROM agentsql.feed_posts`);
+    const migration = fs.readFileSync(path.join(import.meta.dirname, '../sql/migrations/V0027__feed_app_parts.sql'), 'utf8');
+    await c.sql(migration.slice(migration.indexOf('INSERT INTO agentsql.feed_posts')));
+    expect((await c.sql(`SELECT kind, name, version, summary, made_by_agent, made_in_run FROM agentsql.feed_posts ORDER BY kind, name`)).rows).toEqual(before);
+  });
 
   it('a request is dispatched to the nearest available driver, on its own, as the rider', async () => {
     const r = await ok('rita', 'ride', 'request_ride', { pickup_lat: 41.8790, pickup_lng: -87.6355, dropoff_lat: 41.9484, dropoff_lng: -87.6553 });   // at Willis Tower

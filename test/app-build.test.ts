@@ -117,6 +117,15 @@ describe('define_app', () => {
     expect(app.html).toContain('%IGLOO_KIT%');
   });
 
+  it('posts the app to the feed once per version, and takes it off when the app is deleted', async () => {
+    const post = async () => (await c.sql(`SELECT version, made_by_agent, summary FROM agentsql.feed_posts WHERE kind = 'app' AND name = 'my_board'`)).rows[0];
+    expect(await post()).toEqual({ version: 1, made_by_agent: 'maker', summary: 'Issues by state' });
+    await define({ name: 'gone_soon', title: 'x', description: 'x', files: { 'App.tsx': 'export default function App() { return null; }' }, tools: [] });
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.feed_posts WHERE kind = 'app' AND name = 'gone_soon'`)).rows[0].n).toBe(1);
+    await c.sql(`DELETE FROM agentsql.apps WHERE name = 'gone_soon'`);
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.feed_posts WHERE kind = 'app' AND name = 'gone_soon'`)).rows[0].n).toBe(0);
+  });
+
   it('returns build problems to the agent instead of saving', async () => {
     const r = await define(board({ name: 'broken', files: { 'App.tsx': 'export default function App() { return <div>; }' } }));
     expect(r.status).toBe('failed');
@@ -133,6 +142,7 @@ describe('define_app', () => {
 
   it('keeps one version for the same app and makes a new one when it changes', async () => {
     expect((await define(board())).result.status).toBe('unchanged');
+    expect((await c.sql(`SELECT version FROM agentsql.feed_posts WHERE kind = 'app' AND name = 'my_board'`)).rows[0].version).toBe(1);
     const r = await define(board({ files: { 'App.tsx': BOARD.replace('Board', 'Board'), 'Title.tsx': `export function Title() { return <span>Issues</span>; }` } }));
     expect(r.result.version).toBe(2);
   });

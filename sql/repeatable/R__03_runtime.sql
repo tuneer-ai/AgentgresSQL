@@ -279,7 +279,7 @@ BEGIN
                             -- only agents that use the feed (agentsql.uses_feed) get search_feed and what other
                             -- agents made; the rest keep to what they were given
                             'feed', agentsql.uses_feed(a)
-                                    AND EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = r.tenant_id));
+                                    AND EXISTS (SELECT 1 FROM agentsql.feed_posts f WHERE f.tenant_id = r.tenant_id AND f.kind IN ('tool', 'skill', 'agent')));
 END $$;
 
 CREATE OR REPLACE FUNCTION agentsql.exec_set_plan(p_run uuid, executor text, p_plan uuid, source text) RETURNS void LANGUAGE plpgsql AS $$

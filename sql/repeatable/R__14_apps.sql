@@ -629,6 +629,7 @@ BEGIN
   PERFORM agentsql.making_as(r, a, false, prev);
   PERFORM set_config('agentsql.building_for', '', true);
   SELECT * INTO e FROM agentsql.entities x WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.is_current;
+  PERFORM agentsql.post_to_feed(r, a, 'entity', nm, v, p_args->>'description');
   RETURN jsonb_build_object('name', nm, 'version', v, 'table', e.schema_name || '.' || e.table_name, 'access', access,
                             'columns', (SELECT jsonb_agg(jsonb_build_object('name', x->>'name', 'type', x->>'type')) FROM jsonb_array_elements(e.columns) x));
 END $$;
@@ -689,6 +690,7 @@ BEGIN
     RAISE;
   END;
   PERFORM agentsql.making_as(r, a, false, prev);
+  PERFORM agentsql.post_to_feed(r, a, 'action', nm, v, p_args->>'description');
   RETURN jsonb_build_object('name', nm, 'version', v, 'entity', p_args->>'entity', 'op', op,
                             'params', (SELECT jsonb_agg(jsonb_build_object('name', p->>'name', 'type', p->>'type')) FROM jsonb_array_elements(params) p));
 END $$;
