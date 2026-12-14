@@ -51,8 +51,8 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.get_app(p_name text, p_version int DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE a agentsql.apps; o record;
 BEGIN
+  PERFORM agentsql.require('app', p_name, 'VIEW');
   SELECT * INTO o FROM agentsql.app_origin(p_name);
-  IF o.made_for IS NULL OR o.made_for IS DISTINCT FROM agentsql.principal() THEN PERFORM agentsql.require('app', p_name, 'VIEW'); END IF;
   SELECT * INTO a FROM agentsql.apps x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_name
     AND (CASE WHEN p_version IS NULL THEN x.is_current ELSE x.version = p_version END);
   IF a.name IS NULL THEN PERFORM agentsql.raise('AS101', format('no app %s', p_name)); END IF;
@@ -180,8 +180,7 @@ CREATE OR REPLACE FUNCTION agentsql.show_apps() RETURNS TABLE (name text, title 
 LANGUAGE sql STABLE AS $$
   SELECT a.name, a.title, a.kind, a.version, a.status, a.pinned, a.connection, jsonb_array_length(a.manifest->'tools'), coalesce((a.manifest->>'storage')::boolean, false)
   FROM agentsql.apps a WHERE a.tenant_id = agentsql.tenant() AND a.is_current
-    AND (NOT agentsql.enforced(a.tenant_id) OR agentsql.has_privilege(a.tenant_id, agentsql.principal(), 'app', a.name, 'VIEW')
-         OR (SELECT o.made_for FROM agentsql.app_origin(a.name) o) = agentsql.principal())
+    AND (NOT agentsql.enforced(a.tenant_id) OR agentsql.has_privilege(a.tenant_id, agentsql.principal(), 'app', a.name, 'VIEW'))
   ORDER BY a.name
 $$;
 
@@ -261,7 +260,7 @@ END $$;
 -- a copy in the agent's workspace. The newest version, a draft included, so changes made one after another build on
 -- each other. Generated apps only; the person the run is for must be able to see the app.
 CREATE OR REPLACE FUNCTION agentsql.exec_read_app(p_run uuid, executor text, p_name text) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; x agentsql.apps; o record;
+DECLARE r agentsql.runs; x agentsql.apps;
 BEGIN
   PERFORM agentsql.require_unasserted('exec_read_app');   -- executor-only
   r := agentsql.fence(p_run, executor);
@@ -269,9 +268,7 @@ BEGIN
   IF x.name IS NULL OR x.kind <> 'generated' THEN
     PERFORM agentsql.raise('AS101', format('no app %s made with define_app (SHOW APPS lists them)', p_name));
   END IF;
-  SELECT * INTO o FROM agentsql.app_origin(p_name);
-  IF agentsql.enforced(r.tenant_id) AND o.made_for IS DISTINCT FROM r.invoker AND x.made_by_agent IS DISTINCT FROM r.agent_name
-     AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
+  IF x.made_by_agent IS DISTINCT FROM r.agent_name AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
     PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on app %s', r.invoker, p_name));
   END IF;
   RETURN jsonb_build_object('name', x.name, 'version', x.version, 'status', x.status, 'title', x.title, 'description', x.description,
@@ -335,4 +332,22 @@ BEGIN
   IF hit IS NOT NULL THEN RETURN hit; END IF;
   RETURN agentsql.run_agent(agentsql.app_writer_agent(), jsonb_build_object('question', p_question, 'data', coalesce(p_data, '{}')),
                             jsonb_build_object('memory', 'off', 'tags', jsonb_build_object('app', p_app, 'app_version', a->'version', 'ask', k)));
+END $$;
+
+-- DROP APP name: every version and what it kept. Who may: its owner, anyone granted DROP, and the person it was made for
+-- (the grants guard checks each row). A service's own view comes and goes with its connection.
+CREATE OR REPLACE FUNCTION agentsql.drop_app(p_name text, p_if_exists boolean DEFAULT false) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE k text; conn text;
+BEGIN
+  SELECT a.kind, a.connection INTO k, conn FROM agentsql.apps a WHERE a.tenant_id = agentsql.tenant() AND a.name = p_name ORDER BY a.version DESC LIMIT 1;
+  IF k IS NULL THEN
+    IF p_if_exists THEN RETURN false; END IF;
+    PERFORM agentsql.raise('AS101', format('no app %s (SHOW APPS lists them)', p_name));
+  END IF;
+  IF k = 'vendor' THEN
+    PERFORM agentsql.raise('AS103', format('%s is the %s connection''s own view: it goes when the connection does (DROP CONNECTION %s)', p_name, conn, conn));
+  END IF;
+  DELETE FROM agentsql.app_state s WHERE s.tenant_id = agentsql.tenant() AND s.app = p_name;
+  DELETE FROM agentsql.apps a WHERE a.tenant_id = agentsql.tenant() AND a.name = p_name;
+  RETURN true;
 END $$;

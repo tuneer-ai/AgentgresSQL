@@ -86,6 +86,10 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
     if matches!(w.first().map(String::as_str), Some("ALTER" | "DROP" | "REFRESH")) && w.get(1).map(String::as_str) == Some("CONNECTION") {
         return true;
     }
+    // DROP APP: Postgres has no APP object
+    if w.first().map(String::as_str) == Some("DROP") && w.get(1).map(String::as_str) == Some("APP") {
+        return true;
+    }
     if grants::is_access(&words(tokens, 64)) {
         return true;
     }
@@ -637,10 +641,16 @@ impl<'a> P<'a> {
     }
 
     /// DROP CONNECTION [IF EXISTS] name | REFRESH CONNECTION name
+    /// DROP CONNECTION c [IF EXISTS], REFRESH CONNECTION c, DROP APP a [IF EXISTS]
     fn drop_or_refresh_connection(&mut self) -> R<String> {
         let drop = self.eat("DROP");
         if !drop {
             self.expect("REFRESH")?;
+        }
+        if drop && self.eat("APP") {
+            let if_exists = self.eat("IF") && { self.expect("EXISTS")?; true };
+            let name = self.ident("an app name")?;
+            return Ok(format!("SELECT agentsql.drop_app({}, {}) AS dropped", lit(&name), if_exists));
         }
         self.expect("CONNECTION")?;
         let if_exists = drop && self.eat("IF") && { self.expect("EXISTS")?; true };

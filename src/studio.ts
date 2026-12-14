@@ -689,6 +689,7 @@ export const ACTIONS: Record<string, Handler> = {
   accept_app: async (a, c) => { await c.client.sql('SELECT agentsql.accept_app($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
   pin_app: async (a, c) => ({ version: (await rows(c, 'SELECT agentsql.pin_app($1, $2) AS v', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].v }),
   unpin_app: async (a, c) => { await c.client.sql('SELECT agentsql.unpin_app($1)', [req(a, 'name')]); return { ok: true }; },
+  drop_app: async (a, c) => ({ dropped: (await rows(c, 'SELECT agentsql.drop_app($1) AS d', [req(a, 'name')]))[0].d }),
 
   run_eval: async (a, c) => {
     const ex = c.opts.executor ?? c.opts.makeExecutor?.();

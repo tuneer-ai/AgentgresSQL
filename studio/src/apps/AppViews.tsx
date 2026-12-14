@@ -18,16 +18,21 @@ export function RunAppViews({ runId }: { runId: string }) {
 
 export function AppsList() {
   const apps = useQuery<any[]>('apps');
+  const made = (apps.data ?? []).filter((a) => a.kind !== 'vendor');
+  // a service's own views belong to its tools: they show in the conversation when the tool is used, not as apps
+  const views = (apps.data ?? []).filter((a) => a.kind === 'vendor');
+  const byConn = [...new Set(views.map((v) => v.connection))].map((c) => ({ c, n: views.filter((v) => v.connection === c).length }));
   return <>
     <div className="mb"><Btn kind="primary" onClick={() => go('apps/new')}>New app</Btn></div>
     <ErrorBox error={apps.error} />
-    {apps.loading && !apps.data ? <Spinner /> : !apps.data?.length
-      ? <Empty title="No apps yet"><p className="muted small">Describe one with New app, over the services you've connected. Services that ship an interface with their MCP server (Asana, Hex, Slack, Box…) add theirs here too.</p></Empty>
-      : <div className="grid g3">{apps.data.map((a) => <div key={a.name} className="tile" onClick={() => go(`apps/app/${a.name}`)}>
+    {apps.loading && !apps.data ? <Spinner /> : !made.length
+      ? <Empty title="No apps yet"><p className="muted small">Describe one with New app, over the services you've connected.</p></Empty>
+      : <div className="grid g3">{made.map((a) => <div key={a.name} className="tile" onClick={() => go(`apps/app/${a.name}`)}>
         <div className="t-head"><span className="ellipsis">{a.title}</span><span className="muted small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{a.version}</span></div>
-        <div className="t-desc">{a.kind === 'vendor' ? `From ${a.connection}` : 'Made in Igloo'} · calls {a.tools} tool{a.tools === 1 ? '' : 's'}</div>
-        <div className="t-foot"><span className="mono small">{a.name}</span>{a.pinned && <Badge>pinned</Badge>}<Badge kind={a.kind === 'vendor' ? 'info' : undefined}>{a.kind}</Badge></div>
+        <div className="t-desc">Made in Igloo · calls {a.tools} tool{a.tools === 1 ? '' : 's'}</div>
+        <div className="t-foot"><span className="mono small">{a.name}</span>{a.pinned && <Badge>pinned</Badge>}</div>
       </div>)}</div>}
+    {byConn.length > 0 && <p className="small muted mt">{byConn.map(({ c, n }) => `${c} ships ${n} view${n === 1 ? '' : 's'} of its own`).join('; ')}: {byConn.length === 1 && byConn[0].n === 1 ? 'it shows' : 'they show'} in the conversation when {MASCOT_NAME} uses those tools, and go when the connection does.</p>}
   </>;
 }
 
@@ -64,7 +69,12 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
       {thread && <Btn sm onClick={() => setTalk(!talk)}>{talk ? <><PanelRightClose size={14} /> Hide conversation</> : <><MessageSquare size={14} /> Change it with {MASCOT_NAME}</>}</Btn>}
       <a className="btn sm" href={`#/open/${name}`}>Open full screen</a>
       <Btn sm onClick={() => setManifest(!manifest)}>{manifest ? 'Hide what it can do' : 'What it can do'}</Btn>
+      {a?.kind === 'generated' && <Btn sm kind="danger" disabled={busy} onClick={() => {
+        if (confirm(`Delete the app ${a.title}? Every version goes, with anything it saved. This can't be undone.`))
+          void run(() => api.a('drop_app', { name }), 'App deleted').then((r) => { if (r !== undefined) go('apps'); });
+      }}>Delete</Btn>}
     </div>
+    {a?.kind === 'vendor' && <div className="small muted mb">This is the {a.connection} connection's own view: it shows when {MASCOT_NAME} uses that tool, and goes when the connection does.</div>}
     {drafts.length > 0 && a?.status === 'current' && <div className="card mb" style={{ padding: 12 }}>
       <span className="small">A newer version is waiting: {drafts.map((d: any) => <a key={d.version} href={`#/apps/app/${name}/${d.version}`} style={{ marginRight: 8 }}>v{d.version}</a>)}
         (this one is pinned, so it stays until you switch).</span></div>}

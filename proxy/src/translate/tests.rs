@@ -419,6 +419,9 @@ fn apps() {
     assert!(translate("ACCEPT APP deal_desk").unwrap_err().contains("ACCEPT APP needs VERSION"));
     assert_eq!(tr("GRANT VIEW ON APP deal_desk TO alice"), "SELECT agentsql.grant_privilege(ARRAY['VIEW']::text[], 'app', 'deal_desk', 'alice', false, false) AS granted");
     assert_eq!(tr("GRANT CREATE APP TO bob"), "SELECT agentsql.grant_privilege(ARRAY['CREATE APP']::text[], 'tenant', '*', 'bob', false, false) AS granted");
+    assert_eq!(tr("DROP APP deal_desk"), "SELECT agentsql.drop_app('deal_desk', false) AS dropped");
+    assert_eq!(tr("drop app if exists deal_desk"), "SELECT agentsql.drop_app('deal_desk', true) AS dropped");
+    assert_eq!(translate("DROP TABLE app").unwrap(), Translation::Unchanged);
 }
 
 #[test]

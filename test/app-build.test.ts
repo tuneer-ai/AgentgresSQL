@@ -230,6 +230,25 @@ describe('define_app', () => {
     try { await expect(askApp(c, 'my_board', 'What matters?', {}, { executor: ex })).rejects.toThrow(/has no asks/); } finally { await c.actAs(null); }
   });
 
+  it('can be deleted by the person it was made for or with DROP, not by someone who can only see it; a service\'s own view can\'t be', async () => {
+    await define({ name: 'scratch', title: 'Scratch', description: 'x', files: { 'App.tsx': 'export default function App() { return null; }' }, tools: [], storage: false });
+    const as = async (who: string, sql: string) => { await c.actAs(who); try { return (await c.sql(sql)).rows[0]; } catch (e: any) { return String(e.message); } finally { await c.actAs(null); } };
+    await c.sql(`SELECT agentsql.set_security_mode('enforced')`);
+    try {
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW'], 'app', 'scratch', 'bob')`);
+      expect(await as('bob', `SELECT agentsql.drop_app('scratch') AS d`)).toMatch(/AS450: permission denied: bob needs DROP on app scratch/);
+      expect(await as('bob', `DELETE FROM agentsql.apps WHERE name = 'scratch' RETURNING name`)).toMatch(/AS450: permission denied: bob needs DROP on app scratch/);
+      expect(await as('bob', `SELECT agentsql.app_state_set('scratch', 'k', '1'::jsonb, true)`)).toMatch(/permission|storage|ALTER/);
+      expect(await as('alice', `SELECT agentsql.drop_app('scratch') AS d`)).toEqual({ d: true });
+      expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.apps WHERE name = 'scratch'`)).rows[0].n).toBe(0);
+      expect(await as('alice', `SELECT agentsql.drop_app('scratch', true) AS d`)).toEqual({ d: false });
+      expect(await as('alice', `SELECT agentsql.drop_app('scratch') AS d`)).toMatch(/no app scratch/);
+      // made for alice: she may see and delete it, but changing it stays with its owner
+      expect(await as('alice', `UPDATE agentsql.apps SET html = 'x' WHERE name = 'my_board' RETURNING name`)).toMatch(/AS450: permission denied: alice needs ALTER on app my_board/);
+    } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
+    expect(await as('alice', `SELECT agentsql.drop_app('tracker__tracker_board') AS d`)).toMatch(/is the \w+ connection's own view: it goes when the connection does/);
+  });
+
   it('changes a saved app with edits: read_app shows the files, what isn\'t passed stays, and a bad edit saves nothing', async () => {
     const read = await define({ call: 'read_app', args: { name: 'my_board' } });
     expect(read.status, read.message ?? '').toBe('committed');
@@ -289,5 +308,13 @@ describe('define_app', () => {
       await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW'], 'app', 'my_board', 'bob')`);
       expect((await bob()).name).toBe('my_board');
     } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
+  });
+
+  it('takes a service\'s own views with its connection (last: it drops the connection)', async () => {
+    const conn = (await c.sql(`SELECT connection FROM agentsql.apps WHERE kind = 'vendor' LIMIT 1`)).rows[0].connection;
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.apps WHERE kind = 'vendor' AND connection = $1`, [conn])).rows[0].n).toBeGreaterThan(0);
+    await c.sql(`SELECT agentsql.drop_connection($1)`, [conn]);
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.apps WHERE kind = 'vendor' AND connection = $1`, [conn])).rows[0].n).toBe(0);
+    expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.apps WHERE kind = 'generated'`)).rows[0].n).toBeGreaterThan(0);
   });
 });

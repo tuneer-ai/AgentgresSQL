@@ -402,6 +402,7 @@ SHOW APP name
 PIN APP name [VERSION n]
 UNPIN APP name
 ACCEPT APP name VERSION n
+DROP APP [IF EXISTS] name
 GRANT VIEW | ALTER | DROP | MANAGE ON APP name TO principal
 GRANT CREATE APP TO principal
 ```
@@ -414,7 +415,10 @@ ACCEPT APP tracker__tracker_board VERSION 2;
 UNPIN APP tracker__tracker_board;
 GRANT VIEW ON APP tracker__tracker_board TO alice;
 GRANT CREATE APP TO bob;
+DROP APP deal_desk;                       -- every version, and what it saved
 ```
+
+`DROP APP` takes an app made in Igloo. A service's own view comes with its connection and goes with it (`DROP CONNECTION`). The person an agent made an app for can see it and drop it. Changing it takes its owner, or `ALTER`.
 
 ### Memory: facts, plans and feedback
 
