@@ -399,6 +399,36 @@ function Ask({ placeholder = 'Ask Pingu about this…', context }: { placeholder
     <Button size="sm" variant="primary" disabled={!q.trim()} onClick={() => void send()}>Ask</Button></div>;
 }
 
+// ---------------------------------------------------------------- a vendor's view, placed in the app
+/** A connected service's own interface (an MCP App), here in this app. Igloo draws it over this spot in its own sandbox
+ *  and calls `tool` with `args` as the person using the app; the view must be listed in the app's views. */
+let slotSeq = 0;
+function VendorView({ app, tool, args, height = 320 }: { app: string; tool?: string; args?: Record<string, unknown>; height?: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const id = useMemo(() => `slot-${++slotSeq}`, []);
+  const [h, setH] = useState(height);
+  const key = JSON.stringify(args ?? {});
+  useEffect(() => {
+    let raf = 0;
+    const report = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => {
+      const r = ref.current?.getBoundingClientRect();
+      if (r) window.parent.postMessage({ igloo: 'slot', id, app, tool, args: args ?? {}, rect: { x: r.left, y: r.top, w: r.width, h: r.height } }, '*');
+    }); };
+    const sized = (e: MessageEvent) => { if (e.source === window.parent && e.data?.igloo === 'slot-size' && e.data.id === id && typeof e.data.height === 'number') setH(Math.max(80, e.data.height)); };
+    const ro = new ResizeObserver(report);
+    if (ref.current) ro.observe(ref.current);
+    ro.observe(document.body);
+    addEventListener('scroll', report, true); addEventListener('resize', report); addEventListener('message', sized);
+    report();
+    return () => {
+      ro.disconnect(); cancelAnimationFrame(raf);
+      removeEventListener('scroll', report, true); removeEventListener('resize', report); removeEventListener('message', sized);
+      window.parent.postMessage({ igloo: 'slot', id, app, rect: null }, '*');
+    };
+  }, [app, tool, key]);
+  return <div ref={ref} className="ik-vendor" style={{ height: h }} aria-label={`${app} view`} />;
+}
+
 // ---------------------------------------------------------------- formatting
 const fmt = {
   number: (n: unknown, d = 0) => (typeof n === 'number' ? n.toLocaleString(undefined, { maximumFractionDigits: d }) : cellText(n)),
@@ -410,6 +440,43 @@ const fmt = {
     return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : s < 604800 ? `${Math.round(s / 86400)}d ago` : fmt.date(v); },
 };
 
+// ---------------------------------------------------------------- point to edit
+// Igloo turns picking on; the part under the pointer is outlined, and a click names it by its component path (the
+// app's own components keep their names when built; the kit's are named here) instead of acting on it.
+function componentPath(el: Element): string[] {
+  const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+  const names: string[] = [];
+  for (let f = key ? (el as any)[key] : null; f; f = f.return) {
+    if (typeof f.type !== 'function') continue;
+    const n = KIT_NAMES.get(f.type) ?? f.type.displayName ?? f.type.name;
+    if (n && /^[A-Z][A-Za-z0-9]{2,}$/.test(n) && names[0] !== n) names.unshift(n);
+  }
+  return names;
+}
+function startPicking() {
+  const box = document.createElement('div'); box.className = 'ik-pick';
+  let on = false, at: Element | null = null;
+  const move = (e: MouseEvent) => {
+    if (!on) return;
+    at = e.target as Element; const r = at.getBoundingClientRect();
+    Object.assign(box.style, { display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    box.dataset.name = componentPath(at).slice(-1)[0] ?? at.tagName.toLowerCase();
+  };
+  const click = (e: MouseEvent) => {
+    if (!on) return;
+    e.preventDefault(); e.stopPropagation();
+    const el = e.target as Element;
+    window.parent.postMessage({ igloo: 'picked', path: componentPath(el), text: (el as HTMLElement).innerText?.replace(/\s+/g, ' ').trim().slice(0, 140) ?? '' }, '*');
+  };
+  addEventListener('message', (e) => {
+    if (e.source !== window.parent || e.data?.igloo !== 'pick') return;
+    on = !!e.data.on; box.style.display = 'none'; document.documentElement.classList.toggle('ik-picking', on);
+    if (on && !box.isConnected) document.body.appendChild(box);
+  });
+  addEventListener('mousemove', move, true);
+  addEventListener('click', click, true);
+}
+
 const Kit = {
   React, jsxRuntime, mount,
   useTool, useAction, useAppState, useAsk, useShareContext, useHost, useShortcut, useToast,
@@ -417,7 +484,9 @@ const Kit = {
   Page, Section, Grid, Stack, Row, Card, Heading, Text,
   Badge, Avatar, Stat, Sparkline, Progress, Chart, Skeleton, EmptyState, ErrorNote, Icon,
   Button, IconButton, Field, Input, Textarea, Select, SearchInput, Switch, Tabs,
-  Table, List, Kanban, Timeline, Sheet, Dialog, CommandBar, Ask, fmt,
+  Table, List, Kanban, Timeline, Sheet, Dialog, CommandBar, Ask, VendorView, fmt,
 };
+const KIT_NAMES = new Map<unknown, string>(Object.entries(Kit).filter(([k, v]) => typeof v === 'function' && /^[A-Z]/.test(k)).map(([k, v]) => [v, k]));
 (window as any).IglooKit = Kit;
+startPicking();
 export type IglooKit = typeof Kit;

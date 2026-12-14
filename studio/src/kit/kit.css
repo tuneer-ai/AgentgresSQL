@@ -208,3 +208,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .viz-tip-t { color: var(--muted); margin-bottom: 4px; } .viz-tip-r { display: flex; align-items: center; gap: 6px; } .viz-tip-n { flex: 1; }
 
 @media (max-width: 640px) { .ik-page { padding: 16px 14px 32px; } .ik-page-titles h1 { font-size: 19px; } .ik-search { min-width: 0; flex: 1; } }
+.ik-vendor { border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); }
+.ik-pick { position: fixed; display: none; pointer-events: none; z-index: 90; border: 2px solid var(--accent); border-radius: 6px; background: var(--accent-bg); transition: all .06s; }
+.ik-pick::after { content: attr(data-name); position: absolute; left: -2px; top: -22px; font: 600 11px/18px ui-monospace, monospace; padding: 0 6px; border-radius: 5px; background: var(--accent); color: #fff; white-space: nowrap; }
+.ik-picking, .ik-picking * { cursor: crosshair !important; }

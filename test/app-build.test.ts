@@ -9,7 +9,7 @@ import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
 import { callAppTool } from '../src/apps.js';
-import { buildApp, calledTools } from '../src/app-build.js';
+import { buildApp, calledTools, placedViews } from '../src/app-build.js';
 import { startConnect } from '../src/connections.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
 import { openTestDb } from './helpers.js';
@@ -59,6 +59,16 @@ describe('building an app', () => {
   it('finds the tools an app calls by name', () => {
     expect(calledTools(BOARD).sort()).toEqual(['tracker__list_issues', 'tracker__move_issue']);
   });
+
+  it('places only the vendor views it lists, and keeps component names for point to edit', async () => {
+    const code = `import { VendorView } from 'igloo'; export default function App() { return <VendorView app="tracker__tracker_board" tool="tracker__list_issues" />; }`;
+    expect(placedViews(code)).toEqual(['tracker__tracker_board']);
+    const no = await buildApp({ files: { 'App.tsx': code }, tools: [] });
+    expect(no.ok ? [] : no.problems).toEqual(["App.tsx places the view tracker__tracker_board, which views doesn't list"]);
+    const yes = await buildApp({ files: { 'App.tsx': code.replace('function App', 'function DealDesk').replace('export default function DealDesk', 'function DealDesk') + '\nexport default DealDesk;' }, tools: [], views: ['tracker__tracker_board'] });
+    expect(yes.ok).toBe(true);
+    if (yes.ok) expect(yes.html).toContain('"DealDesk"');
+  });
 });
 
 let c: AgentSQL; let svc: FakeService; let ex: Executor;
@@ -100,7 +110,7 @@ describe('define_app', () => {
     const app = (await c.sql(`SELECT kind, owner, version, manifest, source, html FROM agentsql.apps WHERE name = 'my_board' AND is_current`)).rows[0];
     expect(app.kind).toBe('generated');
     expect(app.owner).toBe('agent:maker');
-    expect(app.manifest).toEqual({ tools: ['tracker__list_issues', 'tracker__move_issue'], storage: false });
+    expect(app.manifest).toEqual({ tools: ['tracker__list_issues', 'tracker__move_issue'], storage: false, views: [] });
     expect(Object.keys(app.source.files)).toEqual(['App.tsx', 'Title.tsx']);
     expect(app.html).toContain('%IGLOO_KIT%');
   });
@@ -130,6 +140,32 @@ describe('define_app', () => {
     expect((ok as any).ok, JSON.stringify(ok)).toBe(true);
     const off = await (async () => { await c.actAs('alice'); try { return await callAppTool(c, 'my_board', 'tracker__delete_issue', {}, { executor: ex }); } catch (e: any) { return { ok: false, error: e.message }; } finally { await c.actAs(null); } })();
     expect((off as any).ok).toBe(false);
+  });
+
+  it('places connected services\' own views it lists, and only those', async () => {
+    const code = `import { VendorView } from 'igloo'; export default function App() { return <VendorView app="tracker__tracker_board" tool="tracker__list_issues" />; }`;
+    const ok = await define({ name: 'with_view', title: 'With a view', description: 'x', files: { 'App.tsx': code }, tools: [], views: ['tracker__tracker_board'] });
+    expect(ok.status, ok.message ?? '').toBe('committed');
+    expect((await c.sql(`SELECT manifest FROM agentsql.apps WHERE name = 'with_view' AND is_current`)).rows[0].manifest.views).toEqual(['tracker__tracker_board']);
+    const bad = await define({ name: 'bad_view', title: 'x', description: 'x', files: { 'App.tsx': code.replace(/tracker__tracker_board/g, 'my_board') }, tools: [], views: ['my_board'] });
+    expect(bad.status).toBe('failed');
+    expect(bad.message).toMatch(/views are connected services' own interfaces[\s\S]*my_board/);
+  });
+
+  it('shows what people did through an app: everyone\'s calls to who may change it, their own to anyone else', async () => {
+    const as = async <T>(who: string, f: () => Promise<T>) => { await c.actAs(who); try { return await f(); } finally { await c.actAs(null); } };
+    await as('bob', () => callAppTool(c, 'my_board', 'tracker__list_issues', {}, { executor: ex }));
+    const all = (await c.sql(`SELECT who, tool, status FROM agentsql.app_activity('my_board')`)).rows;
+    expect(all.map((r) => r.who).sort()).toEqual(['alice', 'bob']);
+    expect(all.every((r) => r.tool === 'tracker__list_issues' && r.status === 'succeeded')).toBe(true);
+    await c.sql(`SELECT agentsql.set_security_mode('enforced')`);
+    try {
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['VIEW'], 'app', 'my_board', 'bob')`);
+      expect((await as('bob', () => c.sql(`SELECT who FROM agentsql.app_activity('my_board')`))).rows.map((r) => r.who)).toEqual(['bob']);
+    } finally {
+      await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['VIEW'], 'app', 'my_board', 'bob')`);
+      await c.sql(`SELECT agentsql.set_security_mode('open')`);
+    }
   });
 
   it('is seen by the person it was made for, with the conversation it came from; others need VIEW', async () => {

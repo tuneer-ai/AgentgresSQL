@@ -1,9 +1,9 @@
 // Vendor views in the conversation, under the run whose tool call they show, and the app pages.
 import { useState } from 'react';
-import { MessageSquare, PanelRightClose } from 'lucide-react';
+import { Crosshair, MessageSquare, PanelRightClose, Send, X } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Empty, ErrorBox, Spinner, ago, go, useAction, useQuery } from '../ui';
-import { AppFrame } from './AppFrame';
+import { AppFrame, type Picked } from './AppFrame';
 import { Thread } from '../pages/Chat';
 import { MASCOT_NAME } from '../mascot';
 
@@ -39,7 +39,16 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
   const a = app.data;
   const drafts = (a?.versions ?? []).filter((x: any) => x.status === 'draft');
   const [talk, setTalk] = useState(true);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Picked | null>(null);
+  const [change, setChange] = useState('');
   const thread = a?.thread_id as string | undefined;
+  const sendChange = async () => {
+    if (!thread || !picked || !change.trim()) return;
+    const where = picked.path.length ? picked.path.join(' › ') : 'the part I picked';
+    const ok = await run(() => api.a('send_message', { thread_id: thread, text: `In the app ${name}, change ${where}${picked.text ? ` (it shows “${picked.text}”)` : ''}: ${change.trim()}` }), 'Sent: the new version appears beside it');
+    if (ok !== undefined) { setPicked(null); setChange(''); setTalk(true); }
+  };
   return <div className={`app-split ${thread && talk ? 'with-talk' : ''}`}><div className="page wide app-split-main">
     <ErrorBox error={app.error} />
     <div className="mb" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -50,6 +59,8 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
           ? <Btn sm disabled={busy} onClick={() => run(() => api.a('unpin_app', { name }), 'Unpinned').then(reload)}>Unpin</Btn>
           : <Btn sm kind="primary" disabled={busy} onClick={() => run(() => api.a('pin_app', { name }), 'Pinned: new versions wait for you').then(reload)}>Pin this version</Btn>)
         : <Btn sm kind="primary" disabled={busy} onClick={() => run(() => api.a('accept_app', { name, version: a.version }), `Version ${a.version} is now current`).then(() => go(`apps/app/${name}`))}>Use this version</Btn>)}
+      {thread && a?.kind === 'generated' && <Btn sm kind={picking ? 'primary' : undefined} onClick={() => { setPicking(!picking); setPicked(null); }}
+        title="Pick a part of the app, then say what should change"><Crosshair size={14} /> {picking ? 'Picking… click a part' : 'Point to edit'}</Btn>}
       {thread && <Btn sm onClick={() => setTalk(!talk)}>{talk ? <><PanelRightClose size={14} /> Hide conversation</> : <><MessageSquare size={14} /> Change it with {MASCOT_NAME}</>}</Btn>}
       <a className="btn sm" href={`#/open/${name}`}>Open full screen</a>
       <Btn sm onClick={() => setManifest(!manifest)}>{manifest ? 'Hide what it can do' : 'What it can do'}</Btn>
@@ -63,15 +74,38 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
       <div className="small mt"><b>Network</b>: {[...(a.meta?.csp?.connectDomains ?? []), ...(a.meta?.csp?.resourceDomains ?? [])].join(', ') || 'none'}
         {a.manifest?.storage ? ' · keeps its own state' : ''}</div>
     </div>}
-    {a ? <AppFrame name={name} version={version ? Number(version) : undefined} /> : <Spinner />}
+    {picked && <div className="card mb pick-bar">
+      <Crosshair size={15} className="muted" />
+      <span className="mono small pick-path">{picked.path.join(' › ') || 'this part'}</span>
+      <input className="input grow" autoFocus placeholder="What should change here?" value={change} onChange={(e) => setChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') void sendChange(); if (e.key === 'Escape') setPicked(null); }} />
+      <Btn sm kind="primary" disabled={busy || !change.trim()} onClick={() => void sendChange()}><Send size={13} /> Change it</Btn>
+      <button className="icon-btn" aria-label="Cancel" onClick={() => setPicked(null)}><X size={14} /></button>
+    </div>}
+    {a ? <AppFrame name={name} version={version ? Number(version) : undefined} picking={picking}
+      onPick={(p) => { setPicked(p); setPicking(false); }} /> : <Spinner />}
     {a?.versions?.length > 1 && <div className="mt">
       <div className="small muted mb">Versions</div>
       <table className="t"><tbody>{a.versions.map((x: any) => <tr key={x.version} className="click" onClick={() => go(`apps/app/${name}/${x.version}`)}>
         <td>v{x.version}</td><td><Badge kind={x.status === 'draft' ? 'warn' : x.status === 'current' ? 'good' : undefined}>{x.status}</Badge></td>
         <td className="small muted">{ago(x.created_at)}</td></tr>)}</tbody></table>
     </div>}
+    <AppActivity name={name} />
   </div>
   {thread && talk && <aside className="app-split-talk"><Thread id={thread} /></aside>}
+  </div>;
+}
+
+/** What people did through the app: each call is a recorded run as the person, so it links to its trace. */
+function AppActivity({ name }: { name: string }) {
+  const rows = useQuery<any[]>('app_activity', { name }).data ?? [];
+  if (!rows.length) return null;
+  return <div className="mt">
+    <div className="small muted mb">What people did with it</div>
+    <table className="t"><tbody>{rows.slice(0, 20).map((r) => <tr key={r.run_id} className="click" onClick={() => go(`runs/${r.run_id}`)}>
+      <td className="small">{r.who || 'you'}</td><td className="mono small">{r.tool}</td>
+      <td><Badge kind={r.status === 'succeeded' ? 'good' : r.status === 'failed' ? 'bad' : r.status === 'waiting' ? 'warn' : undefined}>{r.status === 'waiting' ? 'waiting for approval' : r.status}</Badge></td>
+      <td className="small muted">{ago(r.created_at)}</td></tr>)}</tbody></table>
   </div>;
 }
 

@@ -328,6 +328,9 @@ export const QUERIES: Record<string, Handler> = {
   app: async (a, c) => (await rows(c, 'SELECT agentsql.get_app($1, $2) AS a', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].a,
   apps: async (_a, c) => rows(c, 'SELECT * FROM agentsql.show_apps()'),
   run_app_views: async (a, c) => rows(c, 'SELECT * FROM agentsql.run_app_views($1)', [req(a, 'id')]),
+  app_activity: async (a, c) => rows(c, 'SELECT * FROM agentsql.app_activity($1)', [req(a, 'name')]),
+  // the vendor view a tool's calls show in, if the person asking can see it (an approval previews the pending call in it)
+  tool_view: async (a, c) => (await rows(c, `SELECT v.name FROM agentsql.show_apps() v WHERE v.name = agentsql.app_for_tool(agentsql.tenant(), $1)`, [req(a, 'tool')]))[0] ?? null,
   graph_overview: async (_a, c) => (await rows(c, `SELECT memory.graph_overview(12) AS o`))[0].o,
   run_files: async (a, c) => {
     const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws

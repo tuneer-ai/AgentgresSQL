@@ -82,8 +82,15 @@ A generated app is an app like any other:
 
 It follows Igloo's light or dark theme. The full API is in `examples/skills/build-ui/SKILL.md`.
 
+## Composing and changing apps
+
+- **A service's own view inside an app.** A generated app can place a connected service's interface (Slack's draft, an Asana task) with `<VendorView app tool args />`, if it lists it in `views`. Igloo draws the view over that spot in its own sandbox. It isn't nested inside the app, which would give the app's code the vendor's network. The view's tool is called as the person, under the vendor view's own manifest.
+- **Point to edit.** On an app's page, **Point to edit** outlines the part under the pointer. Click it and say what should change. The request goes to the conversation the app came from, with the part's component path (for example `DealDesk › Card › DealRow › Badge`) and what it shows.
+- **Approvals show the vendor's view.** When a call to a tool with an interface waits for approval, the approval shows the call in that interface, fed the pending arguments. It's a preview: nothing the view asks for runs from there.
+- **What people did with it.** An app's page lists the calls made through it: who, which tool, and how each went. Each links to its run. Whoever may change the app (`ALTER`) sees everyone's calls; others see their own.
+
 ## Not yet
 
+- Learning from app use: calls through apps are recorded runs, but they don't yet feed memory or the feed as reusable plans.
 - A quality loop that renders a generated app headless before showing it (load errors, accessibility, a screenshot review). Today the build checks only the source and the compile.
-- Embedding vendor views inside generated apps; approvals that preview the vendor view (phase 3).
 - Sampling from apps (an app asking for model completions): off until a policy kind exists for it.

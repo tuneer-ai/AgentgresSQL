@@ -221,12 +221,20 @@ BEGIN
   IF bad IS NOT NULL THEN
     PERFORM agentsql.raise('AS103', format('apps call actions, connectors and connected services'' tools; not: %s', bad));
   END IF;
+  -- views it places: connected services' own interfaces, which the person building it may see
+  SELECT string_agg(x, ', ') INTO bad FROM jsonb_array_elements_text(coalesce(p_args->'views', '[]')) x
+   WHERE NOT EXISTS (SELECT 1 FROM agentsql.apps v WHERE v.tenant_id = r.tenant_id AND v.name = x AND v.kind = 'vendor' AND v.is_current
+                       AND (NOT agentsql.enforced(r.tenant_id) OR agentsql.has_privilege(r.tenant_id, r.invoker, 'app', v.name, 'VIEW')));
+  IF bad IS NOT NULL THEN
+    PERFORM agentsql.raise('AS103', format('views are connected services'' own interfaces (vendor apps you can see); not: %s', bad));
+  END IF;
   PERFORM agentsql.making_as(r, a, true, prev);
   PERFORM set_config('agentsql.building_for', left(memory.goal_text(r.input), 1000), true);
   BEGIN
     out := agentsql.save_app(jsonb_build_object('name', nm, 'kind', 'generated', 'title', p_args->>'title', 'description', p_args->>'description',
              'html', p_args->>'html', 'source', jsonb_build_object('files', p_args->'files'),
-             'manifest', jsonb_build_object('tools', p_args->'tools', 'storage', coalesce((p_args->>'storage')::boolean, false))));
+             'manifest', jsonb_build_object('tools', p_args->'tools', 'storage', coalesce((p_args->>'storage')::boolean, false),
+                                            'views', coalesce(p_args->'views', '[]'))));
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.making_as(r, a, false, prev);
     PERFORM set_config('agentsql.building_for', '', true);
@@ -244,4 +252,21 @@ BEGIN
   r := agentsql.fence(p_run, executor);
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
   RETURN agentsql.make_defined_app(r, a, p_args);
+END $$;
+
+-- What people did through an app: each call it made is a run of the apps agent tagged with the app. Whoever may change
+-- the app (ALTER) sees everyone's calls; anyone else sees their own.
+CREATE OR REPLACE FUNCTION agentsql.app_activity(p_name text, p_limit int DEFAULT 50)
+RETURNS TABLE (run_id uuid, created_at timestamptz, who text, tool text, args jsonb, status text, outcome text, version int)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE t text := agentsql.tenant(); me text := agentsql.principal(); everyone boolean;
+BEGIN
+  PERFORM agentsql.get_app(p_name);
+  everyone := NOT agentsql.enforced(t) OR agentsql.has_privilege(t, me, 'app', p_name, 'ALTER');
+  RETURN QUERY
+    SELECT r.run_id, r.created_at, r.invoker, r.input->'call'->>'tool', r.input->'call'->'args', r.status::text,
+           coalesce(r.status_reason, ''), nullif(r.tags->>'app_version', '')::int
+      FROM agentsql.runs r
+     WHERE r.tenant_id = t AND r.tags->>'app' = p_name AND (everyone OR r.invoker = me)
+     ORDER BY r.created_at DESC LIMIT least(greatest(p_limit, 1), 200);
 END $$;
