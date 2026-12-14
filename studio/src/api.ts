@@ -3,6 +3,7 @@ const KEY = 'agentsql.studio.token';
 const store = { get: () => { try { return localStorage.getItem(KEY); } catch { return null; } }, set: (v: string | null) => { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* storage unavailable */ } } };
 
 let token: string | null = (() => {
+  if (typeof location === 'undefined') return null;   // rendered on the server (tests render Studio's Markdown there)
   const fromUrl = new URLSearchParams(location.search).get('token');
   if (fromUrl) { store.set(fromUrl); history.replaceState(null, '', location.pathname + location.hash); return fromUrl; }
   return store.get();
