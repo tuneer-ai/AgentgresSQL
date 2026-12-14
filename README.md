@@ -1203,6 +1203,7 @@ Details: [docs/design/11-roadmap-plan.md](docs/design/11-roadmap-plan.md).
 | [docs/native-sql.md](docs/native-sql.md) | Native SQL: `CREATE AGENT`, `RUN AGENT` and every other statement, through `agentsql-proxy` |
 | [docs/connections.md](docs/connections.md) | Connections: outside services (MCP servers) connected from Studio, OAuth and API tokens, encrypted credentials, sharing with agents |
 | [docs/apps.md](docs/apps.md) | Agentgres Apps: entities, actions, surfaces, automations and connectors |
+| [docs/mcp-apps.md](docs/mcp-apps.md) | MCP Apps: connected services' own interfaces in the conversation; every call they make is a governed run as the viewer |
 | [docs/conversations.md](docs/conversations.md) | Threads, ask_user, live events, streaming, `agentsql chat` and the HTTP gateway |
 | [docs/recovery.md](docs/recovery.md) | How runs recover from bad tool calls, failing services, cut-off answers and model outages |
 | [docs/tools.md](docs/tools.md) | Writing tools: HTTP, code, function and MCP tools, secrets, rate limits, result size |

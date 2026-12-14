@@ -21,6 +21,7 @@ import { AgentSQL } from './client.js';
 import { systemDb, type Db } from './db.js';
 import { connectorById, type Connector } from './connectors.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
+import { MCP_CLIENT_CAPABILITIES, syncAppViews, toolUi, type ToolUi } from './mcp-apps.js';
 import { OAUTH_APPS, appCredentials, authorizeUrl, exchangeCode, freshTokens, pkce, setupMessage, type AppTokens, type OAuthApp } from './oauth-apps.js';
 
 export interface ConnectionRow {
@@ -84,13 +85,13 @@ export async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 
   const url = new URL(row.url);
   const viaSse = async () => {
     const { SSEClientTransport } = await import('@modelcontextprotocol/sdk/client/sse.js');
-    const c = new Client({ name: 'agentgres', version: '1.0.0' });
+    const c = new Client({ name: 'agentgres', version: '1.0.0' }, { capabilities: MCP_CLIENT_CAPABILITIES });
     await c.connect(new SSEClientTransport(url, opts));
     return c;
   };
   if (row.transport === 'sse' || (row.transport === 'auto' && /\/sse\/?$/.test(url.pathname))) return viaSse();
   const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
-  const c = new Client({ name: 'agentgres', version: '1.0.0' });
+  const c = new Client({ name: 'agentgres', version: '1.0.0' }, { capabilities: MCP_CLIENT_CAPABILITIES });
   try {
     await c.connect(new StreamableHTTPClientTransport(url, opts));
     return c;
@@ -285,18 +286,23 @@ export async function syncTools(client: AgentSQL, row: ConnectionRow): Promise<n
       cursor = page.nextCursor;
     } while (cursor && tools.length < 500);
     const names: string[] = [];
+    const withUi: { name: string; ui?: ToolUi }[] = [];
     for (const t of tools) {
       const name = connectionToolName(row.name, t.name);
       const ro = t.annotations?.readOnlyHint === true;
+      const ui = toolUi(t._meta);
+      withUi.push({ name, ui });
       await client.createTool({
         name, kind: 'mcp', description: `${(t.description || t.title || t.name).trim().slice(0, 1500)} (${row.title})`,
         target: { server: row.name, tool: t.name },
         side_effect: ro ? 'read' : 'write', idempotency: ro || t.annotations?.idempotentHint ? 'natural' : 'none',
         max_result_bytes: 65536,
         input_schema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
+        ...(ui ? { ui } : {}),
       } as any);
       names.push(name);
     }
+    await syncAppViews(client, row.name, mcp, withUi);
     const gone = (row.tools ?? []).filter((n) => !names.includes(n));
     if (gone.length) await db.query(`UPDATE agentsql.tools SET is_current = false WHERE tenant_id = $1 AND name = ANY ($2) AND kind = 'mcp'`, [row.tenant_id, gone]);
     await db.query(`UPDATE agentsql.connections SET status = 'connected', error = NULL, sign_in = NULL, request = NULL, tools = $3, updated_at = now() WHERE tenant_id = $1 AND name = $2`,

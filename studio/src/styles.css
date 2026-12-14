@@ -949,3 +949,15 @@ button.ai-head:hover { background: var(--hover); }
 .viz-diagram.full .viz-zoom { right: 18px; top: 18px; }
 .ai-st.quiet { color: var(--faint); background: none; border-color: var(--border-2); font-weight: 500; }
 .activity:not(.running):not(.open) .act-head { padding-left: 12px; }
+
+/* ------------------------------------------------------------------ apps (MCP Apps, studio/src/apps) */
+.app-frame { margin: 12px 0; border: 1px solid var(--border); border-radius: var(--r); background: var(--panel); overflow: hidden; }
+.app-frame.borderless { border-color: transparent; background: none; }
+.app-frame-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--border); }
+.app-frame-title { font-weight: 600; font-size: 13px; color: var(--text); }
+.app-frame-src { font-size: 12px; color: var(--muted); }
+.app-frame-head .icon-btn { margin-left: auto; }
+.app-frame iframe { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
+.app-frame.full { position: fixed; inset: 0; z-index: 100; margin: 0; border-radius: 0; display: flex; flex-direction: column; }
+.app-frame.full iframe, .app-frame.fill iframe { flex: 1; height: 100%; }
+.app-frame.fill { margin: 0; border: 0; border-radius: 0; height: 100vh; display: flex; flex-direction: column; }

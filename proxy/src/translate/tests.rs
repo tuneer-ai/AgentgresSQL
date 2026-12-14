@@ -409,6 +409,19 @@ fn surfaces() {
 }
 
 #[test]
+fn apps() {
+    assert_eq!(tr("SHOW APPS"), "SELECT * FROM agentsql.show_apps()");
+    assert_eq!(tr("show app deal_desk"), "SELECT * FROM agentsql.show_app('deal_desk')");
+    assert_eq!(tr("PIN APP deal_desk"), "SELECT agentsql.pin_app('deal_desk', NULL) AS version");
+    assert_eq!(tr("PIN APP deal_desk VERSION 2"), "SELECT agentsql.pin_app('deal_desk', 2) AS version");
+    assert_eq!(tr("UNPIN APP deal_desk"), "SELECT agentsql.unpin_app('deal_desk')");
+    assert_eq!(tr("ACCEPT APP deal_desk VERSION 4"), "SELECT agentsql.accept_app('deal_desk', 4)");
+    assert!(translate("ACCEPT APP deal_desk").unwrap_err().contains("ACCEPT APP needs VERSION"));
+    assert_eq!(tr("GRANT VIEW ON APP deal_desk TO alice"), "SELECT agentsql.grant_privilege(ARRAY['VIEW']::text[], 'app', 'deal_desk', 'alice', false, false) AS granted");
+    assert_eq!(tr("GRANT CREATE APP TO bob"), "SELECT agentsql.grant_privilege(ARRAY['CREATE APP']::text[], 'tenant', '*', 'bob', false, false) AS granted");
+}
+
+#[test]
 fn connections() {
     assert_eq!(tr("SHOW CONNECTIONS"), "SELECT * FROM agentsql.show_connections()");
     assert_eq!(tr("show connection Notion"), "SELECT * FROM agentsql.show_connection('notion')");

@@ -23,6 +23,8 @@ export interface ToolDef {
   ensures?: string | null;
   /** The entity's table and columns, from the run context. */
   entity_def?: { name: string; version: number; schema: string; table: string; columns: any[]; writable: boolean } | null;
+  /** An MCP tool's interface (MCP Apps): its server's ui:// resource, and who may call it. */
+  ui?: { resourceUri: string; visibility?: ('model' | 'app')[] } | null;
 }
 
 export interface StepRow {

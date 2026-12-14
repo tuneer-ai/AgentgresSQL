@@ -25,7 +25,7 @@ import { parseSkillMd } from './skills.js';
 import { runEval } from './evals.js';
 import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
-import { callSurfaceAction } from './apps.js';
+import { callAppTool, callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
 import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
@@ -325,6 +325,9 @@ export const QUERIES: Record<string, Handler> = {
              center: { ...center, name: center.label ?? center.name }, view, neighbors, lineage, why,
              viewer: (await rows(c, `SELECT agentsql.principal() AS p`))[0].p };
   },
+  app: async (a, c) => (await rows(c, 'SELECT agentsql.get_app($1, $2) AS a', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].a,
+  apps: async (_a, c) => rows(c, 'SELECT * FROM agentsql.show_apps()'),
+  run_app_views: async (a, c) => rows(c, 'SELECT * FROM agentsql.run_app_views($1)', [req(a, 'id')]),
   graph_overview: async (_a, c) => (await rows(c, `SELECT memory.graph_overview(12) AS o`))[0].o,
   run_files: async (a, c) => {
     const run = (await rows(c, `SELECT coalesce(root_run_id, run_id) AS root, coalesce(thread_id, root_run_id, run_id) AS ws
@@ -672,6 +675,15 @@ export const ACTIONS: Record<string, Handler> = {
   accept_surface: async (a, c) => { await c.client.sql('SELECT agentsql.accept_surface($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
   pin_surface: async (a, c) => ({ version: (await rows(c, 'SELECT agentsql.pin_surface($1, $2) AS v', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].v }),
   unpin_surface: async (a, c) => { await c.client.sql('SELECT agentsql.unpin_surface($1)', [req(a, 'name')]); return { ok: true }; },
+
+  // MCP Apps (R__23): every call an app makes is a direct run as the viewer, through the gate
+  app_call: async (a, c) => callAppTool(c.client, req(a, 'app'), req(a, 'tool'), a.args ?? {},
+    { executor: c.opts.executor, version: a.version ? Number(a.version) : undefined }),
+  app_state_get: async (a, c) => ({ value: (await rows(c, 'SELECT agentsql.app_state_get($1, $2, $3) AS v', [req(a, 'app'), req(a, 'key'), !!a.shared]))[0].v }),
+  app_state_set: async (a, c) => { await c.client.sql('SELECT agentsql.app_state_set($1, $2, $3, $4)', [req(a, 'app'), req(a, 'key'), a.value === undefined ? null : j(a.value), !!a.shared]); return { ok: true }; },
+  accept_app: async (a, c) => { await c.client.sql('SELECT agentsql.accept_app($1, $2)', [req(a, 'name'), Number(req(a, 'version'))]); return { ok: true }; },
+  pin_app: async (a, c) => ({ version: (await rows(c, 'SELECT agentsql.pin_app($1, $2) AS v', [req(a, 'name'), a.version ? Number(a.version) : null]))[0].v }),
+  unpin_app: async (a, c) => { await c.client.sql('SELECT agentsql.unpin_app($1)', [req(a, 'name')]); return { ok: true }; },
 
   run_eval: async (a, c) => {
     const ex = c.opts.executor ?? c.opts.makeExecutor?.();

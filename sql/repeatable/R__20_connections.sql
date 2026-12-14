@@ -2,6 +2,20 @@
 -- Connecting registers each of the service's tools as an MCP tool; they are offered to those agents and the gate
 -- lets them through like the agent's own tools. Who may connect a service: whoever may create tools.
 
+-- Defined here because connection_tools (below) uses model_visible; apps (R__23) use both.
+-- What an app's direct run may call: tools bound to an entity, connectors, and a connected service's tools that
+-- connecting created (not tools that only name the connection's server).
+CREATE OR REPLACE FUNCTION agentsql.app_callable(t agentsql.tools) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT t.entity IS NOT NULL OR coalesce(t.app, false) OR (t.kind = 'mcp' AND EXISTS (
+    SELECT 1 FROM agentsql.connections c WHERE c.tenant_id = t.tenant_id AND c.name = t.target->>'server'
+      AND t.name = ANY (c.tools) AND t.owner IS NOT DISTINCT FROM c.created_by))
+$$;
+
+-- Tools a server marks for its interface only (visibility ["app"]) are never offered to models.
+CREATE OR REPLACE FUNCTION agentsql.model_visible(t agentsql.tools) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT NOT (coalesce(t.ui ? 'visibility', false) AND jsonb_typeof(t.ui->'visibility') = 'array' AND NOT (t.ui->'visibility') ? 'model')
+$$;
+
 -- Only what its maker could share anyway: a connection gives agents the MCP tools that target it and are owned by
 -- whoever made the connection (connecting created them). A row can't name someone else's tool, or a server from
 -- the executor's --mcp file whose tools others defined.
@@ -9,6 +23,7 @@ CREATE OR REPLACE FUNCTION agentsql.connection_tools(p_tenant text, p_agent text
   SELECT coalesce(array_agg(DISTINCT t.name ORDER BY t.name), '{}')
   FROM agentsql.connections c JOIN agentsql.tools t ON t.tenant_id = c.tenant_id AND t.name = ANY (c.tools) AND t.is_current
        AND t.kind = 'mcp' AND t.target->>'server' = c.name AND t.owner IS NOT DISTINCT FROM c.created_by
+       AND agentsql.model_visible(t)   -- a tool for the server's interface only is not offered to models (R__23)
   WHERE c.tenant_id = p_tenant AND c.status = 'connected' AND (c.agents IS NULL OR p_agent = ANY (c.agents))
 $$;
 

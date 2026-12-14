@@ -10,14 +10,14 @@ use datafusion_sql::sqlparser::tokenizer::Token;
 /// AgentSQL object keywords after ON, with the kind each maps to. `MEMORY SCOPE` is two words.
 const KINDS: &[(&str, &str)] = &[
     ("AGENT", "agent"), ("TOOL", "tool"), ("SKILL", "skill"), ("POLICY", "policy"), ("MODEL", "model"),
-    ("EVAL", "eval"), ("DATASET", "dataset"), ("SCORER", "scorer"), ("ENTITY", "entity"), ("SURFACE", "surface"), ("TENANT", "tenant"),
+    ("EVAL", "eval"), ("DATASET", "dataset"), ("SCORER", "scorer"), ("ENTITY", "entity"), ("SURFACE", "surface"), ("APP", "app"), ("TENANT", "tenant"),
 ];
 const PLURALS: &[(&str, &str)] = &[
     ("AGENTS", "agent"), ("TOOLS", "tool"), ("SKILLS", "skill"), ("POLICIES", "policy"), ("MODELS", "model"),
-    ("EVALS", "eval"), ("DATASETS", "dataset"), ("SCORERS", "scorer"), ("ENTITIES", "entity"), ("SURFACES", "surface"),
+    ("EVALS", "eval"), ("DATASETS", "dataset"), ("SCORERS", "scorer"), ("ENTITIES", "entity"), ("SURFACES", "surface"), ("APPS", "app"),
 ];
 /// What can follow `CREATE` in a tenant-level privilege (`GRANT CREATE AGENT TO …`).
-const CREATABLE: &[&str] = &["AGENT", "TOOL", "SKILL", "POLICY", "MODEL", "MEMORY", "EVAL", "ENTITY", "SURFACE"];
+const CREATABLE: &[&str] = &["AGENT", "TOOL", "SKILL", "POLICY", "MODEL", "MEMORY", "EVAL", "ENTITY", "SURFACE", "APP"];
 
 /// Is this GRANT / REVOKE / ALTER / CREATE / SET / SHOW one of ours? `w` is the statement's first words, upper-cased.
 pub(super) fn is_access(w: &[String]) -> bool {

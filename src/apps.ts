@@ -211,17 +211,11 @@ export interface SurfaceCallResult {
   message?: string;
 }
 
-/**
- * Call one of a surface's actions as the connection's principal: a direct run (no model) that passes the
- * gate like any tool call. With an executor in this process the run is executed right away; otherwise
- * this waits for another executor, up to timeoutMs.
- */
-export async function callSurfaceAction(client: { sql: (q: string, p?: unknown[]) => Promise<{ rows: any[] }>; waitFor: (id: string, o: any) => Promise<any>; getRun: (id: string) => Promise<any> },
-                                        surface: string, action: string, args: Record<string, unknown>,
-                                        opts: { executor?: { runOne(id: string, o?: any): Promise<unknown> }; version?: number; timeoutMs?: number;
-                                                then?: { action: string; args?: Record<string, unknown> } } = {}): Promise<SurfaceCallResult> {
-  const id = (await client.sql('SELECT agentsql.call_surface_action($1, $2, $3, $4, $5) AS id',
-    [surface, action, JSON.stringify(args ?? {}), opts.version ?? null, opts.then ? JSON.stringify(opts.then) : null])).rows[0].id as string;
+type DirectClient = { sql: (q: string, p?: unknown[]) => Promise<{ rows: any[] }>; waitFor: (id: string, o: any) => Promise<any>; getRun: (id: string) => Promise<any> };
+type DirectOpts = { executor?: { runOne(id: string, o?: any): Promise<unknown> }; version?: number; timeoutMs?: number };
+
+/** With an executor in this process the run is executed right away; otherwise this waits for another, up to timeoutMs. */
+async function finishDirectRun(client: DirectClient, id: string, opts: DirectOpts): Promise<SurfaceCallResult> {
   if (opts.executor) await opts.executor.runOne(id, { claimRetries: 20, retryDelayMs: 25 });
   const r = opts.executor ? await client.getRun(id) : await client.waitFor(id, { timeoutMs: opts.timeoutMs ?? 15000, stopOnWaiting: true });
   if (r.status === 'waiting') return { run_id: id, state: 'waiting', message: 'waiting for an approval' };
@@ -231,4 +225,21 @@ export async function callSurfaceAction(client: { sql: (q: string, p?: unknown[]
   }
   if (['failed', 'cancelled', 'budget_exceeded', 'timed_out'].includes(r.status)) return { run_id: id, state: 'done', ok: false, error: r.status, message: r.error ?? r.status };
   return { run_id: id, state: 'pending' };
+}
+
+/** One of a surface's actions, as the connection's principal: a direct run (no model) that passes the gate like any tool call. */
+export async function callSurfaceAction(client: DirectClient, surface: string, action: string, args: Record<string, unknown>,
+                                        opts: DirectOpts & { then?: { action: string; args?: Record<string, unknown> } } = {}): Promise<SurfaceCallResult> {
+  const id = (await client.sql('SELECT agentsql.call_surface_action($1, $2, $3, $4, $5) AS id',
+    [surface, action, JSON.stringify(args ?? {}), opts.version ?? null, opts.then ? JSON.stringify(opts.then) : null])).rows[0].id as string;
+  return finishDirectRun(client, id, opts);
+}
+
+/** A tool an app's manifest lists, as the viewer (MCP Apps, R__23). The step's whole MCP result is returned for the app. */
+export async function callAppTool(client: DirectClient, app: string, tool: string, args: Record<string, unknown>, opts: DirectOpts = {}): Promise<SurfaceCallResult & { ui?: unknown }> {
+  const id = (await client.sql('SELECT agentsql.call_app_tool($1, $2, $3, $4) AS id', [app, tool, JSON.stringify(args ?? {}), opts.version ?? null])).rows[0].id as string;
+  const r = await finishDirectRun(client, id, opts);
+  if (r.state !== 'done') return r;
+  const ui = (await client.sql(`SELECT ui FROM agentsql.steps WHERE run_id = $1 AND kind = 'tool' ORDER BY seq DESC LIMIT 1`, [id])).rows[0]?.ui;
+  return { ...r, ...(ui ? { ui } : {}) };
 }

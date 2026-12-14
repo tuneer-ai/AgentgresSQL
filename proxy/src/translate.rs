@@ -118,10 +118,10 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
         "RUN" => s(1) == "AGENT",
         "APPROVE" | "DENY" => matches!(s(1), "APPROVAL" | "PLAN"),
         "CANCEL" | "REPLAY" => s(1) == "RUN",
-        "SHOW" => matches!(s(1), "RUNS" | "RUN" | "APPROVALS" | "AGENTS" | "TOOLS" | "POLICIES" | "MODELS" | "SKILLS" | "CONNECTIONS" | "CONNECTION"),
+        "SHOW" => matches!(s(1), "RUNS" | "RUN" | "APPROVALS" | "AGENTS" | "TOOLS" | "POLICIES" | "MODELS" | "SKILLS" | "CONNECTIONS" | "CONNECTION" | "APPS" | "APP"),
         "ATTACH" | "DETACH" => s(1) == "SKILL",
         "TEST" => matches!(s(1), "POLICY" | "POLICIES"),
-        "PIN" | "UNPIN" | "ACCEPT" => s(1) == "SURFACE",
+        "PIN" | "UNPIN" | "ACCEPT" => matches!(s(1), "SURFACE" | "APP"),
         "ADD" => s(1) == "TEST" && s(2) == "TO" && s(3) == "POLICY",
         _ => false,
     }
@@ -563,16 +563,16 @@ impl<'a> P<'a> {
                 }
             }
             "PIN" | "UNPIN" | "ACCEPT" => {
-                // PIN SURFACE s [VERSION n] | UNPIN SURFACE s | ACCEPT SURFACE s VERSION n
+                // PIN SURFACE|APP s [VERSION n] | UNPIN SURFACE|APP s | ACCEPT SURFACE|APP s VERSION n
                 self.p.next_token();
-                self.expect("SURFACE")?;
-                let name = self.ident("a surface name")?;
+                let (kind, what) = if self.eat("APP") { ("app", "an app name") } else { self.expect("SURFACE")?; ("surface", "a surface name") };
+                let name = self.ident(what)?;
                 let version = if self.eat("VERSION") { Some(self.number("a version")?) } else { None };
                 match first.as_str() {
-                    "PIN" => format!("SELECT agentsql.pin_surface({}, {}) AS version", lit(&name), version.map(|v| v.to_string()).unwrap_or_else(|| "NULL".into())),
-                    "UNPIN" => format!("SELECT agentsql.unpin_surface({})", lit(&name)),
-                    _ => format!("SELECT agentsql.accept_surface({}, {})", lit(&name),
-                                 version.ok_or("Agentgres: ACCEPT SURFACE needs VERSION n")?),
+                    "PIN" => format!("SELECT agentsql.pin_{kind}({}, {}) AS version", lit(&name), version.map(|v| v.to_string()).unwrap_or_else(|| "NULL".into())),
+                    "UNPIN" => format!("SELECT agentsql.unpin_{kind}({})", lit(&name)),
+                    _ => format!("SELECT agentsql.accept_{kind}({}, {})", lit(&name),
+                                 version.ok_or(format!("Agentgres: ACCEPT {} needs VERSION n", kind.to_uppercase()))?),
                 }
             }
             "ADD" => {
@@ -1367,6 +1367,13 @@ impl<'a> P<'a> {
             let name = self.ident("a connection name")?;
             return Ok(format!("SELECT * FROM agentsql.show_connection({})", lit(&name)));
         }
+        if self.eat("APPS") {
+            return Ok("SELECT * FROM agentsql.show_apps()".into());
+        }
+        if self.eat("APP") {
+            let name = self.ident("an app name")?;
+            return Ok(format!("SELECT * FROM agentsql.show_app({})", lit(&name)));
+        }
         Ok(if self.eat("RUNS") {
             let limit = if self.eat("LIMIT") { self.number("a limit")? } else { json!(20) };
             format!("SELECT * FROM agentsql.v_runs ORDER BY created_at DESC LIMIT {limit}")
@@ -1389,7 +1396,7 @@ impl<'a> P<'a> {
         } else if self.eat("SKILLS") {
             "SELECT name, version, status, tools, description FROM agentsql.skills WHERE tenant_id = agentsql.tenant() AND is_current ORDER BY name".into()
         } else {
-            return self.err("RUNS, RUN, APPROVALS, AGENTS, TOOLS, POLICIES, MODELS, SKILLS, CONNECTIONS or CONNECTION");
+            return self.err("RUNS, RUN, APPROVALS, AGENTS, TOOLS, POLICIES, MODELS, SKILLS, CONNECTIONS, CONNECTION, APPS or APP");
         })
     }
 }

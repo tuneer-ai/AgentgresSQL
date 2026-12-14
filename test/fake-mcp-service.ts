@@ -7,13 +7,15 @@
  *   none:  open.
  * GET /authorize approves at once (the person signing in) and redirects back with a code.
  * With `client`, the server takes only that client (its id and secret), as Google's does: no registration.
+ * With `apps`, it serves an MCP Apps interface: list_issues shows in ui://tracker/board (whose HTML `appHtml` sets), and
+ * move_issue is for that interface only (visibility ["app"]).
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, ReadResourceRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 export interface FakeService {
   url: string; base: string; close(): Promise<void>;
@@ -23,13 +25,19 @@ export interface FakeService {
   issued: { access: number; refresh: number; registrations: number };
   /** the query of the last sign-in address */
   lastAuthorize?: URLSearchParams;
+  /** what the last client said it supports when it connected */
+  lastClientCapabilities?: any;
+  /** the interface's page (apps): change it to publish a new version */
+  appHtml: string;
 }
 
-export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { token?: string; client?: { id: string; secret: string }; scopes?: string[] } = {}): Promise<FakeService> {
+export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { token?: string; client?: { id: string; secret: string }; scopes?: string[]; apps?: boolean } = {}): Promise<FakeService> {
   const calls: FakeService['calls'] = [];
   const issued = { access: 0, refresh: 0, registrations: 0 };
   const clients = new Map<string, any>();
   let lastAuthorize: URLSearchParams | undefined;
+  let lastClientCapabilities: any;
+  const app = { html: '<!doctype html><html><body><h1>Board</h1></body></html>' };
   const codes = new Map<string, { challenge: string; client_id: string; redirect: string }>();
   const access = new Set<string>();
   const refresh = new Set<string>();
@@ -45,17 +53,27 @@ export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { toke
   };
 
   const mcpServer = () => {
-    const s = new Server({ name: 'fake-tracker', version: '1.0.0' }, { capabilities: { tools: {} } });
+    const s = new Server({ name: 'fake-tracker', version: '1.0.0' }, { capabilities: { tools: {}, ...(opts.apps ? { resources: {} } : {}) } });
+    const board = opts.apps ? { _meta: { ui: { resourceUri: 'ui://tracker/board' } } } : {};
     s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
-      { name: 'list_issues', description: 'List open issues', annotations: { readOnlyHint: true },
+      { name: 'list_issues', description: 'List open issues', annotations: { readOnlyHint: true }, ...board,
         inputSchema: { type: 'object', properties: { state: { type: 'string', enum: ['open', 'closed'] } } } },
       { name: 'create_issue', description: 'Open an issue',
         inputSchema: { type: 'object', required: ['title'], properties: { title: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } },
           meta: { type: 'object', properties: { priority: { type: 'integer' } } } } } },
+      ...(opts.apps ? [{ name: 'move_issue', description: 'Move an issue to a column', _meta: { ui: { resourceUri: 'ui://tracker/board', visibility: ['app'] } },
+        inputSchema: { type: 'object', required: ['id', 'to'], properties: { id: { type: 'integer' }, to: { type: 'string' } } } }] : []),
     ] }));
+    if (opts.apps) s.setRequestHandler(ReadResourceRequestSchema, async (rq) => {
+      if (rq.params.uri !== 'ui://tracker/board') throw new Error(`no resource ${rq.params.uri}`);
+      return { contents: [{ uri: rq.params.uri, mimeType: 'text/html;profile=mcp-app', text: app.html,
+        _meta: { ui: { csp: { connectDomains: ['https://api.tracker.example'], resourceDomains: ['https://cdn.tracker.example'] }, prefersBorder: true } } }] };
+    });
     s.setRequestHandler(CallToolRequestSchema, async (rq, extra: any) => {
       calls.push({ tool: rq.params.name, args: rq.params.arguments, auth: extra?.requestInfo?.headers?.authorization });
       if (rq.params.name === 'create_issue') return { content: [{ type: 'text', text: JSON.stringify({ id: 7, title: (rq.params.arguments as any)?.title }) }] };
+      if (rq.params.name === 'move_issue') return { content: [{ type: 'text', text: 'moved' }], structuredContent: { id: (rq.params.arguments as any)?.id, column: (rq.params.arguments as any)?.to } };
+      if (opts.apps) return { content: [{ type: 'text', text: '1 open issue' }], structuredContent: { issues: [{ id: 1, title: 'Login page broken', column: 'todo' }] } };
       return { content: [{ type: 'text', text: JSON.stringify([{ id: 1, title: 'Login page broken' }]) }] };
     });
     return s;
@@ -111,6 +129,7 @@ export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { toke
           res.end(JSON.stringify({ error: 'unauthorized' })); return;
         }
         const body = rq.method === 'POST' ? JSON.parse(await readBody(rq)) : undefined;
+        if (body?.method === 'initialize') lastClientCapabilities = body.params?.capabilities;
         const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         const s = mcpServer();
         res.on('close', () => { void t.close(); void s.close(); });
@@ -126,7 +145,8 @@ export async function fakeService(mode: 'oauth' | 'token' | 'none', opts: { toke
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    url: `${base}/mcp`, base, calls, issued, get lastAuthorize() { return lastAuthorize; },
+    url: `${base}/mcp`, base, calls, issued, get lastAuthorize() { return lastAuthorize; }, get lastClientCapabilities() { return lastClientCapabilities; },
+    get appHtml() { return app.html; }, set appHtml(h: string) { app.html = h; },
     expireTokens: () => access.clear(),
     close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
   };

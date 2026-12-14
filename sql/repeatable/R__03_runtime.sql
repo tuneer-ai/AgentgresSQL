@@ -242,7 +242,7 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object('name', t.name, 'version', t.version, 'kind', t.kind, 'description', t.description,
            'params_schema', t.params_schema, 'body', t.body, 'target', t.target, 'side_effect', t.side_effect,
            'idempotency', t.idempotency, 'timeout_ms', t.timeout_ms, 'retry', t.retry, 'sandbox', t.sandbox,
-           'max_result_bytes', t.max_result_bytes,
+           'max_result_bytes', t.max_result_bytes, 'ui', t.ui,
            -- AgentSQL Apps: the entity a tool is bound to, what it must leave true, and the entity's table
            'entity', t.entity, 'ensures', t.ensures, 'entity_def', CASE WHEN t.entity IS NOT NULL THEN agentsql.entity_def(t.tenant_id, t.entity) END,
            -- another agent's built tool: shown to the model once the run finds it in the feed
@@ -253,8 +253,8 @@ BEGIN
            OR t.name = ANY (agentsql.agent_built_tools(r.tenant_id, a))   -- and code tools agents built (the feed's)
            OR t.name = ANY (agentsql.defined_actions(r.tenant_id, a.name))   -- and the actions it defined (define_action)
            OR t.name = ANY (agentsql.connection_tools(r.tenant_id, a.name))   -- and the tools of connected services (R__20)
-           -- a direct agent (surfaces, R__15) may call any tool bound to an entity
-           OR (coalesce((a.options->>'direct')::boolean, false) AND (t.entity IS NOT NULL OR t.app)));
+           -- a direct agent (surfaces R__15, apps R__23) may call actions, connectors and connected services' tools
+           OR (coalesce((a.options->>'direct')::boolean, false) AND agentsql.app_callable(t)));
   -- a map_agent call's items aren't the model's own calls: it sees the call and its combined result (R__22)
   SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.seq, s.group_seq), '[]') INTO steps FROM agentsql.steps s WHERE s.run_id = r.run_id AND s.map_step_id IS NULL;
   IF r.plan_id IS NOT NULL THEN
