@@ -158,21 +158,30 @@ function Icon({ name, size = 16, className }: { name: IconName | string; size?: 
 }
 
 // ---------------------------------------------------------------- layout
-function Page({ title, subtitle, actions, toolbar, children, wide }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children?: ReactNode; wide?: boolean }) {
+function Page({ title, subtitle, actions, toolbar, children, wide, live }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode;
+  children?: ReactNode; wide?: boolean; live?: string }) {
   return <div className={`ik-page ${wide ? 'wide' : ''}`}>
     <header className="ik-page-head">
       <div className="ik-page-titles"><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>
-      {actions && <div className="ik-page-actions">{actions}</div>}
+      {(actions || live) && <div className="ik-page-actions">{live && <Live sources={live} />}{actions}</div>}
     </header>
     {toolbar && <div className="ik-toolbar">{toolbar}</div>}
     <main className="ik-page-body">{children}</main>
   </div>;
 }
-function Section({ title, subtitle, actions, children }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children?: ReactNode }) {
+/** "Live from HubSpot and Slack": the data refreshes on its own (useTool's every). */
+function Live({ sources }: { sources: string }) { return <span className="ik-live"><span className="ik-pulse" />Live from {sources}</span>; }
+function Section({ title, subtitle, actions, count, tone, children }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; count?: number; tone?: 'risk';
+  children?: ReactNode }) {
   return <section className="ik-section">
-    {(title || actions) && <div className="ik-section-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ik-row">{actions}</div>}</div>}
+    {(title || actions) && <div className="ik-section-head"><h2>{title}{count !== undefined && <span className={`ik-count ${tone ?? ''}`}>{count}</span>}</h2>
+      {(subtitle || actions) && <div className="ik-row" style={{ gap: 10, alignItems: 'center' }}>{subtitle && <p>{subtitle}</p>}{actions}</div>}</div>}
     {children}
   </section>;
+}
+/** The main column and a narrow one beside it (what changed, filters); stacks on a phone. */
+function Split({ aside, asideWidth = 280, children }: { aside: ReactNode; asideWidth?: number; children?: ReactNode }) {
+  return <div className="ik-split" style={{ gridTemplateColumns: `minmax(0, 1fr) ${asideWidth}px` }}><div style={{ minWidth: 0 }}>{children}</div><aside>{aside}</aside></div>;
 }
 function Grid({ min = 240, gap = 16, children }: { min?: number; gap?: number; children?: ReactNode }) {
   return <div className="ik-grid" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(${min}px, 100%), 1fr))`, gap }}>{children}</div>;
@@ -375,14 +384,14 @@ function Dialog({ open, onClose, title, children, footer }: { open: boolean; onC
       <div className="ik-dialog-body">{children}</div>{footer && <div className="ik-sheet-foot">{footer}</div>}</div></div>;
 }
 /** ⌘K: every action the app offers, filtered as you type. */
-function CommandBar({ actions }: { actions: { label: string; hint?: string; icon?: string; run: () => void }[] }) {
+function CommandBar({ actions, label = 'Do anything' }: { actions: { label: string; hint?: string; icon?: string; run: () => void }[]; label?: string }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [i, setI] = useState(0);
   useShortcut('k', () => setOpen((o) => !o), { meta: true });
   const list = actions.filter((a) => a.label.toLowerCase().includes(q.toLowerCase()));
   const go = (a?: { run: () => void }) => { if (!a) return; setOpen(false); setQ(''); a.run(); };
-  if (!open) return <button className="ik-cmd-hint" onClick={() => setOpen(true)}><Icon name="Command" size={13} />K</button>;
+  if (!open) return <button className="ik-cmd-hint" onClick={() => setOpen(true)}>{label}<kbd>⌘K</kbd></button>;
   return <div className="ik-dialog-layer"><div className="ik-scrim" onClick={() => setOpen(false)} />
     <div className="ik-cmd"><div className="ik-search big"><Icon name="Search" size={16} /><input autoFocus value={q} placeholder="Type a command" onChange={(e) => { setQ(e.target.value); setI(0); }}
       onKeyDown={(e) => { if (e.key === 'ArrowDown') setI((x) => Math.min(x + 1, list.length - 1)); else if (e.key === 'ArrowUp') setI((x) => Math.max(x - 1, 0)); else if (e.key === 'Enter') go(list[i]); else if (e.key === 'Escape') setOpen(false); }} /></div>
@@ -397,6 +406,167 @@ function Ask({ placeholder = 'Ask Pingu about this…', context }: { placeholder
   const send = async () => { if (!q.trim()) return; if (context) await share(context); await ask(q.trim()); setQ(''); };
   return <div className="ik-ask"><Icon name="Sparkles" size={15} /><input value={q} placeholder={placeholder} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void send()} />
     <Button size="sm" variant="primary" disabled={!q.trim()} onClick={() => void send()}>Ask</Button></div>;
+}
+
+
+// ---------------------------------------------------------------- words written from the data (asks: true)
+/** Pingu writes from what the app passes, as the viewer: a recorded run that sees only `data`. Re-asked only when the data changes. */
+function useBrief(question: string, data: unknown, opts: { skip?: boolean } = {}) {
+  const { bridge } = useHostContext();
+  const [text, setText] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const key = JSON.stringify(data ?? null);
+  useEffect(() => {
+    if (opts.skip || data === undefined) return;
+    let live = true;
+    setLoading(true); setError(undefined);
+    bridge.callServerTool({ name: 'igloo:ask', arguments: { question, data } })
+      .then((r) => { if (live) setText(String(dataOf(r) ?? '')); })
+      .catch((e: Error) => { if (live) setError(e.message); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [question, key, opts.skip]);
+  return { text, error, loading };
+}
+
+/** Ask about something on demand (what the person selected): ask(question, data) → the answer appears in `text`. */
+function useAnswer() {
+  const { bridge } = useHostContext();
+  const [state, setState] = useState<{ question?: string; text?: string; error?: string; loading: boolean }>({ loading: false });
+  const ask = useCallback(async (question: string, data: unknown) => {
+    setState({ question, loading: true });
+    try { setState({ question, text: String(dataOf(await bridge.callServerTool({ name: 'igloo:ask', arguments: { question, data } })) ?? ''), loading: false }); }
+    catch (e: any) { setState({ question, error: e.message, loading: false }); }
+  }, []);
+  return { ...state, ask, clear: () => setState({ loading: false }) };
+}
+
+/** Written words with their figures picked out and *the thing to act on* marked. */
+// amounts, percents and counts with a unit; a day of the month ("December 4") is a date, not a figure
+const FIG = /(\$\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|m|M|bn))?|\d[\d,]*(?:\.\d+)?(?:%|\s?(?:k|K|m|M|bn)\b|\s(?:days?|hours?|weeks?|months?|deals?|items?|issues?|tickets?|orders?)\b))/;
+const MONTH = /(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s$/i;
+function Prose({ text }: { text: string }) {
+  return <>{text.split(/(\*[^*]+\*)/).map((part, i) => part.startsWith('*') && part.endsWith('*') && part.length > 2
+    ? <em key={i}>{part.slice(1, -1)}</em>
+    : part.split(FIG).map((x, j, all) => (j % 2 && !MONTH.test(all[j - 1] ?? '') ? <span key={`${i}-${j}`} className="ik-fig">{x}</span> : x)))}</>;
+}
+
+/** The opening of an app: one or two sentences on what matters now, written by Pingu from `data` (or given as `text`). */
+function Brief({ question = 'In two sentences, what matters most here right now and what should I do first?', data, text, by, size = 'lg' }:
+  { question?: string; data?: unknown; text?: string; by?: string; size?: 'lg' | 'md' }) {
+  const w = useBrief(question, data, { skip: text !== undefined || data === undefined });
+  const words = text ?? w.text;
+  return <section className="ik-brief">
+    {words ? <p className={`ik-lede ${size === 'md' ? 'md' : ''}`}><Prose text={words} /></p>
+      : w.error ? <ErrorNote error={w.error} /> : <div className="ik-brief-skel"><div className="ik-skel" style={{ width: '88%' }} /><div className="ik-skel" style={{ width: '64%' }} /></div>}
+    {words && text === undefined && <div className="ik-byline"><span className="ik-pingu" />{by ?? 'Pingu, from what this page shows'}{w.loading && ' · updating…'}</div>}
+  </section>;
+}
+
+// ---------------------------------------------------------------- what needs the person
+type NeedTone = 'risk' | 'warn' | 'new' | 'good' | 'neutral';
+/** A suggested next step, one click away. */
+function Suggest({ children, onClick, on, disabled }: { children: ReactNode; onClick?: () => void; on?: boolean; disabled?: boolean }) {
+  return <button className={`ik-suggest ${on ? 'on' : ''}`} onClick={onClick} disabled={disabled}><span className="ik-spark">✦</span>{children}</button>;
+}
+/** The few things that need the person, each with why and one suggested action; an action can open a preview in place
+ *  (a VendorView of the draft it would send, a form) before anything is done. */
+function Attention({ items, empty = 'Nothing needs you right now.' }: { empty?: ReactNode; items: { id: string; tone?: NeedTone; text: ReactNode;
+  action?: { label: string; run?: () => unknown; preview?: ReactNode }; done?: ReactNode }[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (!items.length) return <div className="ik-text muted">{empty}</div>;
+  return <div>{items.map((it) => <div key={it.id} className={`ik-need ${open === it.id ? 'open' : ''}`}>
+    <div className="ik-need-row"><span className={`ik-need-bar ${it.tone ?? 'neutral'}`} /><div className="ik-need-text">{it.text}</div>
+      {it.done ? <span className="ik-done">{it.done}</span> : it.action && <Suggest on={open === it.id}
+        onClick={() => (it.action!.preview ? setOpen(open === it.id ? null : it.id) : void it.action!.run?.())}>{it.action.label}</Suggest>}</div>
+    {open === it.id && !it.done && it.action?.preview && <div className="ik-need-body">{it.action.preview}</div>}
+  </div>)}</div>;
+}
+/** What changed since the person last looked. */
+function Changes({ items, empty = 'No changes.' }: { empty?: ReactNode; items: { title: ReactNode; when?: ReactNode; tone?: NeedTone }[] }) {
+  if (!items.length) return <div className="ik-text muted sm">{empty}</div>;
+  return <ol className="ik-changes">{items.map((c, i) => <li key={i} style={{ animationDelay: `${i * 60}ms` }}><span className={`ik-cdot ${c.tone ?? 'new'}`} />
+    <div>{c.title}{c.when && <div className="ik-when">{c.when}</div>}</div></li>)}</ol>;
+}
+
+// ---------------------------------------------------------------- rows: a list people work through
+/** A letter mark whose colour is fixed by the name (companies, projects). */
+function Mark({ name }: { name: string }) {
+  const h = [...(name || '?')].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+  return <span className="ik-mark" style={{ ['--h' as any]: h }}>{(name || '?')[0]!.toUpperCase()}</span>;
+}
+/** Where something is in a sequence of stages. */
+function Stages({ stages, at, done }: { stages: string[]; at: string | number; done?: boolean }) {
+  const i = typeof at === 'number' ? at : stages.indexOf(at);
+  return <div className={`ik-stages ${done || i === stages.length - 1 ? 'done' : ''}`}>{stages.map((s, k) => <span key={s} className={`ik-seg ${k < i ? 'past' : k === i ? 'now' : ''}`} />)}
+    <span className="ik-stages-label">{stages[i] ?? String(at)}</span></div>;
+}
+/** A value people change where they see it: click, type, Enter saves (through your action, as them), Escape cancels. */
+function Editable({ value, onSave, format = (v) => String(v ?? ''), parse = (s) => s, hint = '↵ saves, as you' }: { value: unknown; onSave: (v: any) => unknown;
+  format?: (v: any) => ReactNode; parse?: (s: string) => unknown; hint?: string }) {
+  const [editing, setEditing] = useState(false);
+  if (!editing) return <button className="ik-editable" onClick={(e) => { e.stopPropagation(); setEditing(true); }}>{format(value)}</button>;
+  return <span className="ik-edit" onClick={(e) => e.stopPropagation()}><input autoFocus defaultValue={typeof value === 'number' ? value.toLocaleString() : String(value ?? '')}
+    onKeyDown={(e) => { if (e.key === 'Enter') { setEditing(false); void onSave(parse((e.target as HTMLInputElement).value)); } if (e.key === 'Escape') setEditing(false); }}
+    onBlur={() => setEditing(false)} /><span className="ik-edit-hint">{hint}</span></span>;
+}
+
+type RowsProps<R> = { items: R[] | undefined; rowKey?: string; loading?: boolean; empty?: ReactNode; onRowClick?: (r: R) => void;
+  lead?: (r: R) => ReactNode; title: (r: R) => ReactNode; sub?: (r: R) => ReactNode | { text: ReactNode; tone?: NeedTone } | null | undefined;
+  middle?: (r: R) => ReactNode; value?: (r: R) => ReactNode; aside?: (r: R) => ReactNode;
+  select?: { actions?: { label: string; run: (rows: R[]) => unknown }[]; ask?: { placeholder?: string; data?: (rows: R[]) => unknown } } };
+/** The main list of an app: no boxes, the row's second line says what matters about it, and selecting rows lets the
+ *  person act on them together or ask Pingu about them (the answer appears under the list). */
+function Rows<R extends Record<string, any>>({ items, rowKey = 'id', loading, empty = 'Nothing here yet', onRowClick, lead, title, sub, middle, value, aside, select }: RowsProps<R>) {
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const answer = useAnswer();
+  const [q, setQ] = useState('');
+  const id = (r: R, i: number) => String(r[rowKey] ?? i);
+  const list = items ?? [];
+  const picked = list.filter((r, i) => sel.has(id(r, i)));
+  const cols = [select ? '22px' : '', 'minmax(0, 1.6fr)', middle ? 'minmax(150px, 1.1fr)' : '', value ? 'minmax(90px, auto)' : '', aside ? 'minmax(110px, auto)' : ''].filter(Boolean).join(' ');
+  const send = () => { if (q.trim()) void answer.ask(q.trim(), select?.ask?.data ? select.ask.data(picked) : picked); };
+  return <div>
+    <div className={`ik-rows ${sel.size ? 'selecting' : ''}`}>
+      {loading && !items ? Array.from({ length: 4 }, (_, i) => <div key={i} className="ik-r" style={{ gridTemplateColumns: '1fr' }}><div className="ik-skel" style={{ height: 34 }} /></div>)
+        : list.map((r, i) => { const k = id(r, i); const s = sub?.(r); const st = s && typeof s === 'object' && 'text' in (s as any) ? s as { text: ReactNode; tone?: NeedTone } : { text: s as ReactNode };
+          return <div key={k} className={`ik-r ${select ? 'has-check' : ''} ${sel.has(k) ? 'sel' : ''} ${onRowClick ? 'click' : ''}`} style={{ gridTemplateColumns: cols, animationDelay: `${Math.min(i, 12) * 45}ms` }}
+            onClick={() => onRowClick?.(r)}>
+            {select && <label className="ik-r-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={sel.has(k)}
+              onChange={() => setSel((x) => { const n = new Set(x); if (n.has(k)) n.delete(k); else n.add(k); return n; })} /></label>}
+            <div className="ik-r-lead">{lead?.(r)}<div style={{ minWidth: 0 }}><div className="ik-r-title">{title(r)}</div>
+              {st.text !== undefined && st.text !== null && <div className={`ik-r-sub ${st.tone ?? ''}`}>{st.text}</div>}</div></div>
+            {middle && <div className="ik-r-hide">{middle(r)}</div>}
+            {value && <div className="ik-r-value">{value(r)}</div>}
+            {aside && <div className="ik-r-aside ik-r-hide">{aside(r)}</div>}
+          </div>; })}
+      {!loading && items && !list.length && <div className="ik-rows-empty">{empty}</div>}
+    </div>
+    {(answer.loading || answer.text || answer.error) && <div className="ik-answer"><span className="ik-pingu" /><div style={{ flex: 1 }}>
+      <div className="ik-answer-q">{answer.question}</div>
+      {answer.loading ? <div className="ik-skel" style={{ height: 16, marginTop: 10, width: '80%' }} /> : answer.error ? <p className="ik-text muted">{answer.error}</p> : <p><Prose text={answer.text!} /></p>}
+      <div className="ik-answer-acts"><button className="ik-link" onClick={answer.clear}>Dismiss</button></div></div></div>}
+    {select && picked.length > 0 && <div className="ik-selbar">
+      <span>{picked.length} selected</span><span className="sep" />
+      {(select.actions ?? []).map((a) => <button key={a.label} className="ik-selbtn" onClick={() => { void a.run(picked); setSel(new Set()); }}>{a.label}</button>)}
+      {select.ask && <div className="ik-selask"><span className="ik-spark">✦</span><input value={q} placeholder={select.ask.placeholder ?? 'Ask about these…'}
+        onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} /><kbd>↵</kbd></div>}
+      <button className="ik-selbtn" aria-label="Clear selection" onClick={() => setSel(new Set())}>✕</button>
+    </div>}
+  </div>;
+}
+
+/** A number that counts up when it first appears. */
+function Num({ value, format = (n: number) => fmt.number(n) }: { value: number; format?: (n: number) => ReactNode }) {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setN(value); return; }
+    const from = n, t0 = performance.now(); let raf = 0;
+    const tick = (t: number) => { const k = Math.min(1, (t - t0) / 800); setN(from + (value - from) * (1 - Math.pow(1 - k, 3))); if (k < 1) raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <>{format(n)}</>;
 }
 
 // ---------------------------------------------------------------- a vendor's view, placed in the app
@@ -433,6 +603,8 @@ function VendorView({ app, tool, args, height = 320 }: { app: string; tool?: str
 const fmt = {
   number: (n: unknown, d = 0) => (typeof n === 'number' ? n.toLocaleString(undefined, { maximumFractionDigits: d }) : cellText(n)),
   money: (n: unknown, currency = 'USD') => (typeof n === 'number' ? n.toLocaleString(undefined, { style: 'currency', currency, maximumFractionDigits: n >= 1000 ? 0 : 2 }) : cellText(n)),
+  /** $126k, $1.2M: for amounts people compare at a glance (fmt.money where the exact figure matters) */
+  moneyShort: (n: unknown, currency = 'USD') => (typeof n === 'number' ? Intl.NumberFormat(undefined, { style: 'currency', currency, notation: 'compact', maximumFractionDigits: Math.abs(n) >= 1e6 ? 1 : 0 }).format(n).replace('K', 'k') : cellText(n)),
   percent: (n: unknown, d = 0) => (typeof n === 'number' ? `${(n * (Math.abs(n) <= 1 ? 100 : 1)).toFixed(d)}%` : cellText(n)),
   compact: (n: unknown) => (typeof n === 'number' ? Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n) : cellText(n)),
   date: (v: unknown) => { const d = new Date(String(v)); return isNaN(+d) ? cellText(v) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); },
@@ -479,9 +651,10 @@ function startPicking() {
 
 const Kit = {
   React, jsxRuntime, mount,
-  useTool, useAction, useAppState, useAsk, useShareContext, useHost, useShortcut, useToast,
+  useTool, useAction, useAppState, useAsk, useShareContext, useHost, useShortcut, useToast, useBrief, useAnswer,
   useState, useEffect, useMemo, useCallback, useRef,
-  Page, Section, Grid, Stack, Row, Card, Heading, Text,
+  Page, Section, Split, Grid, Stack, Row, Card, Heading, Text, Live,
+  Brief, Prose, Attention, Suggest, Changes, Rows, Mark, Stages, Editable, Num,
   Badge, Avatar, Stat, Sparkline, Progress, Chart, Skeleton, EmptyState, ErrorNote, Icon,
   Button, IconButton, Field, Input, Textarea, Select, SearchInput, Switch, Tabs,
   Table, List, Kanban, Timeline, Sheet, Dialog, CommandBar, Ask, VendorView, fmt,

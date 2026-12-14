@@ -67,6 +67,10 @@ export function AppFrame({ name, version, input, result, fill, preview, bare, on
         // the kit keeps app state through two reserved names; everything else is a tool call through the gate
         if (p.name === 'igloo:state.get') return text(JSON.stringify((await api.a('app_state_get', { app: a.name, ...p.arguments })).value ?? null)) as any;
         if (p.name === 'igloo:state.set') { await api.a('app_state_set', { app: a.name, ...p.arguments }); return text('saved') as any; }
+        if (p.name === 'igloo:ask') {
+          const r = await api.a('app_ask', { app: a.name, version: a.version, question: p.arguments?.question, data: p.arguments?.data ?? {} });
+          return (r.error ? text(r.error, true) : r.state !== 'done' ? text('Still writing: try again in a moment', true) : text(r.text ?? '')) as any;
+        }
         return callResult(await api.a('app_call', { app: a.name, version: a.version, tool: p.name, args: p.arguments ?? {} })) as any;
       } catch (e: any) { return text(e.message, true) as any; }
     };
