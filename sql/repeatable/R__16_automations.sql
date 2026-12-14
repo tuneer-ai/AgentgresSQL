@@ -206,6 +206,7 @@ BEGIN
     RAISE;
   END;
   PERFORM agentsql.making_as(r, a, false, prev);
+  PERFORM agentsql.post_to_feed(r, a, 'automation', nm, v, p_args->>'description');
   RETURN jsonb_build_object('name', nm, 'version', v, 'entity', p_args->>'entity', 'action', p_args->>'action');
 END $$;
 
@@ -313,6 +314,7 @@ BEGIN
     RAISE;
   END;
   PERFORM agentsql.making_as(r, a, false, prev);
+  PERFORM agentsql.post_to_feed(r, a, 'connector', nm, v, p_args->>'description');
   RETURN jsonb_build_object('name', nm, 'version', v, 'host', v_host, 'method', method, 'side_effect', se);
 END $$;
 

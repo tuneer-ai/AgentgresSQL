@@ -400,7 +400,7 @@ CREATE OR REPLACE FUNCTION agentsql.record_feed_use() RETURNS trigger LANGUAGE p
 DECLARE pid uuid; r agentsql.runs; ok boolean := NEW.status = 'committed';
 BEGIN
   SELECT f.post_id INTO pid FROM agentsql.feed_posts f WHERE f.tenant_id = NEW.tenant_id
-    AND f.kind = CASE WHEN NEW.tool_name = 'load_skill' THEN 'skill' WHEN NEW.kind = 'subagent' THEN 'agent' ELSE 'tool' END
+    AND f.kind = ANY (CASE WHEN NEW.tool_name = 'load_skill' THEN '{skill}' WHEN NEW.kind = 'subagent' THEN '{agent}' ELSE '{tool,action,connector}' END::text[])
     AND f.name = CASE WHEN NEW.tool_name = 'load_skill' THEN NEW.args->>'name' ELSE NEW.tool_name END;
   IF pid IS NULL OR coalesce(NEW.synthetic, false) THEN RETURN NULL; END IF;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = NEW.run_id;
@@ -455,7 +455,7 @@ CREATE TRIGGER runs_settle_feed AFTER UPDATE OF status ON agentsql.runs FOR EACH
 CREATE OR REPLACE FUNCTION agentsql.unpost_tool() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = OLD.tenant_id AND t.name = OLD.name) THEN
-    DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind = 'tool' AND f.name = OLD.name;
+    DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind IN ('tool', 'action', 'connector') AND f.name = OLD.name;
   END IF;
   RETURN NULL;
 END $$;
@@ -502,8 +502,9 @@ BEGIN
             WHEN 'tool' THEN EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
                                        AND t.is_current AND t.kind = 'code' AND t.built_by_agent IS NOT NULL)
             WHEN 'skill' THEN agentsql.agent_written_skill(f.tenant_id, f.name)
-            ELSE EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
-                           AND t.is_current AND t.kind = 'agent' AND t.built_by_agent IS NOT NULL) END),
+            WHEN 'agent' THEN EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
+                           AND t.is_current AND t.kind = 'agent' AND t.built_by_agent IS NOT NULL)
+            ELSE false END),   -- apps and their parts are shown, not offered: other runs can't use them as they are
   ranked AS (
     SELECT c.*, (coalesce(c.similarity, 0) + least(c.wrank, 1) * 0.5) * (0.6 + 0.4 * (c.successes + 1)::float8 / (c.uses + 2)) AS score
     FROM cand c ORDER BY score DESC LIMIT k)
