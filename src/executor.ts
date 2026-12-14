@@ -279,6 +279,7 @@ export const DEFINE_APP_TOOL: ToolDef = {
     + 'person using the app, through policies and grants; the app has no network. storage: true lets it keep state (useAppState). '
     + 'It is built and checked when saved: build errors come back with the file and line, so fix them and call define_app again. '
     + 'Load the build-ui skill first: it has the kit\'s components and hooks and the quality bar. '
+    + 'views = connected services\' own interfaces the app shows with <VendorView app tool args />. '
     + 'An app someone pinned isn\'t replaced: your new version waits for them to accept it.',
   params_schema: { type: 'object', required: ['name', 'title', 'description', 'files', 'tools'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. deal_desk' },
@@ -287,6 +288,7 @@ export const DEFINE_APP_TOOL: ToolDef = {
     files: { type: 'object', additionalProperties: { type: 'string' }, description: '{"App.tsx": "…", "Board.tsx": "…"}' },
     tools: { type: 'array', items: { type: 'string' }, description: 'Every tool the app calls' },
     storage: { type: 'boolean', description: 'Keep state of its own (layouts, saved views, notes)' },
+    views: { type: 'array', items: { type: 'string' }, description: 'Connected services\' own views the app places with <VendorView app="…" /> (SHOW APPS lists them as vendor)' },
   } },
 };
 
@@ -682,7 +684,7 @@ export class Executor {
 
   /** define_app: build the page here (the database can't run esbuild), then the database checks and saves it. */
   private async defineGeneratedApp(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
-    const built = await buildApp({ files: args.files ?? {}, tools: Array.isArray(args.tools) ? args.tools : [], storage: !!args.storage });
+    const built = await buildApp({ files: args.files ?? {}, tools: Array.isArray(args.tools) ? args.tools : [], storage: !!args.storage, views: Array.isArray(args.views) ? args.views : [] });
     if (!built.ok) return { ok: false, error: { class: 'bad_args', message: `The app didn't build. Fix these and call define_app again:\n- ${built.problems.join('\n- ')}` } };
     return this.defineApp('define_app', ctx, { ...args, html: built.html });
   }

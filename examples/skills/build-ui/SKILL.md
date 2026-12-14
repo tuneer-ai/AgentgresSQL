@@ -98,8 +98,9 @@ export default function App() {
 ```
 
 Call `define_app` with `name` (lowercase, a-z 0-9 _), `title`, `description` (one line on what it's for), `files`
-(`{"App.tsx": "...", "Card.tsx": "..."}`), `tools` (every tool the app calls) and, if it keeps settings or notes,
-`storage: true`. If it returns problems, they come as `file:line:col: what's wrong`; fix all of them and call again.
+(`{"App.tsx": "...", "Card.tsx": "..."}`), `tools` (every tool the app calls), `views` (services' own views it places,
+if any) and, if it keeps settings or notes, `storage: true`. Name your components for what they are (`DealRow`, not
+`Row2`): when the person points at a part of the app to change it, you're told its component path. If it returns problems, they come as `file:line:col: what's wrong`; fix all of them and call again.
 Calling `define_app` again with the same name makes a new version; the person's pinned version stays until they
 accept the new one.
 
@@ -137,6 +138,11 @@ bulk: [{label, icon, variant, run(rows)}], loading, empty, dense}` (sorting, sea
 **Overlays**: `Sheet {open, onClose, title, footer, width}` (side panel for details and edits),
 `Dialog {open, onClose, title, footer}`, `CommandBar {actions: [{label, hint, icon, run}]}`,
 `Ask {placeholder, context}`.
+
+**A service's own view**: `VendorView {app, tool, args, height}` shows a connected service's own interface (an MCP App,
+listed as vendor in SHOW APPS), such as Slack's message draft or an Asana task, inside your app. Igloo calls `tool` with
+`args` as the person and the view shows the result. List every view you place in define_app's `views`. Use one when the
+service's own view does the job better than anything you'd build (a rich editor, a preview of what will be sent).
 
 **Format**: `fmt.number(n, d)`, `fmt.money(n, 'USD')`, `fmt.percent(n)`, `fmt.compact(n)`, `fmt.date(v)`, `fmt.ago(v)`.
 

@@ -7,7 +7,7 @@ const GLOBALS: Record<string, string> = { react: 'window.IglooKit.React', igloo:
 const MAX_FILES = 20;
 const MAX_BYTES = 200_000;
 
-export interface AppSource { files: Record<string, string>; tools: string[]; storage?: boolean }
+export interface AppSource { files: Record<string, string>; tools: string[]; storage?: boolean; views?: string[] }
 export type Built = { ok: true; html: string; bytes: number } | { ok: false; problems: string[] };
 
 /** Static checks first (files, imports, tools the code calls), then a compile; all problems at once. */
@@ -28,7 +28,7 @@ export async function buildApp(src: AppSource): Promise<Built> {
     },
   };
   try {
-    const r = await build({ entryPoints: ['<entry>'], bundle: true, write: false, format: 'iife', target: 'es2022', minify: true,
+    const r = await build({ entryPoints: ['<entry>'], bundle: true, write: false, format: 'iife', target: 'es2022', minify: true, keepNames: true,   // component names stay, so pointing at a part names it (point to edit)
       jsx: 'automatic', plugins: [memory], logLevel: 'silent', legalComments: 'none' });
     const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
@@ -56,6 +56,11 @@ export function calledTools(code: string): string[] {
   return [...new Set([...code.matchAll(/\b(?:useTool|useAction|callTool)\s*\(\s*['"`]([A-Za-z0-9_.:-]+)['"`]/g)].map((m) => m[1]))];
 }
 
+/** Vendor views an app's code places with a literal name: <VendorView app="x" />. */
+export function placedViews(code: string): string[] {
+  return [...new Set([...code.matchAll(/<VendorView\b[^>]*?\bapp\s*=\s*(?:\{\s*)?['"`]([A-Za-z0-9_.:-]+)['"`]/g)].map((m) => m[1]))];
+}
+
 export function checkSource(src: AppSource): string[] {
   const out: string[] = [];
   const files = src.files && typeof src.files === 'object' ? src.files : {};
@@ -73,6 +78,9 @@ export function checkSource(src: AppSource): string[] {
     if (/\b(fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/.test(code)) out.push(`${name}: apps have no network; read and change data with useTool and useAction`);
     for (const t of calledTools(code)) {
       if (!t.startsWith('igloo:') && !src.tools.includes(t)) out.push(`${name} calls ${t}, which tools doesn't list`);
+    }
+    for (const v of placedViews(code)) {
+      if (!(src.views ?? []).includes(v)) out.push(`${name} places the view ${v}, which views doesn't list`);
     }
   }
   return out;

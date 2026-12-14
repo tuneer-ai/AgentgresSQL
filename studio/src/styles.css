@@ -987,3 +987,12 @@ button.ai-head:hover { background: var(--hover); }
 .app-split-talk .chat { height: 100%; }
 .app-split-talk .chat-inner, .app-split-talk .chat-foot { padding-left: 16px; padding-right: 16px; }
 @media (max-width: 900px) { .app-split { flex-direction: column; } .app-split-talk { width: auto; height: 60vh; border-left: 0; border-top: 1px solid var(--border); } }
+/* a generated app's frame, with the vendor views it places drawn over it (clipped to the frame as the app scrolls) */
+.app-frame-stage { position: relative; }
+.app-frame.full .app-frame-stage, .app-frame.fill .app-frame-stage { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.app-slots { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.app-slot { position: absolute; pointer-events: auto; overflow: hidden; border-radius: 10px; }
+.app-frame.bare { margin: 0; border: 0; border-radius: 0; background: none; }
+.app-slot-error { padding: 12px; border: 1px dashed var(--border-2); border-radius: 10px; height: 100%; }
+.pick-bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+.pick-path { color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
