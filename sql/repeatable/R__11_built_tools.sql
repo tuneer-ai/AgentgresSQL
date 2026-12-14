@@ -158,7 +158,7 @@ BEGIN
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN
     RETURN 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
   END IF;
-  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'final_answer') THEN
+  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'final_answer') THEN
     RETURN format('%s is the name of a built-in tool; choose another', nm);
   END IF;
   IF coalesce(btrim(args->>'description'), '') = '' THEN RETURN 'description: say what the tool does, for whoever calls it'; END IF;
@@ -400,7 +400,7 @@ CREATE OR REPLACE FUNCTION agentsql.record_feed_use() RETURNS trigger LANGUAGE p
 DECLARE pid uuid; r agentsql.runs; ok boolean := NEW.status = 'committed';
 BEGIN
   SELECT f.post_id INTO pid FROM agentsql.feed_posts f WHERE f.tenant_id = NEW.tenant_id
-    AND f.kind = CASE WHEN NEW.tool_name = 'load_skill' THEN 'skill' WHEN NEW.kind = 'subagent' THEN 'agent' ELSE 'tool' END
+    AND f.kind = ANY (CASE WHEN NEW.tool_name = 'load_skill' THEN '{skill}' WHEN NEW.kind = 'subagent' THEN '{agent}' ELSE '{tool,action,connector}' END::text[])
     AND f.name = CASE WHEN NEW.tool_name = 'load_skill' THEN NEW.args->>'name' ELSE NEW.tool_name END;
   IF pid IS NULL OR coalesce(NEW.synthetic, false) THEN RETURN NULL; END IF;
   SELECT * INTO r FROM agentsql.runs WHERE run_id = NEW.run_id;
@@ -455,7 +455,7 @@ CREATE TRIGGER runs_settle_feed AFTER UPDATE OF status ON agentsql.runs FOR EACH
 CREATE OR REPLACE FUNCTION agentsql.unpost_tool() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = OLD.tenant_id AND t.name = OLD.name) THEN
-    DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind = 'tool' AND f.name = OLD.name;
+    DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind IN ('tool', 'action', 'connector') AND f.name = OLD.name;
   END IF;
   RETURN NULL;
 END $$;
@@ -502,8 +502,9 @@ BEGIN
             WHEN 'tool' THEN EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
                                        AND t.is_current AND t.kind = 'code' AND t.built_by_agent IS NOT NULL)
             WHEN 'skill' THEN agentsql.agent_written_skill(f.tenant_id, f.name)
-            ELSE EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
-                           AND t.is_current AND t.kind = 'agent' AND t.built_by_agent IS NOT NULL) END),
+            WHEN 'agent' THEN EXISTS (SELECT 1 FROM agentsql.tools t WHERE t.tenant_id = f.tenant_id AND t.name = f.name
+                           AND t.is_current AND t.kind = 'agent' AND t.built_by_agent IS NOT NULL)
+            ELSE false END),   -- apps and their parts are shown, not offered: other runs can't use them as they are
   ranked AS (
     SELECT c.*, (coalesce(c.similarity, 0) + least(c.wrank, 1) * 0.5) * (0.6 + 0.4 * (c.successes + 1)::float8 / (c.uses + 2)) AS score
     FROM cand c ORDER BY score DESC LIMIT k)

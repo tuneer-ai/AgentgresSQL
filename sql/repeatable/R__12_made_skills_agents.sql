@@ -131,7 +131,7 @@ BEGIN
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN
     RETURN 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
   END IF;
-  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'final_answer') THEN
+  IF nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'final_answer') THEN
     RETURN format('%s is the name of a built-in tool; choose another', nm);
   END IF;
   IF nm = a.name THEN RETURN 'an agent can''t create a new version of itself; choose another name'; END IF;
@@ -236,10 +236,11 @@ BEGIN
   IF NOT FOUND THEN
     DELETE FROM agentsql.feed_posts f WHERE f.tenant_id = OLD.tenant_id AND f.kind = TG_ARGV[0] AND f.name = OLD.name;
     -- and an agent that agents made takes the tool that called it along
-    IF TG_ARGV[0] = 'agent' AND OLD.built_by_agent IS NOT NULL THEN
+    -- nested: the kinds whose tables have no built_by_agent (apps and their parts) never read it
+    IF TG_ARGV[0] = 'agent' THEN IF OLD.built_by_agent IS NOT NULL THEN
       DELETE FROM agentsql.tools t WHERE t.tenant_id = OLD.tenant_id AND t.kind = 'agent' AND t.target->>'agent' = OLD.name
         AND t.built_by_agent IS NOT NULL;
-    END IF;
+    END IF; END IF;
   END IF;
   RETURN NULL;
 END $$;
@@ -247,3 +248,11 @@ DROP TRIGGER IF EXISTS skills_unpost ON agentsql.skills;
 CREATE TRIGGER skills_unpost AFTER DELETE ON agentsql.skills FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_made('skill');
 DROP TRIGGER IF EXISTS agents_unpost ON agentsql.agents;
 CREATE TRIGGER agents_unpost AFTER DELETE ON agentsql.agents FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_made('agent');
+DROP TRIGGER IF EXISTS entities_unpost ON agentsql.entities;
+CREATE TRIGGER entities_unpost AFTER DELETE ON agentsql.entities FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_made('entity');
+DROP TRIGGER IF EXISTS surfaces_unpost ON agentsql.surfaces;
+CREATE TRIGGER surfaces_unpost AFTER DELETE ON agentsql.surfaces FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_made('surface');
+DROP TRIGGER IF EXISTS automations_unpost ON agentsql.automations;
+CREATE TRIGGER automations_unpost AFTER DELETE ON agentsql.automations FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_made('automation');
+DROP TRIGGER IF EXISTS apps_unpost ON agentsql.apps;
+CREATE TRIGGER apps_unpost AFTER DELETE ON agentsql.apps FOR EACH ROW EXECUTE FUNCTION agentsql.unpost_made('app');

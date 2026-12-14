@@ -241,6 +241,9 @@ BEGIN
   END;
   PERFORM agentsql.making_as(r, a, false, prev);
   PERFORM set_config('agentsql.building_for', '', true);
+  IF out->>'status' IS DISTINCT FROM 'unchanged' THEN
+    PERFORM agentsql.post_to_feed(r, a, 'app', nm, (out->>'version')::int, p_args->>'description');
+  END IF;
   RETURN out;
 END $$;
 
@@ -251,6 +254,26 @@ BEGIN
   r := agentsql.fence(p_run, executor);
   SELECT * INTO a FROM agentsql.agents WHERE tenant_id = r.tenant_id AND name = r.agent_name AND version = r.agent_version;
   RETURN agentsql.make_defined_app(r, a, p_args);
+END $$;
+
+-- read_app (agents with build_apps): an app's source and manifest, so a change starts from what's saved rather than from
+-- a copy in the agent's workspace. The newest version, a draft included, so changes made one after another build on
+-- each other. Generated apps only; the person the run is for must be able to see the app.
+CREATE OR REPLACE FUNCTION agentsql.exec_read_app(p_run uuid, executor text, p_name text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE r agentsql.runs; x agentsql.apps;
+BEGIN
+  PERFORM agentsql.require_unasserted('exec_read_app');   -- executor-only
+  r := agentsql.fence(p_run, executor);
+  SELECT * INTO x FROM agentsql.apps a WHERE a.tenant_id = r.tenant_id AND a.name = p_name ORDER BY a.version DESC LIMIT 1;
+  IF x.name IS NULL OR x.kind <> 'generated' THEN
+    PERFORM agentsql.raise('AS101', format('no app %s made with define_app (SHOW APPS lists them)', p_name));
+  END IF;
+  IF x.made_by_agent IS DISTINCT FROM r.agent_name AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
+    PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on app %s', r.invoker, p_name));
+  END IF;
+  RETURN jsonb_build_object('name', x.name, 'version', x.version, 'status', x.status, 'title', x.title, 'description', x.description,
+    'files', x.source->'files', 'tools', x.manifest->'tools', 'views', coalesce(x.manifest->'views', '[]'),
+    'storage', coalesce((x.manifest->>'storage')::boolean, false), 'asks', coalesce((x.manifest->>'asks')::boolean, false));
 END $$;
 
 -- What people did through an app: each call it made is a run of the apps agent tagged with the app. Whoever may change

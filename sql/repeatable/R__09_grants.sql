@@ -708,7 +708,7 @@ BEGIN
   END IF;
   -- the built-in tools' names are the runtime's: a tool of that name would be taken for the built-in
   -- by the gate (no grant checks) while the executor ran the tool
-  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'final_answer') THEN
+  IF kind = 'tool' AND nm IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'final_answer') THEN
     PERFORM agentsql.raise('AS103', format('"%s" is the name of a built-in tool', nm));
   END IF;
   -- An entity an agent defined (define_entity, R__14) is the agent's; only on the executor's connection.
@@ -1233,6 +1233,8 @@ BEGIN
     END IF;
     RETURN NULL;
   END IF;
+  -- reading an app's source to change it: exec_read_app checks the person may see the app
+  IF s.tool_name = 'read_app' THEN RETURN NULL; END IF;
   IF s.tool_name = 'load_skill' THEN
     skill := s.args->>'name';
     -- a skill an agent wrote unlocks only tools agents built, which any agent may use: in the feed for all
@@ -1292,7 +1294,7 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
-  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'map_agent') THEN
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent') THEN
     SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
     IF cur IS DISTINCT FROM s.tool_version THEN
       RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));

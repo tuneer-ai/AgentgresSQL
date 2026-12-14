@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, Workflow, ExternalLink, Hand, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Wrench, Zap } from 'lucide-react';
+import { ArrowUp, BookOpen, Workflow, ExternalLink, Hand, LayoutGrid, MessageCircle, Repeat2, ShieldAlert, ThumbsDown, ThumbsUp, Wrench, Zap } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Empty, ErrorBox, Markdown, PageHead, Seg, Spinner, ago, dur, go, href, money, useAction, useQuery, AgentAvatar } from '../ui';
 import { Highlighted, answerText } from '../rich';
@@ -14,8 +14,13 @@ import { Highlighted, answerText } from '../rich';
 type Post = Record<string, any>;
 type Filter = 'all' | 'succeeded' | 'problems' | 'made';
 const PAGE = 20;
-const MADE: Record<string, { verb: string; path: string }> = {
-  tool: { verb: 'Built tool', path: 'tools' }, skill: { verb: 'Wrote skill', path: 'skills' }, agent: { verb: 'Created agent', path: 'agents' } };
+const MADE: Record<string, { verb: string; link: (name: string) => string }> = {
+  tool: { verb: 'Built tool', link: (n) => `tools/${n}` }, skill: { verb: 'Wrote skill', link: (n) => `skills/${n}` }, agent: { verb: 'Created agent', link: (n) => `agents/${n}` },
+  app: { verb: 'Made app', link: (n) => `apps/app/${n}` }, surface: { verb: 'Made screen', link: (n) => `apps/${n}` },
+  entity: { verb: 'Defined records', link: () => 'apps' }, action: { verb: 'Defined action', link: (n) => `tools/${n}` },
+  automation: { verb: 'Defined automation', link: () => 'apps' }, connector: { verb: 'Defined connector', link: (n) => `tools/${n}` } };
+// uses are counted for what runs call or load; an app, records, a screen or an automation isn't called that way
+const CALLED = new Set(['tool', 'skill', 'agent', 'action', 'connector']);
 const POLL_MS = 5000;
 
 export function Feed() {
@@ -100,7 +105,9 @@ export function Feed() {
       </div>
       {fresh.length > 0 && <button className="new-pill" onClick={showFresh}><ArrowUp size={14} />Show {fresh.length} new post{fresh.length === 1 ? '' : 's'}</button>}
       <ErrorBox error={error} />
-      {loading ? <Spinner /> : posts.length === 0 ? <Empty title="Nothing here yet">Runs show up here when they finish.{filter !== 'all' || agent ? ' Try clearing the filters.' : ''}</Empty>
+      {loading ? <Spinner /> : posts.length === 0 ? <Empty title="Nothing here yet">{filter === 'made'
+        ? 'Runs where an agent made something show up here: a tool, skill or agent, or an app and its parts (records, actions, screens, automations, connectors).'
+        : 'Runs show up here when they finish.'}{filter !== 'all' || agent ? ' Try clearing the filters.' : ''}</Empty>
         : <div className="feed-list">{posts.map((p) => <PostCard key={p.run_id} p={p} onChange={() => refresh(p.run_id)} />)}</div>}
       <div ref={end} />
       {!loading && posts.length > 0 && !more && <div className="feed-end muted small">You're all caught up.</div>}
@@ -146,14 +153,14 @@ function PostCard({ p, onChange }: { p: Post; onChange: () => Promise<void> }) {
       {long && <button className="link-btn" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
       {ans && ans.fields.length > 0 && <div className="post-fields">{ans.fields.map(([k, v]) => <span key={k}><span className="muted">{k}</span> {v}</span>)}</div>}
       {PROBLEM[p.status] && p.status_reason && <div className="post-reason">{p.status_reason}</div>}
-      {(p.made ?? []).map((m: any) => <a key={m.kind + m.name} className="post-made" href={href(`${MADE[m.kind]?.path ?? 'tools'}/${m.name}`)}>
-        {m.kind === 'skill' ? <BookOpen size={15} /> : m.kind === 'agent' ? <Workflow size={15} /> : <Wrench size={15} />}
+      {(p.made ?? []).map((m: any) => <a key={m.kind + m.name} className="post-made" href={href(MADE[m.kind]?.link(m.name) ?? `tools/${m.name}`)}>
+        {m.kind === 'skill' ? <BookOpen size={15} /> : m.kind === 'agent' ? <Workflow size={15} /> : m.kind === 'app' || m.kind === 'surface' ? <LayoutGrid size={15} /> : <Wrench size={15} />}
         <div>
           <div><span className="muted">{MADE[m.kind]?.verb ?? 'Made'}</span> <b className="mono">{m.name}</b>{m.version > 1 && <span className="muted"> v{m.version}</span>}
             {m.after_run && <span className="muted"> · on looking back at this run</span>}</div>
           <div className="small">{m.summary}</div>
-          <div className="small muted">{m.uses ? `Used ${m.uses} time${m.uses === 1 ? '' : 's'}, ${m.worked} worked` : 'Not used yet'}
-            {m.used_by.filter((a: string) => a !== m.made_by).length > 0 && ` · used by ${m.used_by.filter((a: string) => a !== m.made_by).join(', ')}`}</div>
+          {CALLED.has(m.kind) && <div className="small muted">{m.uses ? `Used ${m.uses} time${m.uses === 1 ? '' : 's'}, ${m.worked} worked` : 'Not used yet'}
+            {m.used_by.filter((a: string) => a !== m.made_by).length > 0 && ` · used by ${m.used_by.filter((a: string) => a !== m.made_by).join(', ')}`}</div>}
         </div>
       </a>)}
       {(reused || p.blocked > 0 || p.approvals > 0 || subs || p.tools?.length > 0) && <div className="post-chips">

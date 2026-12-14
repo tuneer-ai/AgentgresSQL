@@ -87,3 +87,27 @@ export function checkSource(src: AppSource): string[] {
   }
   return out;
 }
+
+export type AppEdit = { file: string; find: string; replace: string };
+
+/** Changes to an app's files, each an exact find (once in its file) and its replacement; an empty find adds a new file.
+ *  All apply or none do, so a bad edit changes nothing. */
+export function applyEdits(files: Record<string, string>, edits: AppEdit[]): { ok: true; files: Record<string, string> } | { ok: false; problems: string[] } {
+  const out = { ...files };
+  const problems: string[] = [];
+  if (!edits.length) problems.push('edits is empty: list at least one {file, find, replace}');
+  edits.forEach((e, i) => {
+    const where = `edit ${i + 1} (${e?.file ?? 'no file'})`;
+    if (!e || typeof e.file !== 'string' || typeof e.find !== 'string' || typeof e.replace !== 'string') { problems.push(`${where}: needs file, find and replace as text`); return; }
+    if (e.find === '') {
+      if (e.file in out) problems.push(`${where}: find is empty, which adds a file, but ${e.file} exists: give the text to replace`);
+      else out[e.file] = e.replace;
+      return;
+    }
+    if (!(e.file in out)) { problems.push(`${where}: no file ${e.file} (the app has ${Object.keys(out).join(', ')})`); return; }
+    const n = out[e.file]!.split(e.find).length - 1;
+    if (n !== 1) { problems.push(`${where}: find occurs ${n} times in ${e.file}; it must occur exactly once (copy it from read_app, with enough around it to be unique)`); return; }
+    out[e.file] = out[e.file]!.replace(e.find, () => e.replace);
+  });
+  return problems.length ? { ok: false, problems } : { ok: true, files: out };
+}

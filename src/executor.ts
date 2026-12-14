@@ -12,7 +12,7 @@ import { ConnectionWorker, connectionResolver } from './connections.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 import { EntityToolAdapter } from './apps.js';
 import { answerTextOf, checkVisuals } from './visual-check.js';
-import { buildApp } from './app-build.js';
+import { applyEdits, buildApp } from './app-build.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -280,8 +280,10 @@ export const DEFINE_APP_TOOL: ToolDef = {
     + 'It is built and checked when saved: build errors come back with the file and line, so fix them and call define_app again. '
     + 'Load the build-ui skill first: it has the kit\'s components and hooks and the quality bar. '
     + 'views = connected services\' own interfaces the app shows with <VendorView app tool args />. asks: true lets it write with a model (useBrief, useAnswer). '
-    + 'An app someone pinned isn\'t replaced: your new version waits for them to accept it.',
-  params_schema: { type: 'object', required: ['name', 'title', 'description', 'files', 'tools'], properties: {
+    + 'An app someone pinned isn\'t replaced: your new version waits for them to accept it. '
+    + 'To change an app that exists, don\'t send it all again: read it with read_app and send only edits [{file, find, replace}]; '
+    + 'what you don\'t pass (title, tools, views, storage, asks) stays as saved.',
+  params_schema: { type: 'object', required: ['name'], properties: {
     name: { type: 'string', description: 'snake_case, e.g. deal_desk' },
     title: { type: 'string', description: 'What people see, e.g. "Deal desk"' },
     description: { type: 'string', description: 'What it is for' },
@@ -290,7 +292,18 @@ export const DEFINE_APP_TOOL: ToolDef = {
     storage: { type: 'boolean', description: 'Keep state of its own (layouts, saved views, notes)' },
     views: { type: 'array', items: { type: 'string' }, description: 'Connected services\' own views the app places with <VendorView app="…" /> (SHOW APPS lists them as vendor)' },
     asks: { type: 'boolean', description: 'The app writes with a model: useBrief (its opening sentence) or useAnswer (questions about a selection)' },
+    edits: { type: 'array', description: 'Instead of files: changes to the saved app. find is exact text that occurs once in the file (copy it from read_app); '
+      + 'an empty find with a file that doesn\'t exist yet adds that file', items: { type: 'object', required: ['file', 'find', 'replace'],
+      properties: { file: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' } } } },
   } },
+};
+
+/** Built-in (agent option build_apps): an app's saved source and manifest, to change it with define_app's edits. */
+export const READ_APP_TOOL: ToolDef = {
+  name: 'read_app', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 15000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Read an app made with define_app: its files, the tools and views it uses, and whether it keeps state or writes with a model. '
+    + 'The newest version, a draft included. Use it before changing an app, then send define_app only the edits.',
+  params_schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
 };
 
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
@@ -584,7 +597,7 @@ export class Executor {
     }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
-    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL);
+    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL, READ_APP_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     // agents with agent tools of their own can run one over a list, if a sub-agent may go one level deeper
     if (ctx.run.depth + 1 <= (ctx.agent.max_depth ?? 3) && ctx.tools.some((t) => t.kind === 'agent' && ctx.agent.tools.includes(t.name))) ctx.tools.push(MAP_AGENT_TOOL);
@@ -683,8 +696,28 @@ export class Executor {
     }
   }
 
-  /** define_app: build the page here (the database can't run esbuild), then the database checks and saves it. */
+  /** read_app: the database checks the person may see it (R__23 exec_read_app). */
+  private async readApp(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    try {
+      return { ok: true, result: (await this.db.query('SELECT agentsql.exec_read_app($1, $2, $3) AS r', [ctx.run.run_id, this.id, String(args.name ?? '')])).rows[0].r };
+    } catch (e: any) {
+      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } };
+    }
+  }
+
+  /** define_app: build the page here (the database can't run esbuild), then the database checks and saves it. With edits, the saved
+   *  app is the starting point: the edits are applied to its files and what isn't passed is kept. */
   private async defineGeneratedApp(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    if (Array.isArray(args.edits)) {
+      const base = await this.readApp(ctx, { name: args.name });
+      if (!base.ok) return base;
+      const b = base.result as Record<string, any>;
+      const patched = applyEdits(b.files ?? {}, args.edits);
+      if (!patched.ok) return { ok: false, error: { class: 'bad_args', message: `The edits didn't apply to version ${b.version}; nothing was saved. Fix these and call define_app again `
+        + `(read_app shows the current files):\n- ${patched.problems.join('\n- ')}` } };
+      const { edits: _edits, ...rest } = args;
+      args = { title: b.title, description: b.description, tools: b.tools, views: b.views, storage: b.storage, asks: b.asks, ...rest, files: patched.files };
+    }
     const built = await buildApp({ files: args.files ?? {}, tools: Array.isArray(args.tools) ? args.tools : [], storage: !!args.storage, views: Array.isArray(args.views) ? args.views : [], asks: !!args.asks });
     if (!built.ok) return { ok: false, error: { class: 'bad_args', message: `The app didn't build. Fix these and call define_app again:\n- ${built.problems.join('\n- ')}` } };
     return this.defineApp('define_app', ctx, { ...args, html: built.html });
@@ -1445,6 +1478,7 @@ export class Executor {
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
         : tool.name === 'define_app' ? await this.defineGeneratedApp(ctx, s.args ?? {})
+        : tool.name === 'read_app' ? await this.readApp(ctx, s.args ?? {})
         : ['define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector'].includes(tool.name) ? await this.defineApp(tool.name as any, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
