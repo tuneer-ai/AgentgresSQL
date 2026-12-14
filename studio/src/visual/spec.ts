@@ -135,6 +135,24 @@ export function toWhiteboard(v: any, raw: string): Parsed<Whiteboard> {
   return { ok: false, error: 'a whiteboard is {columns: {"Column": ["note", …]}}, {mermaid: "flowchart LR …"} or {elements: […]}' };
 }
 
+/**
+ * A block that points to a spec file instead of holding it: {"src": "work/dashboard.json"} (any other keys, such as a
+ * title, override the file's). Agents write the file from the code that computed the numbers, so no number is retyped.
+ */
+export function srcOf(lang: string, code: string): { src: string; extra: Record<string, unknown> } | null {
+  if (lang === 'mermaid' || !/^\s*\{/.test(code)) return null;
+  const j = readJson(code);
+  if (!j.ok || !j.value || typeof j.value !== 'object' || typeof j.value.src !== 'string' || !j.value.src.trim()) return null;
+  const { src, ...extra } = j.value;
+  return { src: src.trim().replace(/^\.\//, ''), extra };
+}
+
+/** The workspace file a src names: by its path, or under outputs/ or work/, or by its name. */
+export function findSrc<T extends { path: string }>(files: T[], src: string): T | undefined {
+  return files.find((f) => f.path === src) ?? files.find((f) => f.path === `outputs/${src}` || f.path === `work/${src}`)
+    ?? files.find((f) => f.path.endsWith(`/${src}`));
+}
+
 /** Read a visual block. Whiteboards may also be plain Mermaid text. */
 export function parseVisual(lang: 'chart', src: string): Parsed<Chart>;
 export function parseVisual(lang: 'dashboard', src: string): Parsed<Dashboard>;

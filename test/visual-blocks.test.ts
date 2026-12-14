@@ -86,3 +86,18 @@ describe('diagrams run top to bottom', () => {
     expect(topDown('%%{init: {}}%%\nflowchart LR\n a-->b')).toBe('%%{init: {}}%%\nflowchart TB\n a-->b');
   });
 });
+
+describe('blocks that point to a spec file', () => {
+  it('reads {"src": …} and finds the file the run wrote', async () => {
+    const { srcOf, findSrc } = await import('../studio/src/visual/spec.js');
+    expect(srcOf('dashboard', '{"src": "work/dashboard.json"}')).toEqual({ src: 'work/dashboard.json', extra: {} });
+    expect(srcOf('chart', '{"src": "./chart.json", "title": "Slowest"}')).toEqual({ src: 'chart.json', extra: { title: 'Slowest' } });
+    expect(srcOf('chart', '{"type": "bar", "series": [1]}')).toBeNull();
+    expect(srcOf('mermaid', '{"src": "x"}')).toBeNull();
+    const files = [{ path: 'outputs/report.md' }, { path: 'work/dashboard.json' }, { path: 'work/deep/chart.json' }];
+    expect(findSrc(files, 'work/dashboard.json')?.path).toBe('work/dashboard.json');
+    expect(findSrc(files, 'dashboard.json')?.path).toBe('work/dashboard.json');
+    expect(findSrc(files, 'chart.json')?.path).toBe('work/deep/chart.json');
+    expect(findSrc(files, 'missing.json')).toBeUndefined();
+  });
+});

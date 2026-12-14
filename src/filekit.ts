@@ -44,6 +44,7 @@ One call for each kind of output:
   Data        save_dashboard(path, title, cards=None, charts=None, tables=None, text=None)
               cards: [{label, value, note}]; charts: [{type, title, labels, series}]; tables: [{title, rows}]
               save_chart(path, type, labels, series, title=None)   an SVG chart (.svg, or .html)
+              a path ending in .json saves the spec instead, for a chart or dashboard drawn in the chat
   Design      save_html(path, markdown, title=None, subtitle=None, style='page')   a designed page:
               a hero header and each ## section as a card (style='document' for plain reading)
   Whiteboard  save_diagram(path, edges, title=None, direction='LR', nodes=None)
@@ -436,7 +437,16 @@ def save_xlsx(path, sheets):
 
 
 # ---------------------------------------------------------------- shared: Markdown blocks
-import os as _os, base64 as _b64, html as _html, math as _math
+import os as _os, base64 as _b64, html as _html, math as _math, json as _json
+
+def _jsonable(v):
+    # numpy and pandas values, dates: as plain JSON
+    if hasattr(v, 'item'):
+        try: return v.item()
+        except Exception: pass
+    if hasattr(v, 'tolist'): return v.tolist()
+    if hasattr(v, 'isoformat'): return v.isoformat()
+    return str(v)
 
 def _out(path):
     d = _os.path.dirname(str(path))
@@ -684,7 +694,13 @@ def _svg_chart(type, labels, series, title=None, w=640, h=360):
 
 def save_chart(path, type, labels, series, title=None):
     """An SVG chart: type 'bar', 'line', 'pie' or 'donut'; labels on the x axis; series {'name': [numbers]}
-    (or one list). Saved as .svg, or wrapped in a page if the path ends in .html. Returns the path."""
+    (or one list). Saved as .svg, or wrapped in a page if the path ends in .html; a path ending in .json saves the
+    spec the chat draws (any chat chart type: also stacked, hbar, area, scatter): put {"src": path} in a chart block. Returns the path."""
+    if str(path).lower().endswith('.json'):   # a spec the chat draws: put {"src": path} in a chart block
+        spec = {'type': type, 'labels': [str(l) for l in (labels or [])], 'series': series if isinstance(series, dict) else {'value': list(series or [])}}
+        if title: spec['title'] = title
+        with open(_out(path), 'w', encoding='utf-8') as f: _json.dump(spec, f, default=_jsonable)
+        return path
     svg = _svg_chart(type, labels, series, title)
     if str(path).lower().endswith(('.html', '.htm')): svg = _page(title or 'Chart', '<div class="card">%s</div>' % svg)
     with open(_out(path), 'w', encoding='utf-8') as f: f.write(svg)
@@ -759,7 +775,12 @@ def save_html(path, content, title=None, subtitle=None, style='document'):
 def save_dashboard(path, title, cards=None, charts=None, tables=None, text=None, subtitle=None):
     """A self-contained dashboard page (no scripts): cards [{label, value, note}] (a note starting with + or -
     is colored), charts [{type, title, labels, series}] (as save_chart), tables [{title, rows}], and text
-    (Markdown, shown first). Returns the path."""
+    (Markdown, shown first). A path ending in .json saves the spec the chat draws instead: put {"src": path} in a
+    dashboard block. Returns the path."""
+    if str(path).lower().endswith('.json'):
+        spec = {k: v for k, v in (('title', title), ('subtitle', subtitle), ('text', text), ('cards', cards), ('charts', charts), ('tables', tables)) if v}
+        with open(_out(path), 'w', encoding='utf-8') as f: _json.dump(spec, f, default=_jsonable)
+        return path
     o = ['<main><h1>%s</h1>' % _esc(title), '<p class="sub">%s</p>' % _esc(subtitle) if subtitle else '']
     if text: o.append('<div class="card" style="margin-bottom:16px">%s</div>' % _md_html(text))
     if cards:
