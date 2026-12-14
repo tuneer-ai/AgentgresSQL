@@ -682,7 +682,7 @@ BEGIN
   END IF;
   -- what the agent chose to do
   IF s.kind IN ('subagent', 'output') OR s.tool_name = 'update_plan' OR fx = 'write'
-     OR s.tool_name IN ('build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector') THEN
+     OR s.tool_name IN ('build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app') THEN
     sn := coalesce(sn, memory.gnode_step(s.step_id));
     -- what it acted on: the file it saved (where it was saved), or what it was asked to save
     tgt := coalesce(

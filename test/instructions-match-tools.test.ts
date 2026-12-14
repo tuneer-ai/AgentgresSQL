@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { setupSuper, SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_SKILLS } from '../examples/super.js';
-import { DEFINE_ACTION_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_ENTITY_TOOL, DEFINE_SURFACE_TOOL } from '../src/executor.js';
+import { DEFINE_ACTION_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_APP_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_ENTITY_TOOL, DEFINE_SURFACE_TOOL } from '../src/executor.js';
 
 const SKILLS = path.join(__dirname, '..', 'examples', 'skills');
 const texts: [string, string][] = [['instructions', SUPER_INSTRUCTIONS]];
@@ -28,7 +28,7 @@ beforeAll(async () => {
   const agentTools: string[] = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
   tools = (await c.sql(`SELECT name, description, params_schema FROM agentsql.tools WHERE is_current AND name = ANY ($1)`, [agentTools])).rows;
   // build_apps: the define_* built-ins
-  tools.push(...[DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL]
+  tools.push(...[DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL]
     .map((t) => ({ name: t.name, description: t.description, params_schema: t.params_schema })));
   for (const t of tools) texts.push([`tool ${t.name}`, t.description]);
 }, 120000);

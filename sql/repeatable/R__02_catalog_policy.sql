@@ -702,7 +702,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'map_agent') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'map_agent') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -790,8 +790,8 @@ BEGIN
       END IF;
     ELSIF NEW.tool_name IN ('define_entity', 'define_action') THEN   -- parts of an app (agent option build_apps, R__14)
       err := agentsql.define_app_error(r, a, NEW.tool_name, NEW.args);
-    ELSIF NEW.tool_name IN ('define_surface', 'define_automation', 'define_connector') THEN
-      -- a screen, an automation or a connector (agent option build_apps, R__15, R__16); checked in full when saved
+    ELSIF NEW.tool_name IN ('define_surface', 'define_automation', 'define_connector', 'define_app') THEN
+      -- a screen, an automation, a connector or an app (agent option build_apps, R__15, R__16, R__23); checked in full when saved
       IF coalesce((a.options->>'build_apps')::boolean, false) IS NOT TRUE THEN
         err := format('agent %s can''t define apps (agent option build_apps is off)', a.name);
       ELSIF coalesce(NEW.args->>'name', '') !~ '^[a-z][a-z0-9_]{1,62}$' THEN
@@ -800,6 +800,8 @@ BEGIN
         err := format('%s needs a description', NEW.tool_name);
       ELSIF NEW.tool_name = 'define_surface' AND jsonb_typeof(NEW.args->'spec') IS DISTINCT FROM 'object' THEN
         err := 'define_surface needs a spec {title, data, root}';
+      ELSIF NEW.tool_name = 'define_app' AND (jsonb_typeof(NEW.args->'files') IS DISTINCT FROM 'object' OR jsonb_typeof(NEW.args->'tools') IS DISTINCT FROM 'array') THEN
+        err := 'define_app needs files {"App.tsx": "…"} and tools [the tool names it calls]';
       END IF;
     ELSIF NEW.tool_name = 'write_skill' THEN    -- a skill of its own, posted to the feed (agent option write_skills)
       err := agentsql.write_skill_error(r, a, NEW.args);
@@ -929,7 +931,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'map_agent') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'map_agent') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN

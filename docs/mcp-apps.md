@@ -44,8 +44,46 @@ GRANT INVOKE ON AGENT apps TO alice;
 GRANT EXECUTE ON TOOL tracker__list_issues TO alice;
 ```
 
+## Apps from a sentence
+
+Pick one or more connections and say what you want: "a board of my open Linear issues by state, drag to move", "Stripe revenue this month next to failed payments I can retry". In Igloo that's **Apps → New app**, or just ask Pingu in a conversation.
+
+Pingu follows the `build-ui` skill:
+
+1. It lists the connections' tools.
+2. It calls each read once to see the real shape of the data.
+3. It writes the app in TSX on **Igloo's UI kit**.
+4. It saves it with `define_app`.
+
+The app appears in the conversation as it's made. **Open the app** shows it full size, with the conversation beside it, so you can keep asking for changes.
+
+`define_app` compiles the files and checks them before anything is saved:
+
+- `App.tsx` is required, at most 20 files and 200 KB.
+- Imports may only be `react`, `igloo` or the app's own files.
+- No `fetch`, `XMLHttpRequest`, `WebSocket` or `EventSource`.
+- Every tool the code names must be in the `tools` it lists.
+
+Problems go back to the agent as `file:line:col: what's wrong`, and it fixes them and calls again. The tools must be actions, connectors or connected services' tools that the person can use. Nothing else can be called.
+
+A generated app is an app like any other:
+
+- **Versions:** the same files give the same version. A change makes a new one, which waits as a draft if the app is pinned.
+- **Owner:** the agent that made it owns it. The person it was made for can open it, and others need `VIEW`.
+- **Calls:** every call runs as whoever is using it.
+- **State:** apps that remember things (a chosen view, notes) list `storage` and use `useAppState`.
+
+**The kit** (`studio/src/kit`, served at `/appkit/kit.js` and `kit.css`) is what makes generated apps look made rather than assembled. It has:
+
+- Pages, grids, stats with sparklines and deltas, and badges whose colour follows what a state means.
+- Tables with sort, search and bulk actions, and drag-and-drop boards.
+- Side sheets, dialogs, a ⌘K command bar, toasts, and an "Ask Pingu about this" bar.
+- Hooks: `useTool`, `useAction` (with optimistic updates that undo on failure), `useAppState`, `useAsk` and `useShareContext`.
+
+It follows Igloo's light or dark theme. The full API is in `examples/skills/build-ui/SKILL.md`.
+
 ## Not yet
 
-- Apps generated from a description over your connections (phase 2 of the design).
+- A quality loop that renders a generated app headless before showing it (load errors, accessibility, a screenshot review). Today the build checks only the source and the compile.
 - Embedding vendor views inside generated apps; approvals that preview the vendor view (phase 3).
 - Sampling from apps (an app asking for model completions): off until a policy kind exists for it.

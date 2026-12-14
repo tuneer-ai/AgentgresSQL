@@ -23,11 +23,26 @@ const excalidrawFonts = () => ({
   },
 });
 
+// Generated apps load Igloo's UI kit from /appkit (vite.kit.config.ts). In development it is served from the last
+// build: run `npm run build:studio` once, or `vite build -c studio/vite.kit.config.ts --watch` while changing the kit.
+const kitDir = path.resolve(import.meta.dirname, '../dist/studio/appkit');
+const appKit = () => ({
+  name: 'igloo-app-kit',
+  configureServer(server: any) {
+    server.middlewares.use('/appkit', (req: any, res: any, next: () => void) => {
+      const file = path.join(kitDir, decodeURIComponent(String(req.url ?? '').split('?')[0]));
+      if (!file.startsWith(kitDir + path.sep) || !fs.existsSync(file)) return next();
+      res.setHeader('content-type', file.endsWith('.css') ? 'text/css' : 'text/javascript'); res.setHeader('cache-control', 'no-cache');
+      fs.createReadStream(file).pipe(res);
+    });
+  },
+});
+
 // Built into dist/studio, which `agentsql studio` serves. In development, `npm run dev:studio` proxies
 // /api and /v1 to a running `agentsql studio` (default http://127.0.0.1:7700).
 export default defineConfig({
   root: import.meta.dirname,
-  plugins: [react(), excalidrawFonts()],
+  plugins: [react(), excalidrawFonts(), appKit()],
   resolve: { alias: { '@lib': path.resolve(import.meta.dirname, '../src') } },
   // The largest chunks are Excalidraw (about 1.8 MB, loaded only when a whiteboard is shown) and ELK, the graph-layout engine mermaid ships: it is loaded only when a diagram asks for
   // layout: elk, never with the page (index.html loads the app's own chunk). The limit sits just above it, so anything else

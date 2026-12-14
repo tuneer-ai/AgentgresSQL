@@ -1,22 +1,28 @@
 // Vendor views in the conversation, under the run whose tool call they show, and the app pages.
 import { useState } from 'react';
+import { MessageSquare, PanelRightClose } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Btn, Empty, ErrorBox, Spinner, ago, go, useAction, useQuery } from '../ui';
 import { AppFrame } from './AppFrame';
+import { Thread } from '../pages/Chat';
+import { MASCOT_NAME } from '../mascot';
 
 /** The views a finished run's tool calls have (MCP Apps), each fed the call's arguments and its whole result. */
 export function RunAppViews({ runId }: { runId: string }) {
   const views = useQuery<any[]>(runId ? 'run_app_views' : null, { id: runId }).data ?? [];
-  return <>{views.map((v) => <AppFrame key={v.step_id} name={v.app} input={v.args ?? {}}
-    result={v.ui ?? { content: [{ type: 'text', text: JSON.stringify(v.result) }] }} />)}</>;
+  return <>{views.map((v) => (v.tool_name === 'define_app'
+    ? <div key={v.step_id}><AppFrame name={v.app} version={v.version} />
+        <div className="small muted" style={{ margin: '-6px 0 8px' }}><a href={`#/apps/app/${v.app}`}>Open the app</a> to use it full size, with this conversation beside it.</div></div>
+    : <AppFrame key={v.step_id} name={v.app} input={v.args ?? {}} result={v.ui ?? { content: [{ type: 'text', text: JSON.stringify(v.result) }] }} />))}</>;
 }
 
 export function AppsList() {
   const apps = useQuery<any[]>('apps');
   return <>
+    <div className="mb"><Btn kind="primary" onClick={() => go('apps/new')}>New app</Btn></div>
     <ErrorBox error={apps.error} />
     {apps.loading && !apps.data ? <Spinner /> : !apps.data?.length
-      ? <Empty title="No apps yet"><p className="muted small">Connect a service that ships an interface with its MCP server (Asana, Hex, Slack, Box…) and its views appear here.</p></Empty>
+      ? <Empty title="No apps yet"><p className="muted small">Describe one with New app, over the services you've connected. Services that ship an interface with their MCP server (Asana, Hex, Slack, Box…) add theirs here too.</p></Empty>
       : <div className="grid g3">{apps.data.map((a) => <div key={a.name} className="tile" onClick={() => go(`apps/app/${a.name}`)}>
         <div className="t-head"><span className="ellipsis">{a.title}</span><span className="muted small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{a.version}</span></div>
         <div className="t-desc">{a.kind === 'vendor' ? `From ${a.connection}` : 'Made in Igloo'} · calls {a.tools} tool{a.tools === 1 ? '' : 's'}</div>
@@ -32,7 +38,9 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
   const reload = () => void app.reload();
   const a = app.data;
   const drafts = (a?.versions ?? []).filter((x: any) => x.status === 'draft');
-  return <div className="page wide">
+  const [talk, setTalk] = useState(true);
+  const thread = a?.thread_id as string | undefined;
+  return <div className={`app-split ${thread && talk ? 'with-talk' : ''}`}><div className="page wide app-split-main">
     <ErrorBox error={app.error} />
     <div className="mb" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
       <a className="muted small" href="#/apps">← Apps</a>
@@ -42,6 +50,7 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
           ? <Btn sm disabled={busy} onClick={() => run(() => api.a('unpin_app', { name }), 'Unpinned').then(reload)}>Unpin</Btn>
           : <Btn sm kind="primary" disabled={busy} onClick={() => run(() => api.a('pin_app', { name }), 'Pinned: new versions wait for you').then(reload)}>Pin this version</Btn>)
         : <Btn sm kind="primary" disabled={busy} onClick={() => run(() => api.a('accept_app', { name, version: a.version }), `Version ${a.version} is now current`).then(() => go(`apps/app/${name}`))}>Use this version</Btn>)}
+      {thread && <Btn sm onClick={() => setTalk(!talk)}>{talk ? <><PanelRightClose size={14} /> Hide conversation</> : <><MessageSquare size={14} /> Change it with {MASCOT_NAME}</>}</Btn>}
       <a className="btn sm" href={`#/open/${name}`}>Open full screen</a>
       <Btn sm onClick={() => setManifest(!manifest)}>{manifest ? 'Hide what it can do' : 'What it can do'}</Btn>
     </div>
@@ -61,6 +70,8 @@ export function McpAppDetail({ name, version }: { name: string; version?: string
         <td>v{x.version}</td><td><Badge kind={x.status === 'draft' ? 'warn' : x.status === 'current' ? 'good' : undefined}>{x.status}</Badge></td>
         <td className="small muted">{ago(x.created_at)}</td></tr>)}</tbody></table>
     </div>}
+  </div>
+  {thread && talk && <aside className="app-split-talk"><Thread id={thread} /></aside>}
   </div>;
 }
 
