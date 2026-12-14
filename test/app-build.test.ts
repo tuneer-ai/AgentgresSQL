@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { McpUiHostContextSchema } from '@modelcontextprotocol/ext-apps';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
@@ -12,6 +13,7 @@ import { askApp, callAppTool } from '../src/apps.js';
 import { applyEdits, buildApp, calledTools, placedViews } from '../src/app-build.js';
 import { startConnect } from '../src/connections.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
+import { iglooTheme } from '../studio/src/apps/host-styles.js';
 import { openTestDb } from './helpers.js';
 
 const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgres-key-'));
@@ -59,6 +61,17 @@ describe('building an app', () => {
 
   it('finds the tools an app calls by name', () => {
     expect(calledTools(BOARD).sort()).toEqual(['tracker__list_issues', 'tracker__move_issue']);
+  });
+
+  it('gives apps Igloo\'s theme in the standard MCP Apps variables, which the SDK accepts, leaving out tokens it doesn\'t have', () => {
+    const tokens: Record<string, string> = { '--panel': ' #111114', '--text': '#fafafa', '--accent': '#a094ff', '--sans': "'DM Sans Variable', sans-serif", '--accent-strong': '#7c6cf2' };
+    const t = iglooTheme((k) => tokens[k] ?? '');
+    expect(t.styles.variables).toEqual({ '--color-background-primary': '#111114', '--color-text-primary': '#fafafa', '--color-background-inverse': '#fafafa',
+      '--color-text-inverse': '#111114', '--color-ring-primary': '#a094ff', '--font-sans': "'DM Sans Variable', sans-serif" });
+    // Igloo's extras go beside the standard styles: the SDK's schema refuses other keys there, which breaks the handshake
+    expect(McpUiHostContextSchema.safeParse({ theme: 'dark', styles: { variables: { ...t.styles.variables, '--igloo-x': '1' } } }).success).toBe(false);
+    expect(t['igloo/variables']).toEqual({ '--igloo-accent-strong': '#7c6cf2' });
+    expect(McpUiHostContextSchema.safeParse({ theme: 'dark', ...t }).error).toBeUndefined();
   });
 
   it('applies edits all or none: each find once in its file; an empty find adds a new file', () => {
