@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
-import { callAppTool } from '../src/apps.js';
+import { askApp, callAppTool } from '../src/apps.js';
 import { buildApp, calledTools, placedViews } from '../src/app-build.js';
 import { startConnect } from '../src/connections.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
@@ -53,7 +53,8 @@ describe('building an app', () => {
     expect(await r({ 'App.tsx': `import x from 'lodash'; export default function App() { return null; }` })).toMatch(/lodash/);
     expect(await r({ 'Other.tsx': 'export const a = 1;' })).toMatch(/App\.tsx/);
     expect(await r({ 'App.tsx': `import { useTool } from 'igloo'; export default function App() { useTool('tracker__delete_all'); return null; }` })).toMatch(/tracker__delete_all/);
-    expect(await r({ 'App.tsx': `import { useAppState } from 'igloo'; export default function App() { useAppState('k', 1); return null; }` }, [])).toEqual([]);
+    expect(await r({ 'App.tsx': `import { useAppState } from 'igloo'; export default function App() { useAppState('k', 1); return null; }` }, [])).toMatch(/set storage: true/);
+    expect(await r({ 'App.tsx': `import { Brief } from 'igloo'; import { useBrief } from 'igloo'; export default function App() { useBrief('q', {}); return null; }` }, [])).toMatch(/set asks: true/);
   });
 
   it('finds the tools an app calls by name', () => {
@@ -97,7 +98,8 @@ describe('define_app', () => {
     c = await openTestDb();
     await c.createModel('scripted', 'scripted');
     svc = await fakeService('none', { apps: true });
-    ex = new Executor({ db: c.db, id: 'ex-app-build', model: new ScriptedModel({ maker }) });
+    ex = new Executor({ db: c.db, id: 'ex-app-build', model: new ScriptedModel({ maker,
+      app_writer: (st) => ({ final: { answer: `Wrote for: ${(typeof st.input === "string" ? JSON.parse(st.input) : st.input as any).question}` } }) }) });
     await c.sql(`SELECT agentsql.create_principal('alice', 'user', NULL), agentsql.create_principal('bob', 'user', NULL)`);
     await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'make apps', tools: [], build_apps: true, max_defined: 20 } as any);
     await startConnect(c, { url: svc.url, title: 'Tracker' }, redirect);
@@ -110,7 +112,7 @@ describe('define_app', () => {
     const app = (await c.sql(`SELECT kind, owner, version, manifest, source, html FROM agentsql.apps WHERE name = 'my_board' AND is_current`)).rows[0];
     expect(app.kind).toBe('generated');
     expect(app.owner).toBe('agent:maker');
-    expect(app.manifest).toEqual({ tools: ['tracker__list_issues', 'tracker__move_issue'], storage: false, views: [] });
+    expect(app.manifest).toEqual({ tools: ['tracker__list_issues', 'tracker__move_issue'], storage: false, views: [], asks: false });
     expect(Object.keys(app.source.files)).toEqual(['App.tsx', 'Title.tsx']);
     expect(app.html).toContain('%IGLOO_KIT%');
   });
@@ -166,6 +168,25 @@ describe('define_app', () => {
       await c.sql(`SELECT agentsql.revoke_privilege(ARRAY['VIEW'], 'app', 'my_board', 'bob')`);
       await c.sql(`SELECT agentsql.set_security_mode('open')`);
     }
+  });
+
+  it('writes its words as a run of the app writer, as the viewer, only if its manifest asks, and reuses an answer for the same data', async () => {
+    const code = `import { Brief } from 'igloo'; export default function App() { return <Brief data={{ deals: 3 }} />; }`;
+    const r = await define({ name: 'briefed', title: 'Briefed', description: 'x', files: { 'App.tsx': code }, tools: [], asks: true });
+    expect(r.status, r.message ?? '').toBe('committed');
+    const ask = (q: string, data: unknown) => (async () => { await c.actAs('alice'); try { return await askApp(c, 'briefed', q, data, { executor: ex }); } finally { await c.actAs(null); } })();
+    const first = await ask('What matters?', { deals: 3 });
+    const fr = (await c.sql(`SELECT status, status_reason, output FROM agentsql.runs WHERE run_id = $1`, [first.run_id])).rows[0];
+    expect(first, JSON.stringify(fr)).toMatchObject({ state: 'done', text: 'Wrote for: What matters?' });
+    const run = (await c.sql(`SELECT agent_name, invoker, tags FROM agentsql.runs WHERE run_id = $1`, [first.run_id])).rows[0];
+    expect(run).toMatchObject({ agent_name: 'app_writer', invoker: 'alice' });
+    expect(run.tags.app).toBe('briefed');
+    expect((await ask('What matters?', { deals: 3 })).run_id).toBe(first.run_id);
+    expect((await ask('What matters?', { deals: 4 })).run_id).not.toBe(first.run_id);
+    const tools = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = 'app_writer' AND is_current`)).rows[0].tools;
+    expect(tools).toEqual([]);
+    await c.actAs('alice');
+    try { await expect(askApp(c, 'my_board', 'What matters?', {}, { executor: ex })).rejects.toThrow(/has no asks/); } finally { await c.actAs(null); }
   });
 
   it('is seen by the person it was made for, with the conversation it came from; others need VIEW', async () => {

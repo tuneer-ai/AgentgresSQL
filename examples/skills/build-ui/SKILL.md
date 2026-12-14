@@ -9,7 +9,7 @@ metadata:
       check: every tool the app will call is named, with its arguments
     - task: Sample the data - call each read once with real arguments
       check: you know the exact shape (field names, ids, states, dates) the app will render
-    - task: Design the screen - one sentence on what the person does first, then the layout
+    - task: Design the screen - what needs the person most often, then the layout (brief, needs you, what changed, the list)
       output: app/design.md
     - task: Write the app (App.tsx and any parts) and save it with define_app, listing every tool it calls
       inputs: [app/design.md]
@@ -45,18 +45,30 @@ as JSON (or the text itself). Use `pick: 'issues'` to take a field out of a wrap
 
 ## 3. Design the screen
 
-Write `app/design.md` in a few lines: who uses it, the first thing they do, the layout from top to bottom, and the
-changes they can make. Then build to that. The bar is a well-made 2026 product, not an admin form:
+Write `app/design.md` in a few lines: who uses it, what needs them most often, the layout from top to bottom, and the
+changes they can make. Then build to that. The bar is a product people open every morning, not an admin page:
 
-- **One job per screen.** Lead with what the person came for: the board, the queue, the numbers. No welcome text.
-- **Direct manipulation.** Drag cards between columns, select rows and act on them together, edit in a side sheet.
-  Every change updates the screen at once (`optimistic`) and is put back if the call fails.
-- **Density with calm.** Stats in a row on top, then the main view. Badges for states (`tone="auto"` keeps a state's
-  colour stable), avatars for people, `fmt.ago` for recent times, `fmt.money` and `fmt.compact` for amounts.
-- **Every state designed.** `Skeleton` while loading, `EmptyState` with a next step when there's nothing,
-  `ErrorNote` with Try again when a read fails. Never a blank panel.
-- **Keyboard.** A `CommandBar` (⌘K) with the app's actions; `useShortcut` for the one or two most frequent.
-- **Ask Pingu.** Put an `Ask` bar where a question about the view makes sense, with `context` describing what's shown.
+- **Lead with what needs the person, in words.** Open with a `Brief`: one or two sentences Pingu writes from the data
+  ("$341k closes this month across five deals, and $22k is already won. *Globex is the one to move*: …"). Pass the
+  fields the sentence needs (not every field) and ask a specific question. Don't open with a row of stat tiles: a
+  number in a box says less than a sentence. Use `Stat` only when people compare several numbers side by side.
+- **Then what needs them, with the next step.** `Attention` lists the few items that need a decision, each with why
+  (from the data: days stuck, over a limit, overdue) and one `action`. An action that sends or changes something
+  shows a `preview` first (a `VendorView` of the service's own draft, or a short form), and the person confirms there.
+  Work out these items in code from the data: thresholds, sorting, what's stuck.
+- **Show what changed.** `Changes` in a `Split` beside it: what moved since they last looked, who did it, when.
+- **Then the list they work through, as `Rows`, ordered by what needs them** (then by date). The second line of each
+  row says what matters about it, with a tone: risk for stuck or late, new for changed, good for done. Show a stage
+  with `Stages`, an amount with `fmt.moneyShort`, and make the one value people change often `Editable`. Turn on
+  `select` with an `ask`, so people can pick rows and ask about them. Use `Table` only for dense data people scan
+  and sort, and `Kanban` when the person said board or moving cards between states is the main job.
+- **Few boxes.** Sections are spacing and a small label, not cards. Use `Card` only for something that's really a
+  separate object. Never nest boxes.
+- **Live.** Pass `every` to reads that change (60 seconds is a good default) and `live` on the `Page` with the
+  sources' names. Every change updates the screen at once (`optimistic`, or `Editable`) and is undone if it fails.
+- **Every state designed.** `Brief` and `Rows` show their own loading state; give `Rows` an `empty` that says what
+  "nothing" means ("Nothing closes this month"); `ErrorNote` with a retry when a read fails.
+- **Keyboard.** A `CommandBar` with the app's actions.
 - Never hard-code data you sampled. Never write your own CSS or colours: the kit follows the person's theme.
 
 ## 4. Write the app and save it
@@ -66,40 +78,55 @@ Import React hooks from `react` and everything else from `igloo`. Nothing else c
 `fetch`: data comes only from tools.
 
 ```tsx
-import { useState } from 'react';
-import { Page, Kanban, Badge, Avatar, Row, Text, Stat, Grid, Button, Sheet, Field, Input, CommandBar,
-  useTool, useAction, fmt } from 'igloo';
+import { Page, Brief, Section, Split, Attention, Changes, Rows, Mark, Stages, Editable, VendorView, CommandBar,
+  ErrorNote, useTool, useAction, fmt } from 'igloo';
 
-export default function App() {
-  const issues = useTool('linear__list_issues', { assignee: 'me', state: 'open' }, { pick: 'issues', every: 60 });
-  const move = useAction('linear__update_issue');
-  const [open, setOpen] = useState<any>(null);
-  const states = ['Backlog', 'Todo', 'In Progress', 'In Review'];
+const STAGES = ['Discovery', 'Proposal', 'Negotiation', 'Won'];
+
+export default function DealDesk() {
+  const deals = useTool('hubspot__list_deals', { close: 'this_month' }, { pick: 'deals', every: 60 });
+  const changes = useTool('hubspot__deal_changes', { since: '1d' }, { pick: 'changes', every: 60 });
+  const update = useAction('hubspot__update_deal');
+  const list: any[] = deals.data ?? [];
+  const stalled = list.filter((d) => d.days_in_stage >= 7 && d.stage !== 'Won');
+  const rank = (d: any) => (stalled.includes(d) ? 0 : d.stage === 'Won' ? 2 : 1);
   return (
-    <Page title="My issues" subtitle="Drag a card to change its state"
-      actions={<><CommandBar actions={[{ label: 'Refresh', icon: 'RefreshCw', run: issues.reload }]} />
-        <Button icon="RefreshCw" onClick={issues.reload}>Refresh</Button></>}>
-      <Grid min={180}>
-        {states.map((s) => <Stat key={s} label={s} value={(issues.data ?? []).filter((i: any) => i.state === s).length} />)}
-      </Grid>
-      <Kanban columns={states} items={issues.data} field="state" loading={issues.loading}
-        onMove={(issue, to) => move.run({ id: issue.id, state: to }, { success: `Moved to ${to}` })}
-        onCardClick={setOpen}
-        renderCard={(i: any) => <>
-          <Text>{i.title}</Text>
-          <Row justify="space-between"><Badge tone="auto">{i.team}</Badge><Avatar name={i.assignee} /></Row>
-        </>} />
-      <Sheet open={!!open} onClose={() => setOpen(null)} title={open?.identifier}>
-        <Field label="Title"><Input defaultValue={open?.title} /></Field>
-      </Sheet>
+    <Page title="Deal desk" subtitle="December" live="HubSpot and Slack"
+      actions={<CommandBar label="Ask or do anything" actions={[{ label: 'Refresh', run: deals.reload }]} />}>
+      <Brief question="In two sentences: how much closes this month and how much is won, then the one deal to move and why."
+        data={deals.data && { deals: list.map(({ account, amount, stage, days_in_stage, close_date }) => ({ account, amount, stage, days_in_stage, close_date })) }} />
+      <ErrorNote error={deals.error} retry={deals.reload} />
+      <Split aside={<Section title="Since yesterday"><Changes items={(changes.data ?? []).map((c: any) => (
+        { title: <><b>{c.account}</b> {c.what}</>, when: fmt.ago(c.at) + ' · ' + c.by }))} /></Section>}>
+        <Section title="Needs you" count={stalled.length} tone="risk">
+          <Attention items={stalled.map((d) => ({ id: d.id, tone: 'risk' as const,
+            text: <><b>{d.account}</b> has sat in {d.stage} for {d.days_in_stage} days.</>,
+            action: { label: 'Draft a nudge to ' + d.champion, preview: <VendorView app="slack__draft_view"
+              tool="slack__draft_message" args={{ to: d.champion, about: d.account + ' proposal' }} /> } }))} />
+        </Section>
+      </Split>
+      <Section title="Pipeline" subtitle="What needs you first">
+        <Rows items={deals.data && [...list].sort((a, b) => rank(a) - rank(b))} loading={deals.loading} empty="Nothing closes this month"
+          lead={(d: any) => <Mark name={d.account} />} title={(d: any) => <><b>{d.account}</b> {d.name}</>}
+          sub={(d: any) => (stalled.includes(d) ? { text: d.days_in_stage + ' days in ' + d.stage, tone: 'risk' } : d.owner)}
+          middle={(d: any) => <Stages stages={STAGES} at={d.stage} />}
+          value={(d: any) => <Editable value={d.amount} format={fmt.moneyShort} parse={(s) => Number(s.replace(/[^\d.]/g, ''))}
+            onSave={(amount) => update.run({ id: d.id, amount }, { success: d.account + ' updated' })} />}
+          aside={(d: any) => fmt.date(d.close_date)}
+          select={{ ask: { placeholder: 'Ask about these deals…' } }} />
+      </Section>
     </Page>
   );
 }
 ```
 
+This one is saved with `tools: ["hubspot__list_deals", "hubspot__deal_changes", "hubspot__update_deal"]`,
+`views: ["slack__draft_view"]` and `asks: true` (it has a `Brief` and asks about selected rows).
+
 Call `define_app` with `name` (lowercase, a-z 0-9 _), `title`, `description` (one line on what it's for), `files`
 (`{"App.tsx": "...", "Card.tsx": "..."}`), `tools` (every tool the app calls), `views` (services' own views it places,
-if any) and, if it keeps settings or notes, `storage: true`. Name your components for what they are (`DealRow`, not
+if any), `asks: true` if it has a `Brief` or asks about selected rows (Pingu writes those from the data, as the person),
+and, if it keeps settings or notes, `storage: true`. Name your components for what they are (`DealRow`, not
 `Row2`): when the person points at a part of the app to change it, you're told its component path. If it returns problems, they come as `file:line:col: what's wrong`; fix all of them and call again.
 Calling `define_app` again with the same name makes a new version; the person's pinned version stays until they
 accept the new one.
@@ -113,11 +140,21 @@ accept the new one.
   returns a function that undoes it; a failed call undoes it and shows the error. `run` returns the result.
 - `useAppState(key, initial, {shared?})` → `[value, set, loading]`: the app's own saved state (needs `storage`).
   Per person by default; `shared` is the same for everyone who may change the app.
+- `useBrief(question, data)` → `{text, loading, error}` and `useAnswer()` → `{ask(question, data), question, text, loading}`:
+  Pingu writes from `data`, as the person (needs `asks`). `Brief` and `Rows`' `select.ask` use these for you.
 - `useAsk()` → `ask(text)` sends the conversation a message. `useShareContext()` → `share(textOrObject)` tells Pingu
   what the person is looking at. `useToast()` → `toast(text, {tone, action})`. `useHost()` → `{theme, fullscreen()}`.
   `useShortcut(key, fn, {meta?})`.
 
-**Layout**: `Page {title, subtitle, actions, toolbar, wide}`, `Section {title, subtitle, actions}`, `Grid {min, gap}`
+**What needs the person**: `Brief {question, data | text, size}` (the opening sentence; figures are picked out and
+`*the thing to act on*` is marked), `Attention {items: [{id, tone: risk|warn|new|good, text, action: {label, run | preview}, done}], empty}`,
+`Suggest {onClick}` (a suggested step), `Changes {items: [{title, when, tone}]}`,
+`Rows {items, rowKey, title, sub (text or {text, tone}), lead, middle, value, aside, onRowClick, loading, empty,
+select: {actions: [{label, run(rows)}], ask: {placeholder, data(rows)}}}` (the main list), `Mark {name}`,
+`Stages {stages, at}`, `Editable {value, onSave, format, parse, hint}`, `Num {value, format}` (counts up), `Live {sources}`.
+
+**Layout**: `Page {title, subtitle, actions, toolbar, live, wide}`, `Section {title, subtitle, count, tone, actions}`,
+`Split {aside, asideWidth}` (main column with a narrow one beside it), `Grid {min, gap}`
 (responsive columns of at least `min` px), `Stack {gap}`, `Row {gap, align, justify, wrap}`,
 `Card {title, subtitle, actions, footer, onClick, flush}`, `Heading`, `Text {muted, size, mono}`.
 
@@ -144,7 +181,7 @@ listed as vendor in SHOW APPS), such as Slack's message draft or an Asana task, 
 `args` as the person and the view shows the result. List every view you place in define_app's `views`. Use one when the
 service's own view does the job better than anything you'd build (a rich editor, a preview of what will be sent).
 
-**Format**: `fmt.number(n, d)`, `fmt.money(n, 'USD')`, `fmt.percent(n)`, `fmt.compact(n)`, `fmt.date(v)`, `fmt.ago(v)`.
+**Format**: `fmt.number(n, d)`, `fmt.money(n, 'USD')`, `fmt.moneyShort(n)` ($126k), `fmt.percent(n)`, `fmt.compact(n)`, `fmt.date(v)`, `fmt.ago(v)`.
 
 Icons are Lucide names: Activity, AlertTriangle, Archive, ArrowRight, BarChart3, Bell, Bot, Bug, Calendar, Check,
 CheckCircle2, Clock, Code2, CreditCard, Database, DollarSign, Download, Edit3, ExternalLink, Eye, FileText, Filter,

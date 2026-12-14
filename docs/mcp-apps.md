@@ -73,14 +73,23 @@ A generated app is an app like any other:
 - **Calls:** every call runs as whoever is using it.
 - **State:** apps that remember things (a chosen view, notes) list `storage` and use `useAppState`.
 
-**The kit** (`studio/src/kit`, served at `/appkit/kit.js` and `kit.css`) is what makes generated apps look made rather than assembled. It has:
+**The kit** (`studio/src/kit`, served at `/appkit/kit.js` and `kit.css`) is designed so a generated app leads with what needs the person, not with a grid of boxes:
 
-- Pages, grids, stats with sparklines and deltas, and badges whose colour follows what a state means.
-- Tables with sort, search and bulk actions, and drag-and-drop boards.
-- Side sheets, dialogs, a ⌘K command bar, toasts, and an "Ask Pingu about this" bar.
-- Hooks: `useTool`, `useAction` (with optimistic updates that undo on failure), `useAppState`, `useAsk` and `useShareContext`.
+- **A brief.** One or two sentences written from the app's data, such as "$341k closes this month across five deals, and $22k is already won. *Globex is the one to move*…". Figures are picked out and the one thing to act on is marked.
+- **Needs you.** The few items that need a decision, each with its reason and one suggested action. An action that sends or changes something previews it first, often in the service's own view.
+- **What changed** since you last looked.
+- **The main list.** Ordered by what needs you, without boxes. Each row's second line says what matters about it. Values can be edited in place, and you can select rows to act on them together or ask Pingu about them; the answer appears on the page.
+- **Everything else:** boards, tables, sheets, dialogs, a ⌘K command bar, toasts and charts. Motion is gentle and is turned off for people who ask for reduced motion.
 
-It follows Igloo's light or dark theme. The full API is in `examples/skills/build-ui/SKILL.md`.
+The type is Instrument Serif for the brief and Inter Tight for everything else, and the theme follows Igloo's light or dark mode. The full API and the quality bar Pingu builds to are in `examples/skills/build-ui/SKILL.md`.
+
+**Words written from data.** Apps have no model of their own. A `Brief`, or a question about selected rows, is a run of the tenant's `app_writer` agent as the person:
+
+- **What it sees:** only the data the app passes, which the person has already read through the app's governed calls. It has no tools.
+- **Where it's recorded:** in the runs, and on the app's page under what people did with it.
+- **Repeats:** the same question about the same data within 30 minutes reuses the answer.
+- **Opting in:** an app declares this with `asks` in its manifest (`define_app`'s `asks: true`). Without it, the app can't make these calls.
+- **Which model:** `app_writer` is created on first use with Pingu's model. Change its model like any agent's.
 
 ## Composing and changing apps
 

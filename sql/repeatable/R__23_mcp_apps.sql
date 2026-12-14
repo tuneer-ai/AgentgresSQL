@@ -234,7 +234,7 @@ BEGIN
     out := agentsql.save_app(jsonb_build_object('name', nm, 'kind', 'generated', 'title', p_args->>'title', 'description', p_args->>'description',
              'html', p_args->>'html', 'source', jsonb_build_object('files', p_args->'files'),
              'manifest', jsonb_build_object('tools', p_args->'tools', 'storage', coalesce((p_args->>'storage')::boolean, false),
-                                            'views', coalesce(p_args->'views', '[]'))));
+                                            'views', coalesce(p_args->'views', '[]'), 'asks', coalesce((p_args->>'asks')::boolean, false))));
   EXCEPTION WHEN OTHERS THEN
     PERFORM agentsql.making_as(r, a, false, prev);
     PERFORM set_config('agentsql.building_for', '', true);
@@ -264,9 +264,50 @@ BEGIN
   PERFORM agentsql.get_app(p_name);
   everyone := NOT agentsql.enforced(t) OR agentsql.has_privilege(t, me, 'app', p_name, 'ALTER');
   RETURN QUERY
-    SELECT r.run_id, r.created_at, r.invoker, r.input->'call'->>'tool', r.input->'call'->'args', r.status::text,
+    SELECT r.run_id, r.created_at, r.invoker, coalesce(r.input->'call'->>'tool', CASE WHEN r.tags ? 'ask' THEN 'wrote: ' || left(r.input->>'question', 60) END),
+           coalesce(r.input->'call'->'args', r.input->'data'), r.status::text,
            coalesce(r.status_reason, ''), nullif(r.tags->>'app_version', '')::int
       FROM agentsql.runs r
      WHERE r.tenant_id = t AND r.tags->>'app' = p_name AND (everyone OR r.invoker = me)
      ORDER BY r.created_at DESC LIMIT least(greatest(p_limit, 1), 200);
+END $$;
+
+-- An app's words: its opening sentence (what needs the person, written from the data) and answers to questions about
+-- what they selected. Apps have no model of their own, so each is a run of the tenant's app_writer agent, as the
+-- viewer: it has no tools and sees only the data the app passes, which the viewer has already read through the app's
+-- governed calls. The same question about the same data by the same person reuses the answer for 30 minutes.
+CREATE OR REPLACE FUNCTION agentsql.app_writer_agent() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE m text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = 'app_writer') THEN
+    SELECT coalesce((SELECT a.model FROM agentsql.agents a WHERE a.tenant_id = agentsql.tenant() AND a.name = 'super_agent' AND a.is_current),
+                    (SELECT x.name FROM agentsql.models x WHERE x.tenant_id = agentsql.tenant() AND x.provider <> 'direct' ORDER BY x.created_at LIMIT 1)) INTO m;
+    IF m IS NULL THEN PERFORM agentsql.raise('AS101', 'apps need a model to write with: register one first'); END IF;
+    PERFORM agentsql.create_agent('app_writer', m,
+      'You write the words on an app''s screen from the data the app gives you: either a brief (what matters now) or an answer to the person''s '
+      || 'question about what they selected. Use only the data given. Never invent numbers, names, dates or causes; if the data doesn''t answer it, '
+      || 'say what is missing. Plain prose, at most three sentences unless the question asks for more, no headings, lists or preamble. Lead with '
+      || 'what needs the person''s attention. Write amounts and counts as they appear in the data. Put the single thing to act on between '
+      || '*asterisks*, once.', '{}', NULL,
+      '{"memory_mode": "off", "review_for_reuse": false, "plan_first": false, "self_check": false, "feed": false, "max_steps": 2}');
+  END IF;
+  RETURN 'app_writer';
+END $$;
+
+CREATE OR REPLACE FUNCTION agentsql.app_ask(p_app text, p_question text, p_data jsonb DEFAULT '{}', p_version int DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE a jsonb := agentsql.get_app(p_app, p_version); k text; hit uuid;
+BEGIN
+  IF NOT coalesce((a->'manifest'->>'asks')::boolean, false) THEN
+    PERFORM agentsql.raise('AS117', format('app %s doesn''t write with a model (its manifest has no asks)', p_app));
+  END IF;
+  IF coalesce(btrim(p_question), '') = '' OR length(p_question) > 600 THEN PERFORM agentsql.raise('AS110', 'a question is 1 to 600 characters'); END IF;
+  IF length(coalesce(p_data, '{}')::text) > 65536 THEN PERFORM agentsql.raise('AS110', 'the data for a question is at most 64 KB: pass what the screen shows, not everything'); END IF;
+  k := encode(sha256(convert_to(p_app || E'\n' || p_question || E'\n' || coalesce(p_data, '{}')::text, 'UTF8')), 'hex');
+  SELECT r.run_id INTO hit FROM agentsql.runs r
+   WHERE r.tenant_id = agentsql.tenant() AND r.invoker = agentsql.principal() AND r.tags->>'ask' = k AND r.status = 'succeeded'
+     AND r.created_at > now() - interval '30 minutes'
+   ORDER BY r.created_at DESC LIMIT 1;
+  IF hit IS NOT NULL THEN RETURN hit; END IF;
+  RETURN agentsql.run_agent(agentsql.app_writer_agent(), jsonb_build_object('question', p_question, 'data', coalesce(p_data, '{}')),
+                            jsonb_build_object('memory', 'off', 'tags', jsonb_build_object('app', p_app, 'app_version', a->'version', 'ask', k)));
 END $$;

@@ -25,7 +25,7 @@ import { parseSkillMd } from './skills.js';
 import { runEval } from './evals.js';
 import { exportBundle, importBundle } from './bundles.js';
 import { bundleToSql, usesNativeSql } from './sql-export.js';
-import { callAppTool, callSurfaceAction } from './apps.js';
+import { askApp, callAppTool, callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
 import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
@@ -681,6 +681,8 @@ export const ACTIONS: Record<string, Handler> = {
 
   // MCP Apps (R__23): every call an app makes is a direct run as the viewer, through the gate
   app_call: async (a, c) => callAppTool(c.client, req(a, 'app'), req(a, 'tool'), a.args ?? {},
+    { executor: c.opts.executor, version: a.version ? Number(a.version) : undefined }),
+  app_ask: async (a, c) => askApp(c.client, req(a, 'app'), req(a, 'question'), a.data ?? {},
     { executor: c.opts.executor, version: a.version ? Number(a.version) : undefined }),
   app_state_get: async (a, c) => ({ value: (await rows(c, 'SELECT agentsql.app_state_get($1, $2, $3) AS v', [req(a, 'app'), req(a, 'key'), !!a.shared]))[0].v }),
   app_state_set: async (a, c) => { await c.client.sql('SELECT agentsql.app_state_set($1, $2, $3, $4)', [req(a, 'app'), req(a, 'key'), a.value === undefined ? null : j(a.value), !!a.shared]); return { ok: true }; },
