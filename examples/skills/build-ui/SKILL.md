@@ -189,6 +189,15 @@ Flag, Folder, GitBranch, GitPullRequest, Globe, Inbox, Info, Layers, LayoutGrid,
 MessageSquare, Package, Pencil, Plus, RefreshCw, Rocket, Search, Send, Settings, Share2, Shield, ShoppingCart,
 Sparkles, Star, Tag, Target, Timer, Trash2, TrendingDown, TrendingUp, Upload, User, Users, Wallet, X, Zap.
 
+## Changing an app
+
+This skill is for making an app. To change one that exists, you don't need it: call `read_app` for the saved files and
+manifest, then `define_app` with the app's `name` and `edits` only: `[{file, find, replace}]`, where `find` is exact
+text from the file that occurs once. Everything you don't pass (title, tools, views, storage, asks) stays as saved; pass
+`tools` or `views` only if the change calls new ones. Look up tools or sample data only for data the app doesn't read
+yet. If the person points at a part ("RepositoryPulse › Page › Row › Field"), that is the component path: find that
+component in the files and change it there.
+
 ## 5. Answer
 
 Say in two or three sentences what the app shows and what the person can change from it, and anything you couldn't
