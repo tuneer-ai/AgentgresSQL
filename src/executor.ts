@@ -12,6 +12,7 @@ import { ConnectionWorker, connectionResolver } from './connections.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 import { EntityToolAdapter } from './apps.js';
 import { answerTextOf, checkVisuals } from './visual-check.js';
+import { buildApp } from './app-build.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -267,6 +268,26 @@ export const DEFINE_SURFACE_TOOL: ToolDef = {
     name: { type: 'string', description: 'snake_case, e.g. triage_queue' },
     description: { type: 'string', description: 'What it is for' },
     spec: { type: 'object', description: '{title, data, root}' } } },
+};
+
+/** Built-in (agent option build_apps): an app on Igloo's UI kit over actions and connected services (MCP Apps, R__23). */
+export const DEFINE_APP_TOOL: ToolDef = {
+  name: 'define_app', version: 0, kind: 'builtin', side_effect: 'write', idempotency: 'natural', timeout_ms: 60000, retry: {}, sandbox: {}, body: null, target: null,
+  description: 'Define an app people use: React in TSX on Igloo\'s UI kit (import from \'igloo\' and \'react\' only), over the tools you list. '
+    + 'files = {"App.tsx": "…"} (its default export is the app; more files may be imported relatively). tools = every tool the app calls: '
+    + 'actions, connectors and connected services\' tools. Data comes only through useTool(name, args) and useAction(name): each call runs as the '
+    + 'person using the app, through policies and grants; the app has no network. storage: true lets it keep state (useAppState). '
+    + 'It is built and checked when saved: build errors come back with the file and line, so fix them and call define_app again. '
+    + 'Load the build-ui skill first: it has the kit\'s components and hooks and the quality bar. '
+    + 'An app someone pinned isn\'t replaced: your new version waits for them to accept it.',
+  params_schema: { type: 'object', required: ['name', 'title', 'description', 'files', 'tools'], properties: {
+    name: { type: 'string', description: 'snake_case, e.g. deal_desk' },
+    title: { type: 'string', description: 'What people see, e.g. "Deal desk"' },
+    description: { type: 'string', description: 'What it is for' },
+    files: { type: 'object', additionalProperties: { type: 'string' }, description: '{"App.tsx": "…", "Board.tsx": "…"}' },
+    tools: { type: 'array', items: { type: 'string' }, description: 'Every tool the app calls' },
+    storage: { type: 'boolean', description: 'Keep state of its own (layouts, saved views, notes)' },
+  } },
 };
 
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
@@ -560,7 +581,7 @@ export class Executor {
     }
     if (ctx.agent.options?.write_skills) ctx.tools.push(WRITE_SKILL_TOOL);
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
-    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL);
+    if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     // agents with agent tools of their own can run one over a list, if a sub-agent may go one level deeper
     if (ctx.run.depth + 1 <= (ctx.agent.max_depth ?? 3) && ctx.tools.some((t) => t.kind === 'agent' && ctx.agent.tools.includes(t.name))) ctx.tools.push(MAP_AGENT_TOOL);
@@ -639,7 +660,7 @@ export class Executor {
   }
 
   /** define_entity / define_action (agent option build_apps): the database checks and makes them (R__14). */
-  private async defineApp(what: 'define_entity' | 'define_action' | 'define_surface' | 'define_automation' | 'define_connector', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+  private async defineApp(what: 'define_entity' | 'define_action' | 'define_surface' | 'define_automation' | 'define_connector' | 'define_app', ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
     try {
       const r = (await this.db.query(`SELECT agentsql.exec_${what}($1, $2, $3) AS r`, [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
       const note = what === 'define_entity' ? `Defined ${r.table}. Define actions on it with define_action.`
@@ -648,11 +669,22 @@ export class Executor {
         : what === 'define_surface' ? (r.status === 'draft'
           ? `Saved as draft version ${r.version}: the surface is pinned, so the person using it decides whether to switch to it.`
           : `Saved. It is shown in Igloo under Surfaces as ${r.name}.`)
+        : what === 'define_app' ? (r.status === 'draft'
+          ? `Saved as draft version ${r.version}: the app is pinned, so the person using it decides whether to switch to it.`
+          : r.status === 'unchanged' ? `Unchanged: version ${r.version} already is this app.`
+          : `Saved version ${r.version}. It shows in this conversation, and at #/apps/app/${r.name} with the conversation beside it.`)
         : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
       return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
     }
+  }
+
+  /** define_app: build the page here (the database can't run esbuild), then the database checks and saves it. */
+  private async defineGeneratedApp(ctx: RunContext, args: Record<string, any>): Promise<ToolResult> {
+    const built = await buildApp({ files: args.files ?? {}, tools: Array.isArray(args.tools) ? args.tools : [], storage: !!args.storage });
+    if (!built.ok) return { ok: false, error: { class: 'bad_args', message: `The app didn't build. Fix these and call define_app again:\n- ${built.problems.join('\n- ')}` } };
+    return this.defineApp('define_app', ctx, { ...args, html: built.html });
   }
 
   /** search_feed: the database ranks posts by meaning (with a query vector from the embedding model) or words, and by how they went. */
@@ -1411,6 +1443,7 @@ export class Executor {
         : tool.name === 'search_feed' ? await this.searchFeed(ctx, s.args ?? {})
         : tool.name === 'build_tool' ? await this.buildTool(ctx, s.args ?? {})
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
+        : tool.name === 'define_app' ? await this.defineGeneratedApp(ctx, s.args ?? {})
         : ['define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector'].includes(tool.name) ? await this.defineApp(tool.name as any, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model

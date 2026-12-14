@@ -862,7 +862,7 @@ export function createStudio(o: StudioOptions): http.Server {
       let file = path.join(dir, rel);
       if (!file.startsWith(dir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dir, 'index.html');   // client-side routes
       const head = { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'accept-ranges': 'bytes',
-        'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable' };
+        'cache-control': file.endsWith('index.html') || rel.startsWith('appkit') ? 'no-cache' : 'public, max-age=31536000, immutable' };   // the kit's names aren't hashed
       // byte ranges: Safari won't play a video without them
       const size = fs.statSync(file).size;
       const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));

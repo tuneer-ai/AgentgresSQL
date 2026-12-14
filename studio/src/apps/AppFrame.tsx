@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { APP_SANDBOX, appDocument } from '@lib/app-sandbox';
+import { KIT_PLACEHOLDER } from '@lib/app-kit-placeholder';
 import { api } from '../api';
 import { useQuery } from '../ui';
 import { useMode } from '../visual/Chart';
@@ -31,8 +32,9 @@ function download(name: string, blob: Blob) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export function AppFrame({ name, version, input, result, kitOrigins = [], fill }: { name: string; version?: number; input?: Record<string, unknown>; result?: unknown;
-  kitOrigins?: string[]; fill?: boolean }) {
+const KIT = `${location.origin}/appkit`;
+
+export function AppFrame({ name, version, input, result, fill }: { name: string; version?: number; input?: Record<string, unknown>; result?: unknown; fill?: boolean }) {
   const app = useQuery<any>('app', { name, version });
   const host = useContext(AppHostContext);
   const theme = useMode();
@@ -40,7 +42,10 @@ export function AppFrame({ name, version, input, result, kitOrigins = [], fill }
   const bridgeRef = useRef<AppBridge | null>(null);
   const [height, setHeight] = useState(360);
   const [mode, setMode] = useState<'inline' | 'fullscreen'>('inline');
-  const doc = useMemo(() => (app.data ? appDocument(app.data.html, app.data.meta?.csp, kitOrigins) : ''), [app.data, kitOrigins.join(' ')]);
+  // a generated app loads Igloo's UI kit (and React) from Studio; a vendor's view only what it declared
+  const doc = useMemo(() => (!app.data ? '' : app.data.kind === 'generated'
+    ? appDocument(app.data.html.split(KIT_PLACEHOLDER).join(KIT), undefined, [location.origin])
+    : appDocument(app.data.html, app.data.meta?.csp)), [app.data]);
 
   useEffect(() => {
     const iframe = frame.current; const a = app.data;
@@ -53,8 +58,12 @@ export function AppFrame({ name, version, input, result, kitOrigins = [], fill }
       locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, userAgent: 'Igloo',
       containerDimensions: { width: iframe.clientWidth, maxHeight: fill ? innerHeight : 2000 } } });
     bridge.oncalltool = async (p) => {
-      try { return callResult(await api.a('app_call', { app: a.name, version: a.version, tool: p.name, args: p.arguments ?? {} })) as any; }
-      catch (e: any) { return text(e.message, true) as any; }
+      try {
+        // the kit keeps app state through two reserved names; everything else is a tool call through the gate
+        if (p.name === 'igloo:state.get') return text(JSON.stringify((await api.a('app_state_get', { app: a.name, ...p.arguments })).value ?? null)) as any;
+        if (p.name === 'igloo:state.set') { await api.a('app_state_set', { app: a.name, ...p.arguments }); return text('saved') as any; }
+        return callResult(await api.a('app_call', { app: a.name, version: a.version, tool: p.name, args: p.arguments ?? {} })) as any;
+      } catch (e: any) { return text(e.message, true) as any; }
     };
     bridge.onreadresource = async (p) => {
       if (p.uri !== a.uri) throw new Error(`${a.name} can read only its own interface`);

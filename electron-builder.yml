@@ -31,6 +31,8 @@ files:
 # PGlite, Pyodide and QuickJS load their WebAssembly from disk, and the local embedding model is native code:
 # these can't be read from inside the asar archive.
 asarUnpack:
+  - node_modules/esbuild/**
+  - node_modules/@esbuild/**
   - node_modules/@electric-sql/pglite/**
   - node_modules/pyodide/**
   - node_modules/quickjs-emscripten*/**
