@@ -32,3 +32,23 @@ suite('activity in plain words', () => {
     expect(summarize([])).toBe('');
   });
 });
+
+import { failureTones } from '../studio/src/activity-words.js';
+suite('failed calls are told by what happened next', () => {
+  const steps = [
+    { step_id: '1', tool: 'run_python', status: 'committed' },
+    { step_id: '2', tool: 'run_python', status: 'failed' },      // ValueError, fixed by the next call
+    { step_id: '3', tool: 'run_python', status: 'committed' },
+    { step_id: '4', tool: 'web_fetch', status: 'blocked' },      // never worked
+    { step_id: '5', tool: 'run_python', status: 'failed' },      // the latest
+  ];
+  it('a call that worked on a later try is recovered, whatever the run did', () => {
+    for (const run of [{ running: true }, { status: 'succeeded' }, { status: 'failed' }]) expect(failureTones(steps, run)['2']).toBe('recovered');
+  });
+  it('the rest: retrying while the run works, worked around once it succeeds, alarming only if it did not', () => {
+    expect(failureTones(steps, { running: true })).toMatchObject({ 4: 'retrying', 5: 'retrying' });
+    expect(failureTones(steps, { status: 'succeeded' })).toMatchObject({ 4: 'worked_around', 5: 'worked_around' });
+    expect(failureTones(steps, { status: 'failed' })).toMatchObject({ 4: 'bad', 5: 'bad' });
+    expect(Object.keys(failureTones(steps, { status: 'succeeded' }))).toEqual(['2', '4', '5']);
+  });
+});
