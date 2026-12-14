@@ -613,12 +613,20 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 
 .act-body { padding: 10px 12px 8px; }
 .ai { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; position: relative; padding-bottom: 6px; }
-.ai::before { content: ''; position: absolute; left: 11px; top: 26px; bottom: -2px; width: 1.5px; background: var(--border); border-radius: 2px; }
+.ai::before { content: ''; position: absolute; left: 11px; top: 20px; bottom: -2px; width: 1.5px; background: var(--border); border-radius: 2px; }
 .ai:last-of-type::before { display: none; }
 .ai-icon { --k: var(--muted); width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; color: var(--k); background: color-mix(in srgb, var(--k) 13%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k) 22%, transparent); }
 .ai-icon .agent-av { box-shadow: none; }
 .thought-row .ai-icon { --k: var(--accent); }
 .tool-row.failed:not(.quiet) .ai-icon, .tool-row.blocked:not(.quiet) .ai-icon { --k: var(--bad); }
+/* the trace's timeline: a dot per step (no kind icons: the row says what it did), a spinner while a call runs,
+   an avatar for another agent's work */
+.ai-icon.dot, .ai-icon.spinning { background: none; box-shadow: none; height: 22px; }
+.ai-icon.dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--panel); box-shadow: 0 0 0 1.5px var(--border-2); }
+.tool-row.failed:not(.quiet) .ai-icon.dot::after, .tool-row.blocked:not(.quiet) .ai-icon.dot::after { background: var(--bad); box-shadow: none; }
+.ai-icon.spinning { color: var(--accent); }
+.ai-icon.avatar { background: none; box-shadow: none; }
+
 .ai-main { min-width: 0; padding-top: 2px; }
 .ai-head { display: flex; align-items: center; gap: 7px; width: 100%; background: none; border: none; padding: 1px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; text-align: left; font-size: 13px; color: var(--text-2); min-height: 22px; }
 button.ai-head:hover { background: var(--hover); }
@@ -948,3 +956,4 @@ button.ai-head:hover { background: var(--hover); }
 .viz-diagram.full .viz-diagram-box { flex: 1; }
 .viz-diagram.full .viz-zoom { right: 18px; top: 18px; }
 .ai-st.quiet { color: var(--faint); background: none; border-color: var(--border-2); font-weight: 500; }
+.activity:not(.running):not(.open) .act-head { padding-left: 12px; }
