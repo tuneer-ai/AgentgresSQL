@@ -1506,8 +1506,10 @@ export class Executor {
   }
 
   private async record(s: StepRow, res: ToolResult, latency: number, synthetic = false) {
-    if (res.ok) await this.db.query('SELECT agentsql.exec_complete_step($1, $2, $3, 0, $4, $5)', [s.step_id, this.id, JSON.stringify(res.result ?? null), latency, synthetic]);
-    else await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify({ ...res.error, ...(res.result ? { result: res.result } : {}) })]);
+    if (res.ok) {
+      await this.db.query('SELECT agentsql.exec_complete_step($1, $2, $3, 0, $4, $5)', [s.step_id, this.id, JSON.stringify(res.result ?? null), latency, synthetic]);
+      if (res.ui) await this.db.query('SELECT agentsql.exec_step_ui($1, $2, $3)', [s.step_id, this.id, JSON.stringify(res.ui)]);
+    } else await this.db.query('SELECT agentsql.exec_fail_step($1, $2, $3)', [s.step_id, this.id, JSON.stringify({ ...res.error, ...(res.result ? { result: res.result } : {}) })]);
   }
 
   /** update_plan: record the new to-do list as a plan step; it replaces the pinned list from the next turn. */

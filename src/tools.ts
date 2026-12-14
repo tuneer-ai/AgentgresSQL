@@ -3,11 +3,14 @@ import { EgressError, toolFetch } from './egress.js';
 import type { Db } from './db.js';
 import { pgArray } from './embeddings.js';
 import type { RunRow, StepRow, ToolDef } from './types.js';
+import { MCP_CLIENT_CAPABILITIES, uiEnvelope } from './mcp-apps.js';
 import { asApp, checkEnsures, entityError } from './apps.js';
 
 export interface ToolResult {
   ok: boolean;
   result?: unknown;
+  /** An MCP tool with an interface: its whole result, for the interface (MCP Apps). */
+  ui?: Record<string, unknown> | null;
   error?: { class: string; message: string; retryable?: boolean; [k: string]: unknown };
 }
 
@@ -472,7 +475,7 @@ export class McpToolAdapter implements ToolAdapter {
         const cfg = this.servers[name];
         if (!cfg) throw new Error(`MCP server "${name}" is not configured`);
         const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-        const client = new Client({ name: 'agentsql-executor', version: '0.2.0' });
+        const client = new Client({ name: 'agentsql-executor', version: '0.2.0' }, { capabilities: MCP_CLIENT_CAPABILITIES });
         if ('url' in cfg) {
           const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
           const h = fillHeaders(cfg.headers ?? {}, {});
@@ -511,7 +514,7 @@ export class McpToolAdapter implements ToolAdapter {
       let body: unknown = res.structuredContent ?? text;
       if (!res.structuredContent) { try { body = JSON.parse(text); } catch { /* keep text */ } }
       if (res.isError) return { ok: false, error: { class: 'tool_error', message: text || 'MCP tool error', retryable: false } };
-      return { ok: true, result: body };
+      return { ok: true, result: body, ...(tool.ui ? { ui: uiEnvelope(res) } : {}) };
     } catch (e) {
       const message = errMessage(e);
       // not set up (no such server, not connected, signed out, no key): trying again won't help

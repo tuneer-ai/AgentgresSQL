@@ -7,6 +7,8 @@ import { RunActivity, RunSurfaces } from './Activity';
 import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind, resultFiles } from './FileView';
 import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 import { VisualContext } from '../visual/Visual';
+import { AppHostContext } from '../apps/AppFrame';
+import { RunAppViews } from '../apps/AppViews';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -253,9 +255,17 @@ export function Thread({ id }: { id: string }) {
   }, [id, ready]);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [messages.length, Object.keys(steps).length, JSON.stringify(stream).length, JSON.stringify(think).length, approvals.length]);
 
+  // what apps in this conversation said the agent should know: it goes with the person's next message
+  const [appContext, setAppContext] = useState<{ app: string; text: string }[]>([]);
+  const appHost = useMemo(() => ({
+    sendMessage: (text: string) => void act(() => api.a('send_message', { thread_id: id, text })),
+    addContext: (app: string, text: string) => setAppContext((cur) => [...cur.filter((x) => x.app !== app), { app, text: text.slice(0, 4000) }]),
+  }), [id]);
+  const withAppContext = (t: string) => (appContext.length ? `${t}\n\n${appContext.map((x) => `[What ${x.app} shows: ${x.text}]`).join('\n')}` : t);
+
   const send = async () => {
     if (!msg.trim() && !files.length) return;
-    const t = msg.trim() || 'Here are the attached files.'; const att = files; setMsg(''); setFiles([]);
+    const t = withAppContext(msg.trim() || 'Here are the attached files.'); const att = files; setMsg(''); setFiles([]); setAppContext([]);
     if (question) setJustAnswered(`${question.run_id}|${question.question}`);   // a typed answer, the same as a clicked one
     await act(async () => api.a('send_message', { thread_id: id, text: t + await uploadAll(id, att) }));
   };
@@ -298,12 +308,12 @@ export function Thread({ id }: { id: string }) {
   return <div className={`chat ${file ? 'with-panel' : ''}`}>
    <div className="chat-col">
     <div className="chat-scroll">
-      <VisualContext.Provider value={{ threadId: id }}><div className="chat-inner">
+      <AppHostContext.Provider value={appHost}><VisualContext.Provider value={{ threadId: id }}><div className="chat-inner">
         <div className="chat-title"><span className="ellipsis">{data?.thread?.title || 'Conversation'}</span>{agentName && <a className="muted small" href={href(`agents/${agentName}`)}><AgentAvatar name={agentName} size={16} />{agentName}</a>}</div>
         {messages.map((m, i) => <div key={m.seq}>
           {m.role === 'agent' && m.run_id && (i === 0 || messages[i - 1].role === 'user' || messages[i - 1].run_id !== m.run_id) && agentName && <TurnHead agent={agentName} state="done" animate={seenLive.current.has(m.run_id)} />}
           {m.role !== 'user' && m.run_id && !messages.slice(i + 1).some((n) => n.role !== 'user' && n.run_id === m.run_id) && !childRuns.has(m.run_id)
-            && !live.includes(m.run_id) && <><RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} /><RunSurfaces runId={m.run_id} /></>}
+            && !live.includes(m.run_id) && <><RunActivity runId={m.run_id} live={byRun[m.run_id]} nested={nested} /><RunSurfaces runId={m.run_id} /><RunAppViews runId={m.run_id} /></>}
           {!(question && m.role !== 'user' && m.run_id === question.run_id && m.content?.trim() === question.question?.trim())
             && <Message m={m} last={m.seq === lastAnswer} onRetry={() => retry(m)} onOpen={setFile} open={file}
               onNext={(t) => void act(() => api.a('send_message', { thread_id: id, text: t }))} />}
@@ -320,7 +330,7 @@ export function Thread({ id }: { id: string }) {
         {question && <QuestionCard q={question} onAnswer={(t) => { setMsg(''); setJustAnswered(`${question.run_id}|${question.question}`);
           void act(() => api.a('send_message', { thread_id: id, text: t })); }} />}
         <div ref={end} />
-      </div></VisualContext.Provider>
+      </div></VisualContext.Provider></AppHostContext.Provider>
     </div>
     <div className="chat-foot">
       {search?.has_search && !search.reachable && <div className="composer-note" role="status">

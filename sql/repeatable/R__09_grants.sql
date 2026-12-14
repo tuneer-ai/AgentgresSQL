@@ -72,6 +72,7 @@ CREATE OR REPLACE FUNCTION agentsql.object_owner(p_tenant text, p_kind text, p_n
     WHEN 'scorer'       THEN (SELECT x.owner FROM agentsql.scorers x       WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'entity'       THEN (SELECT x.owner FROM agentsql.entities x WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
     WHEN 'surface'      THEN (SELECT x.owner FROM agentsql.surfaces x WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
+    WHEN 'app'          THEN (SELECT x.owner FROM agentsql.apps x     WHERE x.tenant_id = p_tenant AND x.name = p_name ORDER BY x.is_current DESC, x.version DESC LIMIT 1)
   END) END
 $$;
 
@@ -89,6 +90,7 @@ CREATE OR REPLACE FUNCTION agentsql.object_exists(p_tenant text, p_kind text, p_
     WHEN 'scorer'       THEN EXISTS (SELECT 1 FROM agentsql.scorers x       WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'entity'       THEN EXISTS (SELECT 1 FROM agentsql.entities x WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'surface'      THEN EXISTS (SELECT 1 FROM agentsql.surfaces x WHERE x.tenant_id = p_tenant AND x.name = p_name)
+    WHEN 'app'          THEN EXISTS (SELECT 1 FROM agentsql.apps x     WHERE x.tenant_id = p_tenant AND x.name = p_name)
     WHEN 'tenant'       THEN p_name = '*'
     ELSE false
   END) END
@@ -98,7 +100,7 @@ CREATE OR REPLACE FUNCTION agentsql.valid_privileges(p_kind text) RETURNS text[]
   SELECT CASE p_kind
     WHEN 'tenant'       THEN ARRAY['ADMIN', 'CREATE AGENT', 'CREATE TOOL', 'CREATE TOOL:sql', 'CREATE TOOL:code',
                                'CREATE TOOL:function', 'CREATE TOOL:http', 'CREATE TOOL:mcp', 'CREATE TOOL:agent', 'CREATE TOOL:entity', 'CREATE SKILL',
-                               'CREATE POLICY', 'CREATE MODEL', 'CREATE MEMORY SCOPE', 'CREATE EVAL', 'CREATE ENTITY', 'CREATE SURFACE']
+                               'CREATE POLICY', 'CREATE MODEL', 'CREATE MEMORY SCOPE', 'CREATE EVAL', 'CREATE ENTITY', 'CREATE SURFACE', 'CREATE APP']
     WHEN 'agent'        THEN ARRAY['INVOKE', 'VIEW SUMMARY', 'VIEW TRACE', 'OPERATE', 'ALTER', 'DROP', 'MANAGE', 'APPROVE PLAN', 'RUN AS OWNER']
     WHEN 'tool'         THEN ARRAY['EXECUTE', 'ALTER', 'DROP', 'MANAGE']
     WHEN 'skill'        THEN ARRAY['USE', 'ALTER', 'DROP', 'MANAGE']
@@ -110,6 +112,7 @@ CREATE OR REPLACE FUNCTION agentsql.valid_privileges(p_kind text) RETURNS text[]
     WHEN 'scorer'       THEN ARRAY['VIEW', 'ALTER', 'DROP', 'MANAGE']
     WHEN 'entity'       THEN ARRAY['READ', 'WRITE', 'ALTER', 'DROP', 'MANAGE']
     WHEN 'surface'      THEN ARRAY['VIEW', 'ALTER', 'DROP', 'MANAGE']
+    WHEN 'app'          THEN ARRAY['VIEW', 'ALTER', 'DROP', 'MANAGE']
   END
 $$;
 
@@ -592,7 +595,9 @@ CREATE OR REPLACE FUNCTION agentsql.create_privilege(p_kind text, p_row jsonb) R
   SELECT CASE p_kind
     WHEN 'agent' THEN 'CREATE AGENT' WHEN 'tool' THEN 'CREATE TOOL:' || (p_row->>'kind') WHEN 'skill' THEN 'CREATE SKILL'
     WHEN 'policy' THEN 'CREATE POLICY' WHEN 'model' THEN 'CREATE MODEL' WHEN 'memory_scope' THEN 'CREATE MEMORY SCOPE'
-    WHEN 'entity' THEN 'CREATE ENTITY' WHEN 'surface' THEN 'CREATE SURFACE' ELSE 'CREATE EVAL' END
+    WHEN 'entity' THEN 'CREATE ENTITY' WHEN 'surface' THEN 'CREATE SURFACE'
+    -- a vendor's view comes with connecting its service
+    WHEN 'app' THEN CASE WHEN p_row->>'kind' = 'vendor' THEN 'CREATE TOOL:mcp' ELSE 'CREATE APP' END ELSE 'CREATE EVAL' END
 $$;
 
 -- What a definition may contain, checked for every version and every change (p_prev: the version or
@@ -740,7 +745,7 @@ BEGIN
     PERFORM agentsql.require(kind, nm, 'ALTER', NULL, t);
     -- what a new version may be is checked as for the first: compare with the current version
     EXECUTE format('SELECT to_jsonb(x) FROM %I.%I x WHERE x.tenant_id = $1 AND x.name = $2 ORDER BY %s LIMIT 1', TG_TABLE_SCHEMA, TG_TABLE_NAME,
-                   CASE WHEN kind IN ('agent', 'tool', 'skill', 'policy', 'entity', 'surface') THEN 'x.is_current DESC, x.version DESC' ELSE '1' END)
+                   CASE WHEN kind IN ('agent', 'tool', 'skill', 'policy', 'entity', 'surface', 'app') THEN 'x.is_current DESC, x.version DESC' ELSE '1' END)
       INTO prev USING t, nm;
     PERFORM agentsql.check_definition(kind, r, prev);
   ELSE
@@ -757,7 +762,7 @@ BEGIN
   FOR x IN SELECT * FROM (VALUES ('agentsql', 'agents', 'agent'), ('agentsql', 'tools', 'tool'), ('agentsql', 'skills', 'skill'),
                                  ('agentsql', 'policies', 'policy'), ('agentsql', 'models', 'model'), ('memory', 'scopes', 'memory_scope'),
                                  ('agentsql', 'evals', 'eval'), ('agentsql', 'eval_datasets', 'dataset'), ('agentsql', 'scorers', 'scorer'),
-                                 ('agentsql', 'entities', 'entity'), ('agentsql', 'surfaces', 'surface')) v(s, tb, k) LOOP
+                                 ('agentsql', 'entities', 'entity'), ('agentsql', 'surfaces', 'surface'), ('agentsql', 'apps', 'app')) v(s, tb, k) LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS guard_catalog ON %I.%I', x.s, x.tb);
     EXECUTE format('CREATE TRIGGER guard_catalog BEFORE INSERT OR UPDATE OR DELETE ON %I.%I FOR EACH ROW EXECUTE FUNCTION agentsql.guard_catalog(%L)', x.s, x.tb, x.k);
   END LOOP;
@@ -841,7 +846,7 @@ BEGIN
   FOR x IN SELECT * FROM (VALUES ('agentsql', 'agents', 'agent'), ('agentsql', 'tools', 'tool'), ('agentsql', 'skills', 'skill'),
                                  ('agentsql', 'policies', 'policy'), ('agentsql', 'models', 'model'), ('memory', 'scopes', 'memory_scope'),
                                  ('agentsql', 'evals', 'eval'), ('agentsql', 'eval_datasets', 'dataset'), ('agentsql', 'scorers', 'scorer'),
-                                 ('agentsql', 'entities', 'entity'), ('agentsql', 'surfaces', 'surface')) v(s, tb, k) LOOP
+                                 ('agentsql', 'entities', 'entity'), ('agentsql', 'surfaces', 'surface'), ('agentsql', 'apps', 'app')) v(s, tb, k) LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS catalog_after_delete ON %I.%I', x.s, x.tb);
     EXECUTE format('CREATE TRIGGER catalog_after_delete AFTER DELETE ON %I.%I FOR EACH ROW EXECUTE FUNCTION agentsql.catalog_after_delete(%L)', x.s, x.tb, x.k);
   END LOOP;

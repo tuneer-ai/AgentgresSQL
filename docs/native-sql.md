@@ -392,6 +392,30 @@ Reaching a service takes the network and the key that encrypts credentials, and 
 - **`SHARE WITH`** always keeps `super_agent`.
 
 
+### Apps
+
+Interfaces that act only through governed tool calls ([mcp-apps.md](mcp-apps.md)). A connected service's own interface (an MCP Apps view) is added when you connect it. Every call an app makes runs as the person using it, through policies and grants.
+
+```sql
+SHOW APPS
+SHOW APP name
+PIN APP name [VERSION n]
+UNPIN APP name
+ACCEPT APP name VERSION n
+GRANT VIEW | ALTER | DROP | MANAGE ON APP name TO principal
+GRANT CREATE APP TO principal
+```
+
+```sql
+SHOW APPS;
+SHOW APP tracker__tracker_board;          -- versions, the tools it may call, the network it asks for
+PIN APP tracker__tracker_board;           -- a new version from the service waits as a draft
+ACCEPT APP tracker__tracker_board VERSION 2;
+UNPIN APP tracker__tracker_board;
+GRANT VIEW ON APP tracker__tracker_board TO alice;
+GRANT CREATE APP TO bob;
+```
+
 ### Memory: facts, plans and feedback
 
 ```sql

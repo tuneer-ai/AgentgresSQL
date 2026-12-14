@@ -82,7 +82,7 @@ DECLARE
   bad text;
   valid constant text[] := ARRAY['side_effect', 'idempotency', 'timeout_ms', 'retry', 'max_result_bytes', 'sandbox',
                                  'language', 'memory_mb', 'shadow_result', 'headers', 'body', 'select', 'limit', 'as_text',
-                                 'idempotency_arg', 'cwd', 'env', 'inherit_env', 'entity', 'ensures', 'app', 'input_schema'];
+                                 'idempotency_arg', 'cwd', 'env', 'inherit_env', 'entity', 'ensures', 'app', 'input_schema', 'ui'];
 BEGIN
   -- Unknown options used to be ignored silently, so a misplaced setting changed nothing without a word.
   SELECT string_agg(k, ', ' ORDER BY k) INTO bad FROM jsonb_object_keys(opts) k WHERE k <> ALL (valid);
@@ -144,14 +144,16 @@ BEGIN
   SELECT coalesce(max(t.version), 0) + 1 INTO v FROM agentsql.tools t WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   UPDATE agentsql.tools t SET is_current = false WHERE t.tenant_id = agentsql.tenant() AND t.name = create_tool.name;
   INSERT INTO agentsql.tools (name, version, kind, description, params, params_schema, body, target, side_effect, idempotency,
-                              timeout_ms, retry, sandbox, max_result_bytes, entity, ensures, app)
+                              timeout_ms, retry, sandbox, max_result_bytes, entity, ensures, app, ui)
   VALUES (name, v, kind, description, coalesce(params, '[]'), coalesce(opts->'input_schema', agentsql.params_to_schema(params)), body, tgt,
           coalesce(opts->>'side_effect', 'read'), coalesce(opts->>'idempotency', 'none'),
           coalesce((opts->>'timeout_ms')::int, 60000),
           coalesce(opts->'retry', '{"max_attempts":3,"base_ms":200}'), sb,
           coalesce((opts->>'max_result_bytes')::int, 32768), opts->>'entity', opts->>'ensures',
           -- a connector: an external API screens and automations may call (R__16)
-          CASE WHEN coalesce((opts->>'app')::boolean, false) THEN agentsql.check_connector(name, kind, opts->>'entity') ELSE false END);
+          CASE WHEN coalesce((opts->>'app')::boolean, false) THEN agentsql.check_connector(name, kind, opts->>'entity') ELSE false END,
+          -- an MCP tool's interface (R__23): {resourceUri, visibility}
+          CASE WHEN kind = 'mcp' AND jsonb_typeof(opts->'ui') = 'object' THEN opts->'ui' END);
   RETURN v;
 END $$;
 
@@ -843,9 +845,9 @@ BEGIN
           AND NOT (NEW.tool_name = ANY (agentsql.agent_built_tools(r.tenant_id, a)))
           AND NOT (NEW.tool_name = ANY (agentsql.defined_actions(r.tenant_id, a.name)))   -- actions it defined (R__14)
           AND NOT (NEW.tool_name = ANY (agentsql.connection_tools(r.tenant_id, a.name)))   -- connected services (R__20)
-          -- a direct agent (surfaces, R__15) calls any tool bound to an entity, with its caller's rights only
+          -- a direct agent (surfaces R__15, apps R__23) calls actions, connectors and connected services' tools, with its caller's rights only
           AND NOT (coalesce((a.options->>'direct')::boolean, false)
-                   AND EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current AND (x.entity IS NOT NULL OR x.app))) THEN
+                   AND EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current AND agentsql.app_callable(x))) THEN
       SELECT format('tool "%s" is unlocked by skill %s; load it first with load_skill', NEW.tool_name, string_agg(s.name, ' or '))
         INTO err FROM agentsql.skills s
         WHERE s.tenant_id = r.tenant_id AND s.is_current AND s.status = 'active' AND s.name = ANY (a.skills) AND NEW.tool_name = ANY (s.tools)

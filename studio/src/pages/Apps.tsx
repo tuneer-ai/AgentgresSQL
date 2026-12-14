@@ -3,15 +3,16 @@ import { useState } from 'react';
 import { api } from '../api';
 import { Badge, Btn, Code, Empty, ErrorBox, PageHead, Spinner, Tabs, ago, go, useAction, useQuery } from '../ui';
 import { SurfaceView } from '../surface';
+import { AppsList } from '../apps/AppViews';
 
 export function Apps() {
-  const [tab, setTab] = useState<'surfaces' | 'entities'>('surfaces');
+  const [tab, setTab] = useState<'apps' | 'surfaces' | 'entities'>('apps');
   const surfaces = useQuery<any[]>('surfaces');
   const entities = useQuery<any[]>('entities');
   return <div className="page wide">
-    <PageHead title="Apps" sub="Screens people use (surfaces) and the records and actions under them (entities). Agents with build_apps make them from a request in chat." />
-    <div className="mb"><Tabs value={tab} onChange={setTab} tabs={[{ value: 'surfaces', label: `Surfaces ${surfaces.data?.length ?? ''}` }, { value: 'entities', label: `Entities ${entities.data?.length ?? ''}` }]} /></div>
-    {tab === 'surfaces' ? <>
+    <PageHead title="Apps" sub="Apps (interfaces that act only through governed tool calls), screens (surfaces) and the records and actions under them (entities)." />
+    <div className="mb"><Tabs value={tab} onChange={setTab} tabs={[{ value: 'apps', label: 'Apps' }, { value: 'surfaces', label: `Surfaces ${surfaces.data?.length ?? ''}` }, { value: 'entities', label: `Entities ${entities.data?.length ?? ''}` }]} /></div>
+    {tab === 'apps' ? <AppsList /> : tab === 'surfaces' ? <>
       <ErrorBox error={surfaces.error} />
       {surfaces.loading && !surfaces.data ? <Spinner /> : !surfaces.data?.length
         ? <Empty title="No surfaces yet"><p className="muted small">Ask an agent with build_apps in chat, for example "make me a ticket triage queue", or use CREATE SURFACE in the SQL console.</p></Empty>

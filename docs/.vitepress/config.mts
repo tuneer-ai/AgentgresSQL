@@ -72,7 +72,7 @@ const capabilities = [
   { text: 'Skills', collapsed: false, items: [f('Skills', 'skills'), r('Teach a procedure', 'teach-a-procedure')] },
   { text: 'Apps and automations', collapsed: false, items: [
     f('Apps', 'apps'), r('Build an app', 'build-an-app'), r('Automate', 'automate'), r('Let Pingu build it', 'let-pingu-build-an-app'),
-    { text: 'Reference: apps', link: '/apps' },
+    { text: 'Reference: apps', link: '/apps' }, { text: 'Reference: MCP Apps', link: '/mcp-apps' },
   ] },
   { text: 'Conversations and channels', collapsed: false, items: [
     r('Chat anywhere', 'chat'), r('Any SQL client', 'any-sql-client'), r('Embed in a Node app', 'embed-in-typescript'),
@@ -103,7 +103,7 @@ const reference = [
   ] },
   { text: 'Topics', items: [
     { text: 'Tools', link: '/tools' }, { text: 'Connections', link: '/connections' }, { text: 'Integrations', link: '/integrations' }, { text: 'Conversations', link: '/conversations' },
-    { text: 'Memory and the context graph', link: '/memory' }, { text: 'Apps', link: '/apps' }, { text: 'Recovery', link: '/recovery' },
+    { text: 'Memory and the context graph', link: '/memory' }, { text: 'Apps', link: '/apps' }, { text: 'MCP Apps', link: '/mcp-apps' }, { text: 'Recovery', link: '/recovery' },
     { text: 'Studio', link: '/studio' }, { text: 'Migrations', link: '/migrations' },
   ] },
 ];

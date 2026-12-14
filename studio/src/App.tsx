@@ -21,6 +21,7 @@ import { SqlConsole } from './pages/Sql';
 import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
 import { AppDetail, Apps } from './pages/Apps';
+import { McpAppDetail, McpAppFull } from './apps/AppViews';
 import { Connections } from './pages/Connections';
 import { SurfaceView } from './surface';
 import { UpdateBanner } from './update';
@@ -45,6 +46,7 @@ export function App() {
 function Root() {
   const route = useRoute();
   if (route[0] === 'app' && route[1]) return <div className="app-full"><SurfaceView name={route[1]} fullScreen /></div>;
+  if (route[0] === 'open' && route[1]) return <McpAppFull name={route[1]} />;
   return <Shell />;
 }
 
@@ -69,14 +71,14 @@ function Shell() {
     addEventListener('keydown', f); return () => removeEventListener('keydown', f);
   }, []);
   useEffect(() => setMobile(false), [route.join('/')]);
-  const [page, a, b] = route;
+  const [page, a, b, c] = route;
   let body: ReactNode;
   switch (page) {
     case 'home': body = <Home />; break;
     case 'chat': body = <Thread id={a} />; break;
     case 'inbox': body = <Inbox />; break;
     case 'feed': body = <Feed />; break;
-    case 'apps': body = a ? <AppDetail name={a} version={b} /> : <Apps />; break;
+    case 'apps': body = a === 'app' && b ? <McpAppDetail name={b} version={c} /> : a ? <AppDetail name={a} version={b} /> : <Apps />; break;
     case 'agents': body = a === 'new' ? <AgentBuilder /> : a ? (b === 'edit' ? <AgentBuilder name={a} /> : <AgentDetail name={a} />) : <Agents />; break;
     case 'templates': body = <Templates />; break;
     case 'connections': body = <Connections />; break;
