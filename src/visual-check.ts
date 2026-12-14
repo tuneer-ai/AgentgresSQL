@@ -4,8 +4,8 @@
  * output check, instead of reaching the person as an error box.
  *
  * Charts, dashboards and whiteboards are checked with the chat's own reader (visual-spec.ts). Mermaid is parsed by
- * Mermaid itself when it is installed (it is in development and the desktop app; elsewhere Mermaid blocks pass
- * unchecked). A block that points to a file ({"src": "work/dashboard.json"}) is checked against that file.
+ * Mermaid itself (a dependency for this; the desktop app ships only its core build). If it can't be loaded, Mermaid
+ * blocks pass unchecked rather than failing answers. A block that points to a file ({"src": "work/dashboard.json"}) is checked against that file.
  */
 import { isVisualLang, parseVisual, repairMermaid, srcOf, type VisualLang } from './visual-spec.js';
 
