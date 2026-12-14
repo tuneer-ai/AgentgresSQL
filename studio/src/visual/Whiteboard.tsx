@@ -6,7 +6,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Download, Maximize2, Minimize2, Save } from 'lucide-react';
 import { api } from '../api';
 import { useMode, download, fileName } from './Chart';
-import type { Whiteboard } from './spec';
+import type { Whiteboard } from '@lib/visual-spec';
 
 // fonts are served with Studio (vite.config.ts copies them into the build and serves them in development),
 // so whiteboards work offline and in the desktop app

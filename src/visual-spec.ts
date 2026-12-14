@@ -1,4 +1,4 @@
-// Visual blocks in answers: a model writes a fenced block (```chart, ```dashboard, ```whiteboard, ```mermaid) and the
+// Visual blocks in answers (drawn by Studio, studio/src/visual; checked by the executor, src/visual-check.ts): a model writes a fenced block (```chart, ```dashboard, ```whiteboard, ```mermaid) and the
 // chat draws it in place. This file reads and checks the specs; it has no React, so tests can run it.
 //
 //   ```chart      {"type": "bar", "title": "…", "labels": ["Q1", "Q2"], "series": {"Revenue": [12, 18]}}
@@ -193,4 +193,24 @@ export function chartCsv(c: Chart): string {
   const q = (s: unknown) => { const t = s === null || s === undefined ? '' : String(s); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   return [[c.x_label ?? 'label', ...c.series.map((s) => s.name)].map(q).join(','),
     ...c.labels.map((l, i) => [l, ...c.series.map((s) => s.values[i])].map(q).join(','))].join('\n');
+}
+
+// ---------------------------------------------------------------- Mermaid repairs
+const SEQ_ARROW = /(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)/;
+/**
+ * Fix what models often get wrong in Mermaid without changing the diagram: in a sequence diagram a ";" ends a
+ * statement, so one inside a message or note ("Persist plan; state = PLANNED") breaks the parse. It is written as
+ * Mermaid's code for it (#59;), which shows as ";".
+ */
+export function repairMermaid(code: string): string {
+  const lines = code.split('\n');
+  const head = lines.findIndex((l) => l.trim() && !l.trim().startsWith('%%') && !/^\s*---/.test(l) && !/^\s*[a-zA-Z_]+:\s/.test(l));
+  if (head < 0 || !/^\s*sequenceDiagram\b/.test(lines[head])) return code;
+  return lines.map((l, i) => {
+    if (i <= head) return l;
+    const isMsg = /^\s*note\b/i.test(l) || SEQ_ARROW.test(l.split(':')[0]);
+    const c = l.indexOf(':');
+    if (!isMsg || c < 0) return l;
+    return l.slice(0, c + 1) + l.slice(c + 1).replace(/;/g, '#59;');
+  }).join('\n');
 }

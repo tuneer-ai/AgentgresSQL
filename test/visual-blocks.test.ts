@@ -1,6 +1,6 @@
 /** Visual blocks in answers (studio/src/visual/spec.ts): what a model writes in ```chart, ```dashboard and ```whiteboard is read, checked and normalized. */
 import { describe, expect, it } from 'vitest';
-import { chartCsv, fmt, isVisualLang, niceTicks, parseVisual, readJson } from '../studio/src/visual/spec.js';
+import { chartCsv, fmt, isVisualLang, niceTicks, parseVisual, readJson } from '../src/visual-spec.js';
 
 describe('visual blocks', () => {
   it('knows which fences are drawn', () => {
@@ -89,7 +89,7 @@ describe('diagrams run top to bottom', () => {
 
 describe('blocks that point to a spec file', () => {
   it('reads {"src": …} and finds the file the run wrote', async () => {
-    const { srcOf, findSrc } = await import('../studio/src/visual/spec.js');
+    const { srcOf, findSrc } = await import('../src/visual-spec.js');
     expect(srcOf('dashboard', '{"src": "work/dashboard.json"}')).toEqual({ src: 'work/dashboard.json', extra: {} });
     expect(srcOf('chart', '{"src": "./chart.json", "title": "Slowest"}')).toEqual({ src: 'chart.json', extra: { title: 'Slowest' } });
     expect(srcOf('chart', '{"type": "bar", "series": [1]}')).toBeNull();

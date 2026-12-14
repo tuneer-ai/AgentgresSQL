@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Braces, ChevronDown, ChevronRight, FileArchive, Fil
 import { CodeBlock, Markdown, langOfPath } from '../rich';
 import { renderMermaid, topDown } from '../visual/mermaid';
 import { DiagramView } from '../visual/Diagram';
-import { toWhiteboard } from '../visual/spec';
+import { repairMermaid, toWhiteboard } from '@lib/visual-spec';
 
 const WhiteboardView = lazy(() => import('../visual/Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
@@ -281,7 +281,7 @@ function MermaidPreview({ code, path }: { code: string; path: string }) {
   useEffect(() => {
     let live = true;
     setErr('');
-    renderMermaid(topDown(code), theme).then((s) => { if (live) setSvg(s); }).catch((e: unknown) => { if (live) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
+    renderMermaid(topDown(repairMermaid(code)), theme).then((s) => { if (live) setSvg(s); }).catch((e: unknown) => { if (live) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
     return () => { live = false; };
   }, [code, theme]);
   if (err) return <><Note>The diagram couldn't be drawn: {err}</Note><Source path={path} content={code} /></>;

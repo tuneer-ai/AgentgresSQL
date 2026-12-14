@@ -7,7 +7,7 @@ import { ChartView, DashboardView, download, fileName, useMode } from './Chart';
 import { renderMermaid, topDown } from './mermaid';
 import { DiagramView } from './Diagram';
 import { api } from '../api';
-import { findSrc, parseVisual, srcOf, type VisualLang, type Whiteboard } from './spec';
+import { findSrc, parseVisual, repairMermaid, srcOf, type VisualLang, type Whiteboard } from '@lib/visual-spec';
 
 const WhiteboardView = lazy(() => import('./Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
@@ -81,7 +81,7 @@ function MermaidBlock({ code, threadId, live, fallback }: { code: string; thread
   useEffect(() => {
     if (live) return;
     let on = true; setErr('');
-    renderMermaid(topDown(code), mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
+    renderMermaid(topDown(repairMermaid(code)), mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
     return () => { on = false; };
   }, [code, mode, live]);
   if (live) return <Wait what="diagram" />;
@@ -96,6 +96,6 @@ function MermaidBlock({ code, threadId, live, fallback }: { code: string; thread
       </div>
     </div>
     {source ? fallback : svg ? <DiagramView svg={svg} maxHeight={null} /> : <div className="viz-svg"><span className="muted small">Drawing the diagram…</span></div>}
-    {board && <Suspense fallback={<Wait what="whiteboard" />}><WhiteboardView board={{ kind: 'mermaid', title, mermaid: topDown(code) }} threadId={threadId} /></Suspense>}
+    {board && <Suspense fallback={<Wait what="whiteboard" />}><WhiteboardView board={{ kind: 'mermaid', title, mermaid: topDown(repairMermaid(code)) }} threadId={threadId} /></Suspense>}
   </div>;
 }
