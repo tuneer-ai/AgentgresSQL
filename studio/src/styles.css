@@ -618,7 +618,7 @@ label.f > .l .h { font-weight: 400; color: var(--muted); font-size: 12px; }
 .ai-icon { --k: var(--muted); width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; color: var(--k); background: color-mix(in srgb, var(--k) 13%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k) 22%, transparent); }
 .ai-icon .agent-av { box-shadow: none; }
 .thought-row .ai-icon { --k: var(--accent); }
-.tool-row.failed .ai-icon, .tool-row.blocked .ai-icon { --k: var(--bad); }
+.tool-row.failed:not(.quiet) .ai-icon, .tool-row.blocked:not(.quiet) .ai-icon { --k: var(--bad); }
 .ai-main { min-width: 0; padding-top: 2px; }
 .ai-head { display: flex; align-items: center; gap: 7px; width: 100%; background: none; border: none; padding: 1px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; text-align: left; font-size: 13px; color: var(--text-2); min-height: 22px; }
 button.ai-head:hover { background: var(--hover); }
@@ -947,3 +947,4 @@ button.ai-head:hover { background: var(--hover); }
 .viz-diagram.full { position: fixed; inset: 0; z-index: 100; background: var(--bg); display: flex; flex-direction: column; padding: 12px; }
 .viz-diagram.full .viz-diagram-box { flex: 1; }
 .viz-diagram.full .viz-zoom { right: 18px; top: 18px; }
+.ai-st.quiet { color: var(--faint); background: none; border-color: var(--border-2); font-weight: 500; }

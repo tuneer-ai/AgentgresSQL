@@ -105,3 +105,23 @@ export function summarize(gists: string[]): string {
   const s = shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
   return title(s);
 }
+
+/**
+ * How alarming a failed or blocked call is, from what happened after it. Most are recoveries: Python raised, the
+ * agent fixed its code and ran it again. A raw traceback in red for those reads as if the request failed.
+ * - recovered: a later call of the same tool worked
+ * - retrying: the run is still going (the agent is on it)
+ * - worked_around: the run succeeded without that call working
+ * - bad: the run ended without succeeding: worth the person's attention
+ */
+export type FailureTone = 'recovered' | 'retrying' | 'worked_around' | 'bad';
+export function failureTones(steps: { step_id: string; status: string; tool?: string | null; tool_name?: string | null }[], run: { running?: boolean; status?: string }): Record<string, FailureTone> {
+  const out: Record<string, FailureTone> = {};
+  const name = (s: (typeof steps)[number]) => s.tool ?? s.tool_name ?? '';
+  steps.forEach((s, i) => {
+    if (s.status !== 'failed' && s.status !== 'blocked') return;
+    const later = steps.slice(i + 1).some((t) => name(t) === name(s) && t.status !== 'failed' && t.status !== 'blocked');
+    out[s.step_id] = later ? 'recovered' : run.running ? 'retrying' : run.status === 'succeeded' ? 'worked_around' : 'bad';
+  });
+  return out;
+}
