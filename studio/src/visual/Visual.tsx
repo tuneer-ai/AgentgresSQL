@@ -1,20 +1,15 @@
-// A visual block in an answer: ```chart, ```dashboard, ```whiteboard or ```mermaid drawn in place. While the answer
-// is still streaming, an unfinished block waits ("Drawing…"); a finished one that can't be drawn says why and shows
-// its source, so nothing is lost.
+// A finished block that can't be drawn says why and shows its source, so nothing is lost.
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import { Code2, Download, PenTool } from 'lucide-react';
 import { ChartView, DashboardView, download, fileName, useMode } from './Chart';
 import { renderMermaid, topDown } from './mermaid';
 import { DiagramView } from './Diagram';
 import { api } from '../api';
-import { findSrc, parseVisual, repairMermaid, srcOf, type VisualLang, type Whiteboard } from '@lib/visual-spec';
+import { findSrc, mergeSrc, parseVisual, repairMermaid, srcOf, type VisualLang, type Whiteboard } from '@lib/visual-spec';
 
 const WhiteboardView = lazy(() => import('./Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
-/**
- * Where blocks are drawn: the conversation (to save whiteboards to), the run whose answer it is (its files hold the
- * specs that blocks point to with src), and whether the text is still streaming.
- */
+/** threadId: where whiteboards are saved; runId: whose files src blocks name; live: the text is still streaming. */
 export const VisualContext = createContext<{ threadId?: string; runId?: string; live?: boolean }>({});
 
 export function VisualBlock({ lang, code, fallback }: { lang: VisualLang; code: string; fallback: React.ReactNode }) {
@@ -28,7 +23,6 @@ export function VisualBlock({ lang, code, fallback }: { lang: VisualLang; code: 
 // runs' files, fetched once per run for all the blocks in its answer
 const filesOf = new Map<string, Promise<{ path: string; content: string; truncated?: boolean }[]>>();
 
-/** A block whose spec is a file the run wrote ({"src": "work/dashboard.json"}). */
 function SrcBlock({ lang, src, extra, runId, threadId, live, fallback }: { lang: Exclude<VisualLang, 'mermaid'>; src: string; extra: Record<string, unknown>;
   runId?: string; threadId?: string; live?: boolean; fallback: React.ReactNode }) {
   const [state, setState] = useState<{ code?: string; error?: string }>({});
@@ -41,12 +35,7 @@ function SrcBlock({ lang, src, extra, runId, threadId, live, fallback }: { lang:
       if (!on) return;
       if (!f) setState({ error: `there is no file ${src} in this conversation` });
       else if (f.truncated) setState({ error: `${f.path} is too large to draw here` });
-      else {
-        // the block's own keys (a title, say) override the file's
-        let code = f.content;
-        if (Object.keys(extra).length) { try { code = JSON.stringify({ ...JSON.parse(f.content), ...extra }); } catch { /* the parse error is reported below */ } }
-        setState({ code });
-      }
+      else setState({ code: mergeSrc(f.content, extra) });
     }).catch((e) => { if (on) setState({ error: String(e?.message ?? e) }); });
     return () => { on = false; };
   }, [runId, src, live, JSON.stringify(extra)]);

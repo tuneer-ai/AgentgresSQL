@@ -101,3 +101,13 @@ describe('blocks that point to a spec file', () => {
     expect(findSrc(files, 'missing.json')).toBeUndefined();
   });
 });
+
+describe('a src block with keys of its own', () => {
+  it('overrides the file\'s keys, and leaves a file that is not an object alone', async () => {
+    const { mergeSrc } = await import('../src/visual-spec.js');
+    expect(JSON.parse(mergeSrc('{"title": "A", "series": [1]}', { title: 'B' }))).toEqual({ title: 'B', series: [1] });
+    expect(mergeSrc('{"title": "A",}', {})).toBe('{"title": "A",}');
+    expect(mergeSrc('not json', { title: 'B' })).toBe('not json');
+    expect(mergeSrc('[1, 2]', { title: 'B' })).toBe('[1, 2]');
+  });
+});

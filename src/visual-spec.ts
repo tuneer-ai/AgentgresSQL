@@ -1,11 +1,5 @@
-// Visual blocks in answers (drawn by Studio, studio/src/visual; checked by the executor, src/visual-check.ts): a model writes a fenced block (```chart, ```dashboard, ```whiteboard, ```mermaid) and the
-// chat draws it in place. This file reads and checks the specs; it has no React, so tests can run it.
-//
-//   ```chart      {"type": "bar", "title": "…", "labels": ["Q1", "Q2"], "series": {"Revenue": [12, 18]}}
-//                 or rows: {"type": "line", "data": [{"month": "Jan", "a": 1, "b": 2}], "x": "month", "y": ["a", "b"]}
-//   ```dashboard  {"title": "…", "cards": [{"label", "value", "note"}], "charts": [chart, …], "tables": [{"title", "rows"}]}
-//   ```whiteboard {"title": "…", "columns": {"To do": ["note", …]}}  or  {"mermaid": "flowchart LR …"}  or  {"elements": [Excalidraw elements]}
-//   ```mermaid    any Mermaid diagram (architecture-beta, flowchart with subgraphs, sequence, C4, ER, …)
+// One reader for visual blocks, shared by Studio (drawing) and the executor (checking), so they can't disagree.
+// No React here, so the executor and tests can import it.
 
 export const VISUAL_LANGS = ['chart', 'dashboard', 'whiteboard', 'mermaid'] as const;
 export type VisualLang = (typeof VISUAL_LANGS)[number];
@@ -36,7 +30,7 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string; inc
 const MAX_POINTS = 2000;
 const MAX_SERIES = 8;   // the categorical palette has eight validated slots; more is a table, not a chart
 
-/** JSON from a block, allowing what models often add: a trailing comma, // comments. Incomplete JSON says so (still streaming). */
+/** Lenient about what models add (trailing commas, // comments); unfinished JSON is marked incomplete, as while streaming. */
 export function readJson(src: string): Parsed<any> {
   const t = src.trim();
   if (!t) return { ok: false, error: 'the block is empty', incomplete: true };
@@ -62,7 +56,7 @@ const num = (v: unknown): number | null => {
 };
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : undefined);
 
-/** A chart spec, from either form (labels + series, or rows + x + y). */
+/** Either form: labels and series, or rows with x and y. */
 export function toChart(v: any): Parsed<Chart> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'a chart is an object {type, labels, series} or {type, data, x, y}' };
   const type = String(v.type ?? 'bar').toLowerCase() as ChartType;
@@ -135,10 +129,7 @@ export function toWhiteboard(v: any, raw: string): Parsed<Whiteboard> {
   return { ok: false, error: 'a whiteboard is {columns: {"Column": ["note", …]}}, {mermaid: "flowchart LR …"} or {elements: […]}' };
 }
 
-/**
- * A block that points to a spec file instead of holding it: {"src": "work/dashboard.json"} (any other keys, such as a
- * title, override the file's). Agents write the file from the code that computed the numbers, so no number is retyped.
- */
+/** {"src": "work/dashboard.json"}: the spec is a file the run's code wrote, so no number is retyped by a model. */
 export function srcOf(lang: string, code: string): { src: string; extra: Record<string, unknown> } | null {
   if (lang === 'mermaid' || !/^\s*\{/.test(code)) return null;
   const j = readJson(code);
@@ -147,13 +138,20 @@ export function srcOf(lang: string, code: string): { src: string; extra: Record<
   return { src: src.trim().replace(/^\.\//, ''), extra };
 }
 
-/** The workspace file a src names: by its path, or under outputs/ or work/, or by its name. */
+/** The block's own keys (a title, say) override the file's. */
+export function mergeSrc(content: string, extra: Record<string, unknown>): string {
+  if (!Object.keys(extra).length) return content;
+  const j = readJson(content);
+  return j.ok && j.value && typeof j.value === 'object' && !Array.isArray(j.value) ? JSON.stringify({ ...j.value, ...extra }) : content;
+}
+
+/** By its path, under outputs/ or work/, or by its name. */
 export function findSrc<T extends { path: string }>(files: T[], src: string): T | undefined {
   return files.find((f) => f.path === src) ?? files.find((f) => f.path === `outputs/${src}` || f.path === `work/${src}`)
     ?? files.find((f) => f.path.endsWith(`/${src}`));
 }
 
-/** Read a visual block. Whiteboards may also be plain Mermaid text. */
+/** Whiteboards may also be plain Mermaid text. */
 export function parseVisual(lang: 'chart', src: string): Parsed<Chart>;
 export function parseVisual(lang: 'dashboard', src: string): Parsed<Dashboard>;
 export function parseVisual(lang: 'whiteboard', src: string): Parsed<Whiteboard>;
@@ -165,7 +163,6 @@ export function parseVisual(lang: Exclude<VisualLang, 'mermaid'>, src: string): 
 }
 
 // ---------------------------------------------------------------- numbers and scales
-/** Tidy axis ticks covering [lo, hi]. */
 export function niceTicks(lo: number, hi: number, count = 5): number[] {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
   if (lo === hi) { const d = Math.abs(lo) || 1; lo -= d / 2; hi += d / 2; }
@@ -178,7 +175,6 @@ export function niceTicks(lo: number, hi: number, count = 5): number[] {
   return out.map((v) => Number(v.toPrecision(12)));
 }
 
-/** A value as people read it: 1.2K, 3.4M, with the chart's unit. */
 export function fmt(v: number | null | undefined, unit?: string): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   const a = Math.abs(v);
@@ -188,7 +184,6 @@ export function fmt(v: number | null | undefined, unit?: string): string {
 }
 const trim = (n: number) => (Math.abs(n) >= 100 ? String(Math.round(n)) : String(Number(n.toFixed(Math.abs(n) >= 10 ? 1 : 2))));
 
-/** A chart's data as CSV (for download and the table view). */
 export function chartCsv(c: Chart): string {
   const q = (s: unknown) => { const t = s === null || s === undefined ? '' : String(s); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   return [[c.x_label ?? 'label', ...c.series.map((s) => s.name)].map(q).join(','),
@@ -197,11 +192,7 @@ export function chartCsv(c: Chart): string {
 
 // ---------------------------------------------------------------- Mermaid repairs
 const SEQ_ARROW = /(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)/;
-/**
- * Fix what models often get wrong in Mermaid without changing the diagram: in a sequence diagram a ";" ends a
- * statement, so one inside a message or note ("Persist plan; state = PLANNED") breaks the parse. It is written as
- * Mermaid's code for it (#59;), which shows as ";".
- */
+/** In a sequence diagram ";" ends a statement, so one inside a message or note breaks the parse: write it as #59;. */
 export function repairMermaid(code: string): string {
   const lines = code.split('\n');
   const head = lines.findIndex((l) => l.trim() && !l.trim().startsWith('%%') && !/^\s*---/.test(l) && !/^\s*[a-zA-Z_]+:\s/.test(l));

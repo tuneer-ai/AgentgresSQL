@@ -1,7 +1,5 @@
-// Charts drawn in the chat, as SVG in React (no innerHTML): bar, stacked, hbar, line, area, scatter, pie, donut.
-// Colors are the dataviz reference palette (eight categorical slots in a fixed, CVD-checked order, stepped
-// separately for light and dark); text stays in the theme's text colors. Every chart has a hover layer, a legend
-// for two or more series (click to hide one), a table view and CSV/SVG downloads.
+// The palette is the dataviz reference: eight slots in a fixed, colour-blind-checked order, stepped separately for light
+// and dark. Text stays in the theme's text colours; a series' identity is its swatch.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, Table2, BarChart3 } from 'lucide-react';
 import { chartCsv, fmt, niceTicks, type Chart, type Dashboard } from '@lib/visual-spec';
@@ -16,7 +14,6 @@ const INK = {
 };
 type Mode = keyof typeof SERIES;
 
-/** The Studio theme, following its toggle. */
 export function useMode(): Mode {
   const get = (): Mode => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
   const [m, setM] = useState<Mode>(get);
@@ -49,7 +46,6 @@ export function download(name: string, body: string, type: string) {
 }
 export const fileName = (title: string | undefined, ext: string) => `${(title ?? 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chart'}.${ext}`;
 
-/** A bar whose data end is rounded (4px) and whose baseline end is square. */
 function bar(x: number, y: number, w: number, h: number, dir: 'up' | 'down' | 'right' | 'left'): string {
   const r = Math.max(0, Math.min(4, (dir === 'up' || dir === 'down' ? w : h) / 2, (dir === 'up' || dir === 'down' ? h : w)));
   if (w <= 0 || h <= 0) return '';
@@ -187,7 +183,6 @@ function Cartesian({ chart, width, colors, ink, hidden, svgRef, onTip }: PlotPro
     vis.forEach((s) => s.values.forEach((v, k) => { if (v !== null) marks.push(<circle key={`${s.i}-${k}`} cx={sx(xs[k])} cy={vpos(v)} r={4} fill={colors[s.i % 8]} fillOpacity={0.85} stroke={ink.surface} strokeWidth={2} />); }));
   }
 
-  // hover: a band per category (a crosshair on lines and areas); nearest point on scatter
   const [hov, setHov] = useState<number | null>(null);
   const hover = (e: React.MouseEvent<SVGRectElement>) => {
     const r = (e.currentTarget.ownerSVGElement as SVGSVGElement).getBoundingClientRect();
@@ -202,12 +197,10 @@ function Cartesian({ chart, width, colors, ink, hidden, svgRef, onTip }: PlotPro
   };
 
   return <svg ref={svgRef} width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={chart.title ?? 'Chart'} fontFamily="inherit" fontSize={11}>
-    {/* grid and value axis */}
     {ticks.map((t) => horiz
       ? <g key={t}><line x1={vpos(t)} x2={vpos(t)} y1={m.t} y2={m.t + ph} stroke={ink.grid} /><text x={vpos(t)} y={m.t + ph + 16} textAnchor="middle" fill={ink.text2}>{fmt(t, chart.unit)}</text></g>
       : <g key={t}><line x1={m.l} x2={m.l + pw} y1={vpos(t)} y2={vpos(t)} stroke={ink.grid} /><text x={m.l - 8} y={vpos(t) + 3.5} textAnchor="end" fill={ink.text2}>{fmt(t, chart.unit)}</text></g>)}
     {horiz ? <line x1={zero} x2={zero} y1={m.t} y2={m.t + ph} stroke={ink.axis} /> : <line x1={m.l} x2={m.l + pw} y1={zero} y2={zero} stroke={ink.axis} />}
-    {/* category axis */}
     {scatter
       ? xt.map((t) => <text key={t} x={sx(t)} y={m.t + ph + 16} textAnchor="middle" fill={ink.text2}>{fmt(t)}</text>)
       : labels.map((l, k) => (k % every ? null : horiz
@@ -245,7 +238,6 @@ function Pie({ chart, width, colors, ink, svgRef, onTip }: PlotProps) {
         onMouseLeave={() => onTip(null)} />; })}
     {inner > 0 && <><text x={cx} y={cy - 2} textAnchor="middle" fill={ink.text} fontSize={18} fontWeight={600}>{fmt(total, chart.unit)}</text>
       <text x={cx} y={cy + 15} textAnchor="middle" fill={ink.text2} fontSize={11}>total</text></>}
-    {/* direct labels, in text colors: the swatch carries the identity */}
     {slices.map((s, i) => <g key={s.l} transform={`translate(${lx},${cy - (slices.length * 22) / 2 + i * 22 + 11})`}>
       <rect x={0} y={-5} width={10} height={10} rx={2} fill={colors[i % 8]} />
       <text x={16} y={4} fill={ink.text}>{s.l.length > 28 ? `${s.l.slice(0, 27)}…` : s.l}</text>
