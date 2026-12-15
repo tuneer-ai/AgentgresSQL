@@ -135,6 +135,16 @@ export interface ImportResult { created: { kind: string; name: string; version?:
  * tools, agents, policies and skills get new versions. Policy tests are added after the policies,
  * skipping ones already present, so importing twice doesn't duplicate them.
  */
+// The per-run budget is the person's to set here (ALTER AGENT … SET BUDGET): an update to the bundle keeps the
+// value, or the absence of one, that the agent already has.
+async function keepLocalBudget(client: AgentSQL, a: Record<string, any>): Promise<Record<string, any>> {
+  const cur = (await client.sql(`SELECT options ? 'budget_usd' AS has, (options->>'budget_usd')::numeric AS usd FROM agentsql.agents
+    WHERE tenant_id = agentsql.tenant() AND name = $1 AND is_current`, [a.name])).rows[0];
+  if (!cur) return a;
+  const { budget_usd: _, ...rest } = a;
+  return cur.has ? { ...rest, budget_usd: Number(cur.usd) } : rest;
+}
+
 export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrite?: boolean; runSetup?: boolean; model?: string } = {}): Promise<ImportResult> {
   if (b?.format !== 'agentsql-bundle') throw new Error('not an Agentgres bundle (format must be "agentsql-bundle")');
   const original = b;   // its fingerprint, before the model is swapped
@@ -181,7 +191,7 @@ export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrit
   }
   for (const t of (b.tools ?? []).filter((t) => t.kind !== 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await step('tool', t.name, () => client.createTool(t as any)) });
   for (const t of (b.tools ?? []).filter((t) => t.kind === 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await step('tool', t.name, () => client.createTool(t as any)) });
-  for (const a of b.agents ?? []) out.created.push({ kind: 'agent', name: a.name, version: await step('agent', a.name, () => client.createAgent(a as any)) });
+  for (const a of b.agents ?? []) out.created.push({ kind: 'agent', name: a.name, version: await step('agent', a.name, async () => client.createAgent(await keepLocalBudget(client, a) as any)) });
   for (const p of b.policies ?? []) out.created.push({ kind: 'policy', name: p.name, version: await step('policy', p.name, () => client.createPolicy(p as any)) });
   const have = new Set((await client.sql(`SELECT policy_name || ':' || md5(context::text) || ':' || expected AS k FROM agentsql.policy_tests WHERE ${T}`)).rows.map((r: any) => r.k));
   const md5 = async (v: unknown) => (await client.sql('SELECT md5($1::jsonb::text) AS h', [JSON.stringify(v)])).rows[0].h;

@@ -9,7 +9,12 @@ CREATE AGENT researcher MODEL claude TOOLS (…) INSTRUCTIONS '…'
   WITH (budget_usd = 0.50, timeout = '20 minutes', max_steps = 30);
 
 RUN AGENT researcher WITH INPUT 'Compare the three vendors' WITH (budget_usd = 2);   -- this run only
+
+ALTER AGENT researcher SET BUDGET 5;      -- change it later: a new version with only the budget changed
+ALTER AGENT researcher SET BUDGET NONE;   -- no limit per run
 ```
+
+Changing the budget needs `ALTER` on the agent, and an agent that requires an eval gets the change as a candidate version, like any other. Updating an agent from a template or bundle (Pingu included) keeps the budget you set here. In Igloo, use **Change** next to *Budget per run* on the agent's page.
 
 Spend is added up across the run and its subagents. When the budget is reached, further steps are blocked and the run ends `budget_exceeded`.
 

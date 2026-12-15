@@ -190,6 +190,7 @@ See [design/16-grants.md](design/16-grants.md) and the README's *Access* section
 | `agentsql.grant_privilege(privileges[], object_kind, object_name, grantee, grant_option, with_tools)` → int | Grant; needs ownership, `MANAGE`, or the privilege `WITH GRANT OPTION`. `with_tools` on an agent also grants what it uses, as one bundle |
 | `agentsql.revoke_privilege(privileges[], object_kind, object_name, grantee, cascade, with_tools)` → int | Revoke; `AS451` if others hold grants through it, unless `cascade` |
 | `agentsql.alter_owner(object_kind, object_name, new_owner)` | Hand an object to someone else (ADMIN, when checks are on) |
+| `agentsql.set_agent_budget(agent, usd)` | `ALTER AGENT … SET BUDGET n \| NONE`: a new version with only the per-run budget changed (`NULL` for no limit); needs `ALTER`; template and bundle updates keep it |
 | `agentsql.set_run_as(agent, 'caller' \| 'owner')` | `owner` checks only the agent's grants; needs `RUN AS OWNER` (granted by an ADMIN) |
 | `agentsql.has_privilege(tenant, principal, kind, name, privilege, grant_option)` → boolean | The check every entry point uses |
 

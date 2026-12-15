@@ -188,6 +188,22 @@ BEGIN
   RETURN v;
 END $$;
 
+-- ALTER AGENT name SET BUDGET n | NONE: the most one run may spend, in US dollars. A new version with only that
+-- changed (through create_agent, so who may change the agent and its eval gate apply as for any new version).
+-- Updating the agent from a template or bundle keeps it (src/bundles.ts).
+CREATE OR REPLACE FUNCTION agentsql.set_agent_budget(p_name text, p_usd numeric) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE a agentsql.agents;
+BEGIN
+  SELECT * INTO a FROM agentsql.agents x WHERE x.tenant_id = agentsql.tenant() AND x.name = p_name AND x.is_current;
+  IF a.name IS NULL THEN PERFORM agentsql.raise('AS101', format('no agent %s', p_name)); END IF;
+  IF p_usd IS NOT NULL AND (p_usd <= 0 OR p_usd > 100000) THEN
+    PERFORM agentsql.raise('AS100', 'a budget per run is more than $0 and at most $100,000, or NONE for no limit');
+  END IF;
+  RETURN agentsql.create_agent(a.name, a.model, a.instructions, a.tools, a.output_schema,
+    CASE WHEN p_usd IS NULL THEN a.options - 'budget_usd' ELSE a.options || jsonb_build_object('budget_usd', p_usd) END
+      || jsonb_build_object('skills', to_jsonb(a.skills)));   -- skills attached after creation live in the column
+END $$;
+
 CREATE OR REPLACE FUNCTION agentsql.activate_agent_version(name text, version int) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE a agentsql.agents; ok boolean;
