@@ -11,7 +11,7 @@ import { Executor } from '../src/executor.js';
 import { ScriptedModel, type Script } from '../src/models.js';
 import { ExecutorCrash, HttpToolAdapter, SqlToolAdapter } from '../src/tools.js';
 import { importBundle } from '../src/bundles.js';
-import { SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_POLICY_TESTS, SUPER_SKILLS, setupSuper, superScripts, superTemplate } from '../examples/super.js';
+import { APP_BUILDER, APP_BUILDER_SKILLS, SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_POLICY_TESTS, SUPER_SKILLS, setupSuper, superScripts, superTemplate } from '../examples/super.js';
 import { openTestDb } from './helpers.js';
 
 let c: AgentSQL;
@@ -72,7 +72,7 @@ afterAll(async () => { await ex?.stop(); await c?.close(); });
 describe('Pingu: built from Agentgres primitives', () => {
   it('uses only SQL, code and HTTP tools, policies with passing tests, and a personality', async () => {
     const t = (await c.sql(`SELECT name, kind, side_effect, idempotency FROM agentsql.tools WHERE is_current ORDER BY name`)).rows;
-    expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['edit_file:sql', 'explore_context:sql', 'forget_about_user:sql', 'list_files:sql', 'read_chat:sql', 'read_file:sql', 'recall:sql', 'remember:sql', 'remember_about_user:sql',
+    expect(t.map((x: any) => `${x.name}:${x.kind}`)).toEqual(['app_builder:agent', 'edit_file:sql', 'explore_context:sql', 'forget_about_user:sql', 'list_files:sql', 'read_chat:sql', 'read_file:sql', 'recall:sql', 'remember:sql', 'remember_about_user:sql',
       'run_python:code', 'search_chats:sql', 'share_memory:sql', 'view_image:sql', 'web_fetch:http', 'web_search:http', 'write_file:sql']);
     expect(t.find((x: any) => x.name === 'edit_file')).toMatchObject({ side_effect: 'write', idempotency: 'none' });
     expect(await c.testPolicies()).toMatchObject({ tests: SUPER_POLICY_TESTS.length, failed: 0, passed: true });
@@ -81,6 +81,22 @@ describe('Pingu: built from Agentgres primitives', () => {
     expect(a.instructions).toMatch(/^You are Pingu/);
     expect(a).toMatchObject({ memory_scope: 'super_memory', budget: 2, max_steps: 60 });
     expect(a.options).toMatchObject({ todo: true, ask_user: true });
+    expect(a.options.build_apps).toBeUndefined();   // app work goes to app_builder
+  });
+
+  it('ships app_builder, which Pingu hands app work to: both app skills, every connection, and the agent tool always in view', async () => {
+    const b = (await c.sql(`SELECT skills, tools, options, model FROM agentsql.agents WHERE name = $1 AND is_current`, [APP_BUILDER])).rows[0];
+    expect(b.skills).toEqual(APP_BUILDER_SKILLS);
+    expect(b.options).toMatchObject({ build_apps: true, todo: true, feed: false });
+    expect(b.tools).toEqual(expect.arrayContaining(['write_file', 'read_file', 'run_python']));
+    const pingu = (await c.sql(`SELECT skills, tools, model, options FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
+    expect(b.model).toBe(pingu.model);
+    expect(pingu.skills).not.toEqual(expect.arrayContaining(['build-app']));
+    expect(pingu.tools).toContain(APP_BUILDER);
+    expect(pingu.options.tool_search_core).toContain(APP_BUILDER);
+    const tool = (await c.sql(`SELECT kind, target FROM agentsql.tools WHERE name = $1 AND is_current`, [APP_BUILDER])).rows[0];
+    expect(tool).toEqual({ kind: 'agent', target: { agent: APP_BUILDER } });
+    expect((await c.sql(`SELECT agentsql.keeps_every_connection($1) AS k`, [APP_BUILDER])).rows[0].k).toBe(true);
   });
 
   it('greets in character when there is nothing to do', async () => {
@@ -540,10 +556,10 @@ describe('the Studio template', () => {
     try {
       await t.sql(`SELECT set_config('agentsql.tenant_id', 'acme', false)`);
       const first = await importBundle(t, b);
-      expect(first.created.map((x) => `${x.kind}:${x.name}`)).toEqual(expect.arrayContaining(['setup:setup_sql', 'agent:super_agent', 'tool:web_fetch', 'policy:web_fetch_public_https']));
+      expect(first.created.map((x) => `${x.kind}:${x.name}`)).toEqual(expect.arrayContaining(['setup:setup_sql', 'agent:super_agent', 'agent:app_builder', 'tool:app_builder', 'tool:web_fetch', 'policy:web_fetch_public_https']));
       // importing again adds new versions; the setup SQL is safe to run twice
       const again = await importBundle(t, b);
-      expect(again.created.filter((x) => x.kind === 'agent')).toEqual([{ kind: 'agent', name: 'super_agent', version: 2 }]);
+      expect(again.created.filter((x) => x.kind === 'agent')).toEqual([{ kind: 'agent', name: 'app_builder', version: 2 }, { kind: 'agent', name: 'super_agent', version: 2 }]);
       expect(again.skipped.filter((x) => x.kind !== 'model' && x.kind !== 'memory_scope')).toEqual([]);
       expect(await t.testPolicies()).toMatchObject({ failed: 0, passed: true });
     } finally { await t.close(); }

@@ -150,6 +150,14 @@ BEGIN
       AND (NOT p_grant_option OR g.grant_option));
 END $$;
 
+-- May an agent change something already made (an app, a screen, records, an action, an automation, a connector)?
+-- What it made itself, and what the agent that called it made: Pingu hands app work to app_builder, which then
+-- changes the apps Pingu made before. made_by and me are owners ('agent:<name>'); NULL never matches.
+CREATE OR REPLACE FUNCTION agentsql.may_change_made(made_by text, me text, p_run uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT coalesce(made_by = me OR made_by = (SELECT 'agent:' || p.agent_name FROM agentsql.runs c JOIN agentsql.runs p ON p.run_id = c.parent_run_id
+                                              WHERE c.run_id = p_run), false)
+$$;
+
 -- Who an app was made for: the person whose run made its newest version (NULL for a vendor app or one a person made).
 CREATE OR REPLACE FUNCTION agentsql.app_made_for(p_tenant text, p_name text) RETURNS text LANGUAGE sql STABLE AS $$
   SELECT r.invoker FROM agentsql.apps a JOIN agentsql.runs r ON r.run_id = a.made_in_run AND r.tenant_id = a.tenant_id

@@ -158,10 +158,14 @@ BEGIN
       CASE WHEN s.tool_name = 'define_app' THEN NULL ELSE s.args END,
       CASE WHEN s.tool_name = 'define_app' THEN NULL ELSE s.result END,
       s.ui, s.status
-    FROM agentsql.steps s WHERE s.run_id = p_run AND s.kind = 'tool' AND s.status = 'committed'
+    FROM agentsql.steps s
+   WHERE s.run_id IN (WITH RECURSIVE t AS (SELECT p_run AS run_id
+                        UNION SELECT x.run_id FROM agentsql.runs x JOIN t ON x.parent_run_id = t.run_id)
+                      SELECT t.run_id FROM t)   -- and the agents it called (Pingu hands apps to app_builder)
+     AND s.kind = 'tool' AND s.status = 'committed'
       AND ((s.tool_name = 'define_app' AND s.result->>'status' IN ('current', 'draft'))
            OR (s.tool_name <> 'define_app' AND agentsql.app_for_tool(r.tenant_id, s.tool_name) IS NOT NULL))
-    ORDER BY s.seq, s.group_seq;
+    ORDER BY s.created_at, s.seq, s.group_seq;
 END $$;
 
 -- The whole MCP result of a step, for the interface that shows it (executor-only).
@@ -212,7 +216,7 @@ BEGIN
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_app', 'args', p_args - 'html')));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
   SELECT x.owner INTO other_owner FROM agentsql.apps x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.version DESC LIMIT 1;
-  IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name THEN
+  IF FOUND AND NOT agentsql.may_change_made(other_owner, 'agent:' || a.name, r.run_id) THEN
     PERFORM agentsql.raise('AS103', format('an app named %s already exists and isn''t one you defined; choose another name', nm));
   END IF;
   SELECT string_agg(x, ', ') INTO bad FROM jsonb_array_elements_text(p_args->'tools') x
@@ -268,7 +272,7 @@ BEGIN
   IF x.name IS NULL OR x.kind <> 'generated' THEN
     PERFORM agentsql.raise('AS101', format('no app %s made with define_app (SHOW APPS lists them)', p_name));
   END IF;
-  IF x.made_by_agent IS DISTINCT FROM r.agent_name AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
+  IF NOT agentsql.may_change_made(x.owner, 'agent:' || r.agent_name, r.run_id) AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
     PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on app %s', r.invoker, p_name));
   END IF;
   RETURN jsonb_build_object('name', x.name, 'version', x.version, 'status', x.status, 'title', x.title, 'description', x.description,
