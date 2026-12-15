@@ -6,7 +6,7 @@ Ask Pingu in Studio, describing who uses it and what they do:
 
 > *"Build a simple expense app. Employees submit expenses with an amount, a category and a note. Managers see their team's pending expenses and approve or reject them. Anything over $1,000 also needs finance."*
 
-Pingu has the `build_apps` option and the **build-app** skill. It:
+Pingu hands it to `app_builder`, the app builder that ships with Agentgres (the `build_apps` option and the **build-app** skill). It runs as you, and:
 
 1. works out the people, the records, their states and who may see and change what;
 2. defines the entities (with access rules), actions, automations and any connectors;

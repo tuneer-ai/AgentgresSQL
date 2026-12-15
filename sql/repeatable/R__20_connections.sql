@@ -19,12 +19,18 @@ $$;
 -- Only what its maker could share anyway: a connection gives agents the MCP tools that target it and are owned by
 -- whoever made the connection (connecting created them). A row can't name someone else's tool, or a server from
 -- the executor's --mcp file whose tools others defined.
+-- The agents that ship with Agentgres and work for whoever asks: Pingu, and app_builder, which builds apps over
+-- connections for it. Sharing a connection with chosen agents never leaves them out.
+CREATE OR REPLACE FUNCTION agentsql.keeps_every_connection(p_agent text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT p_agent IN ('super_agent', 'app_builder')
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.connection_tools(p_tenant text, p_agent text) RETURNS text[] LANGUAGE sql STABLE AS $$
   SELECT coalesce(array_agg(DISTINCT t.name ORDER BY t.name), '{}')
   FROM agentsql.connections c JOIN agentsql.tools t ON t.tenant_id = c.tenant_id AND t.name = ANY (c.tools) AND t.is_current
        AND t.kind = 'mcp' AND t.target->>'server' = c.name AND t.owner IS NOT DISTINCT FROM c.created_by
        AND agentsql.model_visible(t)   -- a tool for the server's interface only is not offered to models (R__23)
-  WHERE c.tenant_id = p_tenant AND c.status = 'connected' AND (c.agents IS NULL OR p_agent = ANY (c.agents))
+  WHERE c.tenant_id = p_tenant AND c.status = 'connected' AND (c.agents IS NULL OR p_agent = ANY (c.agents) OR agentsql.keeps_every_connection(p_agent))
 $$;
 
 -- Who may connect, change or remove a service (in an enforced tenant): connecting needs CREATE TOOL, and the row
@@ -33,9 +39,9 @@ $$;
 CREATE OR REPLACE FUNCTION agentsql.guard_connection() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE t text := coalesce(NEW.tenant_id, OLD.tenant_id); me text;
 BEGIN
-  -- Pingu (super_agent) has every connection: sharing with chosen agents adds to it, never leaves it out
-  IF TG_OP <> 'DELETE' AND NEW.agents IS NOT NULL AND NOT ('super_agent' = ANY (NEW.agents)) THEN
-    NEW.agents := array_prepend('super_agent', NEW.agents);
+  -- Pingu (super_agent) and app_builder have every connection: sharing with chosen agents adds to them, never leaves them out
+  IF TG_OP <> 'DELETE' AND NEW.agents IS NOT NULL AND NOT (NEW.agents @> ARRAY['super_agent', 'app_builder']) THEN
+    NEW.agents := ARRAY['super_agent', 'app_builder'] || array(SELECT x FROM unnest(NEW.agents) x WHERE NOT agentsql.keeps_every_connection(x));
   END IF;
   IF TG_OP = 'INSERT' THEN
     NEW.created_by := agentsql.principal();

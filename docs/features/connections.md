@@ -39,7 +39,7 @@ Connections use **MCP** (the Model Context Protocol), a common way for services 
 - whether it only **reads** or **changes things** (from the service's own labels), which decides how carefully it's treated;
 - its description, with the service's name added.
 
-**5. Agents use them.** Every agent can, unless you limit the connection to some agents (Pingu always keeps every connection). Agents are told which services are connected, so a request about Linear reaches for the Linear tools. Every call passes the gate like any other tool.
+**5. Agents use them.** Every agent can, unless you limit the connection to some agents (Pingu and `app_builder` always keep every connection). Agents are told which services are connected, so a request about Linear reaches for the Linear tools. Every call passes the gate like any other tool.
 
 **6. Staying signed in.** Sign-ins expire; Agentgres renews them automatically and stores the new ones, encrypted. If you revoke access at the service, calls fail with a message asking you to connect again.
 
@@ -64,7 +64,7 @@ CREATE CONNECTION wiki URL 'https://mcp.wiki.example.com/mcp' WITH (auth = oauth
 
 SHOW CONNECTIONS;                                       -- status, tools, who may use it, and the sign-in link when one is needed
 SHOW CONNECTION notion;                                 -- its tools
-ALTER CONNECTION github SHARE WITH (app_builder);       -- Pingu always keeps it; ALL AGENTS to share with everyone
+ALTER CONNECTION github SHARE WITH (release_bot);       -- Pingu and app_builder always keep it; ALL AGENTS to share with everyone
 REFRESH CONNECTION notion;                              -- pick up new tools
 DROP CONNECTION wiki;                                   -- removes its tools and credentials
 ```

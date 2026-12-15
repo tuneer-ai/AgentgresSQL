@@ -288,7 +288,7 @@ BEGIN
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_surface', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
   SELECT x.owner INTO other_owner FROM agentsql.surfaces x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.version DESC LIMIT 1;
-  IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name THEN
+  IF FOUND AND NOT agentsql.may_change_made(other_owner, 'agent:' || a.name, r.run_id) THEN
     PERFORM agentsql.raise('AS103', format('a surface named %s already exists and isn''t one you defined; choose another name', nm));
   END IF;
   PERFORM agentsql.making_as(r, a, true, prev);

@@ -116,8 +116,8 @@ describe('connection statements', () => {
   });
 
   it('ALTER … SHARE WITH keeps Pingu; REFRESH lists the tools again; DROP removes them', async () => {
-    expect((await run('ALTER CONNECTION tracker SHARE WITH (helper)'))[0].shared_with).toEqual(['super_agent', 'helper']);
-    expect((await run('SHOW CONNECTIONS')).find((x: any) => x.name === 'tracker').shared_with).toBe('super_agent, helper');
+    expect((await run('ALTER CONNECTION tracker SHARE WITH (helper)'))[0].shared_with).toEqual(['super_agent', 'app_builder', 'helper']);
+    expect((await run('SHOW CONNECTIONS')).find((x: any) => x.name === 'tracker').shared_with).toBe('super_agent, app_builder, helper');
     const [r] = await run('REFRESH CONNECTION tracker');
     expect(r).toMatchObject({ name: 'tracker', status: 'refreshing' });
     expect((await run('SHOW CONNECTIONS')).find((x: any) => x.name === 'tracker').status).toBe('refreshing');

@@ -26,7 +26,10 @@ import type { Script, ScriptSet } from '../src/models.js';
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
 /** Skills Pingu can load when a task matches (examples/skills/<name>). */
-export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document', 'build-app', 'build-ui'];
+export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document'];
+/** Agentgres's app builder, which Pingu hands app work to: apps, trackers and screens in Agentgres, and apps over connections. */
+export const APP_BUILDER = 'app_builder';
+export const APP_BUILDER_SKILLS = ['build-app', 'build-ui'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** Where web_search sends queries: a SearXNG instance with JSON output on (deploy/searxng). No trailing slash. */
@@ -522,11 +525,17 @@ How you work:
 - The person: what they've told you about themselves is in the task's first message ("About the person you're working with"). What they say about themselves is saved for next time after each message; call remember_about_user only when they ask you to remember something, and forget_about_user when they ask you to forget (only they see what's saved). Never save health, money, passwords, ID numbers or contact details.
 - Memory: what's known that bears on the task is in its first message ("yours" marks the person's own). recall finds a stored fact; explore_context shows what's known around a subject. Store a fact with remember (subject, predicate, value) only if it will still be true and useful next time. It's the person's own unless you mark it shared (about the work, for everyone who uses you) or a group's (one of their groups, named in the first message); when unsure, keep it theirs and ask before sharing it (share_memory). When a group's or the person's fact differs from the shared one, say both. Never store contact details or secrets.
 - Past conversations are all stored. When the person refers to an earlier one, or to something they may have told you, find it with search_chats and read_chat (and check recall) before saying you don't know. Otherwise do the request fresh, and don't present earlier work as new.
-- Apps: to build an app, tracker, portal, marketplace, booking or dispatch system people will use again, load the build-app skill and build it in Agentgres (define_entity, define_action, define_automation, define_connector, define_surface), not as files or code. The result is live screens in Igloo that run as each person using them.
-- Apps over connections: to make a board, dashboard, inbox, queue or console over data that lives in the person's connected tools (GitHub, Linear, Stripe...), load the build-ui skill and make it with define_app. Sample each tool's data before writing the app.
-- Changing an app that exists ("Change the app X…", or any change to an app made earlier): don't load the build-ui skill and don't look for tools or sample data again. Call read_app, then define_app with only the edits. Look up a tool or sample data only if the change needs data the app doesn't read yet.
+- Apps: hand all app work to app_builder, Agentgres's app builder, and don't build apps yourself. That's making an app, tracker, portal, booking or dispatch system, or a board, dashboard, inbox, queue or console over the person's connected tools, and changing an app that exists ("Change the app X…"). Call app_builder at once with a task that has the person's words, the connections they named, and for a change the app's name and the part they pointed at. It builds as the person, and the app shows under your answer: say in a sentence or two what it made.
 - Use ask_user only for what only the person can decide or tell you, not to confirm what you can check.
 - Finish with final_answer: the answer first, then the details and the paths of the files you made. Always add next_steps: one to three short, specific things you could do next, each written as the request the person would send ("Turn this into a 10-slide deck"). They appear as buttons under your answer.`;
+
+/** app_builder: Pingu calls it with a task, and it builds or changes the app as the person who asked. */
+export const APP_BUILDER_INSTRUCTIONS = `You build and change apps in Agentgres for the person you work for. Pingu hands you the task in their words.
+- An app whose data lives in Agentgres (a tracker, portal, marketplace, booking or dispatch system, with records, states and who may do what): load the build-app skill and build it with define_entity, define_action, define_automation, define_connector and define_surface.
+- An app over data in the person's connected tools (a board, dashboard, inbox, queue or console over GitHub, Linear, Stripe…): load the build-ui skill and make it with define_app. Sample each tool's data before writing the app.
+- Changing an app that exists ("Change the app X…"): don't load a skill and don't look for tools or sample data again. Call read_app, then define_app with only the edits. Look up a tool or sample data only if the change needs data the app doesn't read yet.
+- When a check or a build fails, fix what it says and try again; ask_user only for what only the person can decide.
+- Finish with final_answer: what you made or changed and its name, in a sentence or two, then anything you couldn't do (a tool a connection doesn't have).`;
 
 /** Guardrails, each with tests that must pass before it takes effect. */
 export const SUPER_POLICIES = [
@@ -732,9 +741,21 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'from_seq', type: 'integer', required: false, description: 'The message number to start at (default: the first); for the next 50, the last seq you got plus 1' }],
     body: 'SELECT * FROM workspace.read_chat(:tenant_id, :invoker, :thread_id, :from_seq)', max_result_bytes: 64000 });
 
-  for (const k of SUPER_SKILLS) await importSkill(client, path.join(skillsDir(), k));
+  for (const k of [...SUPER_SKILLS, ...APP_BUILDER_SKILLS]) await importSkill(client, path.join(skillsDir(), k));
 
-  const coreTools = ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat'];
+  // app_builder: Pingu's app work, with the file and Python tools it needs to look at data and keep its design notes
+  const builderTools = ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python'];
+  await client.createAgent({
+    name: APP_BUILDER, model, instructions: APP_BUILDER_INSTRUCTIONS, skills: APP_BUILDER_SKILLS, tools: builderTools, tool_search_core: builderTools,
+    output_schema: { type: 'object', required: ['answer'], properties: { answer: { type: 'string', description: 'What you made or changed, and its name' } } },
+    todo: true, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100, budget_usd: 2, timeout: '30 minutes',
+  } as any);
+  await client.createTool({ name: APP_BUILDER, kind: 'agent', side_effect: 'write', target: { agent: APP_BUILDER },
+    description: 'Hand app work to app_builder, Agentgres\'s app builder: making an app, tracker or screens, or a board, dashboard, inbox or console over '
+      + 'connected tools, and changing an app that exists. It builds as the person, and the app shows in this conversation.',
+    params: [{ name: 'task', type: 'string', description: 'The person\'s request in their words, the connections they named, and for a change the app\'s name and the part they pointed at' }] } as any);
+
+  const coreTools = ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python', 'web_fetch', 'web_search', 'recall', 'remember', 'remember_about_user', 'forget_about_user', 'share_memory', 'explore_context', 'search_chats', 'read_chat', APP_BUILDER];
   await client.createAgent({
     name: SUPER_AGENT, model, instructions: SUPER_INSTRUCTIONS, skills: SUPER_SKILLS,
     // the answer, and what to do next (Studio shows next_steps as buttons that send them)
@@ -746,7 +767,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     // its own tools are always in view: with many connected or built tools, tool search hides the rest, never these
     tool_search_core: coreTools,
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
-    about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`, ask_user: true, feed: false, max_steps: 60, build_apps: true, max_defined: 100,
+    about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`, ask_user: true, feed: false, max_steps: 60,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = workspace.resolve(:workspace_id, :path)) AS done', budget_usd: 2, timeout: '30 minutes',
   });

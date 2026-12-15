@@ -545,7 +545,7 @@ BEGIN
       RETURN 'who_can_see and who_can_change go with access custom';
     END IF;
     SELECT x.owner INTO other_owner FROM agentsql.entities x WHERE x.tenant_id = r.tenant_id AND x.name = nm ORDER BY x.version DESC LIMIT 1;
-    IF FOUND AND other_owner IS DISTINCT FROM 'agent:' || a.name THEN
+    IF FOUND AND NOT agentsql.may_change_made(other_owner, 'agent:' || a.name, r.run_id) THEN
       RETURN format('an entity named %s already exists and isn''t one you defined; use it, or choose another name', nm);
     END IF;
     IF NOT FOUND AND (SELECT count(*) FROM agentsql.entities x WHERE x.tenant_id = r.tenant_id AND x.is_current AND x.owner = 'agent:' || a.name) >= max_n THEN
@@ -557,7 +557,8 @@ BEGIN
     IF lower(coalesce(args->>'op', '')) NOT IN ('insert', 'update', 'delete', 'get', 'list', 'claim') THEN
       RETURN 'op: insert, update, delete, get, list or claim';
     END IF;
-    IF EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.built_by_agent IS DISTINCT FROM a.name) THEN
+    IF EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm
+               AND NOT agentsql.may_change_made('agent:' || x.built_by_agent, 'agent:' || a.name, r.run_id)) THEN
       RETURN format('a tool named %s already exists and isn''t one you defined; choose another name', nm);
     END IF;
     IF NOT EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm)

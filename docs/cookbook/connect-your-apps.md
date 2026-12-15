@@ -34,7 +34,7 @@ DROP CONNECTION wiki;
 Every agent can, by default. To limit it:
 
 ```sql
-ALTER CONNECTION github SHARE WITH (app_builder, release_bot);   -- Pingu always keeps every connection
+ALTER CONNECTION github SHARE WITH (triage_bot, release_bot);   -- Pingu and app_builder always keep every connection
 ALTER CONNECTION github SHARE WITH ALL AGENTS;
 ```
 
@@ -52,6 +52,6 @@ Or in Studio, on the connection: **Who can use it**.
 - **Signing in once, through the service's own page,** means you give the agent exactly the access you approve there, and you can revoke it from the service at any time. Agentgres never sees your password.
 - **Credentials are encrypted with a key the database doesn't hold,** so a database backup or someone reading tables can't use them.
 - **The connected service's tools go through the same gate as everything else,** so the rules you'd want ("merging a pull request needs approval") work the same way.
-- **Pingu always has every connection** because it's the assistant people talk to; specialists get only what they need.
+- **Pingu and `app_builder` always have every connection**: Pingu is the assistant people talk to, and `app_builder` builds apps over connections for it. Specialists get only what they need.
 
 See also: [Connections reference](../connections.md).

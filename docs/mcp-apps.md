@@ -48,7 +48,7 @@ GRANT EXECUTE ON TOOL tracker__list_issues TO alice;
 
 Pick one or more connections and say what you want: "a board of my open Linear issues by state, drag to move", "Stripe revenue this month next to failed payments I can retry". In Igloo that's **Apps → New app**, or just ask Pingu in a conversation.
 
-Pingu follows the `build-ui` skill:
+Pingu hands the request to `app_builder`, the app builder that ships with it. `app_builder` runs as you, has every connection, and follows the `build-ui` skill:
 
 1. It lists the connections' tools.
 2. It calls each read once to see the real shape of the data.
@@ -93,12 +93,12 @@ An app looks like Igloo: Igloo sends its colours and fonts in the MCP Apps stand
 
 ## Changing an app
 
-Ask in the app's conversation, or use **Point to edit**. Pingu skips the build steps:
+Ask in the app's conversation, or use **Point to edit**. Pingu hands the change to `app_builder`, which skips the build steps:
 1. It reads the saved app with `read_app`.
 2. It sends `define_app` only the edits, as exact text to find and its replacement. Everything else (title, tools, views, state, writing) stays as saved.
 3. The edits apply to the newest version, a draft included, so changes made one after another build on each other.
 
-An edit that doesn't match, or a version that doesn't build, saves nothing and goes back to Pingu to fix. An agent can read or change only an app that the person it works for can see.
+An edit that doesn't match, or a version that doesn't build, saves nothing and goes back to Pingu to fix. An agent can read or change only an app that the person it works for can see. It may change what it made, and what the agent that called it made: so `app_builder`, called by Pingu, changes apps Pingu made before it shipped. Called by any other agent, or on its own, it can't.
 
 ## Composing and changing apps
 

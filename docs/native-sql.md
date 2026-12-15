@@ -361,7 +361,7 @@ What the clauses mean, and what conditions may contain: [apps.md](apps.md).
 
 ### Connections
 
-Outside services, such as Notion, GitHub and Linear, connected as MCP servers ([connections.md](connections.md)). Their tools become tools your agents can use, and Pingu (`super_agent`) always has every connection.
+Outside services, such as Notion, GitHub and Linear, connected as MCP servers ([connections.md](connections.md)). Their tools become tools your agents can use, and Pingu (`super_agent`) and `app_builder` always have every connection.
 
 ```sql
 SHOW CONNECTIONS

@@ -5,12 +5,12 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
-import { setupSuper, SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_SKILLS } from '../examples/super.js';
+import { APP_BUILDER, APP_BUILDER_INSTRUCTIONS, APP_BUILDER_SKILLS, setupSuper, SUPER_AGENT, SUPER_INSTRUCTIONS, SUPER_SKILLS } from '../examples/super.js';
 import { DEFINE_ACTION_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_APP_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_ENTITY_TOOL, DEFINE_SURFACE_TOOL, READ_APP_TOOL } from '../src/executor.js';
 
 const SKILLS = path.join(__dirname, '..', 'examples', 'skills');
-const texts: [string, string][] = [['instructions', SUPER_INSTRUCTIONS]];
-for (const k of SUPER_SKILLS) texts.push([`skill ${k}`, readFileSync(path.join(SKILLS, k, 'SKILL.md'), 'utf8')]);
+const texts: [string, string][] = [['instructions', SUPER_INSTRUCTIONS], ['app_builder instructions', APP_BUILDER_INSTRUCTIONS]];
+for (const k of [...SUPER_SKILLS, ...APP_BUILDER_SKILLS]) texts.push([`skill ${k}`, readFileSync(path.join(SKILLS, k, 'SKILL.md'), 'utf8')]);
 
 // sayings that tell a model to move data by copying it, or claim limits the sandbox no longer has
 const STALE: [RegExp, string][] = [
@@ -25,7 +25,7 @@ const STALE: [RegExp, string][] = [
 let c: AgentSQL; let tools: { name: string; description: string; params_schema: any }[] = [];
 beforeAll(async () => {
   c = await AgentSQL.open('pglite'); await c.createModel('scripted', 'scripted'); await setupSuper(c, { model: 'scripted' });
-  const agentTools: string[] = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
+  const agentTools: string[] = (await c.sql(`SELECT array_agg(DISTINCT x) AS t FROM agentsql.agents, unnest(tools) x WHERE name = ANY ($1) AND is_current`, [[SUPER_AGENT, APP_BUILDER]])).rows[0].t;
   tools = (await c.sql(`SELECT name, description, params_schema FROM agentsql.tools WHERE is_current AND name = ANY ($1)`, [agentTools])).rows;
   // build_apps: the define_* built-ins
   tools.push(...[DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL, READ_APP_TOOL]

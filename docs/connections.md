@@ -27,7 +27,7 @@ Agents are told which services are connected. When an agent has enough tools tha
 
 By default, every agent can. On the connection, pick specific agents to share it with only them.
 
-**Pingu (`super_agent`) always has every connection.** Sharing with chosen agents adds them alongside Pingu; the database adds `super_agent` to any list, whether it was set from the page or with SQL.
+**Pingu (`super_agent`) and `app_builder` always have every connection.** Both ship with Agentgres and work for whoever asks: Pingu is the assistant people talk to, and `app_builder` builds the apps Pingu hands it. Sharing with chosen agents adds them alongside these two; the database adds them to any list, whether it was set from the page or with SQL.
 
 The gate allows a connected service's tools for the agents it's shared with, the same way it allows an agent's own tools. Policies still apply to every call: approvals, argument checks and budgets.
 
@@ -66,7 +66,7 @@ SHOW CONNECTIONS;
 CREATE CONNECTION notion FROM CATALOG;                                    -- returns at once; SHOW CONNECTIONS shows the sign-in link
 CREATE CONNECTION github FROM CATALOG WITH (token = 'env:GITHUB_TOKEN');   -- the token from the environment where the connection is made
 CREATE CONNECTION wiki URL 'https://mcp.wiki.example.com/mcp' WITH (auth = oauth);
-ALTER CONNECTION github SHARE WITH (app_builder);                         -- Pingu always keeps it
+ALTER CONNECTION github SHARE WITH (release_bot);                         -- Pingu and app_builder always keep it
 SHOW CONNECTION notion;                                                   -- its tools
 REFRESH CONNECTION notion;
 DROP CONNECTION github;

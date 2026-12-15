@@ -136,7 +136,8 @@ BEGIN
     PERFORM agentsql.check_then(format('automation %s', nm), then_call, cols);
   END IF;
   SELECT x.owner INTO prev_owner FROM agentsql.automations x WHERE x.tenant_id = t AND x.name = nm ORDER BY x.version DESC LIMIT 1;
-  IF FOUND AND building IS NOT NULL AND prev_owner IS DISTINCT FROM 'agent:' || building THEN
+  IF FOUND AND building IS NOT NULL
+     AND NOT agentsql.may_change_made(prev_owner, 'agent:' || building, nullif(current_setting('agentsql.building_tool_run', true), '')::uuid) THEN
     PERFORM agentsql.raise('AS103', format('an automation named %s already exists and isn''t one you defined; choose another name', nm));
   END IF;
   SELECT coalesce(max(x.version), 0) + 1 INTO v_ FROM agentsql.automations x WHERE x.tenant_id = t AND x.name = nm;
@@ -288,7 +289,8 @@ BEGIN
            jsonb_build_object('run_id', r.run_id, 'kind', 'tool', 'tool_name', 'define_connector', 'args', p_args)));
   IF err IS NOT NULL THEN PERFORM agentsql.raise('AS450', 'permission denied: ' || err); END IF;
   IF nm IS NULL OR nm !~ '^[a-z][a-z0-9_]{1,62}$' THEN PERFORM agentsql.raise('AS103', 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter'); END IF;
-  IF EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm AND x.built_by_agent IS DISTINCT FROM a.name) THEN
+  IF EXISTS (SELECT 1 FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = nm
+             AND NOT agentsql.may_change_made('agent:' || x.built_by_agent, 'agent:' || a.name, r.run_id)) THEN
     PERFORM agentsql.raise('AS103', format('a tool named %s already exists and isn''t one you defined; choose another name', nm));
   END IF;
   v_host := lower(substring(coalesce(url, '') from '^https://([^/:?#{}@]+)(:[0-9]+)?(/|\?|$)'));
