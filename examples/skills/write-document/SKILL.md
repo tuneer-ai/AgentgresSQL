@@ -1,6 +1,6 @@
 ---
 name: write-document
-description: How to write a document (memo, plan, brief, guide, summary) in the workspace - outline first, then draft section by section, then check it. Use when asked to write, draft or rewrite a document.
+description: How to write a document (memo, plan, brief, guide, report) in the workspace - outline first, then draft section by section, then check it. Use when asked for a document to keep as a file. Not for a result that fits in the chat (a summary, a list, interview questions, an email), which is written straight into the answer.
 license: Apache-2.0
 metadata:
   owner: atlas

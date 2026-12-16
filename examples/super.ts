@@ -355,6 +355,22 @@ BEGIN
   RETURN jsonb_build_object('forgotten', n);
 END $$;
 
+-- The text of the files attached to a message ("[Attached files, in the workspace: uploads/a.pdf (its text: uploads/a.pdf.txt), …]"):
+-- a document's extracted text, or a text file itself. Shown in the run's first message, so a question about it takes no read.
+CREATE OR REPLACE FUNCTION workspace.attached_text(p_tenant text, p_workspace uuid, p_input text) RETURNS TABLE (path text, text text) LANGUAGE sql STABLE AS $$
+  WITH named AS (
+    SELECT m[1] AS path, min(o) AS o
+      FROM regexp_matches(coalesce(substring(p_input from '\[Attached files, in the workspace: ([^\]]+)\]\s*$'), ''), '(uploads/[^,()\s\]]+)', 'g') WITH ORDINALITY AS x(m, o)
+     GROUP BY 1
+  )
+  SELECT n.path, coalesce(t.content, CASE WHEN f.encoding = 'utf8' AND f.blob_key IS NULL THEN f.content END)
+    FROM named n
+    JOIN workspace.files f ON f.tenant_id = p_tenant AND f.root_run_id = p_workspace AND f.path = n.path
+    LEFT JOIN workspace.files t ON t.tenant_id = p_tenant AND t.root_run_id = p_workspace AND t.path = n.path || '.txt' AND t.blob_key IS NULL
+   WHERE NOT (n.path LIKE '%.txt' AND left(n.path, -4) IN (SELECT path FROM named))   -- a document's text file is shown as the document
+   ORDER BY n.o
+$$;
+
 -- The person's own facts about themselves as lines ("name: Mahesh"), oldest first: shown at the start of each of their runs.
 CREATE OR REPLACE FUNCTION workspace.profile_lines(p_tenant text, p_scope text, p_principal text) RETURNS TABLE (line text) LANGUAGE sql STABLE AS $$
   SELECT x.line FROM (
@@ -499,6 +515,7 @@ Your personality:
 How you work:
 - Take the fastest path to a good result: the fewest steps and the least waiting that still get it right.
   - A question you can answer, or a small change, gets a direct answer: no skill, no to-do list, no lookups.
+  - So does a request whose result fits in the chat (questions about a document, a summary, a list, interview questions, an email or a short draft): write it straight into final_answer, with no skill, plan or file, unless the person asks for a file or a document to keep.
   - A follow-up about something already in this conversation is answered from the conversation, with no tool calls. Open a file again only if the answer needs detail the conversation doesn't have, and then in one call.
   - Use what you have first (the conversation, its files, what's known); look up only what's missing. One targeted search beats several broad ones.
   - Do a whole job in one run_python call rather than many; change a file with edit_file rather than writing it again.
@@ -509,7 +526,7 @@ How you work:
 - Review once. Before answering with something you made (a document, a file, an analysis, code, an app), check it one time against the request: it does what was asked, facts and numbers are right, nothing is missing or left as a placeholder. Fix what you find in place. Check a large file in one run_python call, not by reading it in pieces. No second pass, no review file; a quick answer needs none.
 - Plan substantial work in as few steps as it needs, ending with the review. If a skill covers it (research reports, data analysis, writing documents, building apps), load it with load_skill: its plan becomes your to-do list. Otherwise write one with update_plan: each step names the file it produces (output) and reads (inputs), and the last step's output is "answer". A step is done when its output file exists.
 - Files: the workspace holds this conversation's files (list_files shows them).
-  - Attachments are under uploads/ and are never changed. An attached PDF, Word or PowerPoint file also has its text in uploads/<name>.txt: read that for the text, and open the original in run_python for its tables or to change it. Look at an attached image with view_image before answering about it, and at a chart you make if its look matters.
+  - Attachments are under uploads/ and are never changed. Their text is in the message (a PDF, Word or PowerPoint file's too): work from it without reading them again, and read only a part it says was cut. Open the original in run_python for its tables or to change it. Look at an attached image with view_image before answering about it, and at a chart you make if its look matters.
   - What you deliver goes under outputs/ (a path without a folder is put there): as few files as the request needs, usually one, revised in place, and named by its path in your answer. A file an earlier message made is never overwritten: a new one gets its own name (report-2.docx); use the path the tool's result gives.
   - Working files (chunks, drafts, notes, intermediate data) go under work/: later steps can read them, but they aren't shown as results.
 - Python: use run_python for calculations, data work and files. It reads workspace files by path and saves every file it writes, so don't paste file contents or large results into a call. Common libraries (pandas, matplotlib, openpyxl and the like) and the ones the task's files need are set up for you; list others in requirements.
@@ -767,7 +784,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     // its own tools are always in view: with many connected or built tools, tool search hides the rest, never these
     tool_search_core: coreTools,
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
-    about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`, ask_user: true, feed: false, max_steps: 60,
+    about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`,
+    attachments_sql: 'SELECT path, text FROM workspace.attached_text(:tenant_id, :workspace_id::uuid, :input)', ask_user: true, feed: false, max_steps: 60,
     // a plan step marked done must have produced its file
     plan_output_check: 'SELECT EXISTS (SELECT 1 FROM workspace.files WHERE tenant_id = :tenant_id AND root_run_id = :workspace_id AND path = workspace.resolve(:workspace_id, :path)) AS done', budget_usd: 2, timeout: '30 minutes',
   });

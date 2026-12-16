@@ -876,6 +876,7 @@ export class Executor {
     let ctx = await this.context(runId);
     await this.lookupPlan(ctx);
     await this.lookupContext(ctx);
+    await this.lookupAttachments(ctx);
     const maxTurns = this.opts.maxTurnsPerClaim ?? 50;
     let modelTurns = 0;   // in this claim
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -1133,6 +1134,33 @@ export class Executor {
     } catch (e) {
       this.emit('context_failed', run.run_id, { error: (e as Error).message });   // the run goes on without it
     }
+  }
+
+  /**
+   * The text of the files attached to the person's message (agent option attachments_sql: SQL with the run's
+   * parameters and :input, returning path and text), put in the first message: a question about a document is
+   * answered in one turn instead of first reading the file. Up to attachments_chars characters in all (default 60,000);
+   * a file past that is cut, and the model is told to read the rest.
+   */
+  private async lookupAttachments(ctx: RunContext) {
+    const run = ctx.run; const o = ctx.agent.options ?? {};
+    if (typeof o.attachments_sql !== 'string' || !o.attachments_sql.trim() || run.step_count > 0) return;
+    if (ctx.steps.some((s) => s.kind === 'note' && (s.args as any)?.source === 'attachments')) return;
+    const input = typeof run.input === 'string' ? run.input : JSON.stringify(run.input);
+    const r = await new SqlToolAdapter().execute({ name: 'attachments_sql', kind: 'sql', body: o.attachments_sql, side_effect: 'read', params_schema: { properties: { input: {} } } } as any,
+      { input }, { db: this.db, run, step: { step_id: null } as any, idempotencyKey: '', embed: this.embedCtx() });
+    if (!r.ok || !Array.isArray(r.result)) { this.emit('context_failed', run.run_id, { error: `attachments_sql: ${r.error?.message}` }); return; }
+    let left = Number(o.attachments_chars ?? 60000);
+    const files: { path: string; text: string; chars: number }[] = [];
+    for (const x of r.result as any[]) {
+      const text = String(x.text ?? '');
+      if (!x.path || !text.trim() || left <= 0) continue;
+      files.push({ path: String(x.path), text: text.slice(0, left), chars: text.length });
+      left -= text.length;
+    }
+    if (!files.length) return;
+    await this.note(ctx, 'note', files.map((f) => f.path).join(', '), { source: 'attachments', files });
+    this.emit('attachments_shown', run.run_id, { files: files.map((f) => ({ path: f.path, chars: f.chars, shown: f.text.length })) });
   }
 
   private async lookupPlan(ctx: RunContext) {

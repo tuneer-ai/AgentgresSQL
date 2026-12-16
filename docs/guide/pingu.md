@@ -10,7 +10,7 @@ Every agent in your workspace introduces itself as Pingu; the agent's own name i
 
 | Ask it to | How |
 |---|---|
-| Work with files you attach | Attachments go to `uploads/`; it reads them, and PDFs, Word and PowerPoint files also get their text extracted |
+| Work with files you attach | Attachments go to `uploads/`, and their text (a PDF's, Word or PowerPoint file's too) comes with your message, so a question about a document is answered in one step |
 | Make documents, spreadsheets, slides, charts | Python in a sandbox, with the file libraries; what it delivers goes to `outputs/` and shows as cards in the chat (the files its answer names first); its working files go to `work/`, out of the way |
 | Look at screenshots and images | `view_image` sends the picture itself to the model |
 | Search the web and read pages | SearXNG (self-hosted, no key) and a page fetch limited to public `https://` addresses |
@@ -33,7 +33,7 @@ Policies keep it safe by default: web fetches only reach public addresses, searc
 
 ## Tips
 
-- **Attach, then ask.** "Make a summary deck from this report" works on the attached file directly.
+- **Attach, then ask.** "Make a summary deck from this report" works on the attached file directly. A result that fits in the chat ("write interview questions from this job description") comes straight back as the answer, without a document workflow; ask for a file if you want one.
 - **Say what you want back.** "As a Word document", "as a chart", "in a table".
 - **Connected services are used when you name them.** "What's open in Linear for the auth team?"
 - **Approvals still apply.** If a policy needs a person, the chat shows an approval card.
