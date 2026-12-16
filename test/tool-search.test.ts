@@ -57,7 +57,7 @@ const searcher: Script = (s) => {
 };
 
 let c: AgentSQL;
-const rec = new Recorder({ many: searcher, few: searcher, always: searcher, off: searcher, skilled: searcher, core: searcher });
+const rec = new Recorder({ many: searcher, few: searcher, always: searcher, off: searcher, skilled: searcher, core: searcher, allcore: searcher });
 let ex: Executor; let exMeaning: Executor;
 const run = async (agent: string, input: string, e = ex) => {
   rec.sent = [];
@@ -76,6 +76,7 @@ beforeAll(async () => {
   await c.createAgent({ name: 'always', model: 'scripted', instructions: 'help', tools: all.slice(0, 4), tool_search: 'always' });
   await c.createAgent({ name: 'off', model: 'scripted', instructions: 'help', tools: all, tool_search: 'off' });
   await c.createAgent({ name: 'core', model: 'scripted', instructions: 'help', tools: all, tool_search_core: ['get_customer'] });
+  await c.createAgent({ name: 'allcore', model: 'scripted', instructions: 'help', tools: all, tool_search_core: all });
   for (let i = 0; i < 16; i++) {
     await c.createSkill({ name: i === 7 ? 'refund-policy' : `skill-${i}`, description: i === 7 ? 'How to handle refund requests and when to say no' : `Notes on topic number ${i}`,
       body: 'Follow the policy.', tools: i === 7 ? ['refund_payment'] : [] });
@@ -133,6 +134,13 @@ describe('tool search', () => {
     const e = new Executor({ db: c.db, id: 'ex-direct', model: new ScriptedModel({ many: direct }) });
     const id = await c.run('many', 'x'); await e.runUntilIdle();
     expect((await c.getRun(id)).status).toBe('succeeded');
+  });
+
+  it('many tools that are all kept in view: no search_tools, since there is nothing to find', async () => {
+    const { sent } = await run('allcore', 'whatever');
+    expect(sent[0].tools).toHaveLength(TOOLS.length + 1);
+    expect(sent[0].tools).not.toContain('search_tools');
+    expect(sent[0].prompt).not.toMatch(/search_tools|more tools than shown/);
   });
 
   it('with many skills lists only loaded ones; search finds a skill, and loading it unlocks its tools', async () => {

@@ -81,7 +81,7 @@ describe('Pingu with an attached document', () => {
   }, 180000);
 
   it('is told to answer chat-sized results directly and not to read attachments again', () => {
-    expect(SUPER_INSTRUCTIONS).toMatch(/interview questions[^\n]*straight into final_answer, with no skill, plan or file/);
-    expect(SUPER_INSTRUCTIONS).toMatch(/Their text is in the message[^\n]*without reading them again/);
+    expect(SUPER_INSTRUCTIONS).toMatch(/straight into final_answer, with no skill, plan, file or lookup[^\n]*interview questions/);
+    expect(SUPER_INSTRUCTIONS).toMatch(/Its text is in the message[^\n]*without reading it again/);
   });
 });

@@ -117,7 +117,7 @@ describe('every tool, called the way models call it', () => {
 
   it('skills and memory: load a skill, read its file, remember and recall, update the plan', async () => {
     const s = await calls([
-      { name: 'read_skill_file', args: { name: 'research-report', path: 'templates/report.md' } },
+      { name: 'read_skill_file', args: { name: 'research-report', path: 'references/source-quality.md' } },
       { name: 'load_skill', args: { name: 'data-analysis' } },
       { name: 'remember', args: { subject: 'Denver', predicate: 'companies in the list', value: '2' } },
       { name: 'recall', args: { subject: 'Denver', question: 'companies' } },

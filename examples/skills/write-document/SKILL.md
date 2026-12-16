@@ -6,7 +6,7 @@ metadata:
   owner: atlas
   # the steps a run follows when it loads this skill (each with the file it produces); file names adjust to the task
   plan:
-    - task: Outline the document from the template (title, summary, headings that make a point)
+    - task: Outline the document (title, summary, headings that make a point)
       output: document.md
     - task: Draft each section in place
       inputs: [document.md]
@@ -22,7 +22,24 @@ metadata:
 # Write a document
 
 1. **Know the reader and the job.** Who reads it, what they need to decide or do, and roughly how long it should be. Use what the user said; ask with `ask_user` only if the answer would change the whole document.
-2. **Outline first.** Read the skill's template (`read_skill_file` with `templates/outline.md`), then write the document from it, as one Markdown file named for its subject (`outputs/data-catalog-design.md`): a title, a one-paragraph summary, and headings that each make a point (not "Background"). For anything longer than about two pages, show the outline with `ask_user` and let the user change it before drafting.
+2. **Outline first**, as one Markdown file named for its subject (`outputs/data-catalog-design.md`), in this shape:
+
+   ```markdown
+   # <Title that says what the document concludes or proposes>
+
+   <One paragraph: what this is, the main point, and what you want the reader to do.>
+
+   ## <First point, as a statement>
+   <placeholder: what this section shows>
+
+   ## <Next point, as a statement>
+   <placeholder>
+
+   ## <Next steps or the decision needed>
+   <placeholder: who does what, by when>
+   ```
+
+   Headings make a point ("Batch loads miss the 9am report"), not a topic ("Background"). For anything longer than about two pages, show the outline with `ask_user` and let the user change it before drafting.
 3. **Draft section by section** with `edit_file`, replacing each placeholder in that one file. Don't make copies or new versions of it (`document-2.md`) as you go. If a section needs facts you don't have, use the `research-report` skill's approach, and cite sources.
 4. **Edit for the reader.**
    - Put the conclusion first, in each section and in the document.

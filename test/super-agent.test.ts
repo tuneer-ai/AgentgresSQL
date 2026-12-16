@@ -114,15 +114,14 @@ describe('skills', () => {
     expect(k.map((x: any) => x.name)).toEqual(['build-app', 'build-ui', 'data-analysis', 'research-report', 'write-document']);
     expect(k.every((x: any) => x.status === 'active')).toBe(true);
     expect(Object.keys(k.find((x: any) => x.name === 'data-analysis').files)).toEqual(['scripts/profile.py']);
-    expect(Object.keys(k.find((x: any) => x.name === 'research-report').files).sort()).toEqual(['references/source-quality.md', 'templates/report.md']);
-    expect(Object.keys(k.find((x: any) => x.name === 'write-document').files)).toEqual(['templates/outline.md']);
+    expect(Object.keys(k.find((x: any) => x.name === 'research-report').files).sort()).toEqual(['references/source-quality.md']);
+    expect(Object.keys(k.find((x: any) => x.name === 'write-document').files ?? {})).toEqual([]);   // its outline is in SKILL.md: no read
     const a = (await c.sql(`SELECT skills FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0];
     expect(a.skills).toEqual(SUPER_SKILLS);
   });
 
   it('loads each skill and reads its files', async () => {
-    for (const [k, f] of [['research-report', 'templates/report.md'], ['research-report', 'references/source-quality.md'],
-      ['data-analysis', 'scripts/profile.py'], ['write-document', 'templates/outline.md']]) {
+    for (const [k, f] of [['research-report', 'references/source-quality.md'], ['data-analysis', 'scripts/profile.py']]) {
       const r = await run(`skill ${k}|${f}`);
       expect(step(r, 'load_skill').status, k).toBe('committed');
       expect(r.output.answer, `${k}/${f}`).toBe(file(k, f).split('\n')[0]);

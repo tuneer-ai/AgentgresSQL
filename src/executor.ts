@@ -70,7 +70,7 @@ export function skillBuiltins(skills: { name: string }[]): ToolDef[] {
       params_schema: { type: 'object', properties: { name: { type: 'string', enum: names } }, required: ['name'] } },
     { ...base, name: 'read_skill_file', description: 'Read a file that comes with a skill, such as a template or a reference its instructions name.',
       params_schema: { type: 'object', properties: { name: { type: 'string', enum: names },
-        path: { type: 'string', description: 'The file\'s path in the skill, e.g. templates/report.md' } }, required: ['name', 'path'] } },
+        path: { type: 'string', description: 'The file\'s path in the skill, e.g. references/source-quality.md' } }, required: ['name', 'path'] } },
   ];
 }
 
@@ -600,7 +600,9 @@ export class Executor {
     if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL, READ_APP_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
     // agents with agent tools of their own can run one over a list, if a sub-agent may go one level deeper
-    if (ctx.run.depth + 1 <= (ctx.agent.max_depth ?? 3) && ctx.tools.some((t) => t.kind === 'agent' && ctx.agent.tools.includes(t.name))) ctx.tools.push(MAP_AGENT_TOOL);
+    // (agent option map_agent: false leaves it out, for an agent whose agent tools never run over a list)
+    if (ctx.agent.options?.map_agent !== false && ctx.run.depth + 1 <= (ctx.agent.max_depth ?? 3)
+      && ctx.tools.some((t) => t.kind === 'agent' && ctx.agent.tools.includes(t.name))) ctx.tools.push(MAP_AGENT_TOOL);
     this.applyToolSearch(ctx);
     return ctx;
   }
@@ -631,7 +633,6 @@ export class Executor {
     const manyTools = own.length > limit;
     const manySkills = ctx.skills.length > limit;
     if (mode !== 'always' && !manyTools && !manySkills) return;
-    ctx.tools.push(SEARCH_TOOLS_TOOL);
     const shown = new Set<string>(Array.isArray(o.tool_search_core) ? o.tool_search_core : []);
     if (mode !== 'always' && !manyTools) own.forEach((t) => shown.add(t.name));   // only the skills are many
     for (const st of ctx.steps) {
@@ -644,11 +645,11 @@ export class Executor {
     // a remembered plan's tools: the model is about to follow it
     for (const n of ctx.plan?.plan?.nodes ?? []) if (n.tool) shown.add(n.tool);
     const offered = ctx.tools.filter((t) => !unfound.has(t.name) && (t.kind === 'builtin' || shown.has(t.name)));
-    ctx.toolSearch = {
-      offered,
-      hidden: own.length - offered.filter((t) => t.kind !== 'builtin').length,
-      hiddenSkills: manySkills ? ctx.skills.filter((k) => !k.loaded).length : 0,
-    };
+    const hidden = own.length - offered.filter((t) => t.kind !== 'builtin').length;
+    const hiddenSkills = manySkills ? ctx.skills.filter((k) => !k.loaded).length : 0;
+    // search_tools only when there is something to find: with every tool in view it is a tool the model can't use well
+    if (mode === 'always' || hidden || hiddenSkills) { ctx.tools.push(SEARCH_TOOLS_TOOL); offered.push(SEARCH_TOOLS_TOOL); }
+    ctx.toolSearch = { offered, hidden, hiddenSkills };
   }
 
   /** build_tool: the database checks and creates it (agentsql.exec_build_tool); it is in the agent's tools from the next turn. */
