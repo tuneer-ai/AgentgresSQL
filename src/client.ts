@@ -70,6 +70,7 @@ export class AgentSQL {
                            /** use the shared feed (search_feed, and what other agents made). Default: only if the agent builds tools, writes skills or creates agents */ feed?: boolean;
                            /** SQL answering whether a plan step's output (:path) exists, with the run's parameters: a step marked done without it stays in progress */ plan_output_check?: string;
                            /** the context graph: what's known that bears on the task, found before the first turn and shown in it (with context_budget facts, default 12, and context_hops, default 2) */ context_graph?: boolean; context_budget?: number; context_hops?: number;
+                           /** false: no map_agent, even with agent tools (default: offered when the agent has agent tools) */ map_agent?: boolean;
                            /** SQL returning path and text rows, with the run's parameters and :input: the text of the files attached to the message, shown in the first message */ attachments_sql?: string;
                            /** The most characters of attached text the first message shows, in all (default 60,000) */ attachments_chars?: number;
                            /** SQL returning rows with a line column, with the run's parameters (:tenant_id, :invoker, the person who started it): what they told the agent about themselves, shown at the start of each of their runs */ about_user_sql?: string;

@@ -19,6 +19,7 @@ const inner = new ScriptedModel({
     return { final: { answer: JSON.stringify(m.result ?? m.message) } };
   },
   loner: () => ({ final: { answer: 'ok' } }),
+  solo: () => ({ final: { answer: 'ok' } }),
   researcher: (s: any) => (s.input.topic === 'boom' ? { toolCalls: [{ name: 'no_such_tool', args: {} }] } : { final: { answer: `${s.input.topic}: done` } }),
 } as any);
 const model = { call: (ctx: any) => { seen[ctx.agent.name] = ctx.tools.map((t: any) => t.name); return inner.call(ctx); },
@@ -158,6 +159,16 @@ describe('map_agent', () => {
     await ex.runUntilIdle(); await ex.stop();
     expect((await c.getRun(id)).status).toBe('succeeded');
     expect(seen.loner).not.toContain('map_agent');
+  }, 60000);
+
+  it('is left out with map_agent: false, while the agent tools themselves stay', async () => {
+    await c.createAgent({ name: 'solo', model: 'scripted', instructions: 'x', tools: ['research'], map_agent: false } as any);
+    const id = await c.run('solo', 'hi');
+    const ex = new Executor({ db: c.db, id: 'x', model: model as any });
+    await ex.runUntilIdle(); await ex.stop();
+    expect((await c.getRun(id)).status).toBe('succeeded');
+    expect(seen.solo).toContain('research');
+    expect(seen.solo).not.toContain('map_agent');
   }, 60000);
 
   it('starts the first item alone for a moment, so the others can reuse its prompt cache', async () => {

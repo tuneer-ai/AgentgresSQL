@@ -549,6 +549,7 @@ psql "$PROXY" -f examples/oncall/03_agents.sql
 | `context_graph`, `context_budget`, `context_hops` | off, 12, 2 | At the start of a run, give the model what's known that bears on the task: facts about the things it names and what they connect to (section 13) |
 | `graph_extraction` | off | After a run succeeds, a cheap model (the scope's `extractor_model`, else the agent's) records the things it mentioned and the relations it stated, unconfirmed and as the run's invoker's |
 | `about_user_sql` | none | SQL with the run's parameters (`:tenant_id`, `:invoker`) returning `line`s: what the person told the agent about themselves, shown at the start of each of their runs |
+| `map_agent` | on with agent tools | `false` leaves out map_agent (run an agent tool over a list) for an agent whose agent tools never run that way |
 | `attachments_sql`, `attachments_chars` | none, 60,000 | SQL with the run's parameters and `:input` returning `path` and `text`: the text of the files attached to the message, put in the first message so the agent answers without reading them first. Past `attachments_chars` characters in all, a file is cut and the agent is told to read the rest |
 | `plan_output_check` | none | SQL answering whether a plan step's output (`:path`) exists; a step marked done without it stays in progress |
 | `max_repeated_failures` | 3 | Stop calling a tool that keeps failing the same way |
