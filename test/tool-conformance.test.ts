@@ -167,6 +167,19 @@ describe('every tool, called the way models call it', () => {
     ok(s2);
   }, 120000);
 
+  it('app_builder: Pingu hands it the task, and its answer comes back', async () => {
+    const th = await c.startThread(SUPER_AGENT);
+    const model = new ScriptedModel({
+      [SUPER_AGENT]: (s: any) => (s.steps.some((x: any) => x.kind === 'tool' || x.kind === 'subagent') ? { final: { answer: 'done' } }
+        : { toolCalls: [{ name: 'app_builder', args: { task: 'Make a tracker for hiring' } }] }),
+      app_builder: () => ({ final: { answer: 'Made the hiring tracker' } }),
+    } as any);
+    const ex = new Executor({ db: c.db, id: 'x', model });
+    await c.sendMessage(th, 'go'); await ex.runUntilIdle(); await ex.stop();
+    const runs = (await c.sql(`SELECT agent_name, status, output FROM agentsql.runs WHERE root_run_id = (SELECT run_id FROM agentsql.runs WHERE thread_id = $1 AND parent_run_id IS NULL) ORDER BY depth`, [th])).rows;
+    expect(runs).toMatchObject([{ agent_name: SUPER_AGENT, status: 'succeeded' }, { agent_name: 'app_builder', status: 'succeeded', output: { answer: 'Made the hiring tracker' } }]);
+  }, 120000);
+
   it('covers every tool Pingu has', async () => {
     const tools: string[] = (await c.sql(`SELECT tools FROM agentsql.agents WHERE name = $1 AND is_current`, [SUPER_AGENT])).rows[0].tools;
     const src = (await import('node:fs')).readFileSync(new URL(import.meta.url), 'utf8');
