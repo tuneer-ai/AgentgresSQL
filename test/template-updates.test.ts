@@ -32,7 +32,7 @@ describe('template updates', () => {
     expect(bundleFingerprint({ ...shipped, description: 'other words', notes: 'x' })).toBe(shipped.fingerprint);   // not the prose
     await importBundle(c, shipped, { model: 'mine' });
     expect((await c.sql(`SELECT fingerprint, released, agents FROM agentsql.bundle_installs`)).rows)
-      .toEqual([{ fingerprint: shipped.fingerprint, released: shipped.released, agents: ['super_agent'] }]);
+      .toEqual([{ fingerprint: shipped.fingerprint, released: shipped.released, agents: ['app_builder', 'super_agent'] }]);
     expect(await QUERIES.template_updates({}, ctx())).toEqual([]);   // up to date
   }, 120000);
 
