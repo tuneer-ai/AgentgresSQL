@@ -41,7 +41,7 @@ describe('tools called with their types instead of values', () => {
     await setupSuper(c, { model: 'scripted' });
     const ex = new Executor({ db: c.db, id: 'x', model: new ScriptedModel({ [SUPER_AGENT]: (s: any) => s.last('read_skill_file')
       ? { final: { answer: JSON.stringify([s.last('read_skill_file').status, s.last('run_python').message]) } }
-      : { toolCalls: [{ name: 'read_skill_file', args: { name: 'write-document', path: 'templates/outline.md' } },
+      : { toolCalls: [{ name: 'read_skill_file', args: { name: 'research-report', path: 'references/source-quality.md' } },
                       { name: 'run_python', args: { code: 'print(1)', input: 'string (optional)' } }] } } as any) });
     const id = await c.run(SUPER_AGENT, 'outline'); await ex.runUntilIdle();
     expect(JSON.parse((await c.getRun(id)).output.answer)).toEqual(['committed',

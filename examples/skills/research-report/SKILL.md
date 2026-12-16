@@ -23,9 +23,24 @@ metadata:
 
 1. **Pin down the question** in one sentence and decide what a good answer contains. Your to-do list is this skill's plan: change it with `update_plan` if the question needs other steps. Ask the user only if the question could mean very different things.
 2. **Check memory** with `recall`: a stored fact or past procedure may save work.
-3. **Search from 2 to 4 angles** with `web_search`, in one turn (5 results each is usually enough). Prefer primary sources (`read_skill_file` with `references/source-quality.md` says how to judge them).
+3. **Search from 2 to 4 angles** with `web_search`, in one turn (5 results each is usually enough). Prefer primary sources (`references/source-quality.md` says how to judge them: read it with `read_skill_file` in the same turn, if you need it).
 4. **Read 3 to 6 of the best sources** with `web_fetch`, in one turn. Data you'll compute with (a table, a CSV, a long series): fetch it with `save_as` (e.g. `work/prices.csv`) and work on the file in `run_python`. Write one line per source to `work/sources.md`: URL, publisher, date, and the figures you'll use (older steps get summarized; the notes keep them).
-5. **Write the report** in the format asked for (Markdown by default, named for its subject, e.g. `outputs/ev-battery-costs.md`; a PDF with `filekit.save_pdf` in `run_python`), following `templates/report.md` (`read_skill_file`): the answer first, then findings with numbered citations like [1], where sources disagree, what's still unknown, and the numbered source list.
+5. **Write the report** in the format asked for (Markdown by default, named for its subject, e.g. `outputs/ev-battery-costs.md`; a PDF with `filekit.save_pdf` in `run_python`), in this shape:
+
+   ```markdown
+   # <The question, as a title>
+
+   **Answer:** <two or three sentences that answer the question directly>
+   **Confidence:** <high, medium or low, and why in a few words>
+
+   ## Findings
+   - <finding> [1]
+
+   ## Where sources disagree
+   ## What's still unknown
+   ## Sources
+   1. <Title>, <publisher>, <date>. <URL>
+   ```
 6. **Review it once:** every claim has a source, numbers and dates match the notes, nothing comes from memory alone. Fix in place with `edit_file`.
 7. **Answer** with the short answer, how sure you are, the report's path, and next steps.
 
