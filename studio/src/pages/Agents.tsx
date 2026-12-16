@@ -34,6 +34,7 @@ export function AgentDetail({ name }: { name: string }) {
   const runs = useQuery<any[]>('runs', { agent: name, limit: 30 }, { poll: 10000 });
   const [tab, setTab] = useState<'overview' | 'runs' | 'policies' | 'versions' | 'sql'>('overview');
   const [runOpen, setRunOpen] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
   const { busy, run } = useAction();
   if (agents.loading && !agents.data) return <Spinner />;
   if (!a) return <div className="page"><Empty title={`No agent called ${name}`} /></div>;
@@ -64,7 +65,7 @@ export function AgentDetail({ name }: { name: string }) {
           <td className="mono">{k}{(a.output_schema.required ?? []).includes(k) ? '' : '?'}</td><td className="muted">{p.type}</td><td className="muted small">{p.enum ? p.enum.join(' | ') : p.description}</td></tr>)}</tbody></table> : <div className="muted">Free form (<span className="mono">answer</span>)</div>}</div>
         <div className="card"><h3>Behaviour and limits</h3>
           <div className="row wrap mb">{flags.length ? flags.map((f) => <Badge key={f} kind="info">{f.replace(/_/g, ' ')}</Badge>) : <span className="muted small">Acts directly; no planning or review options.</span>}</div>
-          <div className="kv"><span>Max steps</span><span>{a.max_steps}</span><span>Budget per run</span><span>{a.budget_usd ? money(a.budget_usd, 2) : 'none'}</span><span>Timeout</span><span>{a.timeout}</span>
+          <div className="kv"><span>Max steps</span><span>{a.max_steps}</span><span>Budget per run</span><span>{a.budget_usd ? money(a.budget_usd, 2) : 'none'} <button className="link-btn" style={{ marginLeft: 6 }} onClick={() => setBudgetOpen(true)}>Change</button></span><span>Timeout</span><span>{a.timeout}</span>
             <span>Subagents</span><span>depth {a.max_depth}, {a.max_fanout} per turn</span><span>Memory</span><span>{a.memory_scope ? <a href={href(`memory/${a.memory_scope}`)}>{a.memory_scope}</a> : 'off'} {a.memory_scope && <span className="muted">({a.memory_mode})</span>}</span>
             {opts.reviewer_model && <><span>Reviewer</span><span>{opts.reviewer_model}</span></>}{a.required_eval && <><span>Eval gate</span><span>{a.required_eval.eval} ≥ {a.required_eval.threshold}</span></>}</div>
         </div>
@@ -79,6 +80,7 @@ export function AgentDetail({ name }: { name: string }) {
     {tab === 'versions' && <Versions name={name} rows={versions.data ?? []} reload={() => { void versions.reload(); void agents.reload(); }} />}
     {tab === 'sql' && <Code sql={nativeSql.agent({ name: a.name, model: a.model, instructions: a.instructions, tools: a.tools, output_schema: a.output_schema, ...opts })} />}
     {runOpen && <RunDialog agent={name} onClose={() => setRunOpen(false)} />}
+    {budgetOpen && <BudgetDialog agent={name} current={a.budget_usd ? Number(a.budget_usd) : null} onClose={() => setBudgetOpen(false)} onSaved={() => { void agents.reload(); void versions.reload(); }} />}
   </div>;
 }
 
@@ -88,6 +90,19 @@ function Versions({ name, rows, reload }: { name: string; rows: any[]; reload: (
     {rows.map((v) => <tr key={v.version}><td>v{v.version} {v.is_current && <Badge kind="info">current</Badge>}</td><td>{v.model}</td><td className="muted small">{(v.tools ?? []).join(', ')}</td><td><Status s={v.status} /></td><td className="muted">{ago(v.created_at)}</td>
       <td>{v.status === 'candidate' && <Btn sm disabled={busy} onClick={() => void run(() => api.a('activate_agent_version', { name, version: v.version }), `v${v.version} is active`).then(reload)}>Activate</Btn>}</td></tr>)}
   </tbody></table></div>;
+}
+
+function BudgetDialog({ agent, current, onClose, onSaved }: { agent: string; current: number | null; onClose: () => void; onSaved: () => void }) {
+  const [value, setValue] = useState(current ? String(current) : '');
+  const { busy, run } = useAction();
+  const usd = value.trim() === '' ? null : Number(value);
+  const valid = usd === null || (Number.isFinite(usd) && usd > 0);
+  const save = async () => { if (await run(() => api.a('set_agent_budget', { name: agent, usd }), 'Budget saved')) { onSaved(); onClose(); } };
+  return <Modal title={`Budget per run for ${agent}`} onClose={onClose} foot={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !valid} onClick={() => void save()}>Save</Btn></>}>
+    <Field label="Most one run may spend" hint="USD. Leave empty for no limit. Updating the agent from its template keeps this value.">
+      <input className="input" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="no limit" /></Field>
+    {valid && <Code sql={nativeSql.agentBudget(agent, usd)} />}
+  </Modal>;
 }
 
 export function RunDialog({ agent, onClose }: { agent: string; onClose: () => void }) {

@@ -48,7 +48,7 @@ pub(super) fn is_access(w: &[String]) -> bool {
         }
         "CREATE" => s(1) == "PRINCIPAL",
         "ALTER" => match s(1) {
-            "AGENT" => matches!(s(3), "OWNER" | "RUN"),
+            "AGENT" => matches!(s(3), "OWNER" | "RUN") || (s(3) == "SET" && s(4) == "BUDGET"),
             "TOOL" | "SKILL" | "MODEL" | "EVAL" | "DATASET" | "SCORER" => s(3) == "OWNER",
             // Postgres: ALTER POLICY p ON table …; ours: ALTER POLICY p OWNER TO …
             "POLICY" => s(3) == "OWNER",
@@ -263,7 +263,7 @@ impl<'a> P<'a> {
         ))
     }
 
-    /// ALTER <kind> name OWNER TO who · ALTER AGENT name RUN AS OWNER|CALLER
+    /// ALTER <kind> name OWNER TO who · ALTER AGENT name RUN AS OWNER|CALLER · ALTER AGENT name SET BUDGET n|NONE
     pub(super) fn alter_access(&mut self) -> R<String> {
         self.expect("ALTER")?;
         let kind = if self.eat("MEMORY") {
@@ -284,6 +284,11 @@ impl<'a> P<'a> {
             self.expect("AS")?;
             let mode = if self.eat("OWNER") { "owner" } else { self.expect("CALLER").map(|_| "caller")? };
             return Ok(format!("SELECT agentsql.set_run_as({}, {})", lit(&name), lit(mode)));
+        }
+        if kind == "agent" && self.eat("SET") {
+            self.expect("BUDGET")?;
+            let usd = if self.eat("NONE") { "NULL".to_string() } else { self.number("an amount in US dollars, or NONE")?.to_string() };
+            return Ok(format!("SELECT agentsql.set_agent_budget({}, {}) AS version", lit(&name), usd));
         }
         self.expect("OWNER")?;
         self.expect("TO")?;

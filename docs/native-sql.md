@@ -539,6 +539,7 @@ REVOKE INVOKE ON AGENT support_bot FROM portal WITH TOOLS;
 
 ALTER AGENT support_bot OWNER TO bob;            -- an ADMIN's, when checks are on; any kind: ALTER TOOL|SKILL|POLICY|MODEL|MEMORY SCOPE … OWNER TO
 ALTER AGENT support_bot RUN AS OWNER;            -- or RUN AS CALLER
+ALTER AGENT support_bot SET BUDGET 5;            -- the most one run may spend, in USD; SET BUDGET NONE for no limit (needs ALTER)
 
 SHOW GRANTS;                                     -- your own
 SHOW GRANTS FOR "alice@acme.com";                -- ADMIN, or yourself

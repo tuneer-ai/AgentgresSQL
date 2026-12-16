@@ -29,7 +29,7 @@ Every agent in your workspace introduces itself as Pingu; the agent's own name i
 
 ## Its limits
 
-Policies keep it safe by default: web fetches only reach public addresses, searches return at most 10 results, files it writes are capped, personal data and secrets stay out of memory, and a task costs at most $2. A conversation's files can total 10 GB (larger files go to the file store: a folder or S3).
+Policies keep it safe by default: web fetches only reach public addresses, searches return at most 10 results, files it writes are capped, personal data and secrets stay out of memory, and a task costs at most $2 (change it with `ALTER AGENT super_agent SET BUDGET 5`, or **Change** on its page in Igloo; updating Pingu keeps your value). A conversation's files can total 10 GB (larger files go to the file store: a folder or S3).
 
 ## Tips
 

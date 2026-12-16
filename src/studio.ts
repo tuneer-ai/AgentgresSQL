@@ -555,6 +555,11 @@ export const ACTIONS: Record<string, Handler> = {
   },
   create_tool: async (a, c) => ({ version: await c.client.createTool(a as any) }),
   create_agent: async (a, c) => ({ version: await c.client.createAgent(a as any) }),
+  set_agent_budget: async (a, c) => {
+    const usd = a.usd === null || a.usd === '' || a.usd === undefined ? null : Number(a.usd);
+    if (usd !== null && !Number.isFinite(usd)) throw new HttpError(400, 'the budget is an amount in US dollars, or empty for no limit');
+    return { version: (await rows(c, 'SELECT agentsql.set_agent_budget($1, $2) AS v', [req(a, 'name'), usd]))[0].v };
+  },
   activate_agent_version: async (a, c) => { await c.client.activateAgentVersion(req(a, 'name'), Number(req(a, 'version'))); return { ok: true }; },
   create_policy: async (a, c) => ({ version: await c.client.createPolicy(a as any) }),
   add_policy_test: async (a, c) => { await c.client.createPolicyTest(req(a, 'policy'), a.context ?? {}, req(a, 'expected')); return { ok: true }; },

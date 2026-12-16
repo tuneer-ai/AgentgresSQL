@@ -176,6 +176,7 @@ export const nativeSql = {
     return `${decision.toUpperCase()} APPROVAL ${lit(id)}${reason ? ` BECAUSE ${lit(reason)}` : ''}${by ? ` BY ${lit(by)}` : ''};`;
   },
 
+  agentBudget(agent: string, usd: number | null) { return `ALTER AGENT ${ident(agent)} SET BUDGET ${usd ?? 'NONE'};`; },
   attachSkill(skill: string, agent: string) { return `ATTACH SKILL ${ident(skill)} TO AGENT ${ident(agent)};`; },
   detachSkill(skill: string, agent: string) { return `DETACH SKILL ${ident(skill)} FROM AGENT ${ident(agent)};`; },
   cancel(runId: string, reason?: string) { return `CANCEL RUN ${lit(runId)}${reason ? ` BECAUSE ${lit(reason)}` : ''};`; },

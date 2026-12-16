@@ -267,6 +267,10 @@ fn principals_and_owners() {
     assert_eq!(tr("ALTER POLICY refund_cap OWNER TO bob"), "SELECT agentsql.alter_owner('policy', 'refund_cap', 'bob')");
     assert_eq!(tr("ALTER MEMORY SCOPE m OWNER TO bob"), "SELECT agentsql.alter_owner('memory_scope', 'm', 'bob')");
     assert_eq!(tr("ALTER AGENT support_bot RUN AS OWNER"), "SELECT agentsql.set_run_as('support_bot', 'owner')");
+    assert_eq!(tr("ALTER AGENT super_agent SET BUDGET 5"), "SELECT agentsql.set_agent_budget('super_agent', 5) AS version");
+    assert_eq!(tr("alter agent super_agent set budget 2.5"), "SELECT agentsql.set_agent_budget('super_agent', 2.5) AS version");
+    assert_eq!(tr("ALTER AGENT super_agent SET BUDGET NONE"), "SELECT agentsql.set_agent_budget('super_agent', NULL) AS version");
+    assert!(translate("ALTER AGENT super_agent SET BUDGET lots").unwrap_err().contains("an amount in US dollars, or NONE"));
     assert_eq!(tr("ALTER AGENT support_bot RUN AS CALLER"), "SELECT agentsql.set_run_as('support_bot', 'caller')");
     // groups belong to agentsql-managed: these stay Postgres statements
     unchanged("ALTER GROUP support ADD MEMBER bob");
