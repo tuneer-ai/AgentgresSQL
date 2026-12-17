@@ -6,6 +6,7 @@ import { api } from '../api';
 import { useMode, download, fileName } from './Chart';
 import type { Whiteboard } from '@lib/visual-spec';
 import { errorMessage } from '@lib/errors';
+import { useEscape } from '../keys';
 
 // fonts are served with Studio (vite.config.ts copies them into the build and serves them in development),
 // so whiteboards work offline and in the desktop app
@@ -67,12 +68,7 @@ export function WhiteboardView({ board, threadId }: { board: Whiteboard; threadI
     seed(board).then((s) => { if (live) setInit(s); }).catch((e) => { if (live) setErr(errorMessage(e).split('\n')[0]); });
     return () => { live = false; };
   }, [board]);
-  useEffect(() => {
-    if (!full) return;
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); };
-    addEventListener('keydown', esc);
-    return () => removeEventListener('keydown', esc);
-  }, [full]);
+  useEscape(() => setFull(false), full);
 
   // text is measured when the elements are made, before Excalidraw's hand-drawn fonts arrive: measure it again once
   // they have, then fit the board in view
