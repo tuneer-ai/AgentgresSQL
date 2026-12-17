@@ -44,7 +44,7 @@ function prefixer(model: string): (t: string, p: EmbedPurpose) => string {
   return (t) => t;
 }
 
-export function unit(v: number[]): number[] {
+function unit(v: number[]): number[] {
   const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
   return n > 0 ? v.map((x) => x / n) : v;
 }
