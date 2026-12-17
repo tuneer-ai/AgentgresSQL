@@ -394,7 +394,7 @@ export type ContentBlock =
 export interface ApiMessage { role: 'user' | 'assistant'; content: ContentBlock[] }
 
 /** Add text to the last user message (or a new one), as Messages-API content. */
-function appendUserText(msgs: any[], text: string) {
+function appendUserText(msgs: ApiMessage[], text: string) {
   const last = msgs[msgs.length - 1];
   if (last?.role === 'user') last.content.push({ type: 'text', text });
   else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
