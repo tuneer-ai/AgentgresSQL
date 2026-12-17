@@ -12,12 +12,12 @@ import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './m
 import type { RunContext, ToolDef } from './types.js';
 import type { ToolAdapter } from './tools.js';
 
-export interface ReuseWorkerOptions {
+interface ReuseWorkerOptions {
   db: Db; id: string; model: JobModel; code: ToolAdapter; leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
 
-export type ReuseOutcome = 'made' | 'nothing' | 'failed';
+type ReuseOutcome = 'made' | 'nothing' | 'failed';
 
 type Make = 'none' | 'tool' | 'skill' | 'agent';
 

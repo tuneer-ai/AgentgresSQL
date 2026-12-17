@@ -35,7 +35,7 @@ export interface Scenario { node: string; name?: string; given?: string; when?: 
 /** What the extractor writes: a title, and a scenario per plan node (and facts, which the database reads). */
 export interface Extraction { title?: string; scenarios: Scenario[]; facts?: unknown[] }
 
-export interface MemoryWorkerOptions {
+interface MemoryWorkerOptions {
   db: Db;
   id: string;
   model: JobModel;

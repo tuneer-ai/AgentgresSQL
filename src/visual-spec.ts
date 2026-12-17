@@ -5,7 +5,7 @@ export const VISUAL_LANGS = ['chart', 'dashboard', 'whiteboard', 'mermaid'] as c
 export type VisualLang = (typeof VISUAL_LANGS)[number];
 export const isVisualLang = (l?: string): l is VisualLang => !!l && (VISUAL_LANGS as readonly string[]).includes(l);
 
-export const CHART_TYPES = ['bar', 'stacked', 'hbar', 'line', 'area', 'scatter', 'pie', 'donut'] as const;
+const CHART_TYPES = ['bar', 'stacked', 'hbar', 'line', 'area', 'scatter', 'pie', 'donut'] as const;
 export type ChartType = (typeof CHART_TYPES)[number];
 
 export interface Series { name: string; values: (number | null)[] }
@@ -25,7 +25,7 @@ export type Whiteboard =
   | { kind: 'mermaid'; title?: string; mermaid: string }
   | { kind: 'elements'; title?: string; elements: unknown[]; files?: Record<string, unknown> };
 
-export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string; incomplete?: boolean };
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string; incomplete?: boolean };
 
 const MAX_POINTS = 2000;
 const MAX_SERIES = 8;   // the categorical palette has eight validated slots; more is a table, not a chart

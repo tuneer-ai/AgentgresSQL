@@ -3,8 +3,8 @@
 // the extension, and a UI-enabled tool still returns text for those that don't.
 import type { AgentSQL } from './client.js';
 
-export const UI_EXTENSION = 'io.modelcontextprotocol/ui';
-export const APP_MIME = 'text/html;profile=mcp-app';
+const UI_EXTENSION = 'io.modelcontextprotocol/ui';
+const APP_MIME = 'text/html;profile=mcp-app';
 export const MCP_CLIENT_CAPABILITIES = { extensions: { [UI_EXTENSION]: { mimeTypes: [APP_MIME] } } };
 
 export interface ToolUi { resourceUri: string; visibility?: ('model' | 'app')[] }
