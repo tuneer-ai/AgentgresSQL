@@ -29,7 +29,7 @@ const finish = (s: Parameters<Script>[0]) => {
 // Pingu hands the task on; app_builder does what the task (JSON here) says: define_app with these arguments
 const scripts: Record<string, Script> = {
   [SUPER_AGENT]: (s) => (tools(s).length ? finish(s) : { toolCalls: [{ name: APP_BUILDER, args: { task: String(s.input) } }] }),
-  [APP_BUILDER]: (s) => (tools(s).length ? finish(s) : { toolCalls: [{ name: 'define_app', args: JSON.parse(input(s).task) }] }),
+  [APP_BUILDER]: (s) => { const t = JSON.parse(input(s).task); return tools(s).length ? finish(s) : { toolCalls: [t.call ?? { name: 'define_app', args: t }] }; },
   legacy: (s) => (tools(s).length ? finish(s) : { toolCalls: [input(s).call] }),
   other: (s) => (tools(s).length ? finish(s) : { toolCalls: [input(s).call] }),
 };
@@ -105,4 +105,17 @@ describe('app_builder', () => {
     expect(v2.source.files['App.tsx']).toContain('title="New"');
     expect(v2.owner).toBe('agent:legacy');   // still the maker's, so the next change through it works too
   });
+
+  it('attack: running app_builder doesn\'t let someone read the apps it made for another person', async () => {
+    await c.sql(`SELECT agentsql.create_principal('mallory', 'user', NULL)`).catch(() => {});
+    await c.sql(`SELECT agentsql.set_security_mode('enforced')`);
+    try {
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', $1, 'mallory')`, [APP_BUILDER]);
+      const read = await runAs('mallory', APP_BUILDER, { task: JSON.stringify({ call: { name: 'read_app', args: { name: 'issue_board' } } }) });
+      expect(read.out).toMatchObject({ status: 'failed', result: null });
+      expect(read.out.message).toMatch(/AS450: permission denied: mallory needs VIEW on app issue_board/);
+      const list = await runAs('mallory', APP_BUILDER, { task: JSON.stringify({ call: { name: 'read_app', args: {} } }) });
+      expect(JSON.stringify(list.out.result)).not.toMatch(/issue_board/);
+    } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
+  }, 60000);
 });

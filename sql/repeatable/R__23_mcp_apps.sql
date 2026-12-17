@@ -263,14 +263,14 @@ END $$;
 -- read_app (agents with build_apps): an app's source and manifest, so a change starts from what's saved rather than from
 -- a copy in the agent's workspace. The newest version, a draft included, so changes made one after another build on
 -- each other. Generated apps only; the person the run is for must be able to see the app.
--- The apps a run may read (made by it or the agent that called it, or that its person may view), and the connected
+-- The apps a run may read (those its person may view, which includes the ones made for them), and the connected
 -- services' views its apps may place. An agent has no SHOW APPS, so read_app with no name, or a name that isn't
 -- there, answers with these: without them, a model looking for "the app" searched for a listing tool turn after turn.
 CREATE OR REPLACE FUNCTION agentsql.readable_apps(r agentsql.runs) RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object(
     'apps', coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'title', a.title, 'description', a.description, 'version', a.version, 'status', a.status) ORDER BY a.name)
       FROM agentsql.apps a WHERE a.tenant_id = r.tenant_id AND a.is_current AND a.kind = 'generated'
-       AND (agentsql.may_change_made(a.owner, 'agent:' || r.agent_name, r.run_id) OR agentsql.has_privilege(r.tenant_id, r.invoker, 'app', a.name, 'VIEW'))), '[]'),
+       AND agentsql.has_privilege(r.tenant_id, r.invoker, 'app', a.name, 'VIEW')), '[]'),
     'views', coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'title', a.title, 'connection', a.connection) ORDER BY a.name)
       FROM agentsql.apps a WHERE a.tenant_id = r.tenant_id AND a.is_current AND a.kind = 'vendor'
        AND agentsql.has_privilege(r.tenant_id, r.invoker, 'app', a.name, 'VIEW')), '[]'))
@@ -289,7 +289,9 @@ BEGIN
       CASE WHEN jsonb_array_length(known) = 0 THEN 'There are no apps made with define_app yet: make one with define_app.'
         ELSE 'The apps are: ' || (SELECT string_agg(format('%s (%s)', e->>'name', e->>'title'), ', ') FROM jsonb_array_elements(known) e) || '.' END));
   END IF;
-  IF NOT agentsql.may_change_made(x.owner, 'agent:' || r.agent_name, r.run_id) AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
+  -- what the person may see, not what the agent made: app_builder made everyone's apps, and anyone who may run it
+  -- would otherwise read them all
+  IF NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
     PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on app %s', r.invoker, p_name));
   END IF;
   RETURN jsonb_build_object('name', x.name, 'version', x.version, 'status', x.status, 'title', x.title, 'description', x.description,
