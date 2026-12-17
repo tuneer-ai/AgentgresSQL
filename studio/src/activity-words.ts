@@ -5,7 +5,7 @@
  * Each step has three forms: `done` for a finished row, `doing` while it runs (the list's title then reads
  * "Reading the PRD…"), and `gist` for the one-line summary of a finished run ("read files, searched the web").
  */
-export type Words = { done: string; doing: string; gist: string };
+type Words = { done: string; doing: string; gist: string };
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const cut = (s: string, n = 48) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
@@ -22,7 +22,7 @@ const host = (u: unknown) => {
 };
 const quote = (q: unknown) => (str(q) ? `“${cut(str(q), 44)}”` : '');
 /** get_order → "get order"; a connection's gmail_search_messages → "search messages". */
-export const humanize = (name: string, prefix?: string) => {
+const humanize = (name: string, prefix?: string) => {
   let n = name;
   if (prefix && n.toLowerCase().startsWith(prefix.toLowerCase() + '_')) n = n.slice(prefix.length + 1);
   return n.replace(/[_-]+/g, ' ').trim();

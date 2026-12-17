@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, CircleCheck, CircleX, GitBranch, ListChecks, MessageSquare, NotebookPen, RotateCcw, ShieldAlert, Square, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Answer, Badge, Btn, Code, Empty, ErrorBox, Json, Markdown, Value, KindIcon, Modal, PageHead, Spinner, Status, ago, dur, go, href, money, short, text, useAction, useInfo, useQuery, AgentAvatar } from '../ui';
+import { Answer, Badge, Btn, Code, Empty, ErrorBox, Json, Markdown, Value, KindIcon, Modal, PageHead, Spinner, Status, ago, dur, go, href, money, short, useAction, useInfo, useQuery, AgentAvatar } from '../ui';
 import { ApprovalList } from './Chat';
 
 export function RunsTable({ rows, compact }: { rows: any[]; compact?: boolean }) {
