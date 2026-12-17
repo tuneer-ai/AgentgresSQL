@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractionInput, parseExtraction, placeholderize } from './memory.js';
 import type { ModelProvider, RunContext } from './types.js';
+import { errorMessage } from './errors.js';
 
 export interface ExtractionCase { id: string; job: any; expect: { forbidden?: string[]; placeholders?: string[]; mentions?: Record<string, string[]> } }
 export interface CaseScore {
@@ -85,7 +86,7 @@ export async function runExtractionEval(provider: ModelProvider, model: { name: 
       const metrics = scoreExtraction(c, placeholderize(parseExtraction(out.text), c.job));
       results.push(summarize(c.id, metrics, usd, Date.now() - t0));
     } catch (e) {
-      results.push({ id: c.id, score: 0, accepted: false, error: String((e as Error).message ?? e), usd, ms: Date.now() - t0,
+      results.push({ id: c.id, score: 0, accepted: false, error: errorMessage(e), usd, ms: Date.now() - t0,
                      metrics: { valid: 0, coverage: 0, tool_named: 0, no_leaks: 0, placeholders: 0, rules: 0 } });
     }
   }

@@ -30,6 +30,7 @@ import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
 import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
+import { errorMessage } from './errors.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -527,12 +528,12 @@ export const ACTIONS: Record<string, Handler> = {
       return await startConnect(c.client, { connector: a.connector || undefined, name: a.name || undefined, title: a.title || undefined, url: a.url || undefined,
         transport: a.transport || undefined, auth: a.auth || undefined, token: a.token || undefined, header: a.header || undefined,
         agents: Array.isArray(a.agents) && a.agents.length ? a.agents.map(String) : null }, `${origin}/oauth/callback`);
-    } catch (e: any) { throw new HttpError(400, String(e.message ?? e)); }
+    } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
   },
   refresh_connection: async (a, c) => {
     const row = (await rows(c, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [req(a, 'name')]))[0];
     if (!row) throw new HttpError(404, 'no such connection');
-    try { return { tools: await syncTools(c.client, row) }; } catch (e: any) { throw new HttpError(400, String(e.message ?? e)); }
+    try { return { tools: await syncTools(c.client, row) }; } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
   },
   disconnect: async (a, c) => { await disconnect(c.client, req(a, 'name')); return { ok: true }; },
   // which agents may use a connection: a list, or null for every agent
@@ -817,7 +818,7 @@ export function createStudio(o: StudioOptions): http.Server {
           const r = await finishConnect(o.client.db, { code: url.searchParams.get('code'), state: url.searchParams.get('state'),
             error: url.searchParams.get('error'), error_description: url.searchParams.get('error_description') });
           msg = `${r.title} is connected: ${r.tools} tool${r.tools === 1 ? '' : 's'} added.`;
-        } catch (e: any) { ok = false; msg = String(e.message ?? e); }
+        } catch (e: any) { ok = false; msg = errorMessage(e); }
         const esc = (t: string) => t.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
         res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(`<!doctype html><meta charset="utf-8"><title>Agentgres</title><body style="font:15px system-ui;margin:15vh auto;max-width:440px;text-align:center;color:#333">`

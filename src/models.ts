@@ -1,6 +1,7 @@
 import { secretAllowed } from './tools.js';
 import { REPLY_FIELDS, ReplyStreamer, StreamIdleError, sseEvents } from './streaming.js';
 import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
+import { errorMessage } from './errors.js';
 
 export const FINAL_TOOL = 'final_answer';
 /** Streams tool input as it is written (see AnthropicModel streamBetas). */
@@ -604,7 +605,7 @@ export class ModelCallError extends Error {
 /** Is this model-call failure likely to pass if the call is made again later? */
 export function isTransientModelError(e: unknown): boolean {
   if (e instanceof ModelCallError) return e.transient;
-  const m = String((e as any)?.message ?? e);
+  const m = errorMessage(e);
   if (/\b(400|401|403|404|413|422)\b|invalid_request|authentication|permission|not found|ValidationException|AccessDenied/i.test(m)) return false;
   return /\b(408|409|429|5\d\d)\b|overloaded|rate.?limit|throttl|ServiceUnavailable|InternalServer|ModelNotReady|ModelTimeout|ModelStreamError|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|fetch failed|socket hang up|network error|other side closed/i.test(m);
 }

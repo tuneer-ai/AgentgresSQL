@@ -9,6 +9,7 @@
 import type { Db } from './db.js';
 import type { ModelProvider, RunContext, ToolDef } from './types.js';
 import type { ToolAdapter } from './tools.js';
+import { errorMessage } from './errors.js';
 
 export interface ReuseWorkerOptions {
   db: Db; id: string; model: ModelProvider | ((ctx: RunContext) => ModelProvider); code: ToolAdapter; leaseSeconds?: number;
@@ -87,8 +88,8 @@ export class ReuseWorker {
       this.opts.onEvent?.({ type: r.status === 'made' ? 'reuse_made' : 'reuse_nothing', run_id: job.run_id, make: d.make, name: args?.name, error: r.error });
       return r.status;
     } catch (e) {
-      await this.opts.db.query('SELECT agentsql.fail_reuse_review($1, $2, $3, $4)', [job.run_id, this.opts.id, String((e as Error).message ?? e), cost]);
-      this.opts.onEvent?.({ type: 'reuse_review_failed', run_id: job.run_id, error: String((e as Error).message ?? e) });
+      await this.opts.db.query('SELECT agentsql.fail_reuse_review($1, $2, $3, $4)', [job.run_id, this.opts.id, errorMessage(e), cost]);
+      this.opts.onEvent?.({ type: 'reuse_review_failed', run_id: job.run_id, error: errorMessage(e) });
       return 'failed';
     }
   }

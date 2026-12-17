@@ -13,6 +13,7 @@ import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToo
 import { EntityToolAdapter } from './apps.js';
 import { answerTextOf, checkVisuals } from './visual-check.js';
 import { applyEdits, buildApp } from './app-build.js';
+import { errorMessage } from './errors.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -658,7 +659,7 @@ export class Executor {
       const r = (await this.db.query('SELECT agentsql.exec_build_tool($1, $2, $3) AS r', [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
       return { ok: true, result: { ...r, note: `Built, registered in the tools catalog and posted to the feed, where other runs and agents find it. Call ${r.name} from your next turn; test it by calling it once.` } };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
@@ -672,7 +673,7 @@ export class Executor {
         : `Created, registered in the agents catalog and posted to the feed. Call ${r.name} with {task} from your next turn; other runs and agents find it in the feed.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
@@ -693,7 +694,7 @@ export class Executor {
         : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
@@ -702,7 +703,7 @@ export class Executor {
     try {
       return { ok: true, result: (await this.db.query('SELECT agentsql.exec_read_app($1, $2, $3) AS r', [ctx.run.run_id, this.id, String(args.name ?? '')])).rows[0].r };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } };
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } };
     }
   }
 
@@ -862,7 +863,7 @@ export class Executor {
       await this.loopRun(run.run_id);
     } catch (e) {
       if (e instanceof ExecutorCrash) { this.emit('crash', run.run_id); return; }
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = errorMessage(e);
       this.emit('error', run.run_id, { message: msg });
       if (msg.includes('AS500')) return;   // lease lost: another executor owns the run now
       await this.db.query('SELECT agentsql.exec_finish($1, $2, $3, $4)', [run.run_id, this.id, 'failed', `executor error: ${msg}`]).catch(() => {});
@@ -1026,7 +1027,7 @@ export class Executor {
    * so any executor picks it up later. Past modelErrorLimit errors in a row the run fails.
    */
   private async deferAfterModelError(ctx: RunContext, e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = errorMessage(e);
     const runId = ctx.run.run_id;
     const prior = Number((ctx.run as any).model_errors ?? 0);
     const limit = this.opts.modelErrorLimit ?? 6;
@@ -1547,7 +1548,7 @@ export class Executor {
       } catch (e: any) {
         // the agent can't be started (deleted, or not allowed): that call fails, not the whole run
         if (!/^AS[1-4]\d\d:/.test(String(e?.message ?? ''))) throw e;
-        await this.record(s, { ok: false, error: { class: 'subagent_failed', message: String(e.message ?? e), retryable: false } }, Date.now() - t0);
+        await this.record(s, { ok: false, error: { class: 'subagent_failed', message: errorMessage(e), retryable: false } }, Date.now() - t0);
         return 'done';
       }
       this.emit('subagent', run.run_id, { agent: tool.target.agent });
@@ -1677,7 +1678,7 @@ export class Executor {
       } catch (e) {
         if (e instanceof ExecutorCrash) throw e;
         // an adapter that throws (a crashed sandbox host, an SDK bug) fails the step, not the run
-        last = { ok: false, error: { class: 'adapter_error', message: e instanceof Error ? e.message : String(e), retryable: true } };
+        last = { ok: false, error: { class: 'adapter_error', message: errorMessage(e), retryable: true } };
       }
       if (last.ok || !last.error?.retryable || attempt === max) break;
       if (tool.side_effect === 'write' && tool.idempotency === 'none') break;   // never blindly retry unsafe writes

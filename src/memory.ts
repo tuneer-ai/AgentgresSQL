@@ -10,6 +10,7 @@
  */
 import { systemDb, type Db } from './db.js';
 import type { ModelProvider, RunContext } from './types.js';
+import { errorMessage } from './errors.js';
 
 export type ExtractionOutcome = 'done' | 'rejected' | 'failed';
 
@@ -116,8 +117,8 @@ export class MemoryWorker {
       this.opts.onEvent?.({ type: `memory_${outcome === 'done' ? 'extracted' : 'extraction_rejected'}`, run_id: job.run_id, plan_id: job.plan_id });
       return outcome;
     } catch (e) {
-      await this.opts.db.query('SELECT memory.fail_extraction($1, $2, $3, $4)', [job.job_id, this.opts.id, String((e as Error).message ?? e), cost]);
-      this.opts.onEvent?.({ type: 'memory_extraction_failed', run_id: job.run_id, error: String((e as Error).message ?? e) });
+      await this.opts.db.query('SELECT memory.fail_extraction($1, $2, $3, $4)', [job.job_id, this.opts.id, errorMessage(e), cost]);
+      this.opts.onEvent?.({ type: 'memory_extraction_failed', run_id: job.run_id, error: errorMessage(e) });
       return 'failed';
     }
   }

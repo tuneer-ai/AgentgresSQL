@@ -3,6 +3,7 @@
 // Problems come back as messages the agent can act on: the file and line, or the tool it calls but didn't list.
 import { build, type Plugin } from 'esbuild';
 import { KIT_PLACEHOLDER } from './app-kit-placeholder.js';
+import { errorMessage } from './errors.js';
 const GLOBALS: Record<string, string> = { react: 'window.IglooKit.React', igloo: 'window.IglooKit', 'react/jsx-runtime': 'window.IglooKit.jsxRuntime' };
 const MAX_FILES = 20;
 const MAX_BYTES = 200_000;
@@ -39,7 +40,7 @@ export async function buildApp(src: AppSource): Promise<Built> {
     const errs = (e.errors ?? []) as { text: string; location?: { file: string; line: number; column: number; lineText: string } }[];
     return { ok: false, problems: errs.length ? errs.slice(0, 10).map((x) => x.location
       ? `${x.location.file.replace(/^app:/, '')}:${x.location.line}:${x.location.column}: ${x.text} (${x.location.lineText.trim().slice(0, 120)})` : x.text)
-      : [String(e.message ?? e)] };
+      : [errorMessage(e)] };
   }
 }
 

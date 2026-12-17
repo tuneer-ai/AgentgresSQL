@@ -5,6 +5,7 @@ import { pgArray } from './embeddings.js';
 import type { RunRow, StepRow, ToolDef } from './types.js';
 import { MCP_CLIENT_CAPABILITIES, uiEnvelope } from './mcp-apps.js';
 import { asApp, checkEnsures, entityError } from './apps.js';
+import { errorMessage } from './errors.js';
 
 export interface ToolResult {
   ok: boolean;
@@ -39,9 +40,6 @@ export function deepContains(hay: any, needle: any): boolean {
   return Object.entries(needle).every(([k, v]) => deepContains(hay[k], v));
 }
 
-function errMessage(e: unknown) {
-  return e instanceof Error ? e.message : String(e);
-}
 
 /** A failed request, with the reason undici keeps in `cause` ("fetch failed" alone says nothing). */
 function networkMessage(e: unknown, url?: string) {
@@ -51,7 +49,7 @@ function networkMessage(e: unknown, url?: string) {
     : c?.code === 'ENOTFOUND' ? `host ${c.hostname ?? where} not found`
     : c?.code === 'ECONNRESET' ? `connection reset${where ? ` by ${where}` : ''}`
     : c?.code ? `${c.code}${c.message ? `: ${c.message}` : ''}` : '';
-  const base = errMessage(e);
+  const base = errorMessage(e);
   return why ? `${base}: ${why}` : base;
 }
 
@@ -113,7 +111,7 @@ export class SqlToolAdapter implements ToolAdapter {
       return { ok: true, result: r.rows };
     } catch (e) {
       if (tool.entity) return { ok: false, error: entityError(e) };
-      return { ok: false, error: { class: 'sql', message: errMessage(e), retryable: false } };
+      return { ok: false, error: { class: 'sql', message: errorMessage(e), retryable: false } };
     }
   }
 }
@@ -429,7 +427,7 @@ export class HttpToolAdapter implements ToolAdapter {
     } catch (e) {
       if (e instanceof BadArgs) return { ok: false, error: { class: 'bad_args', message: e.message, retryable: false } };
       if (e instanceof EgressError || (e as any)?.cause instanceof EgressError) {
-        return { ok: false, error: { class: 'config', message: errMessage((e as any)?.cause instanceof EgressError ? (e as any).cause : e), retryable: false } };
+        return { ok: false, error: { class: 'config', message: errorMessage((e as any)?.cause instanceof EgressError ? (e as any).cause : e), retryable: false } };
       }
       return { ok: false, error: { class: 'network', message: networkMessage(e, url0), retryable: true } };
     }
@@ -516,7 +514,7 @@ export class McpToolAdapter implements ToolAdapter {
       if (res.isError) return { ok: false, error: { class: 'tool_error', message: text || 'MCP tool error', retryable: false } };
       return { ok: true, result: body, ...(tool.ui ? { ui: uiEnvelope(res) } : {}) };
     } catch (e) {
-      const message = errMessage(e);
+      const message = errorMessage(e);
       // not set up (no such server, not connected, signed out, no key): trying again won't help
       if (/is not configured|is not connected|is not signed in|secret key|Unauthorized|invalid_grant/i.test(message)) {
         return { ok: false, error: { class: 'config', message, retryable: false } };
@@ -606,7 +604,7 @@ export class QuickJsSandbox implements CodeSandboxProvider {
       const value = vm.dump(r.value); r.value.dispose();
       return { ok: true, result: { value: value === undefined ? null : value, logs } };
     } catch (e) {
-      return { ok: false, error: { class: 'sandbox', message: e instanceof Error ? e.message : String(e), retryable: false } };
+      return { ok: false, error: { class: 'sandbox', message: errorMessage(e), retryable: false } };
     } finally {
       vm.dispose(); rt.dispose();
     }

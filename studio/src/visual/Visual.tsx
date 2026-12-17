@@ -6,6 +6,7 @@ import { renderMermaid, topDown } from './mermaid';
 import { DiagramView } from './Diagram';
 import { api } from '../api';
 import { findSrc, mergeSrc, parseVisual, repairMermaid, srcOf, type VisualLang, type Whiteboard } from '@lib/visual-spec';
+import { errorMessage } from '@lib/errors';
 
 const WhiteboardView = lazy(() => import('./Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
@@ -36,7 +37,7 @@ function SrcBlock({ lang, src, extra, runId, threadId, live, fallback }: { lang:
       if (!f) setState({ error: `there is no file ${src} in this conversation` });
       else if (f.truncated) setState({ error: `${f.path} is too large to draw here` });
       else setState({ code: mergeSrc(f.content, extra) });
-    }).catch((e) => { if (on) setState({ error: String(e?.message ?? e) }); });
+    }).catch((e) => { if (on) setState({ error: errorMessage(e) }); });
     return () => { on = false; };
   }, [runId, src, live, JSON.stringify(extra)]);
   if (live) return <Wait what={lang} />;
@@ -70,7 +71,7 @@ function MermaidBlock({ code, threadId, live, fallback }: { code: string; thread
   useEffect(() => {
     if (live) return;
     let on = true; setErr('');
-    renderMermaid(topDown(repairMermaid(code)), mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
+    renderMermaid(topDown(repairMermaid(code)), mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(errorMessage(e).split('\n')[0]); });
     return () => { on = false; };
   }, [code, mode, live]);
   if (live) return <Wait what="diagram" />;

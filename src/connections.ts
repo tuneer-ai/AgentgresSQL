@@ -23,6 +23,7 @@ import { connectorById, type Connector } from './connectors.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
 import { MCP_CLIENT_CAPABILITIES, syncAppViews, toolUi, type ToolUi } from './mcp-apps.js';
 import { OAUTH_APPS, appCredentials, authorizeUrl, exchangeCode, freshTokens, pkce, setupMessage, type AppTokens, type OAuthApp } from './oauth-apps.js';
+import { errorMessage } from './errors.js';
 
 export interface ConnectionRow {
   tenant_id: string; name: string; connector: string | null; title: string; url: string;
@@ -97,7 +98,7 @@ export async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 
     return c;
   } catch (e: any) {
     // an older server speaks only SSE: try that once (not for sign-in problems)
-    if (row.transport === 'auto' && !/unauthorized|401|403|sign in/i.test(String(e?.message ?? e)) && !creds.oauth?.authorizeUrl) return viaSse();
+    if (row.transport === 'auto' && !/unauthorized|401|403|sign in/i.test(errorMessage(e)) && !creds.oauth?.authorizeUrl) return viaSse();
     throw e;
   }
 }
@@ -264,7 +265,7 @@ export async function finishConnect(anyDb: Db, q: { code?: string | null; state?
   return { name: row.name, title: row.title, tools: await syncTools(client, (await loadRow(db, row.tenant_id, row.name))!) };
 }
 
-const errText = (e: unknown) => String((e as any)?.message ?? e).replace(/^Error: /, '').slice(0, 400);
+const errText = (e: unknown) => errorMessage(e).replace(/^Error: /, '').slice(0, 400);
 async function fail(db: Db, tenant: string, name: string, e: unknown) {
   await db.query(`UPDATE agentsql.connections SET status = 'error', error = $3, request = NULL, sign_in = NULL, updated_at = now() WHERE tenant_id = $1 AND name = $2`, [tenant, name, errText(e)]);
 }

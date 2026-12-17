@@ -6,6 +6,7 @@
  */
 import type { Db } from './db.js';
 import type { ModelProvider, RunContext } from './types.js';
+import { errorMessage } from './errors.js';
 
 export interface EntityWorkerOptions {
   db: Db; id: string; model: ModelProvider | ((ctx: RunContext) => ModelProvider); leaseSeconds?: number;
@@ -43,8 +44,8 @@ export class EntityWorker {
       this.opts.onEvent?.({ type: 'entity_checked', run_id: job.run_id ?? '', a: job.a.name, b: job.b.name, verdict: r });
       return r === 'same' ? 'same' : 'different';
     } catch (e) {
-      await this.opts.db.query('SELECT memory.fail_entity_check($1, $2, $3, $4)', [job.check_id, this.opts.id, String((e as Error).message ?? e), cost]);
-      this.opts.onEvent?.({ type: 'entity_check_failed', run_id: job.run_id ?? '', error: String((e as Error).message ?? e) });
+      await this.opts.db.query('SELECT memory.fail_entity_check($1, $2, $3, $4)', [job.check_id, this.opts.id, errorMessage(e), cost]);
+      this.opts.onEvent?.({ type: 'entity_check_failed', run_id: job.run_id ?? '', error: errorMessage(e) });
       return 'failed';
     }
   }
@@ -98,8 +99,8 @@ export class GraphExtractionWorker {
       this.opts.onEvent?.({ type: 'graph_extracted', run_id: job.run_id, found });
       return 'done';
     } catch (e) {
-      await db.query('SELECT memory.fail_graph_extraction($1, $2, $3, $4)', [job.extraction_id, this.opts.id, String((e as Error).message ?? e), cost]);
-      this.opts.onEvent?.({ type: 'graph_extraction_failed', run_id: job.run_id, error: String((e as Error).message ?? e) });
+      await db.query('SELECT memory.fail_graph_extraction($1, $2, $3, $4)', [job.extraction_id, this.opts.id, errorMessage(e), cost]);
+      this.opts.onEvent?.({ type: 'graph_extraction_failed', run_id: job.run_id, error: errorMessage(e) });
       return 'failed';
     }
   }

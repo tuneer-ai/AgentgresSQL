@@ -14,6 +14,7 @@
 import type { Db, TxQuery } from './db.js';
 import type { ToolDef } from './types.js';
 import type { ToolContext, ToolResult } from './tools.js';
+import { errorMessage } from './errors.js';
 
 export interface EntityColumn { name: string; type: string; primary_key?: boolean; not_null?: boolean; default?: unknown; check_in?: unknown[]; description?: string }
 export interface EntityDef { name: string; version: number; schema: string; table: string; columns: EntityColumn[]; writable: boolean }
@@ -183,7 +184,7 @@ export class EntityToolAdapter {
 
 export function entityError(e: unknown): { class: string; message: string; retryable: boolean } {
   if (e instanceof EntityError) return { class: e.cls, message: e.message, retryable: false };
-  const msg = e instanceof Error ? e.message : String(e);
+  const msg = errorMessage(e);
   // a deployment that hasn't let the executor's role switch to agentsql_app
   if (/permission denied to set role "agentsql_app"/i.test(msg)) {
     return { class: 'config', retryable: false,

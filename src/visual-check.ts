@@ -1,6 +1,7 @@
 // A block that can't be drawn goes back to the agent like a failed output check, instead of reaching the person as an
 // error box. Blocks are read with the chat's own reader, and Mermaid with Mermaid's parser.
 import { isVisualLang, mergeSrc, parseVisual, repairMermaid, srcOf, type VisualLang } from './visual-spec.js';
+import { errorMessage } from './errors.js';
 
 export interface VisualBlock { lang: VisualLang; code: string; index: number; line: number }
 
@@ -42,7 +43,7 @@ export async function checkVisualBlock(b: VisualBlock, readFile?: (src: string) 
   if (b.lang === 'mermaid') {
     const m = await mermaid();
     try { await m.parse(repairMermaid(b.code)); return []; } catch (e: any) {
-      const msg = String(e?.message ?? e).split('\n');
+      const msg = errorMessage(e).split('\n');
       const lineNo = /line (\d+)/i.exec(msg[0])?.[1];
       // Mermaid counts a line past the end when the input stops short (an unclosed label or block): show the last one
       const lines = b.code.replace(/\s+$/, '').split('\n');
