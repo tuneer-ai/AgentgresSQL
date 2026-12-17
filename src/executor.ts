@@ -79,7 +79,7 @@ export const UPDATE_PLAN_TOOL: ToolDef = {
   name: 'update_plan', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 10000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Replace your to-do list (send the whole list each time). Each item is one concrete step, with the file it produces (output, '
     + 'or "answer" for the last step) and the files it reads (inputs). Mark a step in_progress when you start it and done when its output '
-    + 'file exists. Change, reorder or drop steps when the plan changes.',
+    + 'file exists. Send it in the same turn as your other calls: it never needs a turn of its own. Change, reorder or drop steps when the plan changes.',
   params_schema: { type: 'object', properties: {
     items: { type: 'array', items: { type: 'object', properties: {
       task: { type: 'string', description: 'The step, as an instruction, e.g. "Count companies per city"' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'dropped'] },
@@ -1517,7 +1517,7 @@ export class Executor {
         const items = parseTemplate(tpl);
         if (items.length) {
           await this.note(ctx, 'plan', renderTodo(items), { source: 'skill', skill: (s.args as any)?.name, items, note: 'from the skill\'s plan' });
-          (res.result as any).plan_installed = 'This skill\'s plan is now your to-do list: follow it one step at a time, using the file names it gives.';
+          (res.result as any).plan_installed = 'This skill\'s plan is now your to-do list. Follow it, using the file names it gives; mark steps done with update_plan in the same turn as the calls that finish them, not in a turn of their own.';
         }
       }
       await this.record(s, res, Date.now() - t0);
