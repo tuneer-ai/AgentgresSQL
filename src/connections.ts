@@ -25,7 +25,7 @@ import { MCP_CLIENT_CAPABILITIES, syncAppViews, toolUi, type ToolUi } from './mc
 import { OAUTH_APPS, appCredentials, authorizeUrl, exchangeCode, freshTokens, pkce, setupMessage, type AppTokens, type OAuthApp } from './oauth-apps.js';
 import { errorMessage } from './errors.js';
 
-export interface ConnectionRow {
+interface ConnectionRow {
   tenant_id: string; name: string; connector: string | null; title: string; url: string;
   transport: 'auto' | 'http' | 'sse'; auth: 'none' | 'token' | 'oauth'; header: string | null; secret: string | null;
   oauth_state: string | null; status: 'pending' | 'connected' | 'error'; error: string | null; tools: string[]; agents: string[] | null;
@@ -50,7 +50,7 @@ export function connectionToolName(conn: string, tool: string): string {
 }
 
 /** An OAuth client whose registration and tokens live, encrypted, in the connection's row. */
-export class StoredOAuth {
+class StoredOAuth {
   authorizeUrl?: URL;
   constructor(private st: OAuthSecret, private save: (st: OAuthSecret) => Promise<void>, private stateValue?: string) {}
   get redirectUrl() { return this.st.redirect; }
@@ -75,7 +75,7 @@ export class StoredOAuth {
 }
 
 /** Open an MCP client for a connection. `oauth` is the provider to use (signing in, or tokens to refresh). */
-export async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 'auth' | 'header' | 'name'>, creds: { token?: string; oauth?: StoredOAuth }) {
+async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 'auth' | 'header' | 'name'>, creds: { token?: string; oauth?: StoredOAuth }) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const headers: Record<string, string> = {};
   if (creds.token) {   // an API token, or the access token of an app sign-in
@@ -123,7 +123,7 @@ function appFor(row: Pick<ConnectionRow, 'connector' | 'title'>, st?: OAuthSecre
  * The credentials for a saved connection: a token; an OAuth provider over its tokens (which it refreshes and saves);
  * or, for an app sign-in, a current access token (renewed here, and saved, when it's about to expire).
  */
-export async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ token?: string; oauth?: StoredOAuth }> {
+async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ token?: string; oauth?: StoredOAuth }> {
   if (row.auth === 'token') return { token: decryptSecret<TokenSecret>(row.secret)?.token };
   if (row.auth === 'oauth') {
     const st = decryptSecret<OAuthSecret>(row.secret);
@@ -140,7 +140,7 @@ export async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ toke
   return {};
 }
 
-export interface ConnectInput {
+interface ConnectInput {
   connector?: string; name?: string; title?: string; url?: string; transport?: 'auto' | 'http' | 'sse';
   auth?: 'none' | 'token' | 'oauth'; token?: string; header?: string; agents?: string[] | null;
 }
@@ -149,7 +149,7 @@ export interface ConnectInput {
  * The scopes an MCP server asks for, from its protected-resource metadata (RFC 9728): for a catalog service that signs
  * in with your own client but whose scopes it doesn't list, so the request matches what the server publishes.
  */
-export async function serverScopes(url: string): Promise<string[]> {
+async function serverScopes(url: string): Promise<string[]> {
   const u = new URL(url);
   const path = u.pathname.replace(/\/$/, '');
   for (const at of [...(path && path !== '/' ? [`${u.origin}/.well-known/oauth-protected-resource${path}`] : []), `${u.origin}/.well-known/oauth-protected-resource`]) {
@@ -352,7 +352,7 @@ export function connectionResolver(db: Db) {
  * SQL statement asked for (CREATE CONNECTION) is done as whoever asked, so the tools are theirs and every check is
  * theirs too. In an enforced tenant this needs the worker's database user to be an ADMIN there (it acts for someone).
  */
-export function actingAs(db: Db, tenant: string, principal: string | null): Db {
+function actingAs(db: Db, tenant: string, principal: string | null): Db {
   if (!db.transaction) throw new Error('this database connection cannot act for someone else');
   return { ...db, query: (sql, params) => db.transaction!(async (q) => {
     await q(`SELECT set_config('agentsql.tenant_id', $1, true), set_config('agentsql.principal', $2, true)`, [tenant, principal ?? '']);

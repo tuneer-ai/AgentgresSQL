@@ -23,7 +23,7 @@ const CATEGORIES = ['All', 'Google Workspace', 'Microsoft 365', 'Google Cloud', 
   'Marketing', 'Meetings', 'Search & web', 'Knowledge'];
 
 /** The site whose icon a connection shows: the catalog's, or a custom server's own domain (mcp.example.com → example.com). */
-export const iconSite = (e: { site?: string; url?: string }) => {
+const iconSite = (e: { site?: string; url?: string }) => {
   if (e.site) return e.site;
   try {
     const h = new URL(e.url ?? '').hostname;
@@ -36,7 +36,7 @@ const iconUrl = (site: string) => `https://www.google.com/s2/favicons?domain=${e
 const failed = new Set<string>();
 
 /** The service's own icon when the browser can load it; otherwise a monogram on its color. */
-export function ConnectorTile({ title, color, site, size = 44 }: { title: string; color?: string; site?: string; size?: number }) {
+function ConnectorTile({ title, color, site, size = 44 }: { title: string; color?: string; site?: string; size?: number }) {
   const [broken, setBroken] = useState(!site || failed.has(site));
   const [loaded, setLoaded] = useState(false);
   if (site && !broken) return <span className={`conn-tile icon ${loaded ? 'loaded' : ''}`} style={{ width: size, height: size }}>

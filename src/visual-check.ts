@@ -3,7 +3,7 @@
 import { isVisualLang, mergeSrc, parseVisual, repairMermaid, srcOf, type VisualLang } from './visual-spec.js';
 import { errorMessage } from './errors.js';
 
-export interface VisualBlock { lang: VisualLang; code: string; index: number; line: number }
+interface VisualBlock { lang: VisualLang; code: string; index: number; line: number }
 
 export function visualBlocks(text: string): VisualBlock[] {
   const out: VisualBlock[] = [];

@@ -11,12 +11,12 @@ import type { ModelProvider, RunContext, ToolDef } from './types.js';
 import type { ToolAdapter } from './tools.js';
 import { errorMessage } from './errors.js';
 
-export interface ReuseWorkerOptions {
+interface ReuseWorkerOptions {
   db: Db; id: string; model: ModelProvider | ((ctx: RunContext) => ModelProvider); code: ToolAdapter; leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
 
-export type ReuseOutcome = 'made' | 'nothing' | 'failed';
+type ReuseOutcome = 'made' | 'nothing' | 'failed';
 
 /** What the reviewer is shown. */
 export function reuseInput(job: any): string {

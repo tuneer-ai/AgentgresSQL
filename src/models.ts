@@ -5,7 +5,7 @@ import { errorMessage } from './errors.js';
 
 export const FINAL_TOOL = 'final_answer';
 /** Streams tool input as it is written (see AnthropicModel streamBetas). */
-export const STREAM_BETA = 'fine-grained-tool-streaming-2025-05-14';
+const STREAM_BETA = 'fine-grained-tool-streaming-2025-05-14';
 const REASONING_KINDS = new Set(['note', 'plan', 'check', 'compaction', 'message']);
 
 /** What a scripted model sees: a compact view of the run so far. */
@@ -84,7 +84,7 @@ function policyMessage(s: StepRow): string | null {
   return null;
 }
 
-export function scriptContext(ctx: RunContext): ScriptContext {
+function scriptContext(ctx: RunContext): ScriptContext {
   const steps = ctx.steps.map((s) => ({
     tool: s.tool_name, kind: s.kind, args: s.args, status: s.status, result: s.result, error: s.error, message: policyMessage(s), thought: s.thought,
   }));
@@ -297,7 +297,7 @@ function stepText(s: StepRow, shown?: boolean) {
  * agent, anything long) are shown as "…" for this run to fill in: they named files and results of that run,
  * which aren't here. Short values for reading tools (a search query, a URL) stay, as hints.
  */
-export interface PlanView { has(tool: string): boolean; writes(tool: string): boolean }
+interface PlanView { has(tool: string): boolean; writes(tool: string): boolean }
 export function planView(ctx: RunContext): PlanView {
   const names = new Set(toolSchemas(ctx).map((t) => t.name));
   const writes = new Set(ctx.tools.filter((t) => t.side_effect !== 'read' || t.kind === 'agent').map((t) => t.name));
@@ -305,7 +305,7 @@ export function planView(ctx: RunContext): PlanView {
 }
 
 /** Said with every remembered plan: it carries the approach, not that run's files, agents or results. */
-export const REMEMBERED_NOTE = 'The remembered plan is from an earlier run: its files, agents and results are not here. Make what you need in this run '
+const REMEMBERED_NOTE = 'The remembered plan is from an earlier run: its files, agents and results are not here. Make what you need in this run '
   + '(write a file before you edit it) and fill in each "…" for this task.';
 
 /** One remembered argument: where its value came from (the request, an earlier result, or a literal). */
@@ -382,7 +382,7 @@ export function graphChecklist(graph: any, view?: PlanView): string {
  * by the compaction summary; the agent's plan and any remembered plan are pinned in the first message.
  */
 /** Add text to the last user message (or a new one), as Messages-API content. */
-export function appendUserText(msgs: any[], text: string) {
+function appendUserText(msgs: any[], text: string) {
   const last = msgs[msgs.length - 1];
   if (last?.role === 'user') last.content.push({ type: 'text', text });
   else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
@@ -653,7 +653,7 @@ function toTurn(uses: { name: string; input: any }[], text: string | undefined, 
 }
 
 /** Said to the model on its last allowed turn. */
-export const LAST_TURN_NOTE = 'You have reached the step limit for this task. Answer now with final_answer, using what you have; say what is unfinished or failed.';
+const LAST_TURN_NOTE = 'You have reached the step limit for this task. Answer now with final_answer, using what you have; say what is unfinished or failed.';
 
 /** Said once a run is near its turn limit, so it wraps up while it can still do so properly (until now it learned
  *  of the limit on its last turn, mid-research). Not on runs with a large allowance left. */

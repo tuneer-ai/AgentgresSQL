@@ -8,7 +8,7 @@ import type { Db } from './db.js';
 import type { ModelProvider, RunContext } from './types.js';
 import { errorMessage } from './errors.js';
 
-export interface EntityWorkerOptions {
+interface EntityWorkerOptions {
   db: Db; id: string; model: ModelProvider | ((ctx: RunContext) => ModelProvider); leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }

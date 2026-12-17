@@ -14,7 +14,7 @@ import { errorMessage } from './errors.js';
 
 export type ExtractionOutcome = 'done' | 'rejected' | 'failed';
 
-export interface MemoryWorkerOptions {
+interface MemoryWorkerOptions {
   db: Db;
   id: string;
   model: ModelProvider | ((ctx: RunContext) => ModelProvider);
