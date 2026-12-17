@@ -27,10 +27,10 @@ import { bundleToSql, usesNativeSql } from './sql-export.js';
 import { askApp, callAppTool, callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
-import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
+import { ConnectionWorker, disconnect, finishConnect, refreshConnection, startConnect } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
 import { errorMessage } from './errors.js';
-import { HttpError, readJsonBody, sameToken } from './http.js';
+import { HttpError, byteRange, readJsonBody, sameToken } from './http.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -523,9 +523,9 @@ export const ACTIONS: Record<string, Handler> = {
     } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
   },
   refresh_connection: async (a, c) => {
-    const row = (await rows(c, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [req(a, 'name')]))[0];
-    if (!row) throw new HttpError(404, 'no such connection');
-    try { return { tools: await syncTools(c.client, row) }; } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
+    const tools = await refreshConnection(c.client, req(a, 'name')).catch((e) => { throw new HttpError(400, errorMessage(e)); });
+    if (tools === undefined) throw new HttpError(404, 'no such connection');
+    return { tools };
   },
   disconnect: async (a, c) => { await disconnect(c.client, req(a, 'name')); return { ok: true }; },
   // which agents may use a connection: a list, or null for every agent
@@ -758,14 +758,8 @@ async function serveFile(c: Ctx, url: URL, rq: http.IncomingMessage, res: http.S
   const head = { 'content-type': inlineType ?? 'application/octet-stream', 'accept-ranges': 'bytes', 'cache-control': 'no-store',
     'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox; default-src \'none\'',
     'content-disposition': `${inlineType ? 'inline' : 'attachment'}; filename="${path.basename(fp).replace(/[^A-Za-z0-9_.-]/g, '_')}"` };
-  const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));
-  let range: { start: number; end: number } | undefined;
-  if (m && (m[1] || m[2])) {
-    const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
-    const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-    if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
-    range = { start, end };
-  }
+  const range = byteRange(rq.headers.range, size);
+  if (range === 'unsatisfiable') { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
   const status = range ? 206 : 200;
   const len = range ? range.end - range.start + 1 : size;
   const extra = range ? { 'content-range': `bytes ${range.start}-${range.end}/${size}` } : {};
@@ -869,13 +863,11 @@ export function createStudio(o: StudioOptions): http.Server {
         'cache-control': file.endsWith('index.html') || rel.startsWith('appkit') ? 'no-cache' : 'public, max-age=31536000, immutable' };   // the kit's names aren't hashed
       // byte ranges: Safari won't play a video without them
       const size = fs.statSync(file).size;
-      const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));
-      if (m && (m[1] || m[2])) {
-        const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
-        const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-        if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
-        res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
-        fs.createReadStream(file, { start, end }).pipe(res);
+      const range = byteRange(rq.headers.range, size);
+      if (range === 'unsatisfiable') { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
+      if (range) {
+        res.writeHead(206, { ...head, 'content-range': `bytes ${range.start}-${range.end}/${size}`, 'content-length': range.end - range.start + 1 });
+        fs.createReadStream(file, range).pipe(res);
         return;
       }
       res.writeHead(200, { ...head, 'content-length': size });
