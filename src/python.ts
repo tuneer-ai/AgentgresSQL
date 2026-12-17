@@ -24,7 +24,7 @@ import { FILEKIT_PY } from './filekit.js';
 /** A file passed in or out: text, or {base64} for a binary file (a PDF, an image, a workbook). */
 export type SandboxFile = string | { base64: string };
 /** files: with files passed in, those the code created or changed, and ones too large to bring back. */
-export interface PythonResult { value: unknown; logs: string[]; files?: { changed: Record<string, SandboxFile>; skipped: string[] } }
+interface PythonResult { value: unknown; logs: string[]; files?: { changed: Record<string, SandboxFile>; skipped: string[] } }
 export class PythonError extends Error {
   constructor(message: string, readonly kind: 'timeout' | 'code_error' | 'sandbox_error') { super(message); }
 }
