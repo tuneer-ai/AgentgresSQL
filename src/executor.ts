@@ -13,6 +13,7 @@ import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToo
 import { EntityToolAdapter } from './apps.js';
 import { answerTextOf, checkVisuals } from './visual-check.js';
 import { applyEdits, buildApp } from './app-build.js';
+import { errorMessage } from './errors.js';
 
 export interface ExecutorOptions {
   db: Db;
@@ -138,7 +139,7 @@ export const BUILD_TOOL_TOOL: ToolDef = {
 };
 
 /** build_tool as this tenant sees it: with the packages its tools may use. */
-export function buildToolFor(allowed: string[]): ToolDef {
+function buildToolFor(allowed: string[]): ToolDef {
   const note = allowed.includes('*') ? ' Any Python package can be used in the sandbox: one of Pyodide\'s, or a pure-Python one from PyPI.'
     : allowed.length ? ` Python packages approved for the sandbox: ${allowed.join(', ')}.` : ' No Python packages are approved for the sandbox yet.';
   return { ...BUILD_TOOL_TOOL, description: BUILD_TOOL_TOOL.description + note };
@@ -150,7 +151,7 @@ export function buildToolFor(allowed: string[]): ToolDef {
  * ({"call": {"tool", "args"}}); the first turn calls it, the next answers with how it went. The call goes
  * through the gate like any other, with the caller's rights.
  */
-export function directTurn(ctx: RunContext): ModelTurn {
+function directTurn(ctx: RunContext): ModelTurn {
   const usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
   const call = (ctx.run.input as any)?.call;
   if (!call || typeof call.tool !== 'string') return { usage, final: { ok: false, error: 'invalid_input', message: 'a direct run needs input {"call": {"tool", "args"}}' } };
@@ -658,7 +659,7 @@ export class Executor {
       const r = (await this.db.query('SELECT agentsql.exec_build_tool($1, $2, $3) AS r', [ctx.run.run_id, this.id, JSON.stringify(args)])).rows[0].r;
       return { ok: true, result: { ...r, note: `Built, registered in the tools catalog and posted to the feed, where other runs and agents find it. Call ${r.name} from your next turn; test it by calling it once.` } };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
@@ -672,7 +673,7 @@ export class Executor {
         : `Created, registered in the agents catalog and posted to the feed. Call ${r.name} with {task} from your next turn; other runs and agents find it in the feed.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
@@ -693,7 +694,7 @@ export class Executor {
         : `Defined. Call ${r.name} from your next turn.`;
       return { ok: true, result: { ...r, note } };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } } as ToolResult;
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } } as ToolResult;
     }
   }
 
@@ -702,7 +703,7 @@ export class Executor {
     try {
       return { ok: true, result: (await this.db.query('SELECT agentsql.exec_read_app($1, $2, $3) AS r', [ctx.run.run_id, this.id, String(args.name ?? '')])).rows[0].r };
     } catch (e: any) {
-      return { ok: false, error: { class: 'bad_args', message: String(e.message ?? e).replace(/^error: /, '') } };
+      return { ok: false, error: { class: 'bad_args', message: errorMessage(e).replace(/^error: /, '') } };
     }
   }
 
@@ -862,7 +863,7 @@ export class Executor {
       await this.loopRun(run.run_id);
     } catch (e) {
       if (e instanceof ExecutorCrash) { this.emit('crash', run.run_id); return; }
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = errorMessage(e);
       this.emit('error', run.run_id, { message: msg });
       if (msg.includes('AS500')) return;   // lease lost: another executor owns the run now
       await this.db.query('SELECT agentsql.exec_finish($1, $2, $3, $4)', [run.run_id, this.id, 'failed', `executor error: ${msg}`]).catch(() => {});
@@ -1026,7 +1027,7 @@ export class Executor {
    * so any executor picks it up later. Past modelErrorLimit errors in a row the run fails.
    */
   private async deferAfterModelError(ctx: RunContext, e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = errorMessage(e);
     const runId = ctx.run.run_id;
     const prior = Number((ctx.run as any).model_errors ?? 0);
     const limit = this.opts.modelErrorLimit ?? 6;
@@ -1547,7 +1548,7 @@ export class Executor {
       } catch (e: any) {
         // the agent can't be started (deleted, or not allowed): that call fails, not the whole run
         if (!/^AS[1-4]\d\d:/.test(String(e?.message ?? ''))) throw e;
-        await this.record(s, { ok: false, error: { class: 'subagent_failed', message: String(e.message ?? e), retryable: false } }, Date.now() - t0);
+        await this.record(s, { ok: false, error: { class: 'subagent_failed', message: errorMessage(e), retryable: false } }, Date.now() - t0);
         return 'done';
       }
       this.emit('subagent', run.run_id, { agent: tool.target.agent });
@@ -1677,7 +1678,7 @@ export class Executor {
       } catch (e) {
         if (e instanceof ExecutorCrash) throw e;
         // an adapter that throws (a crashed sandbox host, an SDK bug) fails the step, not the run
-        last = { ok: false, error: { class: 'adapter_error', message: e instanceof Error ? e.message : String(e), retryable: true } };
+        last = { ok: false, error: { class: 'adapter_error', message: errorMessage(e), retryable: true } };
       }
       if (last.ok || !last.error?.retryable || attempt === max) break;
       if (tool.side_effect === 'write' && tool.idempotency === 'none') break;   // never blindly retry unsafe writes
@@ -1699,11 +1700,12 @@ export function listOf(v: unknown): unknown[] | undefined {
 
 /** A map_agent result small enough for the model: each item's output is cut to an equal share of the space. Every
  *  item's full answer stays in its sub-agent run. */
-export function fitMapResult(r: any, maxBytes = 32768): any {
+export function fitMapResult(result: unknown, maxBytes = 32768): unknown {
+  const r = result as { results?: unknown } | null;
   if (Buffer.byteLength(JSON.stringify(r)) <= maxBytes || !Array.isArray(r?.results) || !r.results.length) return r;
   const share = Math.max(400, Math.floor((maxBytes - 1000) / r.results.length) - 200);
   return { ...r, shortened: true, note: 'Outputs were shortened to fit; each item\'s full answer is in its sub-agent run.',
-    results: r.results.map((x: any) => ('output' in x ? { ...x, output: limitResult(x.output, share) } : x)) };
+    results: r.results.map((x) => (x && typeof x === 'object' && 'output' in x ? { ...x, output: limitResult(x.output, share) } : x)) };
 }
 
 /** The same call (tool and arguments) more than once in one turn is made once: some models repeat a call in
@@ -1730,7 +1732,7 @@ export function isSchemaEcho(args: unknown): boolean {
   const texts = Object.values(args as Record<string, unknown>).filter((v) => typeof v === 'string') as string[];
   return texts.length > 0 && texts.every((v) => PLACEHOLDER.test(v));
 }
-export const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
+const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
   + 'If you have what you need, give your answer with final_answer now. Otherwise make the one next call you need, with real values.';
 
 /** A skill's plan template (metadata.plan in its frontmatter): a list of steps, each a string or
@@ -1745,13 +1747,13 @@ export function parseTemplate(tpl: unknown): TodoItem[] {
 
 /** An optional argument filled with "null", "None", "undefined" or nothing means "not given" (models fill every
  *  parameter they see); refusing the call over it only cost a turn. Required ones are left for the gate. */
-export function dropEmptyOptional(args: unknown, tool?: { params_schema?: any }): any {
+export function dropEmptyOptional<T>(args: T, tool?: { params_schema?: { properties?: object; required?: string[] } }): T {
   if (!args || typeof args !== 'object' || Array.isArray(args) || !tool?.params_schema?.properties) return args;
-  const required: string[] = tool.params_schema.required ?? [];
+  const required = tool.params_schema.required ?? [];
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
     if (!required.includes(k) && (v === null || (typeof v === 'string' && /^\s*(null|none|undefined|nil)?\s*$/i.test(v)))) continue;
     out[k] = v;
   }
-  return out;
+  return out as T;
 }

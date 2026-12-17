@@ -23,8 +23,9 @@ import { connectorById, type Connector } from './connectors.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
 import { MCP_CLIENT_CAPABILITIES, syncAppViews, toolUi, type ToolUi } from './mcp-apps.js';
 import { OAUTH_APPS, appCredentials, authorizeUrl, exchangeCode, freshTokens, pkce, setupMessage, type AppTokens, type OAuthApp } from './oauth-apps.js';
+import { errorMessage } from './errors.js';
 
-export interface ConnectionRow {
+interface ConnectionRow {
   tenant_id: string; name: string; connector: string | null; title: string; url: string;
   transport: 'auto' | 'http' | 'sse'; auth: 'none' | 'token' | 'oauth'; header: string | null; secret: string | null;
   oauth_state: string | null; status: 'pending' | 'connected' | 'error'; error: string | null; tools: string[]; agents: string[] | null;
@@ -49,7 +50,7 @@ export function connectionToolName(conn: string, tool: string): string {
 }
 
 /** An OAuth client whose registration and tokens live, encrypted, in the connection's row. */
-export class StoredOAuth {
+class StoredOAuth {
   authorizeUrl?: URL;
   constructor(private st: OAuthSecret, private save: (st: OAuthSecret) => Promise<void>, private stateValue?: string) {}
   get redirectUrl() { return this.st.redirect; }
@@ -74,7 +75,7 @@ export class StoredOAuth {
 }
 
 /** Open an MCP client for a connection. `oauth` is the provider to use (signing in, or tokens to refresh). */
-export async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 'auth' | 'header' | 'name'>, creds: { token?: string; oauth?: StoredOAuth }) {
+async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 'auth' | 'header' | 'name'>, creds: { token?: string; oauth?: StoredOAuth }) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const headers: Record<string, string> = {};
   if (creds.token) {   // an API token, or the access token of an app sign-in
@@ -97,7 +98,7 @@ export async function openClient(row: Pick<ConnectionRow, 'url' | 'transport' | 
     return c;
   } catch (e: any) {
     // an older server speaks only SSE: try that once (not for sign-in problems)
-    if (row.transport === 'auto' && !/unauthorized|401|403|sign in/i.test(String(e?.message ?? e)) && !creds.oauth?.authorizeUrl) return viaSse();
+    if (row.transport === 'auto' && !/unauthorized|401|403|sign in/i.test(errorMessage(e)) && !creds.oauth?.authorizeUrl) return viaSse();
     throw e;
   }
 }
@@ -122,7 +123,7 @@ function appFor(row: Pick<ConnectionRow, 'connector' | 'title'>, st?: OAuthSecre
  * The credentials for a saved connection: a token; an OAuth provider over its tokens (which it refreshes and saves);
  * or, for an app sign-in, a current access token (renewed here, and saved, when it's about to expire).
  */
-export async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ token?: string; oauth?: StoredOAuth }> {
+async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ token?: string; oauth?: StoredOAuth }> {
   if (row.auth === 'token') return { token: decryptSecret<TokenSecret>(row.secret)?.token };
   if (row.auth === 'oauth') {
     const st = decryptSecret<OAuthSecret>(row.secret);
@@ -139,7 +140,7 @@ export async function credentialsFor(db: Db, row: ConnectionRow): Promise<{ toke
   return {};
 }
 
-export interface ConnectInput {
+interface ConnectInput {
   connector?: string; name?: string; title?: string; url?: string; transport?: 'auto' | 'http' | 'sse';
   auth?: 'none' | 'token' | 'oauth'; token?: string; header?: string; agents?: string[] | null;
 }
@@ -148,7 +149,7 @@ export interface ConnectInput {
  * The scopes an MCP server asks for, from its protected-resource metadata (RFC 9728): for a catalog service that signs
  * in with your own client but whose scopes it doesn't list, so the request matches what the server publishes.
  */
-export async function serverScopes(url: string): Promise<string[]> {
+async function serverScopes(url: string): Promise<string[]> {
   const u = new URL(url);
   const path = u.pathname.replace(/\/$/, '');
   for (const at of [...(path && path !== '/' ? [`${u.origin}/.well-known/oauth-protected-resource${path}`] : []), `${u.origin}/.well-known/oauth-protected-resource`]) {
@@ -200,7 +201,7 @@ export async function startConnect(client: AgentSQL, input: ConnectInput, redire
   if (a) {
     if (!a.creds) { const msg = setupMessage(a.app, title); await fail(db, tenant, name, msg); throw new Error(msg); }
     let scopes = cat?.scopes;
-    if (!scopes) try { scopes = await serverScopes(url); } catch (e) { await fail(db, tenant, name, e); throw e; }
+    if (!scopes) scopes = await failsTheConnection(db, tenant, name, () => serverScopes(url));
     const { verifier, challenge } = pkce();
     await saveSecret(db, tenant, name, { redirect, verifier, app: a.app.id } satisfies OAuthSecret);
     return { name, status: 'pending', authorize_url: authorizeUrl(a.app, a.creds, { redirect, scopes, state: state!, challenge }) };
@@ -238,35 +239,30 @@ export async function finishConnect(anyDb: Db, q: { code?: string | null; state?
     await fail(db, row.tenant_id, row.name, msg);
     throw new Error(msg);
   }
+  const code = q.code, state = q.state;
   const st = decryptSecret<OAuthSecret>(row.secret)!;
   const a = appFor(row, st);
-  if (a) {
-    try {
+  await failsTheConnection(db, row.tenant_id, row.name, async () => {
+    if (a) {
       if (!a.creds) throw new Error(setupMessage(a.app, row.title));
       if (!st.verifier) throw new Error('sign-in was not started here: connect again');
-      const tokens = await exchangeCode(a.app, a.creds, { code: q.code, verifier: st.verifier, redirect: st.redirect });
+      const tokens = await exchangeCode(a.app, a.creds, { code, verifier: st.verifier, redirect: st.redirect });
       await saveSecret(db, row.tenant_id, row.name, { redirect: st.redirect, app: st.app, tokens } satisfies OAuthSecret);
-    } catch (e) {
-      await fail(db, row.tenant_id, row.name, e);
-      throw e;
+      return;
     }
-    return { name: row.name, title: row.title, tools: await syncTools(client, (await loadRow(db, row.tenant_id, row.name))!) };
-  }
-  const provider = new StoredOAuth(st, (s) => saveSecret(db, row.tenant_id, row.name, s), q.state);
-  const { auth: runAuth } = await import('@modelcontextprotocol/sdk/client/auth.js');
-  try {
-    const r = await runAuth(provider as any, { serverUrl: row.url, authorizationCode: q.code });
-    if (r !== 'AUTHORIZED') throw new Error('sign-in did not finish');
-  } catch (e) {
-    await fail(db, row.tenant_id, row.name, e);
-    throw e;
-  }
+    const provider = new StoredOAuth(st, (s) => saveSecret(db, row.tenant_id, row.name, s), state);
+    const { auth: runAuth } = await import('@modelcontextprotocol/sdk/client/auth.js');
+    if (await runAuth(provider as any, { serverUrl: row.url, authorizationCode: code }) !== 'AUTHORIZED') throw new Error('sign-in did not finish');
+  });
   return { name: row.name, title: row.title, tools: await syncTools(client, (await loadRow(db, row.tenant_id, row.name))!) };
 }
 
-const errText = (e: unknown) => String((e as any)?.message ?? e).replace(/^Error: /, '').slice(0, 400);
+const errText = (e: unknown) => errorMessage(e).replace(/^Error: /, '').slice(0, 400);
 async function fail(db: Db, tenant: string, name: string, e: unknown) {
   await db.query(`UPDATE agentsql.connections SET status = 'error', error = $3, request = NULL, sign_in = NULL, updated_at = now() WHERE tenant_id = $1 AND name = $2`, [tenant, name, errText(e)]);
+}
+async function failsTheConnection<T>(db: Db, tenant: string, name: string, work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch (e) { await fail(db, tenant, name, e); throw e; }
 }
 
 /**
@@ -316,10 +312,20 @@ export async function syncTools(client: AgentSQL, row: ConnectionRow): Promise<n
   }
 }
 
+function ownRow(db: Db, name: string): Promise<ConnectionRow | undefined> {
+  return one(db, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [name]);
+}
+
+/** List a connection's tools again, after the service added or removed some; undefined when there is no such connection. */
+export async function refreshConnection(client: AgentSQL, name: string): Promise<number | undefined> {
+  const row = await ownRow(client.db, name);
+  return row && syncTools(client, row);
+}
+
 /** Disconnect: its tools stop being offered and its credentials are deleted. */
 export async function disconnect(client: AgentSQL, name: string) {
   const db = client.db;
-  const row: ConnectionRow | undefined = await one(db, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [name]);
+  const row = await ownRow(db, name);
   if (!row) throw new Error(`no connection ${name}`);
   if (row.tools?.length) await db.query(`UPDATE agentsql.tools SET is_current = false WHERE tenant_id = $1 AND name = ANY ($2) AND kind = 'mcp'`, [row.tenant_id, row.tools]);
   await db.query(`DELETE FROM agentsql.connections WHERE tenant_id = $1 AND name = $2`, [row.tenant_id, name]);
@@ -331,8 +337,7 @@ export async function disconnect(client: AgentSQL, name: string) {
  */
 export function connectionResolver(db: Db) {
   return async (tenant: string, name: string): Promise<{ key: string; open: () => Promise<any> } | undefined> => {
-    const row: (ConnectionRow & { updated_at: string }) | undefined = await one(db,
-      `SELECT * FROM agentsql.connections WHERE tenant_id = $1 AND name = $2`, [tenant, name]);
+    const row = await loadRow(db, tenant, name) as (ConnectionRow & { updated_at: string }) | undefined;
     if (!row) return undefined;
     if (row.status !== 'connected') throw new Error(`${row.title} is not connected${row.error ? ` (${row.error})` : ''}: connect it again on the Connections page`);
     // an app sign-in's access token goes in a header for the life of the client: once it's about to expire, a new
@@ -351,7 +356,7 @@ export function connectionResolver(db: Db) {
  * SQL statement asked for (CREATE CONNECTION) is done as whoever asked, so the tools are theirs and every check is
  * theirs too. In an enforced tenant this needs the worker's database user to be an ADMIN there (it acts for someone).
  */
-export function actingAs(db: Db, tenant: string, principal: string | null): Db {
+function actingAs(db: Db, tenant: string, principal: string | null): Db {
   if (!db.transaction) throw new Error('this database connection cannot act for someone else');
   return { ...db, query: (sql, params) => db.transaction!(async (q) => {
     await q(`SELECT set_config('agentsql.tenant_id', $1, true), set_config('agentsql.principal', $2, true)`, [tenant, principal ?? '']);

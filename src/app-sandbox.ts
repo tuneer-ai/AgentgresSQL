@@ -2,7 +2,7 @@
 // and can't reach Igloo's cookies, storage or API. The CSP below decides what else they may load or contact:
 // nothing, unless a vendor's resource declares domains (MCP Apps _meta.ui.csp). No browser code here, so tests run it.
 
-export interface AppCsp { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] }
+interface AppCsp { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] }
 
 /** Only plain https origins (or a wildcard subdomain of one): anything else in a declared list is dropped. */
 const origins = (list: unknown): string[] => (Array.isArray(list) ? list : [])

@@ -1,15 +1,15 @@
 import { readDocx, readPptx, readXlsx, type DocBlock, type Slide } from '../office';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Braces, ChevronDown, ChevronRight, FileArchive, FileCode2, FileText, Globe, Image as ImageIcon, Table2, Workflow } from 'lucide-react';
 import { CodeBlock, Markdown, langOfPath } from '../rich';
-import { renderMermaid, topDown } from '../visual/mermaid';
+import { useMermaidSvg } from '../visual/mermaid';
 import { DiagramView } from '../visual/Diagram';
-import { repairMermaid, toWhiteboard } from '@lib/visual-spec';
+import { toWhiteboard } from '@lib/visual-spec';
 
 const WhiteboardView = lazy(() => import('../visual/Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
 /** What a file is, from its name (and, for images saved as text, its content). */
-export type FileKind = 'markdown' | 'html' | 'svg' | 'csv' | 'tsv' | 'json' | 'jsonl' | 'mermaid' | 'whiteboard' | 'image' | 'pdf' | 'binary' | 'code' | 'text';
+type FileKind = 'markdown' | 'html' | 'svg' | 'csv' | 'tsv' | 'json' | 'jsonl' | 'mermaid' | 'whiteboard' | 'image' | 'pdf' | 'binary' | 'code' | 'text';
 const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico'];
 
 export function fileKind(path: string, content = '', encoding?: string): FileKind {
@@ -38,7 +38,7 @@ export function FileIcon({ kind, size = 18 }: { kind: FileKind; size?: number })
   return <I size={size} />;
 }
 
-export const MIME: Record<FileKind, string> = { markdown: 'text/markdown', html: 'text/html', svg: 'image/svg+xml', csv: 'text/csv', tsv: 'text/tab-separated-values',
+const MIME: Record<FileKind, string> = { markdown: 'text/markdown', html: 'text/html', svg: 'image/svg+xml', csv: 'text/csv', tsv: 'text/tab-separated-values',
   json: 'application/json', jsonl: 'application/x-ndjson', mermaid: 'text/plain', whiteboard: 'application/json', image: 'application/octet-stream', pdf: 'application/pdf',
   binary: 'application/octet-stream', code: 'text/plain', text: 'text/plain' };
 
@@ -275,15 +275,7 @@ function BoardPreview({ content, path }: { content: string; path: string }) {
 }
 
 function MermaidPreview({ code, path }: { code: string; path: string }) {
-  const [svg, setSvg] = useState('');
-  const [err, setErr] = useState('');
-  const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-  useEffect(() => {
-    let live = true;
-    setErr('');
-    renderMermaid(topDown(repairMermaid(code)), theme).then((s) => { if (live) setSvg(s); }).catch((e: unknown) => { if (live) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
-    return () => { live = false; };
-  }, [code, theme]);
+  const { svg, err } = useMermaidSvg(code, document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
   if (err) return <><Note>The diagram couldn't be drawn: {err}</Note><Source path={path} content={code} /></>;
   return svg ? <DiagramView svg={svg} maxHeight={null} /> : <span className="muted small">Drawing the diagram…</span>;
 }
