@@ -4,7 +4,7 @@
  * signed-in principal with no model (each is a run that passes the gate). Everything in a spec is shown as
  * text: no markup, no links, no scripts.
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Radio, RefreshCw } from 'lucide-react';
 import { api, auth } from './api';
 import { Badge, Btn, ErrorBox, Spinner, useToast } from './ui';
@@ -194,7 +194,7 @@ function Ask({ a, fields, ctx, onSubmit, onCancel }: { a: Call; fields: any[]; c
 }
 
 /** A status stepper: the steps in order, those before the value done, the value current. */
-export function Steps({ steps, value }: { steps: unknown[]; value: unknown }) {
+function Steps({ steps, value }: { steps: unknown[]; value: unknown }) {
   const at = steps.findIndex((x) => cell(x) === cell(value));
   return <div className={`sf-steps ${at < 0 ? 'off' : ''}`}>{steps.map((x, i) =>
     <div key={i} className={`sf-step ${at >= 0 && i < at ? 'done' : i === at ? 'now' : ''}`}><span className="dot" /><span className="small">{label(cell(x))}</span></div>)}
