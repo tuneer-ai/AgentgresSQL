@@ -10,11 +10,9 @@ metadata:
       check: you have 3 to 6 good sources
     - task: Read the sources (in one turn), noting each one's URL, date and the figures you will use
       output: work/sources.md
-    - task: Write the report in the format asked (Markdown, or a PDF with filekit)
-      output: outputs/report.md
+    - task: Write the whole report in one call, in the format asked (Markdown, or a PDF with filekit), under outputs/ and named for its subject
       inputs: [work/sources.md]
-    - task: Review it once - check every claim against the notes and fix what doesn't match
-      inputs: [outputs/report.md, work/sources.md]
+      check: every claim has a source, and numbers and dates match the notes
     - task: Answer with the short answer, how sure you are, and the report's path
       output: answer
 ---
@@ -41,7 +39,7 @@ metadata:
    ## Sources
    1. <Title>, <publisher>, <date>. <URL>
    ```
-6. **Review it once:** every claim has a source, numbers and dates match the notes, nothing comes from memory alone. Fix in place with `edit_file`.
+6. **Check it once, without reading it back** (you wrote it): every claim has a source, numbers and dates match the notes, nothing comes from memory alone. Fix what doesn't with `edit_file`, all the fixes in the same turn.
 7. **Answer** with the short answer, how sure you are, the report's path, and next steps.
 
 **If something blocks you:** if `web_fetch` is blocked by a rule or a site's bot protection, say which and use another source. If `web_search` fails with "connection refused", search isn't running here: say so, and work from URLs the user gives you or sources you know.

@@ -1,18 +1,13 @@
 ---
 name: write-document
-description: How to write a document (memo, plan, brief, guide, report) in the workspace - outline first, then draft section by section, then check it. Use when asked for a document to keep as a file. Not for a result that fits in the chat (a summary, a list, interview questions, an email), which is written straight into the answer.
+description: How to write a document (memo, plan, brief, guide, report) in the workspace - plan it, write it whole in one call, check it once, deliver it. Use when asked for a document to keep as a file. Not for a result that fits in the chat (a summary, a list, interview questions, an email), which is written straight into the answer.
 license: Apache-2.0
 metadata:
   owner: atlas
-  # the steps a run follows when it loads this skill (each with the file it produces); file names adjust to the task
+  # the steps a run follows when it loads this skill; a document is written whole, so most take one turn
   plan:
-    - task: Outline the document (title, summary, headings that make a point)
-      output: document.md
-    - task: Draft each section in place
-      inputs: [document.md]
-      check: no placeholder is left
-    - task: Review it once - edit for the reader and check facts, names and length
-      inputs: [document.md]
+    - task: Write the whole document in one write_file call, under outputs/ and named for its subject
+      check: the document is under outputs/, named for its subject, with no placeholder left
     - task: Deliver the format asked (Markdown, or a PDF or Word file made from it in run_python)
       check: the file in the format asked is in the workspace
     - task: Answer with a two-sentence summary and the file's path
@@ -21,8 +16,10 @@ metadata:
 
 # Write a document
 
-1. **Know the reader and the job.** Who reads it, what they need to decide or do, and roughly how long it should be. Use what the user said; ask with `ask_user` only if the answer would change the whole document.
-2. **Outline first**, as one Markdown file named for its subject (`outputs/data-catalog-design.md`), in this shape:
+Aim for three turns: write it, deliver the format asked (if not Markdown), answer.
+
+1. **Know the reader and the job.** Who reads it, what they need to decide or do, and roughly how long it should be. Use what the user said; ask with `ask_user` only if the answer would change the whole document. For anything longer than about two pages, show the outline (title and headings) with `ask_user` first.
+2. **Write it whole, in one `write_file` call**, as Markdown under `outputs/`, named for its subject (`outputs/data-catalog-design.md`). Plan it before the call, not in the file: no outline file, no placeholders to fill later, no section-by-section edits. Shape:
 
    ```markdown
    # <Title that says what the document concludes or proposes>
@@ -30,22 +27,18 @@ metadata:
    <One paragraph: what this is, the main point, and what you want the reader to do.>
 
    ## <First point, as a statement>
-   <placeholder: what this section shows>
-
-   ## <Next point, as a statement>
-   <placeholder>
+   ...
 
    ## <Next steps or the decision needed>
-   <placeholder: who does what, by when>
+   <who does what, by when>
    ```
 
-   Headings make a point ("Batch loads miss the 9am report"), not a topic ("Background"). For anything longer than about two pages, show the outline with `ask_user` and let the user change it before drafting.
-3. **Draft section by section** with `edit_file`, replacing each placeholder in that one file. Don't make copies or new versions of it (`document-2.md`) as you go. If a section needs facts you don't have, use the `research-report` skill's approach, and cite sources.
-4. **Edit for the reader.**
-   - Put the conclusion first, in each section and in the document.
-   - Plain words, short sentences, active voice. Cut filler ("it is important to note", "in order to").
-   - Use a list or table only where the reader will scan or compare.
-   - Every section earns its place; cut the ones that don't.
-5. **Review it once.** One review pass, after the draft and edit: facts and numbers are right, names are consistent, it fits the length, and the summary still matches the body. A short document: read it once with `read_file`. A long one (over about 20,000 characters, which `read_file` cuts): check it in one `run_python` call (placeholders left, headings, length, the names and numbers you care about) and fix what it finds with `edit_file`. Don't split it into chunk files, write a separate review file, or review it a second time.
-6. **Deliver the format asked for.** Markdown by default. A PDF: in `run_python`, `filekit.save_pdf('outputs/data-catalog-design.pdf', open('outputs/data-catalog-design.md').read(), title=...)` (it reads the file itself; don't paste the text). A Word document: `filekit.save_docx('outputs/data-catalog-design.docx', open('outputs/data-catalog-design.md').read(), title=...)`. A web page: `filekit.save_html(...)` the same way (`style='page'` for a designed one-pager). Slides: `filekit.save_pptx('outputs/data-catalog-design.pptx', [{'title': ..., 'bullets': [...]}, ...], title=...)`, one slide per section.
-7. **Answer** with a two-sentence summary of the document and its path, and next steps (a shorter version, slides, a PDF, a section to expand).
+   - Headings make a point ("Batch loads miss the 9am report"), not a topic ("Background").
+   - The conclusion comes first, in each section and in the document.
+   - Plain words, short sentences, active voice; no filler ("it is important to note", "in order to").
+   - A list or table only where the reader will scan or compare. Every section earns its place.
+   - Facts you don't have: use the `research-report` skill's approach first, and cite sources.
+   - Too long for one call (over about 6,000 words): write the first part, then add the rest with one `edit_file` that replaces a closing marker.
+3. **Check it once, without reading it back:** you wrote it, so you know what it says. If something needs fixing (a fact, a name, the length, a summary that no longer matches), fix it with `edit_file`, all the fixes in the same turn. Never write a copy (`document-2.md`), a review file or a second version. A long document you didn't write in this run: check it in one `run_python` call (placeholders, headings, length, the names and numbers that matter).
+4. **Deliver the format asked for.** Markdown by default (nothing more to do). A PDF: in `run_python`, `filekit.save_pdf('outputs/data-catalog-design.pdf', open('outputs/data-catalog-design.md').read(), title=...)` (it reads the file itself; don't paste the text). A Word document: `filekit.save_docx(...)` the same way. A web page: `filekit.save_html(...)` (`style='page'` for a designed one-pager). Slides: `filekit.save_pptx('outputs/data-catalog-design.pptx', [{'title': ..., 'bullets': [...]}, ...], title=...)`, one slide per section.
+5. **Answer** with a two-sentence summary of the document and its path, and next steps (a shorter version, slides, a PDF, a section to expand).
