@@ -57,7 +57,14 @@ const searcher: Script = (s) => {
 };
 
 let c: AgentSQL;
-const rec = new Recorder({ many: searcher, few: searcher, always: searcher, off: searcher, skilled: searcher, core: searcher, allcore: searcher });
+const rec = new Recorder({ many: searcher, few: searcher, always: searcher, off: searcher, skilled: searcher, core: searcher, allcore: searcher,
+  appy: searcher,
+  // searches three times for a tool nobody has, then reports each answer's note
+  lost: (s) => {
+    const done = s.steps.filter((x) => x.tool === 'search_tools');
+    if (done.length < 3) return { toolCalls: [{ name: 'search_tools', args: { query: ['teleport the warehouse', 'warp drive', 'beam me up'][done.length] } }] };
+    return { final: { answer: JSON.stringify(done.map((x: any) => x.result.note)) } };
+  } });
 let ex: Executor; let exMeaning: Executor;
 const run = async (agent: string, input: string, e = ex) => {
   rec.sent = [];
@@ -76,6 +83,8 @@ beforeAll(async () => {
   await c.createAgent({ name: 'always', model: 'scripted', instructions: 'help', tools: all.slice(0, 4), tool_search: 'always' });
   await c.createAgent({ name: 'off', model: 'scripted', instructions: 'help', tools: all, tool_search: 'off' });
   await c.createAgent({ name: 'core', model: 'scripted', instructions: 'help', tools: all, tool_search_core: ['get_customer'] });
+  await c.createAgent({ name: 'appy', model: 'scripted', instructions: 'help', tools: [], build_apps: true, tool_search: 'always' } as any);
+  await c.createAgent({ name: 'lost', model: 'scripted', instructions: 'help', tools: all.slice(0, 4), tool_search: 'always' });
   await c.createAgent({ name: 'allcore', model: 'scripted', instructions: 'help', tools: all, tool_search_core: all });
   for (let i = 0; i < 16; i++) {
     await c.createSkill({ name: i === 7 ? 'refund-policy' : `skill-${i}`, description: i === 7 ? 'How to handle refund requests and when to say no' : `Notes on topic number ${i}`,
@@ -141,6 +150,20 @@ describe('tool search', () => {
     expect(sent[0].tools).toHaveLength(TOOLS.length + 1);
     expect(sent[0].tools).not.toContain('search_tools');
     expect(sent[0].prompt).not.toMatch(/search_tools|more tools than shown/);
+  });
+
+  // app_builder searched "list the saved apps" turn after turn: built-ins weren't searched, so read_app was never found
+  it('finds the built-ins it already has, such as read_app for listing apps', async () => {
+    const { answer } = await run('appy', 'list the saved apps made with define_app');
+    expect(answer.loaded).toContain('read_app');
+  });
+
+  it('after a search that found nothing, the next one says to stop searching', async () => {
+    const { answer, run: r } = await run('lost', '');
+    expect(r.status, JSON.stringify(r.error ?? r.status_reason)).toBe('succeeded');
+    expect(answer).toEqual(['Nothing fits. Do without it, or try other words once.',
+      'Nothing fits again: you have no tool for this. Stop searching, and do without it or ask_user.',
+      'Nothing fits again: you have no tool for this. Stop searching, and do without it or ask_user.']);
   });
 
   it('with many skills lists only loaded ones; search finds a skill, and loading it unlocks its tools', async () => {
