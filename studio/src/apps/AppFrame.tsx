@@ -9,6 +9,7 @@ import { KIT_PLACEHOLDER } from '@lib/app-kit-placeholder';
 import { api } from '../api';
 import { useQuery } from '../ui';
 import { useMode } from '../visual/Chart';
+import { useEscape } from '../keys';
 
 /** What the conversation around an app does with what the app sends it. */
 export const AppHostContext = createContext<{ sendMessage?: (text: string) => void; addContext?: (app: string, text: string) => void }>({});
@@ -128,12 +129,7 @@ export function AppFrame({ name, version, input, result, fill, preview, bare, on
     addEventListener('message', on);
     return () => removeEventListener('message', on);
   }, [onPick]);
-  useEffect(() => {
-    if (mode !== 'fullscreen') return;
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMode('inline'); };
-    addEventListener('keydown', esc);
-    return () => removeEventListener('keydown', esc);
-  }, [mode]);
+  useEscape(() => setMode('inline'), mode === 'fullscreen');
 
   const slots = useSlots(frame, app.data);
   if (app.error) return <div className="viz viz-error"><div className="small">This app can't be shown: {app.error}</div></div>;

@@ -9,6 +9,7 @@ import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 import { VisualContext } from '../visual/Visual';
 import { AppFrame, AppHostContext } from '../apps/AppFrame';
 import { RunAppViews } from '../apps/AppViews';
+import { useEscape } from '../keys';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -451,7 +452,7 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
   const [view, setView] = useState<'preview' | 'source'>('preview');
   const [copied, setCopied] = useState(false);
   useEffect(() => { setView('preview'); }, [file.path]);
-  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  useEscape(onClose);
   const remote = file.stored && file.workspace ? api.fileUrl(file.workspace, file.path) : null;
   const download = () => {
     if (remote) { const a = document.createElement('a'); a.href = remote; a.download = file.path.split('/').pop() || 'file'; a.click(); return; }
@@ -524,12 +525,18 @@ function MapApprovalCard({ aps, who, onDone }: { aps: any[]; who?: string; onDon
       <span className="mono ellipsis grow">{JSON.stringify(a.request?.args ?? {})}</span>{deny.has(a.approval_id) && <Badge kind="bad">deny</Badge>}</label>)}</div>
     <p className="muted small">Untick an item to deny it while approving the others.</p>
     <div className="row mt wrap">
-      <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
-      <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+      <DecisionFields reason={reason} setReason={setReason} by={by} setBy={setBy} />
       <Btn kind="good" disabled={busy || deny.size === aps.length} onClick={() => void decide('approve')}>{deny.size ? `Approve ${aps.length - deny.size}, deny ${deny.size}` : `Approve all ${aps.length}`}</Btn>
       <Btn kind="danger" disabled={busy} onClick={() => { setDeny(new Set()); void decide('deny'); }}>Deny all</Btn>
     </div>
   </div>;
+}
+
+function DecisionFields({ reason, setReason, by, setBy }: { reason: string; setReason: (v: string) => void; by: string; setBy: (v: string) => void }) {
+  return <>
+    <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
+    <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+  </>;
 }
 
 /** The pending call shown in its service's own view (Slack's draft, an Asana task), so the approver sees what it will do.
@@ -556,8 +563,7 @@ function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () =
     {ap.tool_name && req.args && <PendingCallView tool={ap.tool_name} args={req.args} />}
     {Array.isArray(req.allowed_tools) && <p className="muted">Approving lets the agent use: {req.allowed_tools.length ? req.allowed_tools.join(', ') : 'no tools'}</p>}
     <div className="row mt wrap">
-      <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
-      <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+      <DecisionFields reason={reason} setReason={setReason} by={by} setBy={setBy} />
       <Btn kind="good" disabled={busy} onClick={() => void decide('approve')}>Approve</Btn>
       <Btn kind="danger" disabled={busy} onClick={() => void decide('deny')}>Deny</Btn>
       <Btn kind="ghost" sm onClick={() => setSql(!sql)}>SQL</Btn>

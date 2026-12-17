@@ -1,8 +1,29 @@
+import { useEffect, useState } from 'react';
+import { repairMermaid } from '@lib/visual-spec';
+import { errorMessage } from '@lib/errors';
+
 // Mermaid loads only when a diagram is drawn: it and its layout engines are large.
 let load: Promise<any> | null = null;
 let themed = '';
 let n = 0;
 let queue: Promise<unknown> = Promise.resolve();
+
+/** A diagram as a model or a person wrote it, repaired and laid out top-down, ready to draw. */
+export const drawable = (code: string): string => topDown(repairMermaid(code));
+
+/** A diagram as a model or a person wrote it, drawn top-down as SVG; or the first line of why it couldn't be. Nothing while `skip`. */
+export function useMermaidSvg(code: string, mode: 'light' | 'dark', skip = false): { svg: string; err: string } {
+  const [svg, setSvg] = useState('');
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    if (skip) return;
+    let live = true;
+    setErr('');
+    renderMermaid(drawable(code), mode).then((s) => { if (live) setSvg(s); }).catch((e: unknown) => { if (live) setErr(errorMessage(e).split('\n')[0]); });
+    return () => { live = false; };
+  }, [code, mode, skip]);
+  return { svg, err };
+}
 
 /** Labels are SVG text, not HTML, so the SVG is valid XML and works as an image. One render at a time: Mermaid's theme is global. */
 export function renderMermaid(code: string, mode: 'light' | 'dark'): Promise<string> {

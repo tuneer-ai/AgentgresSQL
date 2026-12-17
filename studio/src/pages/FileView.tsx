@@ -2,10 +2,9 @@ import { readDocx, readPptx, readXlsx, type DocBlock, type Slide } from '../offi
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Braces, ChevronDown, ChevronRight, FileArchive, FileCode2, FileText, Globe, Image as ImageIcon, Table2, Workflow } from 'lucide-react';
 import { CodeBlock, Markdown, langOfPath } from '../rich';
-import { renderMermaid, topDown } from '../visual/mermaid';
+import { useMermaidSvg } from '../visual/mermaid';
 import { DiagramView } from '../visual/Diagram';
-import { repairMermaid, toWhiteboard } from '@lib/visual-spec';
-import { errorMessage } from '@lib/errors';
+import { toWhiteboard } from '@lib/visual-spec';
 
 const WhiteboardView = lazy(() => import('../visual/Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
@@ -276,15 +275,7 @@ function BoardPreview({ content, path }: { content: string; path: string }) {
 }
 
 function MermaidPreview({ code, path }: { code: string; path: string }) {
-  const [svg, setSvg] = useState('');
-  const [err, setErr] = useState('');
-  const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-  useEffect(() => {
-    let live = true;
-    setErr('');
-    renderMermaid(topDown(repairMermaid(code)), theme).then((s) => { if (live) setSvg(s); }).catch((e: unknown) => { if (live) setErr(errorMessage(e).split('\n')[0]); });
-    return () => { live = false; };
-  }, [code, theme]);
+  const { svg, err } = useMermaidSvg(code, document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
   if (err) return <><Note>The diagram couldn't be drawn: {err}</Note><Source path={path} content={code} /></>;
   return svg ? <DiagramView svg={svg} maxHeight={null} /> : <span className="muted small">Drawing the diagram…</span>;
 }
