@@ -27,7 +27,7 @@ import { bundleToSql, usesNativeSql } from './sql-export.js';
 import { askApp, callAppTool, callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
-import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
+import { ConnectionWorker, disconnect, finishConnect, refreshConnection, startConnect } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
 import { errorMessage } from './errors.js';
 import { HttpError, readJsonBody, sameToken } from './http.js';
@@ -523,9 +523,9 @@ export const ACTIONS: Record<string, Handler> = {
     } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
   },
   refresh_connection: async (a, c) => {
-    const row = (await rows(c, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [req(a, 'name')]))[0];
-    if (!row) throw new HttpError(404, 'no such connection');
-    try { return { tools: await syncTools(c.client, row) }; } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
+    const tools = await refreshConnection(c.client, req(a, 'name')).catch((e) => { throw new HttpError(400, errorMessage(e)); });
+    if (tools === undefined) throw new HttpError(404, 'no such connection');
+    return { tools };
   },
   disconnect: async (a, c) => { await disconnect(c.client, req(a, 'name')); return { ok: true }; },
   // which agents may use a connection: a list, or null for every agent
