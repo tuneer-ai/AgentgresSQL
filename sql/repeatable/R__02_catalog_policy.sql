@@ -64,8 +64,16 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------- catalog API
+-- A secret is named by reference, env:NAME, and read from the environment where it is used: one typed into SQL would
+-- sit in the client's history and the server's logs.
+CREATE OR REPLACE FUNCTION agentsql.is_env_ref(ref text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT ref ~ '^env:[A-Za-z_][A-Za-z0-9_]*$'
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.create_model(name text, provider text, options jsonb DEFAULT '{}', secret_ref text DEFAULT NULL)
 RETURNS void LANGUAGE sql AS $$
+  SELECT agentsql.raise('AS100', 'give the model''s key as env:NAME (an environment variable where the executor runs), not the key itself: it would be kept in SQL history and logs')
+  WHERE secret_ref IS NOT NULL AND NOT agentsql.is_env_ref(secret_ref);
   INSERT INTO agentsql.models (name, provider, options, secret_ref) VALUES (name, provider, options, secret_ref)
   ON CONFLICT (tenant_id, name) DO UPDATE SET provider = EXCLUDED.provider, options = EXCLUDED.options, secret_ref = EXCLUDED.secret_ref
 $$;
