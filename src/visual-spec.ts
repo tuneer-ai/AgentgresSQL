@@ -1,14 +1,14 @@
 // One reader for visual blocks, shared by Studio (drawing) and the executor (checking), so they can't disagree.
 // No React here, so the executor and tests can import it.
 
-export const VISUAL_LANGS = ['chart', 'dashboard', 'whiteboard', 'mermaid'] as const;
+const VISUAL_LANGS = ['chart', 'dashboard', 'whiteboard', 'mermaid'] as const;
 export type VisualLang = (typeof VISUAL_LANGS)[number];
 export const isVisualLang = (l?: string): l is VisualLang => !!l && (VISUAL_LANGS as readonly string[]).includes(l);
 
 const CHART_TYPES = ['bar', 'stacked', 'hbar', 'line', 'area', 'scatter', 'pie', 'donut'] as const;
-export type ChartType = (typeof CHART_TYPES)[number];
+type ChartType = (typeof CHART_TYPES)[number];
 
-export interface Series { name: string; values: (number | null)[] }
+interface Series { name: string; values: (number | null)[] }
 export interface Chart {
   type: ChartType; title?: string; subtitle?: string;
   labels: string[];            // x positions (bar, line, area), slices (pie, donut), or point labels (scatter)
@@ -17,8 +17,8 @@ export interface Chart {
   unit?: string;               // shown after values: "%", " ms"; a "$" prefix is written "$…"
   height?: number;
 }
-export interface Card { label: string; value: string; note?: string }
-export interface Table { title?: string; columns: string[]; rows: Record<string, unknown>[] }
+interface Card { label: string; value: string; note?: string }
+interface Table { title?: string; columns: string[]; rows: Record<string, unknown>[] }
 export interface Dashboard { title?: string; subtitle?: string; text?: string; cards: Card[]; charts: Chart[]; tables: Table[] }
 export type Whiteboard =
   | { kind: 'columns'; title?: string; columns: [string, string[]][] }

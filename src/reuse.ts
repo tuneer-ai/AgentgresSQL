@@ -36,8 +36,7 @@ export interface ReuseJob {
 /** The reviewer's decision: make nothing, or a tool, skill or agent from `args` (a tool's with its own test). */
 export interface ReuseDecision { make: Make; args?: Record<string, any>; reason?: string; rejected?: string }
 
-/** What the reviewer is shown. */
-export function reuseInput(job: ReuseJob): string {
+function reuseInput(job: ReuseJob): string {
   const view = {
     request: job.request, answer: job.output, what_the_run_did: job.trace,
     you_may_make: job.may_make, your_tools: job.agent?.tools ?? [], your_skills: job.agent?.skills ?? [],

@@ -1,8 +1,7 @@
 /** Reading Office files (Excel, Word, PowerPoint) in the browser, for previews: values and text only. */
 import { zipEntries } from '@lib/zip';
 
-/** An Office file's zip: its parts read in the browser (entries inflated with DecompressionStream, XML with DOMParser). */
-export async function openZip(blob: Blob) {
+async function openZip(blob: Blob) {
   const entries = new Map(zipEntries(new Uint8Array(await blob.arrayBuffer())).map((e) => [e.name, e]));
   const read = async (name: string) => {
     const e = entries.get(name); if (!e) return null;

@@ -24,13 +24,13 @@ export interface ExtractionMaterial {
 }
 
 /** An extraction job, as memory.claim_extraction hands it out. */
-export interface ExtractionJob extends ExtractionMaterial {
+interface ExtractionJob extends ExtractionMaterial {
   job_id: string; run_id: string; plan_id: string; scope: string;
   model: RunContext['model']; agent?: { name?: string; version?: number; instructions?: string };
 }
 
 /** One Gherkin scenario the extractor writes, for one node of the plan. */
-export interface Scenario { node: string; name?: string; given?: string; when?: string; then?: string }
+interface Scenario { node: string; name?: string; given?: string; when?: string; then?: string }
 
 /** What the extractor writes: a title, and a scenario per plan node (and facts, which the database reads). */
 export interface Extraction { title?: string; scenarios: Scenario[]; facts?: unknown[] }
@@ -103,7 +103,7 @@ export class MemoryWorker {
   /** Claim and process one job. Returns null when there is nothing to do. */
   async runOnce(): Promise<ExtractionOutcome | null> {
     const r = await this.opts.db.query('SELECT memory.claim_extraction($1, $2) AS j', [this.opts.id, this.opts.leaseSeconds ?? 120]);
-    const job = r.rows[0]?.j;
+    const job: ExtractionJob | undefined = r.rows[0]?.j;
     if (!job) return null;
     let cost = 0;
     try {
