@@ -1,7 +1,9 @@
 import { secretAllowed } from './tools.js';
 import { REPLY_FIELDS, ReplyStreamer, StreamIdleError, sseEvents } from './streaming.js';
-import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
+import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, Plan, PlanGraph, PlanNode, RunContext, StepRow, ToolCall } from './types.js';
 import { errorMessage } from './errors.js';
+import { replyObject } from './model-job.js';
+import type { Extraction, ExtractionMaterial } from './memory.js';
 
 export const FINAL_TOOL = 'final_answer';
 /** Streams tool input as it is written (see AnthropicModel streamBetas). */
@@ -38,7 +40,7 @@ export interface ScriptContext {
  *  else must hold. With them a step is a contract the runtime checks, not just a line to tick. */
 export interface TodoItem { task: string; status: 'pending' | 'in_progress' | 'done' | 'dropped'; output?: string; inputs?: string[]; check?: string }
 export interface Review { verdict: 'approve' | 'revise' | 'continue' | 'adjust'; reason: string; plan?: string[] }
-export type ScriptTurn = { thought?: string; toolCalls?: ToolCall[]; final?: Record<string, unknown> };
+type ScriptTurn = { thought?: string; toolCalls?: ToolCall[]; final?: Record<string, unknown> };
 export type Script = (c: ScriptContext) => ScriptTurn;
 /** A script can also answer planning, review and summarizing requests. */
 export interface ScriptSet {
@@ -62,15 +64,15 @@ export interface ScriptSet {
 }
 
 /** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
-export function templateExtraction(job: any): any {
-  const nodes: any[] = job?.plan?.nodes ?? [];
+export function templateExtraction(job: ExtractionMaterial): Extraction {
+  const nodes = job.plan?.nodes ?? [];
   return {
     title: `Procedure for "${job?.goal ?? 'this request'}"`,
     scenarios: nodes.map((n) => n.kind === 'answer' || n.kind === 'stop'
       ? { node: n.id, name: 'Answer', given: 'the earlier steps are done', when: 'the agent answers',
           then: Object.entries(n.fields ?? {}).map(([k, v]) => `${k} is ${JSON.stringify(v)}`).join(' and ') || 'the answer is returned' }
       : { node: n.id, name: `Use ${n.tool}`, given: n.group <= 1 ? 'a request is received' : 'the earlier results are known',
-          when: `the agent calls ${n.tool} with ${Object.entries(n.args ?? {}).map(([k, v]: [string, any]) =>
+          when: `the agent calls ${n.tool} with ${Object.entries(n.args ?? {}).map(([k, v]) =>
             (v && typeof v === 'object' && 'value' in v ? `${k} ${JSON.stringify(v.value)}` : `<${k.toUpperCase()}>`)).join(', ') || 'no arguments'}`,
           then: `the ${n.tool} result is known` }),
     facts: [],
@@ -323,7 +325,7 @@ function argText(name: string, src: any, tool?: string, view?: PlanView): string
 }
 
 /** One call in a remembered plan or graph: tool(args) or the answer's outcome fields. */
-export function callText(n: any, view?: PlanView): string {
+export function callText(n: PlanNode, view?: PlanView): string {
   if (n.kind === 'answer' || n.kind === 'stop') {
     const f = Object.entries(n.fields ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ');
     return n.kind === 'stop' ? `stop (${f || 'no answer'})` : `answer${f ? ` with ${f}` : ''}`;
@@ -332,16 +334,16 @@ export function callText(n: any, view?: PlanView): string {
 }
 
 /** A remembered plan as a short checklist (identical matches) — cheaper to carry than full Gherkin. */
-const usable = (n: any, view?: PlanView) => !view || n.kind === 'answer' || n.kind === 'stop' || !n.tool || view.has(n.tool);
+const usable = (n: { kind?: string; tool?: string }, view?: PlanView) => !view || n.kind === 'answer' || n.kind === 'stop' || !n.tool || view.has(n.tool);
 
-export function planChecklist(plan: any, view?: PlanView): string {
+export function planChecklist(plan: Plan | null | undefined, view?: PlanView): string {
   if (plan?.version === 2 && Array.isArray(plan.nodes)) {
-    const groups = new Map<number, any[]>();
+    const groups = new Map<number, PlanNode[]>();
     for (const n of plan.nodes) if (usable(n, view)) (groups.get(n.group) ?? groups.set(n.group, []).get(n.group)!).push(n);
     return [...groups.entries()].sort((a, b) => a[0] - b[0])
       .map(([, ns], i) => `${i + 1}. ${ns.map((n) => callText(n, view)).join(' and ')}${ns.length > 1 ? ' (in parallel)' : ''}`).join('\n');
   }
-  const steps: any[] = (plan?.steps ?? []).filter((s: any) => usable(s, view));
+  const steps = (plan?.steps ?? []).filter((s) => usable(s, view));
   if (!steps.length) return '';
   return steps.map((s, i) => `${i + 1}. ${s.tool}(${(s.args ?? []).join(', ')})`).join('\n');
 }
@@ -350,22 +352,22 @@ export function planChecklist(plan: any, view?: PlanView): string {
  * A goal's merged graph as a branching checklist: shared steps once, then one indented block per
  * branch with the condition the remembered runs saw at the branch point.
  */
-export function graphChecklist(graph: any, view?: PlanView): string {
-  const nodes = new Map<string, any>((graph?.nodes ?? []).map((n: any) => [n.id, n]));
-  const edges: any[] = graph?.edges ?? [];
-  const order = new Map<string, number>((graph?.nodes ?? []).map((n: any, i: number) => [n.id, i]));
+export function graphChecklist(graph: PlanGraph | null | undefined, view?: PlanView): string {
+  const nodes = new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
+  const edges = graph?.edges ?? [];
+  const order = new Map((graph?.nodes ?? []).map((n, i) => [n.id, i]));
   // branches in the order they were first remembered
   const kids = (id: string | null) => edges.filter((e) => (e.from ?? null) === id).sort((a, b) => (order.get(a.to) ?? 0) - (order.get(b.to) ?? 0));
   const lines: string[] = [];
   const walk = (id: string, indent: string, n: number): void => {
     const node = nodes.get(id);
     if (!node) return;
-    const calls: any[] = (node.calls ?? []).filter((c: any) => usable(c, view));
+    const calls = (node.calls ?? []).filter((c) => usable(c, view));
     if (!calls.length) return branch(kids(id), indent, n);   // nothing this run can do there: on to what follows
     lines.push(`${indent}${n}. ${calls.map((c) => callText(c, view)).join(' and ')}${calls.length > 1 ? ' (in parallel)' : ''}`);
     branch(kids(id), indent, n + 1);
   };
-  const branch = (out: any[], indent: string, n: number): void => {
+  const branch = (out: typeof edges, indent: string, n: number): void => {
     if (out.length === 1) return walk(out[0].to, indent, n);
     for (const e of out) {
       const seen = e.seen ? ` (seen in ${e.seen} run${e.seen === 1 ? '' : 's'})` : '';
@@ -381,8 +383,18 @@ export function graphChecklist(graph: any, view?: PlanView): string {
  * Turn the run into a Messages-style conversation. Steps up to run.summary_upto_seq are replaced
  * by the compaction summary; the agent's plan and any remembered plan are pinned in the first message.
  */
+/** A Messages-API content block: text, an image, a tool call, or a tool's result (text, or text and images). */
+type ContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
+  | { type: 'tool_use'; id: string; name: string; input: unknown }
+  | { type: 'tool_result'; tool_use_id: string; is_error: boolean; content: string | ContentBlock[] };
+
+/** A turn of the conversation sent to a model, as the Messages API takes it. */
+export interface ApiMessage { role: 'user' | 'assistant'; content: ContentBlock[] }
+
 /** Add text to the last user message (or a new one), as Messages-API content. */
-function appendUserText(msgs: any[], text: string) {
+function appendUserText(msgs: ApiMessage[], text: string) {
   const last = msgs[msgs.length - 1];
   if (last?.role === 'user') last.content.push({ type: 'text', text });
   else msgs.push({ role: 'user', content: [{ type: 'text', text }] });
@@ -390,7 +402,7 @@ function appendUserText(msgs: any[], text: string) {
 
 /** The messages for a model turn: the conversation, then this turn's notes (the current plan step, turns left,
  *  or that this is the last turn). */
-export function turnMessages(ctx: RunContext): any[] {
+export function turnMessages(ctx: RunContext): ApiMessage[] {
   const messages = buildMessages(ctx);
   if (ctx.finalOnly) appendUserText(messages, LAST_TURN_NOTE);
   else {
@@ -408,7 +420,7 @@ function attachedText(steps: StepRow[]): string {
     + files.map((f) => `\n\n--- ${f.path}${f.text.length < f.chars ? ` (the first ${f.text.length.toLocaleString('en-US')} of ${f.chars.toLocaleString('en-US')} characters: read_file or run_python for the rest)` : ''}\n${f.text}`).join('');
 }
 
-export function buildMessages(ctx: RunContext): any[] {
+export function buildMessages(ctx: RunContext): ApiMessage[] {
   const input = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const upto = ctx.run.summary_upto_seq ?? 0;
   const history = ctx.thread?.history ?? [];
@@ -441,7 +453,7 @@ export function buildMessages(ctx: RunContext): any[] {
   if (known?.thought) first += `\n\nWhat's known from earlier work (remembered facts, newest first where they conflict; check anything that matters before relying on it):\n${known.thought}`;
   first += attachedText(ctx.steps);
   if (ctx.run.summary && upto > 0) first += `\n\nSummary of earlier work (older steps were compacted):\n${ctx.run.summary}`;
-  const msgs: any[] = [{ role: 'user', content: [{ type: 'text', text: first }] }];
+  const msgs: ApiMessage[] = [{ role: 'user', content: [{ type: 'text', text: first }] }];
 
   const bySeq = new Map<number, StepRow[]>();
   for (const s of ctx.steps) {
@@ -469,19 +481,19 @@ export function buildMessages(ctx: RunContext): any[] {
       if (v.verdict === 'revise' || v.verdict === 'adjust') addUserText(`${label}: ${v.verdict}. ${v.reason ?? ''}`.trim());
       continue;
     }
-    const assistant: any[] = [];
-    const results: any[] = [];
+    const assistant: ContentBlock[] = [];
+    const results: ContentBlock[] = [];
     if (group[0].thought && !REASONING_KINDS.has(group[0].kind)) assistant.push({ type: 'text', text: group[0].thought });
     if (group[0].kind === 'note' && group[0].thought) assistant.push({ type: 'text', text: group[0].thought });
     for (const s of group) {
       if (REASONING_KINDS.has(s.kind)) continue;
       const id = `toolu_${s.step_id.replace(/-/g, '')}`;
-      assistant.push({ type: 'tool_use', id, name: s.kind === 'output' ? FINAL_TOOL : s.tool_name, input: s.args ?? {} });
+      assistant.push({ type: 'tool_use', id, name: s.kind === 'output' ? FINAL_TOOL : s.tool_name as string, input: s.args ?? {} });
       const img = stepImage(s);
       if (img) {
         const shown = shownImages.has(s.step_id);
         results.push({ type: 'tool_result', tool_use_id: id, is_error: false, content: [{ type: 'text', text: stepText(s, shown) },
-          ...(shown ? [{ type: 'image', source: { type: 'base64', media_type: img.media_type, data: img.data } }] : [])] });
+          ...(shown ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: img.media_type, data: img.data } }] : [])] });
         continue;
       }
       results.push({ type: 'tool_result', tool_use_id: id, content: stepText(s), is_error: s.status !== 'committed' });
@@ -627,7 +639,7 @@ const addUsage = (a: ModelTurn['usage'], b: ModelTurn['usage']) =>
  * send them as a JSON string ("{\"path\": \"a.md\"}"), sometimes encoded twice; read as they came, every
  * field looked missing and the call was refused.
  */
-export function toolArgs(input: unknown): any {
+export function toolArgs(input: unknown): unknown {
   let v = input;
   for (let i = 0; i < 2 && typeof v === 'string'; i++) {
     const t = v.trim();
@@ -921,19 +933,19 @@ export class AnthropicModel implements ModelProvider {
 export interface BedrockClientLike { send(command: any, options?: { abortSignal?: AbortSignal }): Promise<any> }
 
 /** Anthropic-style message content (from buildMessages) → Bedrock Converse content blocks. */
-export function toConverseMessages(msgs: any[]): any[] {
+export function toConverseMessages(msgs: ApiMessage[]): { role: string; content: Record<string, unknown>[] }[] {
   return msgs
     .map((m) => ({
       role: m.role,
-      content: (m.content as any[]).flatMap((c): any[] => {
+      content: m.content.flatMap((c): Record<string, unknown>[] => {
         if (c.type === 'text') return c.text ? [{ text: c.text }] : [];
         if (c.type === 'tool_use') return [{ toolUse: { toolUseId: c.id, name: c.name, input: c.input ?? {} } }];
         if (c.type === 'tool_result') {
           // content is text, or blocks: text and images (Converse: image bytes, format png|jpeg|gif|webp)
           const parts = Array.isArray(c.content)
-            ? (c.content as any[]).map((p) => (p.type === 'image'
+            ? c.content.map((p) => (p.type === 'image'
               ? { image: { format: String(p.source.media_type).replace('image/', ''), source: { bytes: Buffer.from(p.source.data, 'base64') } } }
-              : { text: String(p.text ?? '') || '(empty)' }))
+              : { text: (p.type === 'text' ? p.text : '') || '(empty)' }))
             : [{ text: String(c.content ?? '') || '(empty)' }];
           return [{ toolResult: { toolUseId: c.tool_use_id, content: parts, status: c.is_error ? 'error' : 'success' } }];
         }
@@ -1107,12 +1119,8 @@ export function providerRegistry(map: Record<string, ModelProvider>): (ctx: RunC
  */
 export function parseReview(text: string, kind: 'final' | 'progress' = 'final'): Review {
   const [ok, change] = kind === 'final' ? ['approve', 'revise'] as const : ['continue', 'adjust'] as const;
-  const m = text.match(/\{[\s\S]*\}/);
-  try {
-    const j = JSON.parse(m ? m[0] : text);
-    const plan = Array.isArray(j.plan) && j.plan.length ? j.plan.map(String) : undefined;
-    return { verdict: j.verdict === change ? change : ok, reason: String(j.reason ?? ''), ...(plan ? { plan } : {}) };
-  } catch {
-    return { verdict: new RegExp(change, 'i').test(text) ? change : ok, reason: text.slice(0, 300) };
-  }
+  const j = replyObject(text);
+  if (!j) return { verdict: new RegExp(change, 'i').test(text) ? change : ok, reason: text.slice(0, 300) };
+  const plan = Array.isArray(j.plan) && j.plan.length ? j.plan.map(String) : undefined;
+  return { verdict: j.verdict === change ? change : ok, reason: String(j.reason ?? ''), ...(plan ? { plan } : {}) };
 }

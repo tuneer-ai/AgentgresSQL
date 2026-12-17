@@ -11,5 +11,5 @@
     "types": [],
     "paths": { "@lib/*": ["../src/*"] }
   },
-  "include": ["src", "../src/native-sql.ts", "../src/visual-spec.ts", "../src/app-sandbox.ts", "../src/app-kit-placeholder.ts", "../src/errors.ts"]
+  "include": ["src", "../src/native-sql.ts", "../src/visual-spec.ts", "../src/app-sandbox.ts", "../src/app-kit-placeholder.ts", "../src/errors.ts", "../src/zip.ts"]
 }

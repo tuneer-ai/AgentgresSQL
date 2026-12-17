@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { CircleAlert, CircleCheck, CircleX, Clock, Code2, Database, Globe, Hand, LoaderCircle, Plug, Server, Sparkles, Workflow, Wrench, X } from 'lucide-react';
 import { api } from './api';
 import { CodeBlock, Highlighted } from './rich';
+import { useEscape } from './keys';
 export { Answer, CodeBlock, CodeEditor, InlineSql, Markdown, Value } from './rich';
 
 // ---------------------------------------------------------------- routing (hash based)
@@ -135,7 +136,7 @@ export function Code({ sql, lang = 'sql', wrap, copy = true, title }: { sql: str
 }
 
 export function Modal({ title, onClose, children, foot, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
-  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  useEscape(onClose);
   return <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
     <div className={`modal ${wide ? 'wide' : ''}`}>
       <div className="m-head"><div className="grow">{title}</div><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
@@ -145,7 +146,7 @@ export function Modal({ title, onClose, children, foot, wide }: { title: ReactNo
   </div>;
 }
 export function Drawer({ title, onClose, children, actions }: { title: ReactNode; onClose: () => void; children: ReactNode; actions?: ReactNode }) {
-  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  useEscape(onClose);
   return <div className="drawer"><div className="m-head"><div className="grow ellipsis">{title}</div>{actions}<button className="icon-btn" onClick={onClose}><X size={16} /></button></div><div className="m-body">{children}</div></div>;
 }
 
