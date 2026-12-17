@@ -30,9 +30,9 @@ describe('plans as contracts', () => {
   it('loading a skill installs its plan; the current step is said every turn', async () => {
     const r = await run((s) => s.last('load_skill') ? { final: { answer: 'ok' } } : { toolCalls: [{ name: 'load_skill', args: { name: 'data-analysis' } }] });
     expect(r.plans.at(-1)).toMatchObject({ source: 'skill', skill: 'data-analysis' });
-    expect(r.plans.at(-1).items.map((i: any) => i.output ?? null)).toEqual([null, 'work/result.csv', null, null, 'answer']);
+    expect(r.plans.at(-1).items.map((i: any) => i.output ?? null)).toEqual([null, null, 'answer']);
     expect(r.steps[0].result.plan_installed).toMatch(/is now your to-do list/);
-    expect(r.seen[1]).toMatch(/Current step \(1 of 5\): Find the data/);
+    expect(r.seen[1]).toMatch(/Current step \(1 of 3\): Know the data/);
   }, 120000);
 
   it('"done" is checked: a step whose output file doesn\'t exist stays in progress, until it does', async () => {

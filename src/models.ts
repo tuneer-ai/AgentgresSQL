@@ -130,8 +130,9 @@ export const STEP_TURNS_WARN = 8, STEP_TURNS_DROP = 16;
 
 /**
  * The step to work on now, said at the end of every turn while the plan has one open: what it reads, what it
- * produces, when it's done. A weak model kept to one concrete step at a time doesn't wander, and one that has
- * spent too long on a step is told to change approach (and the runtime drops it later).
+ * produces, when it's done. A concrete step keeps a weak model from wandering, but "this step only" made every
+ * step (and every tick of the list) a round trip, so later steps that don't depend on it may share the turn.
+ * One that has spent too long on a step is told to change approach (and the runtime drops it later).
  */
 export function currentStepNote(ctx: { steps: StepRow[]; finalOnly?: boolean; stepTurns?: number }): string | null {
   if (ctx.finalOnly) return null;
@@ -144,7 +145,7 @@ export function currentStepNote(ctx: { steps: StepRow[]; finalOnly?: boolean; st
   if (cur.output === 'answer') t += ' It ends with your answer.';
   else if (cur.output) t += ` It produces ${cur.output}: it is done when that file exists${cur.check ? ` and ${cur.check}` : ''}.`;
   else if (cur.check) t += ` It is done when ${cur.check}.`;
-  t += ' Work on this step only, and mark it done with update_plan when it is finished.';
+  t += ' Work on this step; calls for later steps that don\'t need its results can go in the same turn. Mark steps done with update_plan in the same turn as the calls that finish them.';
   if ((ctx.stepTurns ?? 0) >= STEP_TURNS_WARN) {
     t += ` This step has taken ${ctx.stepTurns} turns: change your approach (rewrite the step with update_plan) or mark it dropped and go on; `
       + `after ${STEP_TURNS_DROP} it is dropped for you.`;

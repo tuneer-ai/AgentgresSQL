@@ -6,15 +6,10 @@ metadata:
   owner: atlas
   # the steps a run follows when it loads this skill (each with the file it produces); file names adjust to the task
   plan:
-    - task: Find the data (attached under uploads/, or fetched with save_as) and profile it
+    - task: Know the data - its columns, types, blanks and row count (from the message if its text is there, else profile it)
       check: you know its columns, types, blanks and row count
-    - task: Calculate the answer in Python, opening the file by its path
-      output: work/result.csv
-    - task: Check the numbers another way (totals add up, row counts match)
-      check: the two ways agree, or you know why not
-    - task: Make what was asked in Python (a chart or dashboard to show in the answer, a PDF, an Excel file, or a short write-up)
-      inputs: [work/result.csv]
-      check: the spec to draw is under work/ (.json), or the file asked for is under outputs/
+    - task: In one run_python call, calculate the answer, check it another way, and save what was asked (a chart or dashboard spec under work/, or the file under outputs/)
+      check: the two ways agree (or you know why not), and what was asked is saved
     - task: Answer with the key numbers, the caveats and the file paths
       output: answer
 ---
@@ -24,19 +19,24 @@ metadata:
 Data moves by file path, never by copying: `run_python` opens workspace files itself and saves every file it writes,
 so don't paste a file's contents into a call or rewrite a file to move it.
 
+Aim for two or three turns: know the data, one Python call that does the work, the answer.
+
 1. **Find the data.** An attachment is under `uploads/` (the message names it). Data at a public https URL: fetch it
-   with `web_fetch` and `save_as` (e.g. `work/input.csv`). Data pasted into the message: save it once with
-   `write_file`. Never change the original; write cleaned versions to new files under `work/`.
-2. **Profile it first.** Run the profiler with the file's path as input:
+   with `web_fetch` and `save_as` (e.g. `work/input.csv`). Data pasted into the message: pass it as
+   `run_python`'s `input` (the script can save it under `work/` if you'll need it again). Never change the original;
+   write cleaned versions to new files under `work/`.
+2. **Know it before calculating.** If the file's text is in the message (an attachment that isn't too large), read the
+   columns from there and go straight to step 3. Otherwise run the profiler with the file's path as input:
    `run_python(script="skill:data-analysis/scripts/profile.py", input="uploads/sales.csv")`. It reads CSV, TSV and
    Excel and returns the row count and, per column, the type, blanks, distinct values, and numeric stats or the most
    common values. Note blanks, odd types and duplicates.
-3. **Calculate** in one `run_python` call for the question: `filekit.read_table('uploads/sales.csv')` gives a list of
+3. **Calculate, check and save, in the same `run_python` call** (steps 3 to 5 are one script, not three turns).
+   **Calculate** for the question: `filekit.read_table('uploads/sales.csv')` gives a list of
    dicts (Excel too), or use pandas (installed when imported). Make the last expression the result (e.g. a dict of
    totals) and save tables you will use again under `work/`.
-4. **Check the numbers another way** (this is the one review): totals per group add up to the overall total, row counts
-   match the profile. If they don't agree, find out why before going on.
-5. **Deliver what was asked, from Python:**
+4. **Check the numbers another way** in the same script (this is the one review): totals per group add up to the overall
+   total, row counts match. Return both, so a mismatch is in the result; only then is a second call needed.
+5. **Save what was asked, at the end of the same script:**
    - a chart or dashboard to look at (what "make a dashboard", "chart this" or "show me" asks for, unless a file is
      named): save its spec from the same code that computed the numbers, to a path ending in `.json`, and draw it in
      the answer with a block that points to it, so no number is copied by hand:

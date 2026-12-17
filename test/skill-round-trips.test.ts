@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
-import { ScriptedModel } from '../src/models.js';
+import { currentStepNote, ScriptedModel } from '../src/models.js';
 import { setupSuper, SUPER_AGENT } from '../examples/super.js';
 
 const skill = fs.readFileSync(new URL('../examples/skills/write-document/SKILL.md', import.meta.url), 'utf8');
@@ -47,5 +47,29 @@ describe('write-document', () => {
     expect(skill).toMatch(/Write it whole, in one `write_file` call/);
     expect(skill).toMatch(/Check it once, without reading it back/);
     expect(skill).not.toMatch(/section by section|read it once with `read_file`|document\.md/);
+  });
+});
+
+describe('every skill', () => {
+  const dir = new URL('../examples/skills/', import.meta.url);
+  const skills = fs.readdirSync(dir).map((n) => [n, fs.readFileSync(new URL(`${n}/SKILL.md`, dir), 'utf8')] as const);
+
+  it('names no file a step must produce, except the answer: a fixed name overrode "name it for its subject"', () => {
+    for (const [name, text] of skills) {
+      const front = text.slice(0, text.indexOf('\n---', 4));
+      expect((front.match(/output: (.+)/g) ?? []).filter((o) => o !== 'output: answer'), name).toEqual([]);
+    }
+  });
+
+  it('never asks for a design or outline file, drafting piece by piece, or reading back what was just written', () => {
+    for (const [name, text] of skills) expect(text, name).not.toMatch(/app\/design\.md|outline file to|section by section with|read it once with `read_file`|one step at a time/);
+  });
+
+  it('the note on the current step lets later independent calls share the turn, and the plan be ticked in it', () => {
+    const steps = [{ kind: 'plan', status: 'committed', args: { source: 'skill', items: [{ task: 'Write it', status: 'in_progress', check: 'it is written' }, { task: 'Answer', status: 'pending', output: 'answer' }] } }] as any;
+    const note = currentStepNote({ steps });
+    expect(note).toMatch(/calls for later steps that don't need its results can go in the same turn/);
+    expect(note).toMatch(/Mark steps done with update_plan in the same turn as the calls that finish them/);
+    expect(note).not.toMatch(/this step only/);
   });
 });

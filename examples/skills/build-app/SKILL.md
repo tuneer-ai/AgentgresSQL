@@ -5,17 +5,13 @@ license: Apache-2.0
 metadata:
   owner: pingu
   plan:
-    - task: Model the app - who uses it, the records, each record's states and who may see and change which rows
-      output: app/design.md
-    - task: Define the entities (define_entity), with their access rules
-      inputs: [app/design.md]
-    - task: Define the actions (define_action), one per thing a person does, guarded by state
-      inputs: [app/design.md]
-    - task: Define connectors (define_connector) and automations (define_automation) for what happens on its own
-      inputs: [app/design.md]
-    - task: Define one screen per kind of user (define_surface)
-      inputs: [app/design.md]
-    - task: Try it - call the actions as the app's users would, fix what fails
+    - task: Model the app (who uses it, the records, their states, who may see and change which rows), then define every entity in one turn
+      check: every entity is defined, with its access rules
+    - task: Define every action in one turn, one per thing a person does, guarded by state
+      check: every action is defined
+    - task: Define the connectors, then the automations and one screen per kind of user, each layer in one turn
+      check: the screens are defined
+    - task: Try it - call the actions as the app's users would, independent calls in the same turn, and fix what fails
       check: every action was called at least once and the screens load
     - task: Answer with the screens' names, how to open them, and what each kind of user does
       output: answer
@@ -35,9 +31,13 @@ An app here is four kinds of definitions, all stored in the database and all enf
 
 Everything runs **as the person using the app**: a screen's data is what they may see, a button can only do what they may do, and an automation acts as the person whose change started it. You never write SQL, and you never check permissions in a screen: the access rules on the entity are the permissions.
 
-## 1. Model it first (write `app/design.md`)
+Aim for about six turns. Calls in one turn run at the same time, so a turn holds everything that doesn't depend on
+something else in it: all the entities, then all the actions (they need the entities), then connectors, then
+automations and screens (they need the actions and connectors), then the try-out.
 
-Answer these in a short file before defining anything. They decide everything else.
+## 1. Model it first, before the first call
+
+Answer these before defining anything (no design file: the definitions are the design). They decide everything else.
 
 1. **Who uses it?** List the kinds of users (rider and driver; customer and staff; employee and approver). Each gets a screen.
 2. **What records?** Usually 1 to 4 entities. Prefer one entity with a `status` column over several entities for the stages of one thing.
@@ -111,7 +111,7 @@ Each surface's `data` names read actions; components show them; buttons, forms a
 
 ## 6. Try it before you answer
 
-Call each action at least once (they are tools you can call on your next turn): create a record, move it through every state, check a `when`-guarded action refuses from the wrong state, and list from each screen's sources. Fix any definition that fails by defining it again with the same name. Then answer with the screens, who uses which, and the assumptions you made.
+Call each action at least once (they are tools you can call on your next turn), putting calls that don't depend on each other in the same turn: create the records you need together, then move them through every state (one turn per state, all records at once), check a `when`-guarded action refuses from the wrong state, and list from each screen's sources alongside. Fix any definition that fails by defining it again with the same name, all fixes in one turn. Then answer with the screens, who uses which, and the assumptions you made.
 
 ## A worked shape (ride hailing), to adapt, not copy
 
