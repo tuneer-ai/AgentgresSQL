@@ -120,6 +120,8 @@ CREATE MODEL sonnet_or PROVIDER anthropic WITH (name = 'anthropic/claude-sonnet-
 
 `base_url` is used only with the model's own `SECRET`, so the executor's `ANTHROPIC_API_KEY` is never sent to an address a model names. To send every `anthropic` model somewhere else, set `ANTHROPIC_BASE_URL` where the executor runs (the desktop app has it in **API keys**). In an enforced tenant, list the key with the service's host in `AGENTSQL_SECRET_ENV` (`OPENROUTER_API_KEY@openrouter.ai`).
 
+`SECRET` names an environment variable where the executor runs, as `env:NAME`. The key itself is refused (`AS100`): it would stay in SQL history and logs.
+
 With `IF NOT EXISTS` nothing happens when the tenant already has a model of that name (exports use it, so importing never replaces the target's own model).
 
 ### Memory scopes
