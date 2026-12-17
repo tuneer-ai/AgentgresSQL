@@ -9,24 +9,46 @@
  * entity values) before it replaces the template wording.
  */
 import { systemDb, type Db } from './db.js';
-import type { ModelProvider, RunContext } from './types.js';
+import { errorMessage } from './errors.js';
+import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './model-job.js';
+import type { Plan, RunContext } from './types.js';
 
 export type ExtractionOutcome = 'done' | 'rejected' | 'failed';
+
+/** What a run gives the extractor: its goal and request, the plan, what each call did, the answer and the rules. */
+export interface ExtractionMaterial {
+  goal?: string; request: unknown; plan?: Plan; output?: unknown;
+  /** The run's calls in plan order: the node each was, and what it was called with and returned. */
+  trace?: { node?: string; tool?: string; args?: Record<string, unknown>; result?: unknown }[];
+  policies?: { tool?: string; rule?: string }[];
+}
+
+/** An extraction job, as memory.claim_extraction hands it out. */
+interface ExtractionJob extends ExtractionMaterial {
+  job_id: string; run_id: string; plan_id: string; scope: string;
+  model: RunContext['model']; agent?: { name?: string; version?: number; instructions?: string };
+}
+
+/** One Gherkin scenario the extractor writes, for one node of the plan. */
+interface Scenario { node: string; name?: string; given?: string; when?: string; then?: string }
+
+/** What the extractor writes: a title, and a scenario per plan node (and facts, which the database reads). */
+export interface Extraction { title?: string; scenarios: Scenario[]; facts?: unknown[] }
 
 interface MemoryWorkerOptions {
   db: Db;
   id: string;
-  model: ModelProvider | ((ctx: RunContext) => ModelProvider);
+  model: JobModel;
   leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
 
 /** The text sent to the extractor model: the job as JSON (the purpose prompt says what to return). */
-export function extractionInput(job: any): string {
+export function extractionInput(job: ExtractionMaterial): string {
   const body = {
     goal: job.goal,
     request: job.request,
-    plan: { nodes: (job.plan?.nodes ?? []).map((n: any) => ({ id: n.id, kind: n.kind, tool: n.tool, group: n.group, args: n.args, fields: n.fields })) },
+    plan: { nodes: (job.plan?.nodes ?? []).map((n) => ({ id: n.id, kind: n.kind, tool: n.tool, group: n.group, args: n.args, fields: n.fields })) },
     trace: job.trace,
     final_answer: job.output,
     rules: job.policies,
@@ -35,14 +57,11 @@ export function extractionInput(job: any): string {
 }
 
 /** Pull the JSON object out of a model reply (tolerates code fences and surrounding prose). */
-export function parseExtraction(text: string): any {
-  const t = text.replace(/```(?:json)?/g, '');
-  const start = t.indexOf('{');
-  const end = t.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('extractor reply has no JSON object');
-  const v = JSON.parse(t.slice(start, end + 1));
+export function parseExtraction(text: string): Extraction {
+  const v = replyObject(text);
+  if (!v) throw new Error('extractor reply has no JSON object');
   if (!Array.isArray(v.scenarios)) throw new Error('extractor reply has no scenarios array');
-  return v;
+  return v as Extraction;
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -51,7 +70,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * Replace concrete values from the run with placeholders named after the argument that carried
  * them (A-1042 → <ORDER_ID>, 42 → <AMOUNT>), plus entity ids and emails in the request.
  */
-export function placeholderize(result: any, job: any): any {
+export function placeholderize(result: Extraction, job: ExtractionMaterial): Extraction {
   const map = new Map<string, string>();
   for (const step of job.trace ?? []) {
     for (const [k, v] of Object.entries(step.args ?? {})) {
@@ -62,52 +81,36 @@ export function placeholderize(result: any, job: any): any {
   const req = typeof job.request === 'string' ? job.request : JSON.stringify(job.request ?? '');
   for (const id of req.match(/\b[A-Za-z]{1,4}-\d+\b/g) ?? []) if (!map.has(id)) map.set(id, '<ID>');
   const values = [...map.keys()].sort((a, b) => b.length - a.length);
-  const fix = (s: unknown) => {
+  const fix = <T,>(s: T): T => {
     if (typeof s !== 'string') return s;
     let out = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<EMAIL>');
     for (const v of values) {
       const re = /^\d+(\.\d+)?$/.test(v) ? new RegExp(`(?<![\\d.])\\$?${esc(v)}(?![\\d])`, 'g') : new RegExp(esc(v), 'gi');
       out = out.replace(re, map.get(v)!);
     }
-    return out;
+    return out as T;
   };
   return {
     ...result,
     title: fix(result.title),
-    scenarios: (result.scenarios ?? []).map((sc: any) => ({ ...sc, name: fix(sc.name), given: fix(sc.given), when: fix(sc.when), then: fix(sc.then) })),
+    scenarios: (result.scenarios ?? []).map((sc) => ({ ...sc, name: fix(sc.name), given: fix(sc.given), when: fix(sc.when), then: fix(sc.then) })),
   };
 }
 
 export class MemoryWorker {
   constructor(private opts: MemoryWorkerOptions) { this.opts = { ...opts, db: systemDb(opts.db) }; }
 
-  private provider(ctx: RunContext): ModelProvider {
-    return typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
-  }
-
-  /** A minimal run context so any model provider (including ScriptedModel) can serve the request. */
-  private context(job: any): RunContext {
-    return {
-      run: { run_id: job.run_id, input: job.request, tenant_id: undefined, summary: null, summary_upto_seq: 0 } as any,
-      agent: { name: job.agent?.name ?? 'memory', version: job.agent?.version ?? 1, model: job.model?.name, instructions: job.agent?.instructions ?? '',
-               tools: [], skills: [], output_schema: null, memory_scope: job.scope, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} },
-      tools: [], steps: [], plan: null, skills: [],
-      model: job.model ?? null,
-    };
-  }
-
   /** Claim and process one job. Returns null when there is nothing to do. */
   async runOnce(): Promise<ExtractionOutcome | null> {
     const r = await this.opts.db.query('SELECT memory.claim_extraction($1, $2) AS j', [this.opts.id, this.opts.leaseSeconds ?? 120]);
-    const job = r.rows[0]?.j;
+    const job: ExtractionJob | undefined = r.rows[0]?.j;
     if (!job) return null;
     let cost = 0;
     try {
       if (!job.model) throw new Error('extractor model not found in the catalog');
-      const ctx = this.context(job);
-      const m = this.provider(ctx);
-      if (!m.complete) throw new Error('extractor model cannot do single-turn requests');
-      const c = await m.complete(ctx, 'extract', extractionInput(job));
+      const ctx = jobContext({ run_id: job.run_id, input: job.request, name: job.agent?.name ?? 'memory', version: job.agent?.version ?? 1,
+        instructions: job.agent?.instructions ?? '', memory_scope: job.scope, model: job.model });
+      const c = await askModel(this.opts.model, ctx, 'extract', extractionInput(job), 'extractor model cannot do single-turn requests');
       cost = c.usage?.usd ?? 0;
       const result = placeholderize(parseExtraction(c.text), job);
       const a = await this.opts.db.query('SELECT memory.apply_extraction($1, $2, $3, $4) AS s',
@@ -116,16 +119,14 @@ export class MemoryWorker {
       this.opts.onEvent?.({ type: `memory_${outcome === 'done' ? 'extracted' : 'extraction_rejected'}`, run_id: job.run_id, plan_id: job.plan_id });
       return outcome;
     } catch (e) {
-      await this.opts.db.query('SELECT memory.fail_extraction($1, $2, $3, $4)', [job.job_id, this.opts.id, String((e as Error).message ?? e), cost]);
-      this.opts.onEvent?.({ type: 'memory_extraction_failed', run_id: job.run_id, error: String((e as Error).message ?? e) });
+      await this.opts.db.query('SELECT memory.fail_extraction($1, $2, $3, $4)', [job.job_id, this.opts.id, errorMessage(e), cost]);
+      this.opts.onEvent?.({ type: 'memory_extraction_failed', run_id: job.run_id, error: errorMessage(e) });
       return 'failed';
     }
   }
 
   /** Process jobs until none are ready (or max). Returns the number processed. */
-  async drain(max = 100): Promise<number> {
-    let n = 0;
-    while (n < max && (await this.runOnce()) !== null) n++;
-    return n;
+  drain(max = 100): Promise<number> {
+    return drainJobs(() => this.runOnce(), max);
   }
 }

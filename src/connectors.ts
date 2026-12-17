@@ -10,7 +10,7 @@
  * Tiles show the service's own site icon, loaded by the browser from a favicon service when it's online, and a
  * monogram on the service's color when it isn't (or the icon can't be loaded).
  */
-export type ConnectorAuth = 'oauth' | 'token' | 'none' | 'oauth_or_token';
+type ConnectorAuth = 'oauth' | 'token' | 'none' | 'oauth_or_token';
 
 export interface Connector {
   id: string;

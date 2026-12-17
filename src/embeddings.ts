@@ -9,7 +9,7 @@
 //   bedrock:<model id>     Amazon Bedrock: Titan Text Embeddings (amazon.titan-embed-text-v2:0) or Cohere Embed
 //   off                    no embedder: search matches words only
 import type { Db } from './db.js';
-const errMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+import { errorMessage } from './errors.js';
 
 export type EmbedPurpose = 'document' | 'query';
 
@@ -96,8 +96,8 @@ export class LocalEmbedder implements Embedder {
         return await tf.pipeline('feature-extraction', this.model, { dtype: this.opts.dtype ?? process.env.AGENTSQL_EMBED_DTYPE ?? 'q8' });
       } catch (e) {
         throw new Error(dir
-          ? `could not load ${this.model} from ${dir}: ${errMessage(e)}`
-          : `could not download ${this.model} from huggingface.co (${errMessage(e)}). Check the network, set AGENTSQL_EMBED_MODEL_DIR to a copy on disk, or choose another embedder (--embedder ollama:<model>)`);
+          ? `could not load ${this.model} from ${dir}: ${errorMessage(e)}`
+          : `could not download ${this.model} from huggingface.co (${errorMessage(e)}). Check the network, set AGENTSQL_EMBED_MODEL_DIR to a copy on disk, or choose another embedder (--embedder ollama:<model>)`);
       }
     })();
     this.pipe.catch(() => { this.pipe = undefined; });   // try again next time (e.g. after a failed download)
@@ -209,7 +209,7 @@ export class EmbeddingWorker {
       } catch (e) {
         this.failures++;
         this.retryAt = Date.now() + Math.min(300000, 5000 * 2 ** Math.min(this.failures, 6));
-        this.onEvent?.({ type: 'embedding_error', run_id: '', model: this.embedder.id, error: errMessage(e), failures: this.failures });
+        this.onEvent?.({ type: 'embedding_error', run_id: '', model: this.embedder.id, error: errorMessage(e), failures: this.failures });
         return stored;
       }
       this.failures = 0;
