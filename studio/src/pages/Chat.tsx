@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
-import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
+import { AgentAvatar, Badge, Btn, Code, Json, Markdown, Seg, KindIcon, go, href, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 import { RunActivity, RunSurfaces } from './Activity';
 import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind, resultFiles } from './FileView';
@@ -21,7 +21,7 @@ export const lastModel = {
 };
 
 /** Picks one of the registered models. Shows the agent's own model until another is picked. */
-export function ModelPicker({ models, agentModel, value, onChange, right }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void; right?: boolean }) {
+function ModelPicker({ models, agentModel, value, onChange, right }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void; right?: boolean }) {
   const [open, setOpen] = useState(false);
   const current = value ?? agentModel;
   // picking the agent's own model clears the choice
@@ -36,7 +36,7 @@ export function ModelPicker({ models, agentModel, value, onChange, right }: { mo
   </div>;
 }
 
-export function AgentPicker({ agents, value, onChange }: { agents: any[]; value?: string; onChange: (v: string) => void }) {
+function AgentPicker({ agents, value, onChange }: { agents: any[]; value?: string; onChange: (v: string) => void }) {
   const [open, setOpen] = useState(false);
   const cur = agents.find((a) => a.name === value);
   return <div style={{ position: 'relative' }}>
