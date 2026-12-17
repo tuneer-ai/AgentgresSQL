@@ -48,6 +48,41 @@ describe.skipIf(!fs.existsSync(bin))('native SQL for the rest of Agentgres', () 
     await run(`SHOW LINEAGE OF RUN '${runId}'`);
   }, 60000);
 
+  it('skills learned from plans, from draft to export', async () => {
+    const plan = (await env.client.sql(`SELECT plan_id FROM memory.plans LIMIT 1`)).rows[0];
+    expect(plan).toBeTruthy();
+    const [{ version }] = await run(`CREATE SKILL "native-learned" FROM PLAN '${plan.plan_id}'`);
+    expect((await run(`SHOW SKILL "native-learned" VERSION ${version}`))[0].skill).toMatchObject({ name: 'native-learned', status: 'draft' });
+    await run(`PUBLISH SKILL "native-learned" VERSION ${version}`);
+    expect((await run(`SHOW SKILL "native-learned"`))[0].skill).toMatchObject({ status: 'active' });
+    expect((await run(`EXPORT SKILL "native-learned"`))[0].skill).toMatchObject({ name: 'native-learned', version });
+    await run(`RETIRE SKILL "native-learned"`);
+    expect((await run(`SHOW SKILL "native-learned"`))[0].skill).toBeNull();
+    expect((await run(`SHOW SKILL "native-learned" VERSION ${version}`))[0].skill).toMatchObject({ status: 'retired' });
+
+    await env.client.sql(translate(`CREATE SKILL "native-files" DESCRIPTION 'With a file' FILE 'references/notes.md' AS $$Read me$$ AS $$# Notes$$`));
+    expect((await run(`SHOW SKILL "native-files" FILE 'references/notes.md'`))[0].content).toBe('Read me');
+    expect((await run(`SHOW SKILL "native-files" FILE 'references/missing.md'`))[0].content).toBeNull();
+  }, 60000);
+
+  it('threads, Python packages, tool drafts and eval runs', async () => {
+    const [{ thread_id }] = await run(`START THREAD WITH AGENT support_agent`);
+    await run(`ALTER THREAD '${thread_id}' SET MODEL scripted`);
+    expect((await env.client.sql(`SELECT options->>'model' AS model FROM agentsql.threads WHERE thread_id = $1`, [thread_id])).rows[0].model).toBe('scripted');
+    await run(`ALTER THREAD '${thread_id}' SET MODEL NONE`);
+    expect((await env.client.sql(`SELECT options->>'model' AS model FROM agentsql.threads WHERE thread_id = $1`, [thread_id])).rows[0].model).toBeNull();
+    await run(`CLOSE THREAD '${thread_id}'`);
+    expect((await env.client.sql(`SELECT status FROM agentsql.threads WHERE thread_id = $1`, [thread_id])).rows[0].status).toBe('closed');
+
+    await run(`ALLOW PYTHON PACKAGE sympy`);
+    expect((await run(`SHOW PYTHON PACKAGES`)).map((r: any) => r.package)).toContain('sympy');
+    expect((await run(`DISALLOW PYTHON PACKAGE sympy`))[0].removed).toBe(true);
+    expect((await run(`SHOW PYTHON PACKAGES`)).map((r: any) => r.package)).not.toContain('sympy');
+
+    await expect(run(`SHOW TOOL DRAFT no_such_draft`)).rejects.toThrow(/AS320|no tool draft/);
+    expect((await run(`SHOW EVAL RUN '00000000-0000-0000-0000-000000000000'`))[0].report).toBeNull();
+  }, 60000);
+
   it('memory, plans and feedback', async () => {
     expect((await run(`SHOW MEMORY STATS FOR refund_memory`))[0].stats).toBeTruthy();
     await run(`SHOW MEMORY STATS FOR refund_memory BY BATCH 10`);
