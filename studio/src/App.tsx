@@ -26,6 +26,7 @@ import { NewApp } from './apps/NewApp';
 import { Connections } from './pages/Connections';
 import { SurfaceView } from './surface';
 import { UpdateBanner } from './update';
+import { useEscape } from './keys';
 
 // pages laid out as a conversation (the default route is the home page)
 const KNOWN = new Set(['inbox', 'feed', 'apps', 'connections', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
@@ -177,10 +178,10 @@ function ThemeButton() {
   useEffect(() => {
     if (!open) return;
     const f = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.appearance')) setOpen(false); };
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    addEventListener('mousedown', f); addEventListener('keydown', k);
-    return () => { removeEventListener('mousedown', f); removeEventListener('keydown', k); };
+    addEventListener('mousedown', f);
+    return () => removeEventListener('mousedown', f);
   }, [open]);
+  useEscape(() => setOpen(false), open);
   return <div className="appearance">
     <button className="icon-btn" onClick={() => setOpen(!open)} title="Appearance">
       {choice === 'light' ? <Sun size={17} /> : choice === 'dark' ? <Moon size={17} /> : <Monitor size={17} />}</button>

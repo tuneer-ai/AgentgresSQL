@@ -48,4 +48,14 @@ describe.skipIf(!url)('Postgres connections', () => {
     await expect(db.querySystem!('SELECT 1/0')).rejects.toThrow();
     expect((await db.query('SELECT 3 AS three')).rows).toEqual([{ three: 3 }]);
   });
+
+  it('a connection that dies mid-query is dropped without crashing, and the next query gets a new one', async () => {
+    const before = (await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await expect(db.queryReadOnly('SELECT pg_terminate_backend(pg_backend_pid())')).rejects.toThrow();
+    const after = (await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    expect(after).not.toBe(before);
+    await expect(db.query('SELECT pg_terminate_backend(pg_backend_pid())')).rejects.toThrow();
+    await expect(db.transaction(async (q) => { await q('SELECT pg_terminate_backend(pg_backend_pid())'); })).rejects.toThrow();
+    expect((await db.query('SELECT 4 AS four')).rows).toEqual([{ four: 4 }]);
+  });
 });

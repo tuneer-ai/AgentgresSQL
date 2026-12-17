@@ -144,9 +144,14 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
   // listener its 'error' event would crash the process.
   pool.on('error', () => {});
   const s = settingsSql(settings);
-  // if the session settings (tenant, principal) can't be applied, close the connection rather than
-  // let a query run under the wrong tenant
-  if (s) pool.on('connect', (c: any) => { c.query(s).catch(() => c.end().catch(() => {})); });
+  pool.on('connect', (c: any) => {
+    // a connection that dies while checked out (the server killed its backend, say) also emits 'error' on the
+    // client: its query already failed, and with no listener the process would crash
+    c.on('error', () => {});
+    // if the session settings (tenant, principal) can't be applied, close the connection rather than
+    // let a query run under the wrong tenant
+    if (s) c.query(s).catch(() => c.end().catch(() => {}));
+  });
   // One dedicated connection (outside the pool) carries every LISTEN of this Db.
   const subs = new Map<string, Set<(p: string) => void>>();
   let listener: Promise<any> | undefined;
