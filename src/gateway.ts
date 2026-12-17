@@ -16,9 +16,9 @@
  * Auth is a single bearer token (also accepted as ?token= for EventSource). Every request uses the
  * gateway's database session, so one gateway serves one tenant.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { AgentSQL } from './client.js';
+import { HttpError, readJsonBody, sameToken } from './http.js';
 
 export interface GatewayOptions {
   client: AgentSQL;
@@ -30,15 +30,7 @@ export interface GatewayOptions {
   heartbeatMs?: number;
 }
 
-class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
-
-async function body(req: http.IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of req) { n += c.length; if (n > 1_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'body must be JSON'); }
-}
+const body = (req: http.IncomingMessage) => readJsonBody(req, 1_000_000);
 
 const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
 
@@ -136,10 +128,4 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       send(res, status, { error: status >= 500 ? 'internal error' : err.message, ...(code ? { code } : {}) });
     }
   };
-}
-
-/** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */
-function sameToken(got: string | null | undefined, want: string): boolean {
-  const a = createHash('sha256').update(got ?? '').digest(), b = createHash('sha256').update(want).digest();
-  return timingSafeEqual(a, b);
 }

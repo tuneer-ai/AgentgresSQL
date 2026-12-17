@@ -12,7 +12,6 @@
  * console shows nothing the database doesn't hold and does nothing SQL can't. Auth is one bearer
  * token, like the gateway; the static files are public and hold no data.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -31,6 +30,7 @@ import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
 import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
 import { errorMessage } from './errors.js';
+import { HttpError, readJsonBody, sameToken } from './http.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -46,15 +46,7 @@ export interface StudioOptions {
   heartbeatMs?: number;
 }
 
-class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
-
-async function readBody(req: http.IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of req) { n += c.length; if (n > 15_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'body must be JSON'); }
-}
+const readBody = (req: http.IncomingMessage) => readJsonBody(req, 15_000_000);
 
 const T = 'tenant_id = agentsql.tenant()';
 const j = (v: unknown) => JSON.stringify(v ?? null);
@@ -909,10 +901,4 @@ export function createStudio(o: StudioOptions): http.Server {
   });
   server.on('close', () => clearInterval(timer));
   return server;
-}
-
-/** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */
-function sameToken(got: string | null | undefined, want: string): boolean {
-  const a = createHash('sha256').update(got ?? '').digest(), b = createHash('sha256').update(want).digest();
-  return timingSafeEqual(a, b);
 }
