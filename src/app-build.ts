@@ -8,8 +8,8 @@ const GLOBALS: Record<string, string> = { react: 'window.IglooKit.React', igloo:
 const MAX_FILES = 20;
 const MAX_BYTES = 200_000;
 
-export interface AppSource { files: Record<string, string>; tools: string[]; storage?: boolean; views?: string[]; asks?: boolean }
-export type Built = { ok: true; html: string; bytes: number } | { ok: false; problems: string[] };
+interface AppSource { files: Record<string, string>; tools: string[]; storage?: boolean; views?: string[]; asks?: boolean }
+type Built = { ok: true; html: string; bytes: number } | { ok: false; problems: string[] };
 
 /** Static checks first (files, imports, tools the code calls), then a compile; all problems at once. */
 export async function buildApp(src: AppSource): Promise<Built> {
@@ -89,7 +89,7 @@ export function checkSource(src: AppSource): string[] {
   return out;
 }
 
-export type AppEdit = { file: string; find: string; replace: string };
+type AppEdit = { file: string; find: string; replace: string };
 
 /** Changes to an app's files, each an exact find (once in its file) and its replacement; an empty find adds a new file.
  *  All apply or none do, so a bad edit changes nothing. */
