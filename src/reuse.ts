@@ -7,12 +7,13 @@
  * checks and grants as in a run and is posted to the feed (agentsql.apply_reuse_review).
  */
 import type { Db } from './db.js';
-import type { ModelProvider, RunContext, ToolDef } from './types.js';
-import type { ToolAdapter } from './tools.js';
 import { errorMessage } from './errors.js';
+import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './model-job.js';
+import type { ToolDef } from './types.js';
+import type { ToolAdapter } from './tools.js';
 
 export interface ReuseWorkerOptions {
-  db: Db; id: string; model: ModelProvider | ((ctx: RunContext) => ModelProvider); code: ToolAdapter; leaseSeconds?: number;
+  db: Db; id: string; model: JobModel; code: ToolAdapter; leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
 
@@ -31,24 +32,14 @@ export function reuseInput(job: any): string {
 
 /** The first JSON object in the reply. */
 export function parseDecision(text: string): any {
-  const i = text.indexOf('{'); const j = text.lastIndexOf('}');
-  if (i < 0 || j < i) throw new Error('the reviewer did not reply with a JSON decision');
-  const d = JSON.parse(text.slice(i, j + 1));
+  const d = replyObject(text);
+  if (!d) throw new Error('the reviewer did not reply with a JSON decision');
   if (!['none', 'tool', 'skill', 'agent'].includes(d.make)) throw new Error(`the reviewer's decision has no valid "make": ${JSON.stringify(d.make)}`);
   return d;
 }
 
 export class ReuseWorker {
   constructor(private opts: ReuseWorkerOptions) {}
-
-  private context(job: any): RunContext {
-    return {
-      run: { run_id: job.run_id, input: job.request, tenant_id: job.tenant_id, summary: null, summary_upto_seq: 0 } as any,
-      agent: { name: job.agent?.name, version: job.agent?.version, model: job.model?.name, instructions: job.agent?.instructions ?? '',
-               tools: [], skills: [], output_schema: null, memory_scope: null, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} } as any,
-      tools: [], skills: [], steps: [], plan: null, model: job.model ?? null,
-    } as any;
-  }
 
   /** Run a tool the reviewer wants built on its own test; a reason it fails, or null. */
   private async test(job: any, args: any): Promise<string | null> {
@@ -71,10 +62,9 @@ export class ReuseWorker {
     let cost = 0;
     try {
       if (!job.model) throw new Error('the run\'s model is not in the catalog');
-      const ctx = this.context(job);
-      const m = typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
-      if (!m.complete) throw new Error('the model provider cannot review runs');
-      const c = await m.complete(ctx, 'reuse', reuseInput(job));
+      const ctx = jobContext({ run_id: job.run_id, tenant_id: job.tenant_id, input: job.request, name: job.agent?.name, version: job.agent?.version,
+        instructions: job.agent?.instructions ?? '', model: job.model });
+      const c = await askModel(this.opts.model, ctx, 'reuse', reuseInput(job), 'the model provider cannot review runs');
       cost = c.usage.usd;
       let d = parseDecision(c.text);
       if (d.make !== 'none' && !(job.may_make ?? []).includes(d.make)) d = { ...d, make: 'none', rejected: `this agent may not make a ${d.make}` };
@@ -95,9 +85,7 @@ export class ReuseWorker {
   }
 
   /** Review until none are waiting (or max). Returns the number reviewed. */
-  async drain(max = 100): Promise<number> {
-    let n = 0;
-    while (n < max && (await this.runOnce()) !== null) n++;
-    return n;
+  drain(max = 100): Promise<number> {
+    return drainJobs(() => this.runOnce(), max);
   }
 }

@@ -5,26 +5,18 @@
  * (same_as, confidence 0.9); "different" keeps them apart for good. Background work, like reuse reviews.
  */
 import type { Db } from './db.js';
-import type { ModelProvider, RunContext } from './types.js';
 import { errorMessage } from './errors.js';
+import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './model-job.js';
+
+const GRAPH_KEEPER = 'You keep the knowledge graph of an organization\'s agents accurate.';
 
 export interface EntityWorkerOptions {
-  db: Db; id: string; model: ModelProvider | ((ctx: RunContext) => ModelProvider); leaseSeconds?: number;
+  db: Db; id: string; model: JobModel; leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
 
 export class EntityWorker {
   constructor(private opts: EntityWorkerOptions) {}
-
-  private context(job: any): RunContext {
-    return {
-      run: { run_id: job.run_id, input: '', tenant_id: job.tenant_id, summary: null, summary_upto_seq: 0 } as any,
-      agent: { name: job.agent?.name ?? 'context_graph', version: job.agent?.version, model: job.model?.name,
-               instructions: 'You keep the knowledge graph of an organization\'s agents accurate.',
-               tools: [], skills: [], output_schema: null, memory_scope: null, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} } as any,
-      tools: [], skills: [], steps: [], plan: null, model: job.model ?? null,
-    } as any;
-  }
 
   /** Claim and decide one check. Null when none are waiting. */
   async runOnce(): Promise<'same' | 'different' | 'failed' | null> {
@@ -33,10 +25,10 @@ export class EntityWorker {
     let cost = 0;
     try {
       if (!job.model) throw new Error('no model to ask: the runs that mention these entities have no model in the catalog');
-      const ctx = this.context(job);
-      const m = typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
-      if (!m.complete) throw new Error('the model provider cannot answer this');
-      const c = await m.complete(ctx, 'same_entity', `Are these the same thing?\n${JSON.stringify({ a: job.a, b: job.b, similarity: Number(job.similarity.toFixed(3)) })}`);
+      const ctx = jobContext({ run_id: job.run_id, tenant_id: job.tenant_id, input: '', name: job.agent?.name ?? 'context_graph',
+        version: job.agent?.version, instructions: GRAPH_KEEPER, model: job.model });
+      const c = await askModel(this.opts.model, ctx, 'same_entity',
+        `Are these the same thing?\n${JSON.stringify({ a: job.a, b: job.b, similarity: Number(job.similarity.toFixed(3)) })}`, 'the model provider cannot answer this');
       cost = c.usage.usd;
       const d = parseVerdict(c.text);
       const r = (await this.opts.db.query('SELECT memory.apply_entity_check($1, $2, $3, $4, $5) AS r',
@@ -50,19 +42,15 @@ export class EntityWorker {
     }
   }
 
-  async drain(max = 100): Promise<number> {
-    let n = 0;
-    while (n < max && (await this.runOnce()) !== null) n++;
-    return n;
+  drain(max = 100): Promise<number> {
+    return drainJobs(() => this.runOnce(), max);
   }
 }
 
 /** The model's answer: {same, reason}, from JSON or, failing that, its first word. Unsure means different. */
 export function parseVerdict(text: string): { same: boolean; reason: string } {
-  const m = text.match(/\{[\s\S]*\}/);
-  if (m) {
-    try { const j = JSON.parse(m[0]); return { same: j.same === true || j.same === 'true', reason: String(j.reason ?? '') }; } catch { /* below */ }
-  }
+  const j = replyObject(text);
+  if (j) return { same: j.same === true || j.same === 'true', reason: String(j.reason ?? '') };
   return { same: /^\s*(yes|same|true)\b/i.test(text), reason: text.slice(0, 300) };
 }
 
@@ -83,16 +71,10 @@ export class GraphExtractionWorker {
     let cost = 0;
     try {
       if (!job.model) throw new Error('no model to read the run with: set the memory scope\'s extractor_model');
-      const ctx = {
-        run: { run_id: job.run_id, input: '', tenant_id: job.tenant_id, summary: null, summary_upto_seq: 0 } as any,
-        agent: { name: job.agent?.name ?? 'context_graph', version: job.agent?.version, model: job.model.name,
-                 instructions: 'You keep the knowledge graph of an organization\'s agents accurate.', tools: [], skills: [], output_schema: null,
-                 memory_scope: job.scope, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} } as any,
-        tools: [], skills: [], steps: [], plan: null, model: job.model,
-      } as any as RunContext;
-      const m = typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
-      if (!m.complete) throw new Error('the model provider cannot answer this');
-      const c = await m.complete(ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}\n\n${job.material}`);
+      const ctx = jobContext({ run_id: job.run_id, tenant_id: job.tenant_id, input: '', name: job.agent?.name ?? 'context_graph',
+        version: job.agent?.version, instructions: GRAPH_KEEPER, memory_scope: job.scope, model: job.model });
+      const c = await askModel(this.opts.model, ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}\n\n${job.material}`,
+        'the model provider cannot answer this');
       cost = c.usage.usd;
       const found = (await db.query('SELECT memory.apply_graph_extraction($1, $2, $3, $4) AS f',
         [job.extraction_id, this.opts.id, JSON.stringify(parseProposals(c.text)), cost])).rows[0].f;
@@ -105,22 +87,14 @@ export class GraphExtractionWorker {
     }
   }
 
-  async drain(max = 100): Promise<number> {
-    let n = 0;
-    while (n < max && (await this.runOnce()) !== null) n++;
-    return n;
+  drain(max = 100): Promise<number> {
+    return drainJobs(() => this.runOnce(), max);
   }
 }
 
 /** The model's proposals, from the first JSON object in its answer; nothing when there is none. */
 export function parseProposals(text: string): { entities: unknown[]; relations: unknown[]; facts: unknown[] } {
-  const m = text.match(/\{[\s\S]*\}/);
-  if (m) {
-    try {
-      const j = JSON.parse(m[0]);
-      return { entities: Array.isArray(j.entities) ? j.entities : [], relations: Array.isArray(j.relations) ? j.relations : [],
-               facts: Array.isArray(j.facts) ? j.facts : [] };
-    } catch { /* below */ }
-  }
-  return { entities: [], relations: [], facts: [] };
+  const j = replyObject(text);
+  const list = (v: unknown) => (Array.isArray(v) ? v : []);
+  return { entities: list(j?.entities), relations: list(j?.relations), facts: list(j?.facts) };
 }

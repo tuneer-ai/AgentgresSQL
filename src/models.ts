@@ -2,6 +2,7 @@ import { secretAllowed } from './tools.js';
 import { REPLY_FIELDS, ReplyStreamer, StreamIdleError, sseEvents } from './streaming.js';
 import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
 import { errorMessage } from './errors.js';
+import { replyObject } from './model-job.js';
 
 export const FINAL_TOOL = 'final_answer';
 /** Streams tool input as it is written (see AnthropicModel streamBetas). */
@@ -1107,12 +1108,8 @@ export function providerRegistry(map: Record<string, ModelProvider>): (ctx: RunC
  */
 export function parseReview(text: string, kind: 'final' | 'progress' = 'final'): Review {
   const [ok, change] = kind === 'final' ? ['approve', 'revise'] as const : ['continue', 'adjust'] as const;
-  const m = text.match(/\{[\s\S]*\}/);
-  try {
-    const j = JSON.parse(m ? m[0] : text);
-    const plan = Array.isArray(j.plan) && j.plan.length ? j.plan.map(String) : undefined;
-    return { verdict: j.verdict === change ? change : ok, reason: String(j.reason ?? ''), ...(plan ? { plan } : {}) };
-  } catch {
-    return { verdict: new RegExp(change, 'i').test(text) ? change : ok, reason: text.slice(0, 300) };
-  }
+  const j = replyObject(text);
+  if (!j) return { verdict: new RegExp(change, 'i').test(text) ? change : ok, reason: text.slice(0, 300) };
+  const plan = Array.isArray(j.plan) && j.plan.length ? j.plan.map(String) : undefined;
+  return { verdict: j.verdict === change ? change : ok, reason: String(j.reason ?? ''), ...(plan ? { plan } : {}) };
 }

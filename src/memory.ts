@@ -9,15 +9,15 @@
  * entity values) before it replaces the template wording.
  */
 import { systemDb, type Db } from './db.js';
-import type { ModelProvider, RunContext } from './types.js';
 import { errorMessage } from './errors.js';
+import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './model-job.js';
 
 export type ExtractionOutcome = 'done' | 'rejected' | 'failed';
 
 export interface MemoryWorkerOptions {
   db: Db;
   id: string;
-  model: ModelProvider | ((ctx: RunContext) => ModelProvider);
+  model: JobModel;
   leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
@@ -37,11 +37,8 @@ export function extractionInput(job: any): string {
 
 /** Pull the JSON object out of a model reply (tolerates code fences and surrounding prose). */
 export function parseExtraction(text: string): any {
-  const t = text.replace(/```(?:json)?/g, '');
-  const start = t.indexOf('{');
-  const end = t.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('extractor reply has no JSON object');
-  const v = JSON.parse(t.slice(start, end + 1));
+  const v = replyObject(text);
+  if (!v) throw new Error('extractor reply has no JSON object');
   if (!Array.isArray(v.scenarios)) throw new Error('extractor reply has no scenarios array');
   return v;
 }
@@ -82,21 +79,6 @@ export function placeholderize(result: any, job: any): any {
 export class MemoryWorker {
   constructor(private opts: MemoryWorkerOptions) { this.opts = { ...opts, db: systemDb(opts.db) }; }
 
-  private provider(ctx: RunContext): ModelProvider {
-    return typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
-  }
-
-  /** A minimal run context so any model provider (including ScriptedModel) can serve the request. */
-  private context(job: any): RunContext {
-    return {
-      run: { run_id: job.run_id, input: job.request, tenant_id: undefined, summary: null, summary_upto_seq: 0 } as any,
-      agent: { name: job.agent?.name ?? 'memory', version: job.agent?.version ?? 1, model: job.model?.name, instructions: job.agent?.instructions ?? '',
-               tools: [], skills: [], output_schema: null, memory_scope: job.scope, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} },
-      tools: [], steps: [], plan: null, skills: [],
-      model: job.model ?? null,
-    };
-  }
-
   /** Claim and process one job. Returns null when there is nothing to do. */
   async runOnce(): Promise<ExtractionOutcome | null> {
     const r = await this.opts.db.query('SELECT memory.claim_extraction($1, $2) AS j', [this.opts.id, this.opts.leaseSeconds ?? 120]);
@@ -105,10 +87,9 @@ export class MemoryWorker {
     let cost = 0;
     try {
       if (!job.model) throw new Error('extractor model not found in the catalog');
-      const ctx = this.context(job);
-      const m = this.provider(ctx);
-      if (!m.complete) throw new Error('extractor model cannot do single-turn requests');
-      const c = await m.complete(ctx, 'extract', extractionInput(job));
+      const ctx = jobContext({ run_id: job.run_id, input: job.request, name: job.agent?.name ?? 'memory', version: job.agent?.version ?? 1,
+        instructions: job.agent?.instructions ?? '', memory_scope: job.scope, model: job.model });
+      const c = await askModel(this.opts.model, ctx, 'extract', extractionInput(job), 'extractor model cannot do single-turn requests');
       cost = c.usage?.usd ?? 0;
       const result = placeholderize(parseExtraction(c.text), job);
       const a = await this.opts.db.query('SELECT memory.apply_extraction($1, $2, $3, $4) AS s',
@@ -124,9 +105,7 @@ export class MemoryWorker {
   }
 
   /** Process jobs until none are ready (or max). Returns the number processed. */
-  async drain(max = 100): Promise<number> {
-    let n = 0;
-    while (n < max && (await this.runOnce()) !== null) n++;
-    return n;
+  drain(max = 100): Promise<number> {
+    return drainJobs(() => this.runOnce(), max);
   }
 }
