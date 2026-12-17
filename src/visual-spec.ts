@@ -1,14 +1,14 @@
 // One reader for visual blocks, shared by Studio (drawing) and the executor (checking), so they can't disagree.
 // No React here, so the executor and tests can import it.
 
-export const VISUAL_LANGS = ['chart', 'dashboard', 'whiteboard', 'mermaid'] as const;
+const VISUAL_LANGS = ['chart', 'dashboard', 'whiteboard', 'mermaid'] as const;
 export type VisualLang = (typeof VISUAL_LANGS)[number];
 export const isVisualLang = (l?: string): l is VisualLang => !!l && (VISUAL_LANGS as readonly string[]).includes(l);
 
 const CHART_TYPES = ['bar', 'stacked', 'hbar', 'line', 'area', 'scatter', 'pie', 'donut'] as const;
-export type ChartType = (typeof CHART_TYPES)[number];
+type ChartType = (typeof CHART_TYPES)[number];
 
-export interface Series { name: string; values: (number | null)[] }
+interface Series { name: string; values: (number | null)[] }
 export interface Chart {
   type: ChartType; title?: string; subtitle?: string;
   labels: string[];            // x positions (bar, line, area), slices (pie, donut), or point labels (scatter)
@@ -17,8 +17,8 @@ export interface Chart {
   unit?: string;               // shown after values: "%", " ms"; a "$" prefix is written "$…"
   height?: number;
 }
-export interface Card { label: string; value: string; note?: string }
-export interface Table { title?: string; columns: string[]; rows: Record<string, unknown>[] }
+interface Card { label: string; value: string; note?: string }
+interface Table { title?: string; columns: string[]; rows: Record<string, unknown>[] }
 export interface Dashboard { title?: string; subtitle?: string; text?: string; cards: Card[]; charts: Chart[]; tables: Table[] }
 export type Whiteboard =
   | { kind: 'columns'; title?: string; columns: [string, string[]][] }
@@ -57,8 +57,9 @@ const num = (v: unknown): number | null => {
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : undefined);
 
 /** Either form: labels and series, or rows with x and y. */
-export function toChart(v: any): Parsed<Chart> {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'a chart is an object {type, labels, series} or {type, data, x, y}' };
+export function toChart(spec: unknown): Parsed<Chart> {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return { ok: false, error: 'a chart is an object {type, labels, series} or {type, data, x, y}' };
+  const v = spec as Record<string, any>;
   const type = String(v.type ?? 'bar').toLowerCase() as ChartType;
   if (!CHART_TYPES.includes(type)) return { ok: false, error: `type is one of ${CHART_TYPES.join(', ')}, not ${JSON.stringify(v.type)}` };
   let labels: string[] = []; let series: Series[] = [];
@@ -92,8 +93,9 @@ export function toChart(v: any): Parsed<Chart> {
     height: h ? Math.min(Math.max(h, 160), 640) : undefined } };
 }
 
-export function toDashboard(v: any): Parsed<Dashboard> {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'a dashboard is an object {title, cards, charts, tables}' };
+export function toDashboard(spec: unknown): Parsed<Dashboard> {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return { ok: false, error: 'a dashboard is an object {title, cards, charts, tables}' };
+  const v = spec as Record<string, any>;
   const cards: Card[] = (Array.isArray(v.cards) ? v.cards : []).slice(0, 12).map((c: any) => Array.isArray(c)
     ? { label: str(c[0]) ?? '', value: str(c[1]) ?? '—', note: str(c[2]) }
     : { label: str(c?.label) ?? '', value: str(c?.value) ?? '—', note: str(c?.note) });
@@ -112,9 +114,10 @@ export function toDashboard(v: any): Parsed<Dashboard> {
   return { ok: true, value: { title: str(v.title), subtitle: str(v.subtitle), text: str(v.text), cards, charts, tables } };
 }
 
-export function toWhiteboard(v: any, raw: string): Parsed<Whiteboard> {
-  if (typeof v === 'string' || (v === undefined && raw.trim())) return { ok: true, value: { kind: 'mermaid', mermaid: typeof v === 'string' ? v : raw.trim() } };
-  if (!v || typeof v !== 'object') return { ok: false, error: 'a whiteboard is {columns: {…}}, {mermaid: "…"} or {elements: […]}' };
+export function toWhiteboard(spec: unknown, raw: string): Parsed<Whiteboard> {
+  if (typeof spec === 'string' || (spec === undefined && raw.trim())) return { ok: true, value: { kind: 'mermaid', mermaid: typeof spec === 'string' ? spec : raw.trim() } };
+  if (!spec || typeof spec !== 'object') return { ok: false, error: 'a whiteboard is {columns: {…}}, {mermaid: "…"} or {elements: […]}' };
+  const v = spec as Record<string, any>;
   const title = str(v.title);
   if (Array.isArray(v.elements)) return { ok: true, value: { kind: 'elements', title, elements: v.elements.slice(0, 5000), files: v.files && typeof v.files === 'object' ? v.files : undefined } };
   if (typeof v.mermaid === 'string' && v.mermaid.trim()) return { ok: true, value: { kind: 'mermaid', title, mermaid: v.mermaid.trim() } };
