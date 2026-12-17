@@ -2,7 +2,7 @@
 // error box. Blocks are read with the chat's own reader, and Mermaid with Mermaid's parser.
 import { isVisualLang, mergeSrc, parseVisual, repairMermaid, srcOf, type VisualLang } from './visual-spec.js';
 
-export interface VisualBlock { lang: VisualLang; code: string; index: number; line: number }
+interface VisualBlock { lang: VisualLang; code: string; index: number; line: number }
 
 export function visualBlocks(text: string): VisualBlock[] {
   const out: VisualBlock[] = [];

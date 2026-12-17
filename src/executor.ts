@@ -138,7 +138,7 @@ export const BUILD_TOOL_TOOL: ToolDef = {
 };
 
 /** build_tool as this tenant sees it: with the packages its tools may use. */
-export function buildToolFor(allowed: string[]): ToolDef {
+function buildToolFor(allowed: string[]): ToolDef {
   const note = allowed.includes('*') ? ' Any Python package can be used in the sandbox: one of Pyodide\'s, or a pure-Python one from PyPI.'
     : allowed.length ? ` Python packages approved for the sandbox: ${allowed.join(', ')}.` : ' No Python packages are approved for the sandbox yet.';
   return { ...BUILD_TOOL_TOOL, description: BUILD_TOOL_TOOL.description + note };
@@ -150,7 +150,7 @@ export function buildToolFor(allowed: string[]): ToolDef {
  * ({"call": {"tool", "args"}}); the first turn calls it, the next answers with how it went. The call goes
  * through the gate like any other, with the caller's rights.
  */
-export function directTurn(ctx: RunContext): ModelTurn {
+function directTurn(ctx: RunContext): ModelTurn {
   const usage = { tokens_in: 0, tokens_out: 0, usd: 0 };
   const call = (ctx.run.input as any)?.call;
   if (!call || typeof call.tool !== 'string') return { usage, final: { ok: false, error: 'invalid_input', message: 'a direct run needs input {"call": {"tool", "args"}}' } };
@@ -1730,7 +1730,7 @@ export function isSchemaEcho(args: unknown): boolean {
   const texts = Object.values(args as Record<string, unknown>).filter((v) => typeof v === 'string') as string[];
   return texts.length > 0 && texts.every((v) => PLACEHOLDER.test(v));
 }
-export const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
+const SCHEMA_ECHO_NOTE = 'Your last turn called tools with their parameter types ("string") instead of real values, so nothing ran. '
   + 'If you have what you need, give your answer with final_answer now. Otherwise make the one next call you need, with real values.';
 
 /** A skill's plan template (metadata.plan in its frontmatter): a list of steps, each a string or

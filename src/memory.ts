@@ -13,7 +13,7 @@ import type { ModelProvider, RunContext } from './types.js';
 
 export type ExtractionOutcome = 'done' | 'rejected' | 'failed';
 
-export interface MemoryWorkerOptions {
+interface MemoryWorkerOptions {
   db: Db;
   id: string;
   model: ModelProvider | ((ctx: RunContext) => ModelProvider);
