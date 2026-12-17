@@ -18,6 +18,12 @@ describe('readJsonBody', () => {
     await expect(readJsonBody(request('agent=support'), 100)).rejects.toMatchObject({ status: 400, message: 'body must be JSON' });
   });
 
+  it('refuses JSON that is not an object with 400', async () => {
+    await expect(readJsonBody(request('[1, 2]'), 100)).rejects.toMatchObject({ status: 400, message: 'body must be a JSON object' });
+    await expect(readJsonBody(request('null'), 100)).rejects.toMatchObject({ status: 400 });
+    await expect(readJsonBody(request('42'), 100)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('stops reading past the limit with 413', async () => {
     const err = await readJsonBody(request('{"text": "', 'x'.repeat(60), '"}'), 50).catch((e) => e);
     expect(err).toBeInstanceOf(HttpError);
