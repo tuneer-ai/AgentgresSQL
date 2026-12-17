@@ -32,16 +32,22 @@ export function uiEnvelope(res: { content?: unknown; structuredContent?: unknown
  * Fetch the interfaces a connection's tools point to and save each as a vendor app. Its manifest lists the
  * connection's tools: a view may call any of its own server's tools, never another's. Returns how many changed.
  */
-export async function syncAppViews(client: AgentSQL, connection: string, mcp: { readResource(p: { uri: string }): Promise<any> },
+/** What an MCP server answers to resources/read: the resource's contents, text or base64 bytes. */
+interface ReadResource {
+  contents?: { text?: string; blob?: string; mimeType?: string; title?: string; name?: string; _meta?: { ui?: unknown } }[];
+  _meta?: { ui?: unknown };
+}
+
+export async function syncAppViews(client: AgentSQL, connection: string, mcp: { readResource(p: { uri: string }): Promise<ReadResource> },
                                    tools: { name: string; ui?: ToolUi }[]): Promise<number> {
   const uris = [...new Set(tools.map((t) => t.ui?.resourceUri).filter((u): u is string => !!u))];
   let changed = 0;
   for (const uri of uris) {
     const res = await mcp.readResource({ uri });
-    const item = (res.contents ?? []).find((c: any) => typeof c.text === 'string' || typeof c.blob === 'string');
+    const item = (res.contents ?? []).find((c) => typeof c.text === 'string' || typeof c.blob === 'string');
     if (!item) throw new Error(`${connection}: ${uri} has no content`);
     if (item.mimeType && !String(item.mimeType).startsWith('text/html')) throw new Error(`${connection}: ${uri} is ${item.mimeType}, not an HTML interface`);
-    const html = typeof item.text === 'string' ? item.text : Buffer.from(item.blob, 'base64').toString('utf8');
+    const html = typeof item.text === 'string' ? item.text : Buffer.from(item.blob ?? '', 'base64').toString('utf8');
     const meta = item._meta?.ui ?? res._meta?.ui ?? {};
     const name = (await client.sql('SELECT agentsql.vendor_app_name($1, $2) AS n', [connection, uri])).rows[0].n;
     const saved = (await client.sql('SELECT agentsql.save_app($1) AS r', [JSON.stringify({

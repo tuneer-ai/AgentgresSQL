@@ -33,11 +33,11 @@ export interface ToolAdapter {
   execute(tool: ToolDef, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult>;
 }
 
-export function deepContains(hay: any, needle: any): boolean {
+export function deepContains(hay: unknown, needle: unknown): boolean {
   if (needle === null || typeof needle !== 'object') return hay === needle;
-  if (Array.isArray(needle)) return Array.isArray(hay) && needle.every((n) => hay.some((h: any) => deepContains(h, n)));
+  if (Array.isArray(needle)) return Array.isArray(hay) && needle.every((n) => hay.some((h) => deepContains(h, n)));
   if (hay === null || typeof hay !== 'object') return false;
-  return Object.entries(needle).every(([k, v]) => deepContains(hay[k], v));
+  return Object.entries(needle).every(([k, v]) => deepContains((hay as Record<string, unknown>)[k], v));
 }
 
 
@@ -534,7 +534,7 @@ export class McpToolAdapter implements ToolAdapter {
  * Stub mode: tool results come from per-run mocks, then recordings of the replayed run, then the
  * tool_mocks table. Nothing real is called. Returns undefined when no stub matches.
  */
-export async function resolveStub(db: Db, run: RunRow, tool: string, args: any): Promise<ToolResult | undefined> {
+export async function resolveStub(db: Db, run: RunRow, tool: string, args: unknown): Promise<ToolResult | undefined> {
   for (const m of (run.mocks ?? []) as any[]) {
     if (m.tool === tool && deepContains(args, m.args_match ?? {})) {
       return m.error ? { ok: false, error: { class: 'mock', message: JSON.stringify(m.error) } } : { ok: true, result: m.result };

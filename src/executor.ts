@@ -1700,11 +1700,12 @@ export function listOf(v: unknown): unknown[] | undefined {
 
 /** A map_agent result small enough for the model: each item's output is cut to an equal share of the space. Every
  *  item's full answer stays in its sub-agent run. */
-export function fitMapResult(r: any, maxBytes = 32768): any {
+export function fitMapResult(result: unknown, maxBytes = 32768): unknown {
+  const r = result as { results?: unknown } | null;
   if (Buffer.byteLength(JSON.stringify(r)) <= maxBytes || !Array.isArray(r?.results) || !r.results.length) return r;
   const share = Math.max(400, Math.floor((maxBytes - 1000) / r.results.length) - 200);
   return { ...r, shortened: true, note: 'Outputs were shortened to fit; each item\'s full answer is in its sub-agent run.',
-    results: r.results.map((x: any) => ('output' in x ? { ...x, output: limitResult(x.output, share) } : x)) };
+    results: r.results.map((x) => (x && typeof x === 'object' && 'output' in x ? { ...x, output: limitResult(x.output, share) } : x)) };
 }
 
 /** The same call (tool and arguments) more than once in one turn is made once: some models repeat a call in
@@ -1746,13 +1747,13 @@ export function parseTemplate(tpl: unknown): TodoItem[] {
 
 /** An optional argument filled with "null", "None", "undefined" or nothing means "not given" (models fill every
  *  parameter they see); refusing the call over it only cost a turn. Required ones are left for the gate. */
-export function dropEmptyOptional(args: unknown, tool?: { params_schema?: any }): any {
+export function dropEmptyOptional<T>(args: T, tool?: { params_schema?: { properties?: object; required?: string[] } }): T {
   if (!args || typeof args !== 'object' || Array.isArray(args) || !tool?.params_schema?.properties) return args;
-  const required: string[] = tool.params_schema.required ?? [];
+  const required = tool.params_schema.required ?? [];
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
     if (!required.includes(k) && (v === null || (typeof v === 'string' && /^\s*(null|none|undefined|nil)?\s*$/i.test(v)))) continue;
     out[k] = v;
   }
-  return out;
+  return out as T;
 }
