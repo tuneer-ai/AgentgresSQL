@@ -18,7 +18,7 @@ Every agent in your workspace introduces itself as Pingu; the agent's own name i
 | Remember things | Facts about the work (shared), about you (yours), or for your team; it recalls them later |
 | Know who you are | What you tell it about yourself is kept as yours and shown at the start of your tasks |
 | Find earlier conversations | Searches your own past chats |
-| Build apps | Pingu hands app work to `app_builder`, which ships with it: screens and records over your data (the build-app skill), and apps over your connections (the build-ui skill). It builds as you, and the app shows in the conversation. See [Let Pingu build an app](../cookbook/let-pingu-build-an-app.md) |
+| Build apps | Pingu hands app work to `app_builder`, which ships with it: screens and records over your data (the build-app skill), and apps over your connections (the build-ui skill). It builds as you, and the app shows in the conversation. To change an app, describe it ("my Jira board", "the app from yesterday"): app_builder starts with your apps and where each was made, and can search your other conversations. See [Let Pingu build an app](../cookbook/let-pingu-build-an-app.md) |
 | Reuse its own work | Writes a tool, skill or agent when a task will recur, for every agent to reuse |
 
 ## How it works

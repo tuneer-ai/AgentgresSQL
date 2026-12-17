@@ -407,6 +407,18 @@ function attachedText(steps: StepRow[]): string {
     + files.map((f) => `\n\n--- ${f.path}${f.text.length < f.chars ? ` (the first ${f.text.length.toLocaleString('en-US')} of ${f.chars.toLocaleString('en-US')} characters: read_file or run_python for the rest)` : ''}\n${f.text}`).join('');
 }
 
+/** The apps made for the person, found at the start for an agent that builds apps (build_apps), for the first message. */
+function knownApps(steps: StepRow[]): string {
+  const apps = steps.find((s) => s.kind === 'note' && s.args?.source === 'apps')?.args?.apps as any[] | undefined;
+  if (!apps?.length) return '';
+  const line = (a: any) => `- ${a.name}: ${a.title ?? a.name}${a.description ? `, ${a.description}` : ''} (${[
+    a.in_this_conversation ? 'made in this conversation' : a.conversation ? `made in the conversation "${a.conversation}"` : null,
+    a.made_for_you === undefined && !a.in_this_conversation ? 'made for someone else' : null,
+    a.changed ? `last changed ${a.changed}` : null,
+    a.asked ? `asked: "${a.asked}"` : null].filter(Boolean).join('; ')})`;
+  return `\n\nApps made for the person, this conversation's first, then newest first (read_app reads one by its name):\n${apps.map(line).join('\n')}`;
+}
+
 export function buildMessages(ctx: RunContext): any[] {
   const input = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const upto = ctx.run.summary_upto_seq ?? 0;
@@ -438,7 +450,7 @@ export function buildMessages(ctx: RunContext): any[] {
   const about = known?.args?.about_user as string[] | undefined;
   if (about?.length) first += `\n\nAbout the person you're working with (what they told you earlier):\n${about.map((l) => `- ${l}`).join('\n')}`;
   if (known?.thought) first += `\n\nWhat's known from earlier work (remembered facts, newest first where they conflict; check anything that matters before relying on it):\n${known.thought}`;
-  first += attachedText(ctx.steps);
+  first += attachedText(ctx.steps) + knownApps(ctx.steps);
   if (ctx.run.summary && upto > 0) first += `\n\nSummary of earlier work (older steps were compacted):\n${ctx.run.summary}`;
   const msgs: any[] = [{ role: 'user', content: [{ type: 'text', text: first }] }];
 
@@ -457,7 +469,7 @@ export function buildMessages(ctx: RunContext): any[] {
       addUserText(`New message from the user: ${group[0].thought ?? ''}`);
       continue;
     }
-    if (group[0].kind === 'note' && (group[0].args?.source === 'context' || group[0].args?.source === 'attachments')) continue;   // shown in the first message
+    if (group[0].kind === 'note' && ['context', 'attachments', 'apps'].includes(group[0].args?.source)) continue;   // shown in the first message
     if (group[0].kind === 'note' && group[0].args?.source === 'system') {   // the executor speaking, not the model
       addUserText(group[0].thought ?? '');
       continue;
