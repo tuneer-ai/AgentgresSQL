@@ -16,13 +16,13 @@ import type { ToolDef } from './types.js';
 import type { ToolContext, ToolResult } from './tools.js';
 import { errorMessage } from './errors.js';
 
-export interface EntityColumn { name: string; type: string; primary_key?: boolean; not_null?: boolean; default?: unknown; check_in?: unknown[]; description?: string }
-export interface EntityDef { name: string; version: number; schema: string; table: string; columns: EntityColumn[]; writable: boolean }
+interface EntityColumn { name: string; type: string; primary_key?: boolean; not_null?: boolean; default?: unknown; check_in?: unknown[]; description?: string }
+interface EntityDef { name: string; version: number; schema: string; table: string; columns: EntityColumn[]; writable: boolean }
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
 
 /** Who a tool call acts for: the identity the run acts with. */
-export function viewerOf(run: { acting_as?: string | null; invoker?: string | null }): string | null {
+function viewerOf(run: { acting_as?: string | null; invoker?: string | null }): string | null {
   return run.acting_as ?? run.invoker ?? null;
 }
 
@@ -39,7 +39,7 @@ export async function asApp<T>(db: Db, run: { tenant_id: string; acting_as?: str
   }, { readOnly });
 }
 
-export class EntityError extends Error {
+class EntityError extends Error {
   constructor(public cls: string, message: string) { super(message); }
 }
 
@@ -69,7 +69,7 @@ function placeholder(i: number, type: string): string {
 }
 
 /** The SQL an entity tool runs, and its parameters. */
-export function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, unknown>): { sql: string; params: unknown[]; op: string } {
+function entitySql(tool: ToolDef, def: EntityDef, args: Record<string, unknown>): { sql: string; params: unknown[]; op: string } {
   const t = tool.target ?? {};
   const op: string = t.op;
   const cols = new Map(def.columns.map((c) => [c.name, c]));
@@ -202,7 +202,7 @@ export function entityError(e: unknown): { class: string; message: string; retry
 // ---------------------------------------------------------------- surfaces (phase B)
 
 /** What a surface's action call came to. */
-export interface SurfaceCallResult {
+interface SurfaceCallResult {
   run_id: string;
   /** done: it ran (ok tells how); waiting: it needs an approval first; pending: no executor finished it in time */
   state: 'done' | 'waiting' | 'pending';

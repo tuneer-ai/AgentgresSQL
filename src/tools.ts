@@ -280,7 +280,7 @@ export function limitResult(value: unknown, maxBytes: number | undefined): unkno
 }
 
 // ---------------------------------------------------------------- HTTP tools
-export class BadArgs extends Error {}
+class BadArgs extends Error {}
 const PLACEHOLDER = /\{\{(env:[A-Za-z_][A-Za-z0-9_]*|\w+)\}\}/g;
 
 function fill(template: any, args: Record<string, any>): any {
@@ -449,7 +449,7 @@ export type McpServerConfig =
  * The idempotency key is also sent in the request _meta.
  */
 /** Finds an MCP server that isn't in the configuration: a connection from Studio's Connections page (src/connections.ts). */
-export type McpResolver = (tenant: string, name: string) => Promise<{ key: string; open: () => Promise<any> } | undefined>;
+type McpResolver = (tenant: string, name: string) => Promise<{ key: string; open: () => Promise<any> } | undefined>;
 
 export class McpToolAdapter implements ToolAdapter {
   private clients = new Map<string, Promise<any>>();

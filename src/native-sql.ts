@@ -8,13 +8,12 @@
  * equivalent agentsql.* function call instead.
  */
 
-type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-export interface ParamLike { name: string; type?: string; required?: boolean; description?: string; enum?: unknown[]; items?: { type?: string } & Record<string, unknown> }
+interface ParamLike { name: string; type?: string; required?: boolean; description?: string; enum?: unknown[]; items?: { type?: string } & Record<string, unknown> }
 
 const lit = (s: string) => `'${String(s).replace(/'/g, "''")}'`;
 const jsonLit = (v: unknown) => `JSON ${lit(JSON.stringify(v))}`;
 /** A name as an identifier: bare if it is a plain lower-case word, otherwise double-quoted. */
-export const ident = (s: string) => (/^[a-z_][a-z0-9_]*$/.test(s) && !RESERVED.has(s) ? s : `"${s.replace(/"/g, '""')}"`);
+const ident = (s: string) => (/^[a-z_][a-z0-9_]*$/.test(s) && !RESERVED.has(s) ? s : `"${s.replace(/"/g, '""')}"`);
 const RESERVED = new Set(['select', 'from', 'where', 'with', 'check', 'order', 'group', 'user', 'table', 'default', 'to', 'on', 'as', 'all', 'and', 'or', 'not', 'null', 'true', 'false', 'in']);
 
 function dollar(body: string) {
@@ -210,4 +209,3 @@ function outputFields(schema: any): string[] | null | undefined {
   return out;
 }
 
-export type { Json };
