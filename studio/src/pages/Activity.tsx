@@ -5,13 +5,13 @@ import { AgentAvatar, Markdown, Value, dur, href, useQuery } from '../ui';
 import { describe, summarize, failureTones, type FailureTone } from '../activity-words';
 
 /** A step as it arrives live (thread events) or from the run query. */
-export type ActStep = {
+type ActStep = {
   step_id: string; run_id: string; seq: number; depth?: number; kind: string; tool?: string | null; tool_name?: string | null; status: string;
   args?: any; result?: any; error?: any; message?: string; thought?: string | null; policy_result?: any[]; latency_ms?: number | null;
   started_at?: string | null; ended_at?: string | null; parent_step_id?: string | null;
 };
 /** Subagents' steps seen live, by the step of the caller that started them. */
-export type Nested = Record<string, ActStep[]>;
+type Nested = Record<string, ActStep[]>;
 
 type Item =
   | { type: 'thought'; key: string; text: string; streaming?: boolean }
