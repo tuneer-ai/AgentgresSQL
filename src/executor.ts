@@ -290,7 +290,7 @@ export const DEFINE_APP_TOOL: ToolDef = {
     files: { type: 'object', additionalProperties: { type: 'string' }, description: '{"App.tsx": "…", "Board.tsx": "…"}' },
     tools: { type: 'array', items: { type: 'string' }, description: 'Every tool the app calls' },
     storage: { type: 'boolean', description: 'Keep state of its own (layouts, saved views, notes)' },
-    views: { type: 'array', items: { type: 'string' }, description: 'Connected services\' own views the app places with <VendorView app="…" /> (SHOW APPS lists them as vendor)' },
+    views: { type: 'array', items: { type: 'string' }, description: 'Connected services\' own views the app places with <VendorView app="…" /> (read_app with no name lists them)' },
     asks: { type: 'boolean', description: 'The app writes with a model: useBrief (its opening sentence) or useAnswer (questions about a selection)' },
     edits: { type: 'array', description: 'Instead of files: changes to the saved app. find is exact text that occurs once in the file (copy it from read_app); '
       + 'an empty find with a file that doesn\'t exist yet adds that file', items: { type: 'object', required: ['file', 'find', 'replace'],
@@ -302,8 +302,9 @@ export const DEFINE_APP_TOOL: ToolDef = {
 export const READ_APP_TOOL: ToolDef = {
   name: 'read_app', version: 0, kind: 'builtin', side_effect: 'read', idempotency: 'natural', timeout_ms: 15000, retry: {}, sandbox: {}, body: null, target: null,
   description: 'Read an app made with define_app: its files, the tools and views it uses, and whether it keeps state or writes with a model. '
-    + 'The newest version, a draft included. Use it before changing an app, then send define_app only the edits.',
-  params_schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+    + 'The newest version, a draft included. Use it before changing an app, then send define_app only the edits. With no name: the apps you '
+    + 'can read (name, title, what it\'s for) and the connected services\' views an app can place.',
+  params_schema: { type: 'object', properties: { name: { type: 'string', description: 'The app\'s name; leave it out to list the apps' } } },
 };
 
 /** Built-in (agent option build_apps): define an action on an entity; AgentSQL writes its SQL. */
@@ -743,15 +744,22 @@ export class Executor {
     const usable = new Set<string>((await this.db.query('SELECT agentsql.exec_usable_tools($1, $2, $3) AS n',
       [ctx.run.run_id, this.id, own.map((t) => t.name)])).rows[0].n ?? []);
     const shown = new Set((ctx.toolSearch?.offered ?? []).map((t) => t.name));
-    const tools = own.filter((t) => usable.has(t.name));
+    // built-ins in view are searched too: "list the apps" has to find read_app, or the model keeps looking for a tool it has
+    const builtins = ctx.tools.filter((t) => t.kind === 'builtin' && inView.has(t.name) && !['search_tools', 'final_answer'].includes(t.name));
+    const tools = [...own.filter((t) => usable.has(t.name)), ...builtins];
+    builtins.forEach((t) => shown.add(t.name));
     const skills = (ctx.skills ?? []).filter((k) => !k.loaded);
+    // searches that found nothing earlier in this run: after one, the answer is that there is no such tool
+    const missed = ctx.steps.filter((s) => s.tool_name === 'search_tools' && s.status === 'committed'
+      && !(s.result as any)?.loaded?.length && !(s.result as any)?.skills?.length).length;
     const k = Math.min(10, Math.max(1, Number(args.limit) || 5));
     const out = (picked: { type: string; name: string; description: string }[], by: string, missing: string[] = []) => {
       const loaded = picked.filter((p) => p.type === 'tool').map((p) => ({ name: p.name, description: p.description, already_loaded: shown.has(p.name) || undefined }));
       const sk = picked.filter((p) => p.type === 'skill').map((p) => ({ name: p.name, description: p.description }));
       return { ok: true, result: { loaded, skills: sk, ...(missing.length ? { not_found: missing } : {}), matched_by: by,
         note: loaded.length || sk.length ? 'Loaded tools can be called from your next turn; load a skill with load_skill.'
-          : 'Nothing fits. Try other words, or do without.' } } as ToolResult;
+          : missed ? 'Nothing fits again: you have no tool for this. Stop searching, and do without it or ask_user.'
+          : 'Nothing fits. Do without it, or try other words once.' } } as ToolResult;
     };
     if (Array.isArray(args.names) && args.names.length) {
       const picked = args.names.flatMap((n: string) => {
@@ -878,6 +886,7 @@ export class Executor {
     await this.lookupPlan(ctx);
     await this.lookupContext(ctx);
     await this.lookupAttachments(ctx);
+    await this.lookupApps(ctx);
     const maxTurns = this.opts.maxTurnsPerClaim ?? 50;
     let modelTurns = 0;   // in this claim
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -1162,6 +1171,19 @@ export class Executor {
     if (!files.length) return;
     await this.note(ctx, 'note', files.map((f) => f.path).join(', '), { source: 'attachments', files });
     this.emit('attachments_shown', run.run_id, { files: files.map((f) => ({ path: f.path, chars: f.chars, shown: f.text.length })) });
+  }
+
+  /**
+   * For an agent that builds apps: the apps made for the person (where each came from, what was asked) in the first
+   * message, so "change the Jira board" finds the app without a turn spent looking. The same list read_app gives with no name.
+   */
+  private async lookupApps(ctx: RunContext) {
+    if (ctx.agent.options?.build_apps !== true || ctx.run.step_count > 0) return;
+    if (ctx.steps.some((s) => s.kind === 'note' && (s.args as any)?.source === 'apps')) return;
+    const r = await this.readApp(ctx, {});
+    const apps = r.ok ? (r.result as any)?.apps : null;
+    if (!Array.isArray(apps) || !apps.length) return;
+    await this.note(ctx, 'note', apps.map((a: any) => a.name).join(', '), { source: 'apps', apps });
   }
 
   private async lookupPlan(ctx: RunContext) {
@@ -1649,6 +1671,10 @@ export class Executor {
         ...(Array.isArray(sk.frontmatter?.metadata?.plan) ? { plan: sk.frontmatter.metadata.plan } : {}) } };
     }
     if (name === 'read_skill_file') {
+      if (/^(\.\/)?skill\.md$/i.test(String(args.path ?? ''))) {
+        const sk = (await this.db.query('SELECT agentsql.get_skill($1, NULL, $2) AS s', [args.name, tenant])).rows[0]?.s;
+        if (sk) return { ok: true, result: { name: args.name, path: 'SKILL.md', content: sk.instructions ?? '' } };
+      }
       const r = await this.db.query('SELECT agentsql.skill_file($1, $2, $3) AS f', [args.name, args.path, tenant]);
       const f = r.rows[0]?.f;
       if (f === null || f === undefined) {

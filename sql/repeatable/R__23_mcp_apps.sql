@@ -263,16 +263,47 @@ END $$;
 -- read_app (agents with build_apps): an app's source and manifest, so a change starts from what's saved rather than from
 -- a copy in the agent's workspace. The newest version, a draft included, so changes made one after another build on
 -- each other. Generated apps only; the person the run is for must be able to see the app.
+-- The apps a run may read (those its person may view, which includes the ones made for them), and the connected
+-- services' views its apps may place. An agent has no SHOW APPS, so read_app with no name, or a name that isn't
+-- there, answers with these, and a builder agent gets them in its first message. Each app says where it came from:
+-- made in this conversation, or in which other one, for whom, and what was asked, so "the Jira board" or "the app
+-- from yesterday" finds it. This conversation's apps come first, then the person's own, newest first.
+CREATE OR REPLACE FUNCTION agentsql.readable_apps(r agentsql.runs) RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT jsonb_build_object(
+    'apps', coalesce((SELECT jsonb_agg(x.j ORDER BY x.here DESC, x.mine DESC, x.at DESC) FROM (
+      SELECT jsonb_strip_nulls(jsonb_build_object('name', a.name, 'title', a.title, 'description', a.description, 'version', a.version,
+               'status', a.status, 'changed', to_char(a.created_at, 'YYYY-MM-DD'),
+               'in_this_conversation', CASE WHEN m.thread_id = r.thread_id THEN true END,
+               'conversation', CASE WHEN m.thread_id IS DISTINCT FROM r.thread_id THEN t.title END,
+               'made_for_you', CASE WHEN m.invoker = r.invoker THEN true END,
+               'asked', left(coalesce(m.input->>'task', m.input #>> '{}'), 200))) AS j,
+             coalesce(m.thread_id = r.thread_id, false) AS here, coalesce(m.invoker = r.invoker, false) AS mine, a.created_at AS at
+        FROM (SELECT DISTINCT ON (x.name) x.* FROM agentsql.apps x WHERE x.tenant_id = r.tenant_id AND x.kind = 'generated' ORDER BY x.name, x.version DESC) a
+        LEFT JOIN agentsql.runs m ON m.run_id = a.made_in_run AND m.tenant_id = a.tenant_id
+        LEFT JOIN agentsql.threads t ON t.thread_id = m.thread_id AND t.tenant_id = a.tenant_id
+       WHERE agentsql.has_privilege(r.tenant_id, r.invoker, 'app', a.name, 'VIEW')
+       ORDER BY 2 DESC, 3 DESC, 4 DESC LIMIT 30) x), '[]'),
+    'views', coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'title', a.title, 'connection', a.connection) ORDER BY a.name)
+      FROM agentsql.apps a WHERE a.tenant_id = r.tenant_id AND a.is_current AND a.kind = 'vendor'
+       AND agentsql.has_privilege(r.tenant_id, r.invoker, 'app', a.name, 'VIEW')), '[]'))
+$$;
+
 CREATE OR REPLACE FUNCTION agentsql.exec_read_app(p_run uuid, executor text, p_name text) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE r agentsql.runs; x agentsql.apps;
+DECLARE r agentsql.runs; x agentsql.apps; known jsonb;
 BEGIN
   PERFORM agentsql.require_unasserted('exec_read_app');   -- executor-only
   r := agentsql.fence(p_run, executor);
+  IF coalesce(btrim(p_name), '') = '' THEN RETURN agentsql.readable_apps(r); END IF;
   SELECT * INTO x FROM agentsql.apps a WHERE a.tenant_id = r.tenant_id AND a.name = p_name ORDER BY a.version DESC LIMIT 1;
   IF x.name IS NULL OR x.kind <> 'generated' THEN
-    PERFORM agentsql.raise('AS101', format('no app %s made with define_app (SHOW APPS lists them)', p_name));
+    known := agentsql.readable_apps(r)->'apps';
+    PERFORM agentsql.raise('AS101', format('no app %s made with define_app. %s', p_name,
+      CASE WHEN jsonb_array_length(known) = 0 THEN 'There are no apps made with define_app yet: make one with define_app.'
+        ELSE 'The apps are: ' || (SELECT string_agg(format('%s (%s)', e->>'name', e->>'title'), ', ') FROM jsonb_array_elements(known) e) || '.' END));
   END IF;
-  IF NOT agentsql.may_change_made(x.owner, 'agent:' || r.agent_name, r.run_id) AND NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
+  -- what the person may see, not what the agent made: app_builder made everyone's apps, and anyone who may run it
+  -- would otherwise read them all
+  IF NOT agentsql.has_privilege(r.tenant_id, r.invoker, 'app', p_name, 'VIEW') THEN
     PERFORM agentsql.raise('AS450', format('permission denied: %s needs VIEW on app %s', r.invoker, p_name));
   END IF;
   RETURN jsonb_build_object('name', x.name, 'version', x.version, 'status', x.status, 'title', x.title, 'description', x.description,

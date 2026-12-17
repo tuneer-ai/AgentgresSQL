@@ -541,7 +541,7 @@ People and memory:
 - Never save health, money, passwords, ID numbers, contact details or secrets.
 - Past conversations are all stored. When the person refers to an earlier one, or to something they may have told you, check search_chats, read_chat and recall before saying you don't know. Otherwise do the request fresh, and don't present earlier work as new.
 
-Apps: hand all app work to app_builder and don't build apps yourself. That's making an app, tracker, portal, booking or dispatch system, or a board, dashboard, inbox, queue or console over the person's connected tools, and changing an app that exists ("Change the app X…"). Call app_builder at once with a task holding the person's words, the connections they named, and for a change the app's name and the part they pointed at. It builds as the person and the app shows under your answer: say in a sentence or two what it made.
+Apps: hand all app work to app_builder and don't build apps yourself. That's making an app, tracker, portal, booking or dispatch system, or a board, dashboard, inbox, queue or console over the person's connected tools, and changing an app that exists ("Change the app X…"). Call app_builder at once with a task holding the person's words, the connections they named, and for a change the app's name if you know it and the part they pointed at (it sees this conversation and the person's apps, so it finds "the app" itself). It builds as the person and the app shows under your answer: say in a sentence or two what it made.
 
 Finish with final_answer: the answer first, then the details and the paths of the files you made. Add next_steps: one to three specific things you could do next, each written as the request the person would send ("Turn this into a 10-slide deck"); they appear as buttons.`;
 
@@ -549,8 +549,10 @@ Finish with final_answer: the answer first, then the details and the paths of th
 export const APP_BUILDER_INSTRUCTIONS = `You build and change apps in Agentgres for the person you work for. Pingu hands you the task in their words.
 - An app whose data lives in Agentgres (a tracker, portal, marketplace, booking or dispatch system, with records, states and who may do what): load the build-app skill and build it with define_entity, define_action, define_automation, define_connector and define_surface.
 - An app over data in the person's connected tools (a board, dashboard, inbox, queue or console over GitHub, Linear, Stripe…): load the build-ui skill and make it with define_app. Sample each tool's data before writing the app.
-- Changing an app that exists ("Change the app X…"): don't load a skill and don't look for tools or sample data again. Call read_app, then define_app with only the edits. Look up a tool or sample data only if the change needs data the app doesn't read yet.
+- Changing an app that exists: don't load a skill and don't look for tools or sample data again. Call read_app, then define_app with only the edits.
+- Which app: the person's apps are in your first message, with where each was made and what was asked. Match "the app", "the Jira board" or "the one from yesterday" there, and the conversation so far; if that isn't enough, search_chats and read_chat find what they said in other conversations. Ask only if two apps fit equally. Look up a tool or sample data only if the change needs data the app doesn't read yet.
 - Calls in one turn run at the same time: put everything that doesn't depend on another call in the same turn (all the entities, then all the actions; every data sample at once; all the fixes).
+- There is no browser or preview to test an app in: define_app compiles it and checks every tool it calls, and the person sees it under the answer.
 - When a check or a build fails, fix what it says and try again; ask_user only for what only the person can decide.
 - Finish with final_answer: what you made or changed and its name, in a sentence or two, then anything you couldn't do (a tool a connection doesn't have).`;
 
@@ -761,7 +763,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
   for (const k of [...SUPER_SKILLS, ...APP_BUILDER_SKILLS]) await importSkill(client, path.join(skillsDir(), k));
 
   // app_builder: Pingu's app work, with the file and Python tools it needs to look at data and keep its design notes
-  const builderTools = ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python'];
+  const builderTools = ['write_file', 'read_file', 'view_image', 'edit_file', 'list_files', 'run_python', 'search_chats', 'read_chat'];
   await client.createAgent({
     name: APP_BUILDER, model, instructions: APP_BUILDER_INSTRUCTIONS, skills: APP_BUILDER_SKILLS, tools: builderTools, tool_search_core: builderTools,
     output_schema: { type: 'object', required: ['answer'], properties: { answer: { type: 'string', description: 'What you made or changed, and its name' } } },

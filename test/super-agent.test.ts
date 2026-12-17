@@ -134,6 +134,12 @@ describe('skills', () => {
     expect(r.output.answer).toMatch(/^Couldn't read templates\/nope.md: .*file templates\/nope.md not found in skill write-document/);
   }, 60000);
 
+  it('reading a skill\'s SKILL.md gives its instructions, instead of failing and sending the agent looking', async () => {
+    const r = await run('skill write-document|SKILL.md');
+    expect(step(r, 'read_skill_file').status).toBe('committed');
+    expect(r.output.answer).toBe(file('write-document', 'SKILL.md').split('\n---\n')[1].trim().split('\n')[0]);
+  }, 60000);
+
   it('profiles a CSV with the data-analysis skill\'s script', async () => {
     const r = await run('analyze region,amount,note\\nnorth,"1,200",a\\nsouth,80,\\nnorth,30,b\\n');
     expect(tools(r).map((s) => s.tool_name)).toEqual(['load_skill', 'read_skill_file', 'run_python']);
