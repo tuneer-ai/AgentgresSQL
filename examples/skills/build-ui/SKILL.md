@@ -7,18 +7,17 @@ metadata:
   plan:
     - task: Find the tools - list the connections' tools and pick the reads and changes the app needs
       check: every tool the app will call is named, with its arguments
-    - task: Sample the data - call each read once with real arguments
+    - task: Sample the data - call each read once with real arguments, all in one turn
       check: you know the exact shape (field names, ids, states, dates) the app will render
-    - task: Design the screen - what needs the person most often, then the layout (brief, needs you, what changed, the list)
-      output: app/design.md
-    - task: Write the app (App.tsx and any parts) and save it with define_app, listing every tool it calls
-      inputs: [app/design.md]
+    - task: Design the screen in your head, then write the app (App.tsx and any parts) and save it with define_app, listing every tool it calls
       check: define_app returned saved; if it returned problems, fix them all and call it again
     - task: Answer with what the app does, what it can change, and anything it can't do yet
       output: answer
 ---
 
 # Apps from a sentence
+
+Aim for four turns: find the tools, sample them all at once, write and save the app, answer.
 
 The person picks connections and says what they want ("a board of my open Linear issues by state, drag to move";
 "Stripe revenue this month next to failed payments I can retry"). You make it as an **app**: TSX on Igloo's UI kit,
@@ -36,7 +35,7 @@ and its arguments; the app calls tools by these names and `define_app` refuses a
 
 ## 2. Sample the data
 
-Call each read **once**, with the arguments the app will use, and look at the result: the field names, ids, the
+Call each read **once**, all in the same turn, with the arguments the app will use, and look at the result: the field names, ids, the
 possible states, how dates and amounts come back, how big a page is. Build the app for this shape. Never guess
 field names; an app that renders `undefined` is broken.
 
@@ -45,8 +44,8 @@ as JSON (or the text itself). Use `pick: 'issues'` to take a field out of a wrap
 
 ## 3. Design the screen
 
-Write `app/design.md` in a few lines: who uses it, what needs them most often, the layout from top to bottom, and the
-changes they can make. Then build to that. The bar is a product people open every morning, not an admin page:
+Decide, before writing code (no design file): who uses it, what needs them most often, the layout from top to bottom,
+and the changes they can make. Then build to that. The bar is a product people open every morning, not an admin page:
 
 - **Lead with what needs the person, in words.** Open with a `Brief`: one or two sentences Pingu writes from the data
   ("$341k closes this month across five deals, and $22k is already won. *Globex is the one to move*: …"). Pass the
