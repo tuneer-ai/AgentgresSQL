@@ -40,7 +40,7 @@ export interface ScriptContext {
  *  else must hold. With them a step is a contract the runtime checks, not just a line to tick. */
 export interface TodoItem { task: string; status: 'pending' | 'in_progress' | 'done' | 'dropped'; output?: string; inputs?: string[]; check?: string }
 export interface Review { verdict: 'approve' | 'revise' | 'continue' | 'adjust'; reason: string; plan?: string[] }
-export type ScriptTurn = { thought?: string; toolCalls?: ToolCall[]; final?: Record<string, unknown> };
+type ScriptTurn = { thought?: string; toolCalls?: ToolCall[]; final?: Record<string, unknown> };
 export type Script = (c: ScriptContext) => ScriptTurn;
 /** A script can also answer planning, review and summarizing requests. */
 export interface ScriptSet {
@@ -384,7 +384,7 @@ export function graphChecklist(graph: PlanGraph | null | undefined, view?: PlanV
  * by the compaction summary; the agent's plan and any remembered plan are pinned in the first message.
  */
 /** A Messages-API content block: text, an image, a tool call, or a tool's result (text, or text and images). */
-export type ContentBlock =
+type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
