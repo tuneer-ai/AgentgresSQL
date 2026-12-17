@@ -811,10 +811,10 @@ BEGIN
       -- read_app reads an app's source to change it (R__23)
       IF coalesce((a.options->>'build_apps')::boolean, false) IS NOT TRUE THEN
         err := format('agent %s can''t define apps (agent option build_apps is off)', a.name);
+      ELSIF NEW.tool_name = 'read_app' THEN
+        NULL;   -- any name, or none: no name lists the apps, and a wrong one gets the list in its error
       ELSIF coalesce(NEW.args->>'name', '') !~ '^[a-z][a-z0-9_]{1,62}$' THEN
         err := 'name: 2 to 63 lower-case letters, digits and underscores, starting with a letter';
-      ELSIF NEW.tool_name = 'read_app' THEN
-        NULL;
       ELSIF coalesce(btrim(NEW.args->>'description'), '') = '' AND NOT (NEW.tool_name = 'define_app' AND NEW.args ? 'edits') THEN
         err := format('%s needs a description', NEW.tool_name);
       ELSIF NEW.tool_name = 'define_surface' AND jsonb_typeof(NEW.args->'spec') IS DISTINCT FROM 'object' THEN
