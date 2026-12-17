@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { FlaskConical, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, go, href, parseJson, useAction, useQuery } from '../ui';
+import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, Modal, PageHead, Spinner, go, href, parseJson, useAction, useQuery } from '../ui';
 
 const PHASE_LABEL: Record<string, string> = { on_run_start: 'When a run starts', before_tool: 'Before a tool call', before_output: 'Before the final answer' };
 const CONTEXT_HINT: Record<string, string> = {

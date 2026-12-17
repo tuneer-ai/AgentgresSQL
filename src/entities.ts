@@ -10,7 +10,7 @@ import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './m
 
 const GRAPH_KEEPER = 'You keep the knowledge graph of an organization\'s agents accurate.';
 
-export interface EntityWorkerOptions {
+interface EntityWorkerOptions {
   db: Db; id: string; model: JobModel; leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
