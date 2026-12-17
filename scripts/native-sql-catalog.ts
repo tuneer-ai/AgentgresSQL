@@ -43,9 +43,18 @@ const FAMILIES: [string, RegExp][] = [
   ['ADD TEST TO POLICY', /^ADD TEST TO POLICY\b/i], ['PIN / UNPIN / ACCEPT SURFACE', /^(PIN|UNPIN|ACCEPT) SURFACE\b/i],
   ['CREATE CONNECTION', /^CREATE CONNECTION\b/i], ['ALTER CONNECTION … SHARE WITH', /^ALTER CONNECTION\b/i],
   ['REFRESH / DROP CONNECTION', /^(REFRESH|DROP) CONNECTION\b/i],
+  ['REMEMBER / SHARE FACT', /^(REMEMBER|SHARE FACT)\b/i], ['FORGET RUN', /^FORGET RUN\b/i],
+  ['RETIRE / PROMOTE PLAN, REWORD PLANS', /^((RETIRE|PROMOTE) PLAN|REWORD PLANS)\b/i], ['ALIAS / UNALIAS ENTITY', /^(ALIAS|UNALIAS) ENTITY\b/i],
+  ['CREATE DATASET / SCORER / EVAL', /^CREATE (DATASET|SCORER|EVAL)\b/i], ['ADD CASE TO DATASET', /^ADD CASES? TO DATASET\b/i],
+  ['ACTIVATE AGENT', /^ACTIVATE AGENT\b/i], ['RATE RUN', /^RATE RUN\b/i], ['CREATE BUDGET', /^CREATE BUDGET\b/i],
+  ['CREATE AUTOMATION', /^CREATE AUTOMATION\b/i], ['ENABLE / DISABLE AUTOMATION', /^(ENABLE|DISABLE) AUTOMATION\b/i],
+  ['START THREAD / SEND MESSAGE / ANSWER RUN', /^(START THREAD|SEND MESSAGE|ANSWER RUN)\b/i], ['ALTER / CLOSE THREAD', /^(ALTER|CLOSE) THREAD\b/i],
+  ['ALLOW / DISALLOW', /^(ALLOW|DISALLOW) (HOST|PYTHON PACKAGE)\b/i], ['CREATE MOCK', /^CREATE MOCK\b/i],
+  ['PUBLISH / RETIRE / EXPORT SKILL', /^(PUBLISH|RETIRE|EXPORT) SKILL\b/i],
 ];
-// ALTER CONNECTION is ours; other ALTERs are access (ALTER … OWNER)
-const family = (s: string) => (/^ALTER CONNECTION\b/i.test(s) ? 'ALTER CONNECTION … SHARE WITH' : FAMILIES.find(([, re]) => re.test(s))?.[0]);
+// ALTER CONNECTION and ALTER THREAD are their own; other ALTERs are access (ALTER … OWNER)
+const family = (s: string) => (/^ALTER CONNECTION\b/i.test(s) ? 'ALTER CONNECTION … SHARE WITH' : /^ALTER THREAD\b/i.test(s) ? 'ALTER / CLOSE THREAD'
+  : FAMILIES.find(([, re]) => re.test(s))?.[0]);
 
 // the examples, by the doc's ### sections under ## Grammar
 const sections: { title: string; items: { native: string; sql: string }[] }[] = [];
@@ -89,12 +98,24 @@ const md = [`# Every native statement, and the SQL it becomes`, '',
     GRANT: 'Give a privilege (USE, EXECUTE, INVOKE, …), optionally WITH GRANT OPTION or WITH TOOLS', REVOKE: 'Take a privilege back (CASCADE)',
     'ALTER … OWNER': 'Change an object’s owner', 'SET SECURITY MODE': 'Open or enforced, per tenant', 'RUN AGENT': 'Start a run',
     'APPROVE / DENY': 'Decide an approval, or a plan waiting for sign-off', 'CANCEL RUN': 'Cancel a run, with a reason', 'REPLAY RUN': 'Replay a run (shadow, stub)',
-    SHOW: 'List runs, a run, approvals, agents, tools, policies, models, skills, grants, security mode, connections', 'ATTACH / DETACH SKILL': 'Give an agent a skill, or take it away',
+    SHOW: 'Look at runs, approvals, agents, tools, policies, models, skills, grants, connections, memory, messages, replays, packages and eval runs', 'ATTACH / DETACH SKILL': 'Give an agent a skill, or take it away',
     'TEST POLICY / POLICIES': 'Run policy tests', 'ADD TEST TO POLICY': 'A test case for a policy: a context and PASS or FAIL',
     'PIN / UNPIN / ACCEPT SURFACE': 'Pin a surface version, unpin it, accept a draft',
     'CREATE CONNECTION': 'Connect an outside service (MCP server) from the catalog or by URL: sign-in or a token from env',
     'ALTER CONNECTION … SHARE WITH': 'Choose which agents may use a connection (Pingu always can)',
-    'REFRESH / DROP CONNECTION': 'List a connection\u2019s tools again, or disconnect it' } as Record<string, string>)[f]} |`), ''];
+    'REFRESH / DROP CONNECTION': 'List a connection\u2019s tools again, or disconnect it',
+    'REMEMBER / SHARE FACT': 'Keep a fact in memory, for you, a group or everyone; share one more widely', 'FORGET RUN': 'Remove what a run taught memory',
+    'RETIRE / PROMOTE PLAN, REWORD PLANS': 'Stop reusing a learned plan, prefer it, or have it reworded',
+    'ALIAS / UNALIAS ENTITY': 'Say two names in the context graph are one thing, or not',
+    'CREATE DATASET / SCORER / EVAL': 'An eval: its cases, how answers are scored, and the threshold to pass',
+    'ADD CASE TO DATASET': 'A case for an eval, written out or taken from past runs', 'ACTIVATE AGENT': 'Make an agent version the one runs use',
+    'RATE RUN': 'Feed your judgment of a run back into learned plans', 'CREATE BUDGET': 'A spending limit per day, week or month',
+    'CREATE AUTOMATION': 'Run an action when an app\u2019s rows change', 'ENABLE / DISABLE AUTOMATION': 'Turn an automation on or off',
+    'START THREAD / SEND MESSAGE / ANSWER RUN': 'Talk to an agent, and answer its questions',
+    'ALTER / CLOSE THREAD': 'Change the model a conversation uses, or end it',
+    'ALLOW / DISALLOW': 'Which Python packages code tools may use, and which hosts built connectors may reach',
+    'CREATE MOCK': 'A canned tool result for stub runs and evals',
+    'PUBLISH / RETIRE / EXPORT SKILL': 'Publish a draft skill, retire a skill, or export one' } as Record<string, string>)[f]} |`), ''];
 for (const s of sections) {
   md.push(`## ${s.title}`, '');
   for (const it of s.items) {
