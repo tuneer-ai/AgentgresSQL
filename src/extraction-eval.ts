@@ -17,11 +17,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractionInput, parseExtraction, placeholderize } from './memory.js';
-import type { ModelProvider, RunContext } from './types.js';
+import { extractionInput, parseExtraction, placeholderize, type Extraction, type ExtractionMaterial } from './memory.js';
+import { jobContext } from './model-job.js';
+import type { ModelProvider } from './types.js';
 import { errorMessage } from './errors.js';
 
-export interface ExtractionCase { id: string; job: any; expect: { forbidden?: string[]; placeholders?: string[]; mentions?: Record<string, string[]> } }
+export interface ExtractionCase { id: string; job: ExtractionMaterial; expect: { forbidden?: string[]; placeholders?: string[]; mentions?: Record<string, string[]> } }
 export interface CaseScore {
   id: string; score: number; accepted: boolean; error?: string;
   metrics: { valid: number; coverage: number; tool_named: number; no_leaks: number; placeholders: number; rules: number };
@@ -39,7 +40,7 @@ export function defaultExtractionCases(): ExtractionCase[] {
 const textOf = (sc: any) => [sc?.name, sc?.given, sc?.when, sc?.then].filter(Boolean).join(' ');
 
 /** Score one (already placeholdered) extraction against a case. */
-export function scoreExtraction(c: ExtractionCase, result: any): CaseScore['metrics'] {
+export function scoreExtraction(c: ExtractionCase, result: Extraction | undefined): CaseScore['metrics'] {
   const nodes: any[] = c.job.plan?.nodes ?? [];
   const byNode = new Map<string, any>((result?.scenarios ?? []).map((s: any) => [s.node, s]));
   const complete = nodes.filter((n) => ['name', 'given', 'when', 'then'].every((k) => String(byNode.get(n.id)?.[k] ?? '').trim()));
@@ -63,24 +64,16 @@ export function scoreExtraction(c: ExtractionCase, result: any): CaseScore['metr
   };
 }
 
-function context(c: ExtractionCase, model: any): RunContext {
-  return {
-    run: { run_id: c.id, input: c.job.request, summary: null, summary_upto_seq: 0 } as any,
-    agent: { name: c.job.agent ?? 'memory_extractor', version: 1, model: model?.name, instructions: '', tools: [], skills: [], output_schema: null,
-             memory_scope: null, memory_mode: 'off', max_steps: 1, budget_usd: null, options: {} },
-    tools: [], steps: [], plan: null, skills: [], model,
-  };
-}
-
 /** Run the extractor model over the cases and score each reply. */
-export async function runExtractionEval(provider: ModelProvider, model: { name: string; provider: string; options?: any; secret_ref?: string | null },
+export async function runExtractionEval(provider: ModelProvider, model: { name: string; provider: string; options?: Record<string, unknown>; secret_ref?: string | null },
                                         cases: ExtractionCase[] = defaultExtractionCases()) {
   const results: CaseScore[] = [];
   for (const c of cases) {
     const t0 = Date.now();
     let usd = 0;
     try {
-      const ctx = context(c, { options: {}, secret_ref: null, ...model });
+      const ctx = jobContext({ run_id: c.id, input: c.job.request, name: 'memory_extractor', version: 1, instructions: '',
+        model: { options: {}, secret_ref: null, ...model } });
       const out = await provider.complete!(ctx, 'extract', extractionInput(c.job));
       usd = out.usage?.usd ?? 0;
       const metrics = scoreExtraction(c, placeholderize(parseExtraction(out.text), c.job));

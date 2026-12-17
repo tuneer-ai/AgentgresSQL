@@ -31,6 +31,16 @@ export interface GatewayOptions {
 }
 
 const body = (req: http.IncomingMessage) => readJsonBody(req, 1_000_000);
+const optionalText = (v: unknown, name: string): string | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new HttpError(400, `${name} must be text`);
+  return v;
+};
+const options = (v: unknown): Record<string, unknown> => {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'options must be an object');
+  return v as Record<string, unknown>;
+};
 
 const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
 
@@ -63,15 +73,15 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
 
       if (req.method === 'POST' && p === '/v1/threads') {
         const b = await body(req);
-        if (!b.agent) throw new HttpError(400, 'agent is required');
-        return send(res, 201, { thread_id: await client.startThread(b.agent, b.title, b.options ?? {}) });
+        if (typeof b.agent !== 'string' || !b.agent) throw new HttpError(400, 'agent is required');
+        return send(res, 201, { thread_id: await client.startThread(b.agent, optionalText(b.title, 'title'), options(b.options)) });
       }
       if ((m = p.match(new RegExp(`^/v1/threads/${UUID}/messages$`)))) {
         if (req.method === 'GET') return send(res, 200, { messages: await client.threadMessages(m[1], Number(url.searchParams.get('after') ?? 0)) });
         if (req.method === 'POST') {
           const b = await body(req);
           if (typeof b.text !== 'string' || !b.text.trim()) throw new HttpError(400, 'text is required');
-          return send(res, 202, await client.sendMessage(m[1], b.text, b.options ?? {}));
+          return send(res, 202, await client.sendMessage(m[1], b.text, options(b.options)));
         }
       }
       if (req.method === 'GET' && (m = p.match(new RegExp(`^/v1/threads/${UUID}/events$`)))) {
@@ -114,8 +124,8 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       }
       if (req.method === 'POST' && (m = p.match(new RegExp(`^/v1/approvals/${UUID}$`)))) {
         const b = await body(req);
-        if (!['approve', 'deny'].includes(b.decision)) throw new HttpError(400, 'decision must be approve or deny');
-        await client.decideApproval(m[1], b.decision, b.reason, b.decided_by);
+        if (b.decision !== 'approve' && b.decision !== 'deny') throw new HttpError(400, 'decision must be approve or deny');
+        await client.decideApproval(m[1], b.decision, optionalText(b.reason, 'reason'), optionalText(b.decided_by, 'decided_by'));
         return send(res, 200, { ok: true });
       }
       throw new HttpError(404, 'not found');

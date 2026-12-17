@@ -18,8 +18,7 @@ type CallResult = { content: { type: 'text'; text: string }[]; structuredContent
 const text = (t: string, isError = false): CallResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
 const blocksText = (blocks: unknown): string => (Array.isArray(blocks) ? blocks : []).map((b: any) => (b?.type === 'text' ? b.text : '')).filter(Boolean).join('\n');
 
-/** A direct run's answer as the CallToolResult the app expects. */
-export function callResult(r: any): CallResult {
+function callResult(r: any): CallResult {
   if (r.state === 'waiting') return text('This needs an approval first: it is waiting in Inbox.', true);
   if (r.state !== 'done') return text('No executor ran this in time. Is Igloo running with --executor?', true);
   if (!r.ok) return text(r.message || r.error || 'The call failed', true);
