@@ -886,6 +886,7 @@ export class Executor {
     await this.lookupPlan(ctx);
     await this.lookupContext(ctx);
     await this.lookupAttachments(ctx);
+    await this.lookupApps(ctx);
     const maxTurns = this.opts.maxTurnsPerClaim ?? 50;
     let modelTurns = 0;   // in this claim
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -1170,6 +1171,19 @@ export class Executor {
     if (!files.length) return;
     await this.note(ctx, 'note', files.map((f) => f.path).join(', '), { source: 'attachments', files });
     this.emit('attachments_shown', run.run_id, { files: files.map((f) => ({ path: f.path, chars: f.chars, shown: f.text.length })) });
+  }
+
+  /**
+   * For an agent that builds apps: the apps made for the person (where each came from, what was asked) in the first
+   * message, so "change the Jira board" finds the app without a turn spent looking. The same list read_app gives with no name.
+   */
+  private async lookupApps(ctx: RunContext) {
+    if (ctx.agent.options?.build_apps !== true || ctx.run.step_count > 0) return;
+    if (ctx.steps.some((s) => s.kind === 'note' && (s.args as any)?.source === 'apps')) return;
+    const r = await this.readApp(ctx, {});
+    const apps = r.ok ? (r.result as any)?.apps : null;
+    if (!Array.isArray(apps) || !apps.length) return;
+    await this.note(ctx, 'note', apps.map((a: any) => a.name).join(', '), { source: 'apps', apps });
   }
 
   private async lookupPlan(ctx: RunContext) {
