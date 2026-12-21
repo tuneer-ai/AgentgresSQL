@@ -129,7 +129,7 @@ describe('define_app', () => {
     c = await openTestDb();
     await c.createModel('scripted', 'scripted');
     svc = await fakeService('none', { apps: true });
-    ex = new Executor({ db: c.db, id: 'ex-app-build', model: new ScriptedModel({ maker, snoop: maker,
+    ex = new Executor({ db: c.db, id: 'ex-app-build', model: new ScriptedModel({ maker, snoop: maker, peek: maker,
       app_writer: (st) => ({ final: { answer: `Wrote for: ${(typeof st.input === "string" ? JSON.parse(st.input) : st.input as any).question}` } }) }) });
     await c.sql(`SELECT agentsql.create_principal('alice', 'user', NULL), agentsql.create_principal('bob', 'user', NULL)`);
     await c.createAgent({ name: 'maker', model: 'scripted', instructions: 'make apps', tools: [], build_apps: true, max_defined: 20 } as any);
@@ -292,6 +292,41 @@ describe('define_app', () => {
       expect(edit.status).toBe('failed');
       expect(edit.message).toMatch(/AS450: permission denied: mallory needs VIEW on app my_board/);
       expect((await c.sql(`SELECT count(*)::int AS n FROM agentsql.apps WHERE name = 'my_board' AND source->'files'->>'App.tsx' LIKE '%Owned%'`)).rows[0].n).toBe(0);
+    } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
+  });
+
+  // An agent asked to change "the app" without its name searched for a SHOW APPS tool turn after turn: read_app with no name
+  // lists what it may read, and a wrong name gets the list in its error.
+  it('lists the apps with no name, and a wrong name gets the list; only apps the person may read', async () => {
+    const all = await define({ call: 'read_app', args: {} });
+    expect(all.status, all.message ?? '').toBe('committed');
+    expect(all.result.apps).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'my_board', title: expect.any(String) })]));
+    expect(all.result.apps.map((a: any) => a.name)).not.toContain('tracker__tracker_board');
+    expect(all.result.views).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'tracker__tracker_board' })]));
+    const wrong = await define({ call: 'read_app', args: { name: 'myboard' } });
+    expect(wrong.status).toBe('failed');
+    expect(wrong.message).toMatch(/no app myboard made with define_app\. The apps are: [^.]*my_board \(/);
+    expect(wrong.message).not.toMatch(/SHOW APPS/);
+    const titled = await define({ call: 'read_app', args: { name: 'My board' } });   // a title, not a name: answered, not blocked
+    expect(titled.status).toBe('failed');
+    expect(titled.message).toMatch(/The apps are: [^.]*my_board/);
+  });
+
+  it('attack: someone who may not view an app does not see it listed, or named in an error', async () => {
+    await c.sql(`SELECT agentsql.create_principal('eve', 'user', NULL)`).catch(() => {});
+    await c.createAgent({ name: 'peek', model: 'scripted', instructions: 'x', tools: [], build_apps: true } as any);
+    const peek = async (input: unknown) => { await c.actAs('eve'); try {
+      const id = await c.run('peek', JSON.stringify(input)); await ex.runUntilIdle(); return JSON.parse((await c.getRun(id)).output!.answer);
+    } finally { await c.actAs(null); } };
+    await c.sql(`SELECT agentsql.set_security_mode('enforced')`);
+    try {
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'peek', 'eve')`);
+      const list = await peek({ call: 'read_app', args: {} });
+      expect(list.status, list.message ?? '').toBe('committed');
+      expect(JSON.stringify(list.result)).not.toMatch(/my_board|tracker__tracker_board/);
+      const wrong = await peek({ call: 'read_app', args: { name: 'nothing_here' } });
+      expect(wrong.message).toMatch(/There are no apps made with define_app yet/);
+      expect(wrong.message).not.toMatch(/my_board/);
     } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
   });
 

@@ -176,7 +176,7 @@ bulk: [{label, icon, variant, run(rows)}], loading, empty, dense}` (sorting, sea
 `Ask {placeholder, context}`.
 
 **A service's own view**: `VendorView {app, tool, args, height}` shows a connected service's own interface (an MCP App,
-listed as vendor in SHOW APPS), such as Slack's message draft or an Asana task, inside your app. Igloo calls `tool` with
+listed under views by `read_app` with no name), such as Slack's message draft or an Asana task, inside your app. Igloo calls `tool` with
 `args` as the person and the view shows the result. List every view you place in define_app's `views`. Use one when the
 service's own view does the job better than anything you'd build (a rich editor, a preview of what will be sent).
 
