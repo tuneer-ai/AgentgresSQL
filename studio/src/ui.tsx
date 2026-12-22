@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, CircleAlert, CircleCheck, CircleX, Clock, Code2, Copy, Database, Globe, Hand, LoaderCircle, Plug, Server, Sparkles, Workflow, Wrench, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleX, Clock, Code2, Database, Globe, Hand, LoaderCircle, Plug, Server, Sparkles, Workflow, Wrench, X } from 'lucide-react';
 import { api } from './api';
 import { CodeBlock, Highlighted } from './rich';
+import { useEscape } from './keys';
 export { Answer, CodeBlock, CodeEditor, InlineSql, Markdown, Value } from './rich';
 
 // ---------------------------------------------------------------- routing (hash based)
@@ -109,8 +110,8 @@ export function KindIcon({ kind, size = 16 }: { kind: string; size?: number }) {
 }
 /** An agent's mark: a gradient tile with its initials, the same colours for the same name everywhere. */
 const HUES: [number, number][] = [[258, 222], [200, 168], [330, 290], [24, 350], [152, 190], [276, 316], [42, 12], [214, 252]];
-export const agentHues = (name: string) => HUES[[...name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % HUES.length];
-export const initials = (name: string) => {
+const agentHues = (name: string) => HUES[[...name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % HUES.length];
+const initials = (name: string) => {
   const parts = name.replace(/[_-]?agent$/i, '').split(/[_\-\s.]+/).filter(Boolean);
   return ((parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? name).slice(0, 1)) || '?').toUpperCase();
 };
@@ -135,7 +136,7 @@ export function Code({ sql, lang = 'sql', wrap, copy = true, title }: { sql: str
 }
 
 export function Modal({ title, onClose, children, foot, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
-  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  useEscape(onClose);
   return <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
     <div className={`modal ${wide ? 'wide' : ''}`}>
       <div className="m-head"><div className="grow">{title}</div><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
@@ -145,7 +146,7 @@ export function Modal({ title, onClose, children, foot, wide }: { title: ReactNo
   </div>;
 }
 export function Drawer({ title, onClose, children, actions }: { title: ReactNode; onClose: () => void; children: ReactNode; actions?: ReactNode }) {
-  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  useEscape(onClose);
   return <div className="drawer"><div className="m-head"><div className="grow ellipsis">{title}</div>{actions}<button className="icon-btn" onClick={onClose}><X size={16} /></button></div><div className="m-body">{children}</div></div>;
 }
 
@@ -206,7 +207,7 @@ export function LineChart({ data, x, y, fmt = (v: number) => String(v), height =
 // ---------------------------------------------------------------- field-list editor (tool parameters, agent output)
 export interface FieldRow { name: string; type: string; required: boolean; description: string; enum: string }
 export const emptyField = (): FieldRow => ({ name: '', type: 'string', required: true, description: '', enum: '' });
-export const TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array'];
+const TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array'];
 export function FieldsEditor({ rows, onChange, noun = 'parameter' }: { rows: FieldRow[]; onChange: (r: FieldRow[]) => void; noun?: string }) {
   const set = (i: number, patch: Partial<FieldRow>) => onChange(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   return <div>
