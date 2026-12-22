@@ -593,3 +593,42 @@ fn conversations_and_allowlists() {
     unchanged("START TRANSACTION");
     unchanged("SHOW plan_cache_mode");
 }
+
+#[test]
+fn skill_lifecycle() {
+    assert_eq!(
+        tr("CREATE SKILL \"learned-refund\" FROM PLAN '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f'"),
+        "SELECT memory.draft_skill_from_plan('6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f'::uuid, 'learned-refund') AS version"
+    );
+    assert_eq!(tr("SHOW SKILL \"learned-refund\""), "SELECT agentsql.get_skill('learned-refund', NULL) AS skill");
+    assert_eq!(tr("SHOW SKILL 'learned-refund' VERSION 1"), "SELECT agentsql.get_skill('learned-refund', 1) AS skill");
+    assert_eq!(
+        tr("SHOW SKILL \"refund-procedure\" FILE 'references/refund-policy.md'"),
+        "SELECT agentsql.skill_file('refund-procedure', 'references/refund-policy.md') AS content"
+    );
+    assert_eq!(tr("PUBLISH SKILL \"learned-refund\" VERSION 1"), "SELECT agentsql.publish_skill('learned-refund', 1)");
+    assert_eq!(tr("RETIRE SKILL \"learned-refund\""), "SELECT agentsql.retire_skill('learned-refund')");
+    assert_eq!(tr("EXPORT SKILL \"learned-refund\" VERSION 2"), "SELECT agentsql.export_skill('learned-refund', 2) AS skill");
+    // the other statements that start the same way still mean what they did
+    assert!(tr("SHOW SKILLS").contains("FROM agentsql.skills"));
+    assert_eq!(tr("RETIRE PLAN 'p1'"), "SELECT memory.retire_plan('p1'::uuid)");
+    assert!(translate("PUBLISH SKILL \"learned-refund\"").unwrap_err().contains("VERSION"));
+    assert!(translate("CREATE SKILL x FROM 'p1'").unwrap_err().contains("PLAN"));
+}
+
+#[test]
+fn threads_python_packages_drafts_and_eval_runs() {
+    assert_eq!(tr("CLOSE THREAD 't1'"), "SELECT agentsql.close_thread('t1'::uuid)");
+    assert_eq!(tr("ALTER THREAD 't1' SET MODEL haiku"), "SELECT agentsql.set_thread_model('t1'::uuid, 'haiku')");
+    assert_eq!(tr("ALTER THREAD 't1' SET MODEL NONE"), "SELECT agentsql.set_thread_model('t1'::uuid, NULL)");
+    assert_eq!(tr("DISALLOW PYTHON PACKAGE pandas"), "SELECT agentsql.disallow_python_package('pandas') AS removed");
+    assert_eq!(tr("SHOW PYTHON PACKAGES"), "SELECT unnest(agentsql.python_packages_allowed()) AS package");
+    assert_eq!(tr("SHOW TOOL DRAFT fit_curve"), "SELECT * FROM agentsql.tool_draft('fit_curve')");
+    assert_eq!(tr("SHOW EVAL RUN 'e1'"), "SELECT agentsql.eval_report('e1'::uuid) AS report");
+    assert!(translate("ALTER THREAD 't1' SET haiku").unwrap_err().contains("MODEL"));
+    // Postgres statements that start the same way are left alone
+    unchanged("CLOSE my_cursor");
+    unchanged("CLOSE ALL");
+    unchanged("ALTER TABLE threads ADD COLUMN model text");
+    unchanged("SHOW TimeZone");
+}

@@ -317,6 +317,19 @@ DETACH SKILL refund_procedure FROM AGENT refund_agent;
 
 A skill folder (SKILL.md and its files) can also be imported with `agentsql skill import <dir>`.
 
+**Learned skills.** A plan memory has learned becomes a draft skill for a person to review; agents don't see a draft until it is published:
+
+```sql
+CREATE SKILL "learned-refund" FROM PLAN '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';   -- → its version, as a draft
+SHOW SKILL "learned-refund" VERSION 1;                                          -- the instructions written for it
+PUBLISH SKILL "learned-refund" VERSION 1;                                       -- active, and attachable
+SHOW SKILL "refund-procedure" FILE 'references/refund-policy.md';               -- one of a skill's files
+EXPORT SKILL "learned-refund";                                                  -- the skill as a row, for a SKILL.md folder
+RETIRE SKILL "learned-refund";                                                  -- no longer offered to agents
+```
+
+`SHOW SKILL` and `EXPORT SKILL` take the current version without `VERSION`.
+
 ### Entities and actions (Agentgres Apps)
 
 ```sql
@@ -433,6 +446,7 @@ SHOW MEMORY STATS FOR support_memory [BY BATCH 10];                    -- reuse 
 SHOW PLAN FOR 'Order Z-9 arrived broken' IN support_memory [MODE m];    -- what the next run would get
 SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory;
 RATE RUN 'run-id' SUCCESS | FAILURE [SCORE 0.9] [BECAUSE 'refund reversed'];   -- rescores the plans it used
+RATE RUN 'run-id' FAILURE BECAUSE 'refund reversed';
 FORGET RUN 'run-id';                             -- removes what a run taught: plans, facts, provenance
 RETIRE PLAN 'plan-id';  PROMOTE PLAN 'plan-id';  -- stop reusing a plan, or prefer it
 REWORD PLANS IN refund_memory;                   -- have the extractor model reword older plans
@@ -460,11 +474,12 @@ CREATE DATASET refund_cases [DESCRIPTION '…'];
 ADD CASE TO DATASET refund_cases INPUT 'Order A-1042 arrived broken' [EXPECT (decision = 'refunded')]
   [WITH (mocks = JSON '[…]', expected_trajectory = JSON '{"must_call": ["issue_refund"]}', expected_policy = JSON '{…}', tags = (…), weight = 1)];
 ADD CASES TO DATASET refund_cases FROM RUNS WHERE agent_name = 'support' AND status = 'succeeded';
-CREATE SCORER decision_exact KIND exact [WITH (field = 'decision')];
+CREATE SCORER decision_exact KIND exact WITH (field = 'decision');
 CREATE EVAL refund_accuracy FOR AGENT support ON DATASET refund_cases
   SCORERS (decision_exact WEIGHT 0.6, right_path WEIGHT 0.3, cheap_enough WEIGHT 0.1) [THRESHOLD 0.8]
   [WITH (aggregate = min, repeats = 3)];
 ACTIVATE AGENT support VERSION 5;               -- refused until its required eval has passed
+SHOW EVAL RUN '9b2d0c1e-7f3a-4e5b-8c6d-1a2b3c4d5e6f';  -- an eval run's scores, case by case
 ```
 
 `INPUT` is text, or `JSON '…'` for structured input. Scorer kinds: `exact`, `numeric`, `schema`, `trajectory`, `policy`, `cost`, `sql`. Run an eval with `agentsql eval refund_accuracy` or from Studio's **Evals** page.
@@ -506,12 +521,17 @@ START THREAD WITH AGENT support [TITLE 'Refund for Ada'];     -- → thread_id
 SEND MESSAGE 'My parcel arrived broken' TO THREAD 'thread-id';
 SHOW MESSAGES IN THREAD 'thread-id' [AFTER n];
 ANSWER RUN 'run-id' WITH 'A-1042';                  -- a run that asked a question outside a thread
+ALTER THREAD 'thread-id' SET MODEL haiku;           -- the model its next runs use; SET MODEL NONE goes back to the agent's
+CLOSE THREAD 'thread-id';                           -- no more messages
 ```
 
 ### Allowlists
 
 ```sql
 ALLOW PYTHON PACKAGE pandas;                                        -- ADMIN
+DISALLOW PYTHON PACKAGE pandas;                                     -- ADMIN: tools that use it stop working
+SHOW PYTHON PACKAGES;                                               -- the packages this tenant allows
+SHOW TOOL DRAFT fit_curve;                                          -- ADMIN: a tool an agent built that waits on packages
 ALLOW HOST 'api.weather.example' [WITH SECRETS (WEATHER_KEY)] [NOTE 'Forecasts'];   -- ADMIN: for connectors agents build
 DISALLOW HOST 'api.weather.example';
 SHOW CONNECTION TOOLS FOR AGENT super_agent;        -- the tools an agent gets from connections

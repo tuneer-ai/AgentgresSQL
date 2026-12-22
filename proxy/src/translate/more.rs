@@ -23,8 +23,12 @@
 //!   ENABLE | DISABLE AUTOMATION n
 //!   START THREAD WITH AGENT a [TITLE '…']                     SEND MESSAGE '…' TO THREAD '<id>'
 //!   SHOW MESSAGES IN THREAD '<id>' [AFTER n]                  ANSWER RUN '<id>' WITH '…'
+//!   CLOSE THREAD '<id>'                                       ALTER THREAD '<id>' SET MODEL m | SET MODEL NONE
 //!   ALLOW PYTHON PACKAGE p                                    ALLOW HOST 'h' [WITH SECRETS (VAR, …)] [NOTE '…']
-//!   DISALLOW HOST 'h'
+//!   DISALLOW PYTHON PACKAGE p                                 DISALLOW HOST 'h'
+//!   SHOW PYTHON PACKAGES                                      SHOW TOOL DRAFT t
+//!   PUBLISH SKILL s VERSION n    RETIRE SKILL s               EXPORT SKILL s [VERSION n]
+//!   SHOW SKILL s [VERSION n]     SHOW SKILL s FILE 'path'     SHOW EVAL RUN '<id>'
 //!   CREATE MOCK FOR TOOL t [MATCHING (k = v, …)] RETURNS <value> | FAILS WITH <value> [PRIORITY n]
 //!   SHOW REPLAY '<replay run id>'                              SHOW CONNECTION TOOLS FOR AGENT a
 
@@ -42,7 +46,10 @@ pub(super) fn is_more(w: &[String]) -> bool {
         "REMEMBER" => true,
         "SHARE" => s(1) == "FACT",
         "FORGET" => s(1) == "RUN",
-        "RETIRE" | "PROMOTE" => s(1) == "PLAN",
+        "RETIRE" => matches!(s(1), "PLAN" | "SKILL"),
+        "PROMOTE" => s(1) == "PLAN",
+        "PUBLISH" | "EXPORT" => s(1) == "SKILL",
+        "CLOSE" | "ALTER" => s(1) == "THREAD",
         "REWORD" => s(1) == "PLANS" && s(2) == "IN",
         "ALIAS" | "UNALIAS" => s(1) == "ENTITY",
         "ADD" => matches!(s(1), "CASE" | "CASES") && s(2) == "TO",
@@ -53,12 +60,16 @@ pub(super) fn is_more(w: &[String]) -> bool {
         "SEND" => s(1) == "MESSAGE",
         "ANSWER" => s(1) == "RUN",
         "ALLOW" => s(1) == "HOST" || (s(1) == "PYTHON" && s(2) == "PACKAGE"),
-        "DISALLOW" => s(1) == "HOST",
+        "DISALLOW" => s(1) == "HOST" || (s(1) == "PYTHON" && s(2) == "PACKAGE"),
         "SHOW" => match s(1) {
             "FACTS" | "CONTEXT" | "NEIGHBORS" | "LINEAGE" | "WHY" | "PROCEDURES" | "MESSAGES" | "REPLAY" => true,
             "MEMORY" => s(2) == "STATS",
             "PLAN" => s(2) == "FOR",
             "CONNECTION" => s(2) == "TOOLS" && s(3) == "FOR",
+            "PYTHON" => s(2) == "PACKAGES",
+            "TOOL" => s(2) == "DRAFT",
+            "SKILL" => true,
+            "EVAL" => s(2) == "RUN",
             _ => false,
         },
         _ => false,
@@ -111,6 +122,10 @@ impl<'a> P<'a> {
         self.p.next_token();
         let r = self.text("its name or id")?;
         Ok(format!("memory.graph_node({}, {})", lit(&kind.to_lowercase()), r.sql()))
+    }
+    /// `VERSION n`, or NULL (the current version) without it.
+    fn version(&mut self) -> R<String> {
+        Ok(if self.eat("VERSION") { self.number("a version")?.to_string() } else { "NULL".into() })
     }
     fn as_of(&mut self) -> R<String> {
         if self.eat("AS") {
@@ -169,9 +184,33 @@ impl<'a> P<'a> {
                 self.expect("IN")?;
                 format!("SELECT memory.queue_extraction({}) AS queued", lit(&self.ident("a memory scope")?))
             }
+            "RETIRE" if self.eat("SKILL") => format!("SELECT agentsql.retire_skill({})", lit(&self.skill_name()?)),
             "RETIRE" | "PROMOTE" => {
                 self.expect("PLAN")?;
                 format!("SELECT memory.{}_plan({})", first.to_lowercase(), self.text("a plan id")?.uuid())
+            }
+            "PUBLISH" => {
+                self.expect("SKILL")?;
+                let name = self.skill_name()?;
+                self.expect("VERSION")?;
+                format!("SELECT agentsql.publish_skill({}, {})", lit(&name), self.number("a version")?)
+            }
+            "EXPORT" => {
+                self.expect("SKILL")?;
+                let name = self.skill_name()?;
+                format!("SELECT agentsql.export_skill({}, {}) AS skill", lit(&name), self.version()?)
+            }
+            "CLOSE" => {
+                self.expect("THREAD")?;
+                format!("SELECT agentsql.close_thread({})", self.text("a thread id")?.uuid())
+            }
+            "ALTER" => {
+                self.expect("THREAD")?;
+                let id = self.text("a thread id")?;
+                self.expect("SET")?;
+                self.expect("MODEL")?;
+                let model = if self.eat("NONE") { "NULL".into() } else { lit(&self.ident("a model name")?) };
+                format!("SELECT agentsql.set_thread_model({}, {model})", id.uuid())
             }
             "ALIAS" | "UNALIAS" => {
                 self.expect("ENTITY")?;
@@ -274,8 +313,13 @@ impl<'a> P<'a> {
                 }
             }
             "DISALLOW" => {
-                self.expect("HOST")?;
-                format!("SELECT agentsql.disallow_connector_host({}) AS removed", lit(&self.literal("a host")?))
+                if self.eat("PYTHON") {
+                    self.expect("PACKAGE")?;
+                    format!("SELECT agentsql.disallow_python_package({}) AS removed", lit(&self.word_as_written("a package name")?))
+                } else {
+                    self.expect("HOST")?;
+                    format!("SELECT agentsql.disallow_connector_host({}) AS removed", lit(&self.literal("a host")?))
+                }
             }
             "SHOW" => self.show_more()?,
             "CREATE" => {
@@ -390,6 +434,26 @@ impl<'a> P<'a> {
                 format!("SELECT seq, role, content, run_id, created_at FROM agentsql.thread_messages({}, {after})", id.uuid())
             }
             "REPLAY" => format!("SELECT agentsql.replay_diff({}) AS diff", self.text("a replay run id")?.uuid()),
+            "PYTHON" => {
+                self.expect("PACKAGES")?;
+                "SELECT unnest(agentsql.python_packages_allowed()) AS package".into()
+            }
+            "TOOL" => {
+                self.expect("DRAFT")?;
+                format!("SELECT * FROM agentsql.tool_draft({})", lit(&self.ident("a tool name")?))
+            }
+            "SKILL" => {
+                let name = self.skill_name()?;
+                if self.eat("FILE") {
+                    format!("SELECT agentsql.skill_file({}, {}) AS content", lit(&name), lit(&self.literal("a file path")?))
+                } else {
+                    format!("SELECT agentsql.get_skill({}, {}) AS skill", lit(&name), self.version()?)
+                }
+            }
+            "EVAL" => {
+                self.expect("RUN")?;
+                format!("SELECT agentsql.eval_report({}) AS report", self.text("an eval run id")?.uuid())
+            }
             "CONNECTION" => {
                 self.expect("TOOLS")?;
                 self.expect("FOR")?;
@@ -397,7 +461,7 @@ impl<'a> P<'a> {
                 let agent = self.ident("an agent name")?;
                 format!("SELECT unnest(agentsql.connection_tools(agentsql.tenant(), {})) AS tool", lit(&agent))
             }
-            _ => return self.err("FACTS, CONTEXT, NEIGHBORS, LINEAGE, WHY, MEMORY STATS, PLAN, PROCEDURES, MESSAGES or REPLAY"),
+            _ => return self.err("FACTS, CONTEXT, NEIGHBORS, LINEAGE, WHY, MEMORY STATS, PLAN, PROCEDURES, MESSAGES, REPLAY, PYTHON PACKAGES, TOOL DRAFT, SKILL or EVAL RUN"),
         })
     }
 
