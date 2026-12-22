@@ -1,0 +1,4 @@
+# the PVLDB class, style and bibliography style are shared with the other papers in ../
+ensure_path('TEXINPUTS', '..');
+ensure_path('BSTINPUTS', '..');
+$pdf_mode = 1;
