@@ -266,6 +266,8 @@ BEGIN
      WHERE p.plan_id = r.plan_id;
   END IF;
   RETURN jsonb_build_object('run', to_jsonb(r), 'agent', to_jsonb(a), 'tools', tools, 'steps', steps, 'plan', plan,
+                            -- what it can ask prove about (R__25); none with the agent option prove: false
+                            'vocabulary', CASE WHEN coalesce((a.options->>'prove')::boolean, true) THEN memory.vocabulary(r.tenant_id, agentsql.reasoning_scope(r)) END,
                             'thread', CASE WHEN r.thread_id IS NOT NULL THEN jsonb_build_object('thread_id', r.thread_id,
                                                                                  'history', agentsql.thread_history(r.run_id, greatest(coalesce((a.options->>'thread_window')::int, 30), 2)),
                                                                                  'summary', agentsql.thread_summary(r.run_id)->>'summary') END,

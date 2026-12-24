@@ -841,6 +841,7 @@ BEGIN
     -- names are reused safely: whoever creates the name again gets an empty object, not the old contents
     IF kind = 'memory_scope' THEN
       DELETE FROM memory.facts x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
+      PERFORM memory.drop_reasoning(OLD.tenant_id, OLD.name);
       DELETE FROM memory.plans x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
       DELETE FROM memory.goal_graphs x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
       DELETE FROM memory.extraction_jobs x WHERE x.tenant_id = OLD.tenant_id AND x.scope = OLD.name;
@@ -1197,7 +1198,7 @@ DECLARE t text := r.tenant_id; ag text := 'agent:' || r.agent_name; caller text 
 BEGIN
   IF NOT agentsql.enforced(t) OR s.kind NOT IN ('tool', 'subagent') THEN RETURN NULL; END IF;
   -- map_agent adds no rights: each of its items is a call of the agent tool, checked on its own
-  IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file', 'search_tools', 'search_feed', 'map_agent') THEN RETURN NULL; END IF;
+  IF s.tool_name IN ('update_plan', 'ask_user', 'read_skill_file', 'search_tools', 'search_feed', 'map_agent', 'prove', 'propose_rule') THEN RETURN NULL; END IF;
   -- owner rights hold only while they would still be given: if RUN AS OWNER was turned off or its
   -- grant revoked since the run (or the owner run above it) started, the run falls back to its caller's
   IF caller IS DISTINCT FROM r.invoker AND NOT EXISTS (
@@ -1302,7 +1303,7 @@ BEGIN
   PERFORM agentsql.require_unasserted('exec_recheck_step');   -- executor-only
   SELECT * INTO s FROM agentsql.steps WHERE step_id = p_step;
   r := agentsql.fence(s.run_id, executor);
-  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent') THEN
+  IF s.kind IN ('tool', 'subagent') AND s.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent', 'prove', 'propose_rule') THEN
     SELECT x.version INTO cur FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = s.tool_name AND x.is_current;
     IF cur IS DISTINCT FROM s.tool_version THEN
       RETURN format('tool %s changed since this call was checked (version %s, now %s)', s.tool_name, s.tool_version, coalesce(cur::text, 'none'));

@@ -1,6 +1,8 @@
 # 21 — Neurosymbolic reasoning: rules, proofs and checked answers
 
-Status: proposed (Dec 2026). Builds on memory ([07-memory.md](07-memory.md)), the context graph
+Status: phases 1–4 are built (Dec 2026), and this document describes them as built. Phase 5 is a separate design. The
+evals of §13 exist but haven't been run with a real model, so whether proofs make Pingu's answers better isn't known yet.
+For use, see [Rules and proofs](../features/reasoning.md). Builds on memory ([07-memory.md](07-memory.md)), the context graph
 ([19-context-graph.md](19-context-graph.md)), policies ([06-policy-governance.md](06-policy-governance.md)) and grants
 ([16-grants.md](16-grants.md)).
 
@@ -22,13 +24,14 @@ conclusion follows from the rules.
 This is the core thesis (01, 02) applied to conclusions. Today the database guarantees what an agent may *do*. After
 this, it also guarantees what an agent may call *proven*.
 
-**Decisions to confirm** are in §15.
+The **decisions** made on the way are in §15.
 
 ## 2. Example
 
 A team wants Pingu to deploy services, but never one that depends on something that is down.
 
 ```sql
+CREATE PREDICATE service (subject service) IN ops;
 CREATE PREDICATE depends_on (subject service, object service) IN ops MANY;
 CREATE PREDICATE status (subject service, object text CHECK IN ('up', 'down')) IN ops FRESH FOR '5 minutes';
 CREATE PREDICATE health_checked (subject service) IN ops FRESH FOR '5 minutes';
@@ -47,7 +50,7 @@ CREATE POLICY deploy_only_when_safe ON TOOL deploy_service BEFORE CALL
   MESSAGE 'Run check_health for this service first, and deploy only when nothing it depends on is down';
 ```
 
-(`service` is declared the same way; it is left out for length.) A person asks: *"Can we ship checkout?"*
+A person asks: *"Can we ship checkout?"*
 
 | Step | Who | What happens |
 |---|---|---|
@@ -58,12 +61,12 @@ CREATE POLICY deploy_only_when_safe ON TOOL deploy_service BEFORE CALL
 | 5 | Pingu | If it calls `deploy_service` anyway, the policy blocks the call |
 
 ```
-at_risk(checkout)                       by risk_from_dependency     verified
-├─ needs(checkout, ledger)              by needs_through
-│  ├─ needs(checkout, payments)         by needs_direct
-│  │  └─ depends_on(checkout, payments) fact, from get_service, run 4f1c
-│  └─ depends_on(payments, ledger)      fact, from get_service, run 4f1c
-└─ status(ledger, down)                 fact, from check_health, run 9a20, 40 seconds ago
+at_risk(checkout)  verified, by rule risk_from_dependency
+  needs(checkout, ledger)  verified, by rule needs_through
+    needs(checkout, payments)  verified, by rule needs_direct
+      depends_on(checkout, payments)  verified fact from get_service, run 4f1c…, 2026-12-24 09:12
+    depends_on(payments, ledger)  verified fact from get_service, run 4f1c…, 2026-12-24 09:12
+  status(ledger, down)  verified fact from check_health, run 9a20…, 2026-12-24 09:15
 ```
 
 ## 3. Goals and non-goals
@@ -87,7 +90,7 @@ at_risk(checkout)                       by risk_from_dependency     verified
 
 ## 4. What exists, and what is missing
 
-Checked against `main` at `d28f9c7`.
+This was the starting point, checked against `main` at `d28f9c7` before anything was built.
 
 | Need | Today | Gap |
 |---|---|---|
@@ -101,7 +104,7 @@ Checked against `main` at `d28f9c7`.
 | Checked answers | The agent options `checks` and `self_check` | Pingu uses neither; it has only the built-in check that charts and diagrams draw |
 | Why | `memory.why` shows what a decision had in view | What was in view isn't what entails it |
 
-The first five have to be fixed for rules to be useful at all. They are most of Phase 1.
+The first five had to be fixed for rules to be useful at all. They were most of Phase 1.
 
 ## 5. Architecture
 
@@ -135,7 +138,7 @@ searched, shown), but rules can't use them. So the vocabulary is open for rememb
 
 | Clause | Meaning |
 |---|---|
-| `(subject type, object type)` | Entity types, or `text`, `numeric`, `boolean`. With no object, it is a yes/no property |
+| `(subject type, object type)` | Entity types; the object can also be `text`, `numeric` or `boolean`. With no object, it is a yes/no property. Allowed values match regardless of case |
 | `MANY` | A subject can have several values. Without it, a new value replaces the old one, as today |
 | `CHECK IN (…)` | The allowed values |
 | `INVERSE OF p` | Stated either way, stored one way |
@@ -162,11 +165,13 @@ MAP TOOL check_health TO FACTS IN ops SUBJECT :name (
 );
 ```
 
-- The mapping runs when the tool step commits, in the same transaction.
+- The mapping runs when the tool step commits, in the same transaction. It is all or nothing: a result that can't be read
+  saves no facts, is listed in `SHOW RULE PROBLEMS`, and makes what the tool reported about that subject before `expired`.
+- While a mapped tool's facts are out of date, its earlier result in the run isn't reused: calling it again really calls it.
 - `EACH` replaces the subject's whole set of values, so a dependency that was removed disappears.
 - Only `read` tools can be mapped. Creating a mapping takes `ALTER` on the scope and ownership of the tool.
-- A tool that an agent built, or one that returns open web content (`web_fetch`, `web_search`), can be mapped, but its
-  facts are never `verified`.
+- A tool that an agent built, or one that returns open web content (`web_fetch`, `web_search`, or any marked
+  `sandbox = {open_web: true}`), can be mapped, but its facts are never `verified`.
 
 In the example, `at_risk` looks at everything a service needs, so `check_health` must report on the whole dependency
 tree before it reports `health_checked`. That is a promise made by the mapping's author, and the docs must say so.
@@ -174,7 +179,8 @@ tree before it reports `health_checked`. That is a promise made by the mapping's
 ### Identity
 
 Rules join on a stricter key than search does: lower case and collapsed spaces, with punctuation kept. Two names are the
-same for rules only when a person said so (`ALIAS ENTITY`). A `same_as` link from embeddings or a model is still used
+same for rules only when a person who may change the scope said so (`ALIAS ENTITY a AS b IN ops`). Without `IN scope`, an
+alias is for search only. A `same_as` link from embeddings or a model is still used
 for context, never in a proof.
 
 A mismatch ("billing-service" and "billing service") therefore means a rule finds nothing. `SHOW RULE PROBLEMS IN ops`
@@ -189,8 +195,8 @@ Each fact has a trust level, set by the database from how the fact arrived. It i
 | Level | Name | Where it comes from |
 |---|---|---|
 | 3 | `verified` | A mapped, trusted tool; or a person with `ALTER` on the scope, by `REMEMBER` or `CONFIRM FACT` |
-| 2 | `stated` | A person said it (`REMEMBER` with `WRITE`, or their own message) |
-| 1 | `inferred` | The agent's `remember`, or model extraction |
+| 2 | `stated` | A person said it, by `REMEMBER` with `WRITE` |
+| 1 | `inferred` | The agent's `remember`, or model extraction, also from a person's own message: a model read it |
 | 0 | `expired` | Any fact past its predicate's `FRESH FOR` |
 
 - **A conclusion is as trusted as its weakest premise.** Among several proofs, the best one is kept: highest trust,
@@ -243,6 +249,8 @@ A rule is refused, with a message that says what to change, when:
 | A variable in the head, in `not` or in a comparison isn't in a positive premise | It would stand for anything at all |
 | It uses `not` on a predicate that isn't `CLOSED` | Not knowing isn't the same as false |
 | It uses `not` on something that itself depends on `not` | See below |
+| A premise shares no variable with the others | It would pair everything with everything |
+| It has more than 6 premises | Split it with a predicate in between |
 
 ### Negation
 
@@ -268,7 +276,7 @@ While `contradiction(X)` holds at any trust, `proven(…, X)` is false for every
 `SHOW RULE PROBLEMS`. The body can't use `not`. Contradictions about one subject don't affect others.
 
 Two different values for a predicate that isn't `MANY`, such as one stored and one derived, count as a contradiction
-about that subject without a rule.
+about that subject without a rule. Conclusions that rest on `not` don't count here.
 
 ### Life of a rule
 
@@ -276,10 +284,15 @@ Rules follow policies: `CREATE OR REPLACE` makes a new version, tests must pass 
 versions are kept.
 
 ```sql
-ADD TEST TO INFERENCE RULE risk_from_dependency
+ADD TEST TO INFERENCE RULE risk_from_dependency IN ops
   GIVEN (needs('a', 'b'), status('b', 'down')) EXPECT (at_risk('a'));
-TEST INFERENCE RULE risk_from_dependency;
+TEST INFERENCE RULE risk_from_dependency IN ops;
+DROP TEST FROM INFERENCE RULE risk_from_dependency IN ops
+  GIVEN (needs('a', 'b'), status('b', 'down')) EXPECT (at_risk('a'));
 ```
+
+A test that fails when it is added is refused. Otherwise it would block every later change to the scope, and blame that
+change. To change what a rule means, drop the tests that no longer hold, change the rule, and add new ones.
 
 ## 9. Asking, and checked answers
 
@@ -290,7 +303,7 @@ TEST INFERENCE RULE risk_from_dependency;
 | `proven` | Derived or stored at the trust asked for (default `verified`), and not contested |
 | `supported` | Derived or stored, but at lower trust |
 | `contradicted` | A single-valued predicate has another value, or a contradiction holds for the subject |
-| `unknown` | None of these. **Not** the same as false |
+| `unknown` | None of these, or the only support is out of date. **Not** the same as false |
 
 ```sql
 PROVE at_risk('checkout') IN ops;               -- verdict, trust and proof
@@ -307,19 +320,19 @@ failures go back to the agent with how to fix them.
 
 ### Claims in answers
 
-A new agent option, `check_claims`, adds a `claims` list to the agent's output:
+The agent option `check_claims` adds a `claims` list to the agent's output:
 
 ```json
 { "answer": "Don't ship checkout yet: ledger, which it needs, is down. [c1]",
   "claims": [{ "id": "c1", "predicate": "at_risk", "subject": "checkout" }] }
 ```
 
-Before the answer goes out, the database gives each claim a verdict:
+Before the answer goes out, the database gives each claim a verdict, kept on the `check` step (`args.claims`):
 
-- `contradicted`: back to the agent as a `check` step, with the proof against it. This uses the existing `runChecks`
-  path and `max_revisions`.
-- `unknown` or `supported`: the answer goes out with the claim marked that way. With `check_claims = strict`, it goes
-  back to the agent instead.
+- `contradicted`, or a claim that can't be read: back to the agent as a `check` step, with the proof against it. This uses
+  the existing `runChecks` path and `max_revisions`. When the tries run out, the answer goes out with the claim marked.
+- `unknown` or `supported`: the answer goes out with the claim marked that way. With `check_claims = 'strict'`, it goes
+  back to the agent instead, and the run fails if the tries run out.
 - `proven`: marked proven. Igloo shows a mark beside the sentence that opens the proof.
 
 **What this doesn't do:** it checks the claims that are listed, not the prose. A model can leave a claim out, or word a
@@ -332,21 +345,31 @@ checked. The evals (§13) measure how often a claim that should be listed isn't.
 
 ```sql
 memory.predicates      (tenant_id, scope, name, subject_type, object_type, many, allowed, inverse_of,
-                        also_called, fresh_for, closed_when, description, owner)
-memory.rules           (tenant_id, scope, name, version, source_text, ir jsonb, is_current, enabled, created_by)
-memory.rule_tests      (tenant_id, scope, rule, given jsonb, expect jsonb)
-memory.fact_mappings   (tenant_id, scope, tool, subject_expr, fields jsonb, trusted)
-memory.derived         (derived_id, tenant_id, scope, predicate, subject, object, trust, confidence, owner,
-                        rule, rule_version, premises uuid[], round)      -- unlogged; can always be rebuilt
-memory.rules_dirty     (tenant_id, scope, at)                            -- a row per change not yet derived
-memory.rules_state     (tenant_id, scope, status, error, next_expiry, derived_at, ms, rows)
-memory.proofs          (proof_id, tenant_id, run_id, step_id, claim jsonb, verdict, trust, tree jsonb, at)
+                        also_called, fresh_for, closed_when, description)
+memory.rules           (tenant_id, scope, name, version, source_text, ir jsonb,
+                        status,                    -- active, replaced, proposed or denied
+                        why, backtest jsonb, proposed_in_run, decided_by, …)
+memory.rule_tests      (test_id, tenant_id, scope, rule, given_text, expect_text)
+memory.fact_mappings   (tenant_id, scope, tool, subject_expr, fields jsonb)
+memory.rule_aliases    (tenant_id, scope, a, b)    -- what people said is one thing
+memory.rule_names      (tenant_id, scope, key, canon)                    -- worked out from the aliases
+memory.rule_problems   (tenant_id, scope, kind, predicate, subject, …)   -- unreadable results, values kept out
+memory.derived         (set_id, id, predicate, subject, object, trust, confidence, owner, fact_id,
+                        rule, premises, …)         -- unlogged; one set per rebuild, facts included
+memory.rules_state     (tenant_id, scope, set_id, status, error, next_expiry, derived_at, ms, rows)   -- unlogged
+memory.rules_dirty     (tenant_id, scope, txid)    -- a row per transaction not yet derived
+memory.proofs          (proof_id, tenant_id, scope, run_id, step_id, used_for, claim jsonb, verdict, trust, tree jsonb, at)
+memory.rule_suggestions (tenant_id, scope, predicate, asked_at, error, cost_usd)
 
-ALTER TABLE memory.facts ADD COLUMN trust int NOT NULL DEFAULT 1;
+memory.facts           + trust, observed_at, observed_run_id, observed_step_id, confirmed_by,
+                         rule_pred, rule_subj, rule_obj                  -- the form rules join on
+agentsql.policies      + rule_scope
 ```
 
-New SQL goes in `V0028__inference.sql` and `R__24_inference.sql`. Rule text is parsed once, into `ir`. The parser is a
-SQL function, because PGlite and the desktop app run without the Rust proxy; the proxy passes the body through
+The SQL is in `V0028__reasoning.sql`, `R__24_reasoning.sql` (vocabulary, facts, mappings) and
+`R__25_reasoning_rules.sql` (rules, derivation, proofs). Rule text is parsed once, into `ir`. The parser is a
+SQL function, because PGlite and the desktop app run without the Rust proxy; the proxy
+passes the body through
 unparsed. The database compiles `ir`, never text from the caller, and every constant is quoted as a literal.
 
 ### Algorithm
@@ -370,7 +393,7 @@ the recursive part.
 Derived facts are rebuilt in full, on demand:
 
 - A change to a fact, alias, predicate or rule inserts a row into `rules_dirty`, in the same transaction.
-- `prove`, a claim check, or a policy that has `USING RULES` first calls `memory.derive(scope)`. If no dirty row is
+- `prove`, a claim check, or a policy that has `USING RULES` first calls `memory.set_for`. If no dirty row is
   visible and `next_expiry` hasn't passed, that is one cheap lookup.
 - Otherwise it takes a lock for the scope, deletes the dirty rows it can see, and rebuilds. A change committed
   afterwards brings its own dirty row, so it is never missed.
@@ -381,11 +404,14 @@ rather than incremental upkeep, makes retraction, expiry and `FORGET RUN` correc
 
 ### Policies
 
-A policy check runs read-only, so it can't derive anything. `eval_policies` therefore calls `memory.derive` for the
+A policy check runs read-only, so it can't derive anything. `eval_policies` therefore calls `memory.set_for` for the
 scope in `USING RULES IN` *before* it enters the read-only part. `proven()` then only looks up a row.
 
 `proven()` raises an error when the scope is stale, derivation failed, or the policy has no `USING RULES` clause. A
-policy error already means deny, so all of these fail closed.
+policy error already means deny, so all of these fail closed. `NOT proven(…)` is refused when the policy is created: not
+proven isn't the same as false. A policy test gives the facts to reason from in its context:
+`{"args": {"service": "a"}, "facts": "service('a'), status('a', 'up')"}`. When a check fails, the agent is told what the
+proof was missing.
 
 ### Kept proofs
 
@@ -395,33 +421,33 @@ changed. `FORGET RUN` removes the forgotten run's facts from kept proofs and mar
 
 `SHOW WHY` gains the proof, next to what informed the decision.
 
-### Measured on a prototype
+### Measured
 
-The evaluator was built as a throwaway prototype (not in the repository): the same compiled SQL, driven
-from JavaScript instead of PL/pgSQL. It timed the same kind of rules as in §2 (four of them) on made-up dependency graphs: twice as many dependencies as services, and at most eight levels deep. Two runs each.
+`npx tsx bench/reasoning.ts [postgres://…]` runs the five kinds of rule in §2 on made-up dependency graphs: twice as many
+dependencies as services, at most eight levels deep. Three rebuilds each, on a shared two-core machine.
 
-| Services | Facts | Derived | PGlite 0.5 | Postgres 16 |
+| Services | Facts | Conclusions | PGlite 0.5 | Postgres 16 |
 |---:|---:|---:|---:|---:|
-| 200 | 604 | 1,320 | 60 ms | not run |
-| 1,000 | 3,020 | 7,436 | 183–218 ms | 97–108 ms |
-| 5,000 | 15,100 | 38,118 | 888–937 ms | 465–542 ms |
-| 10,000 | 30,200 | 78,385 | 1.8–2.0 s | 1.0–1.2 s |
+| 200 | 804 | 1,320 | 62–73 ms | 36–40 ms |
+| 1,000 | 4,020 | 7,405 | 259–267 ms | 147–150 ms |
+| 5,000 | 20,100 | 39,393 | 1.4 s | 0.8 s |
+| 10,000 | 40,200 | 79,688 | 2.7–2.8 s | 1.7 s |
 
-Looking up one conclusion took about 0.1–0.2 ms on PGlite (up to 16,000 derived facts).
+When nothing has changed, `PROVE` takes 2–4 ms including keeping the proof, and the lookup that `proven()` adds at the
+gate takes 0.3–0.5 ms.
 
 - **Planner settings matter more than the algorithm.** A freshly filled table has no statistics, so the planner chose
-  nested loops: 11.2 s instead of 0.4 s for 2,000 services on PGlite. On Postgres 16, JIT compilation then added about 6 s at
-  every size. The function must be created with `SET enable_nestloop = off SET jit = off`.
-- **The results were correct on what was tested:** 60 random graphs matched a brute-force calculation, including the
-  best trust for each conclusion, and no proof was circular. Cycles, retraction, ownership, expiry, witnesses and the
-  refusal of nested `not` were tested too.
-- **Not measured:** real data, several writers at once, dense graphs (where `needs` grows with the square of the number
-  of services), type checks, and the cost of keeping proofs.
+  nested loops: 11.2 s instead of 0.4 s for 2,000 services in a first prototype on PGlite. On Postgres 16, JIT compilation
+  then added about 6 s at every size. `run_rules` is created with `SET enable_nestloop = off SET jit = off`.
+- **Not measured:** real data, several writers at once, and dense graphs (where `needs` grows with the square of the
+  number of services).
 
 ### Limits
 
-Per scope, all adjustable: 100,000 derived facts, 200 rounds, 6 premises per rule, 5 seconds. Going over any of them
-marks the scope `failed` with the rule responsible. The previous conclusions aren't used, and `proven()` denies.
+Per scope: 100,000 facts and conclusions (`max_derived`), 200 rounds (`max_rule_rounds`) and 5 seconds
+(`max_rule_seconds`), all adjustable; and 6 premises per rule. The time is checked between rules, and a single rule can't
+produce more than the size limit allows. Going over any of them marks the scope `failed` with the rule responsible.
+The previous conclusions aren't used, and `proven()` denies.
 
 ## 11. Security
 
@@ -437,8 +463,9 @@ marks the scope `failed` with the rule responsible. The previous conclusions are
 | Low-trust facts are added to block work | **Possible, and accepted.** Doubt blocks. `SHOW RULE PROBLEMS` names the fact and its run, and `FORGET RUN` removes it |
 | An agent writes a rule that allows its own action | Creating a rule takes `ALTER` on the scope, which agents aren't given. Proposed rules wait for a person (§12, Phase 4) |
 
-Each row gets an attack test, in the style of `test/grants-attacks-*.test.ts`. `PROVE` takes `READ` on the scope;
-predicates, rules, mappings and `CONFIRM FACT` take `ALTER`. No new privilege is needed.
+The attack tests are `test/grants-attacks-19.test.ts`. `PROVE` takes `READ` on the scope;
+predicates, rules, mappings and `CONFIRM FACT` take `ALTER`, and never work for a run, whatever its agent was granted.
+`FORGET FACT` takes as much trust as the fact has: a verified one needs `ALTER`. No new privilege is needed.
 
 **Rules are now part of the policy.** Changing `at_risk` changes what `deploy_only_when_safe` allows. A rule that a
 policy depends on therefore re-runs that policy's tests before its new version becomes active, and `DROP` is refused
@@ -446,27 +473,41 @@ while a policy uses it.
 
 ## 12. Phases
 
-| Phase | Scope | Exit |
+| Phase | What it covers | State |
 |---|---|---|
-| **1. Vocabulary and trust** | `CREATE PREDICATE`, `MANY`, trust levels, freshness, `MAP TOOL`, `CONFIRM FACT`, strict identity | Tool results become joinable, verified facts. The attack tests on trust pass. Useful even without rules |
-| **2. Rules and proofs** | Parser, compiler, derivation, tests, `PROVE`, `SHOW PROOF`, `SHOW RULE PROBLEMS`, `USING RULES` in policies | The deploy example runs end to end. Results match a reference evaluator on random rule sets |
-| **3. Pingu** | The `prove` tool, `check_claims`, proven marks and proof view in Igloo, a rules page | The evals in §13 beat Pingu without rules. **From here "neurosymbolic" is a fair claim** |
-| **4. Learned rules** | Pingu proposes rules from repeated patterns; each is tested against past runs, then waits for a person | A proposed rule is approved and used, and its false conclusions on past runs were shown first |
-| **5. Constraints and planning** (separate design) | A solver tool for scheduling and allocation; tools that declare preconditions and effects, so plans can be checked before they run | Decided after Phase 3, from questions rules couldn't answer |
+| **1. Vocabulary and trust** | `CREATE PREDICATE`, `MANY`, trust levels, freshness, `MAP TOOL`, `CONFIRM FACT`, strict identity | Built. Tool results become joinable, verified facts, and the attack tests on trust pass. Useful even without rules |
+| **2. Rules and proofs** | Parser, compiler, derivation, tests, `PROVE`, `SHOW PROOF`, `SHOW RULE PROBLEMS`, `USING RULES` in policies | Built. The deploy example runs end to end, and results match a reference evaluator on random rule sets |
+| **3. Pingu** | The `prove` tool, `check_claims`, marks and proof view in Igloo, a Rules page | Built. Its exit is that the evals in §13 beat Pingu without rules. **They haven't been run with a real model, so "neurosymbolic" describes how it works, not yet a measured gain** |
+| **4. Learned rules** | An agent proposes rules; each is tried on past facts, then waits for a person | Built, below |
+| **5. Constraints and planning** (separate design) | A solver tool for scheduling and allocation; tools that declare preconditions and effects, so plans can be checked before they run | Not started. Decided from questions that rules couldn't answer |
 
-Phases 1 and 2 don't change Pingu, so they can ship without affecting existing users. Phase 3 changes `super.ts`, and the
-template has to be regenerated (`npm run build:pingu`).
+**How a rule is suggested.** With `propose_rules`, an agent has a `propose_rule` tool. An executor with nothing else to do
+also looks for predicates with five or more different claims that came up unproven, and asks a model for a rule that would
+settle them (`src/rule-suggestions.ts`). Either way, the rule is parsed and checked like any other, then tried on the
+scope's facts: how many conclusions match what was recorded, how many are wrong, with examples, and how many can't be told.
+It stays `proposed`, and derives nothing, until a person with `ALTER` approves it in Igloo or with
+`APPROVE INFERENCE RULE`. A rule that was turned down isn't suggested again.
 
-Every statement here needs the proxy grammar, `src/native-sql.ts` for export, `docs/native-sql.md`, the SQL reference and
-the new error codes. `CREATE RULE` is a Postgres statement, which is why this one is `CREATE INFERENCE RULE`.
+Every statement here is in the proxy's grammar and in [the statement
+reference](../native-sql.md#predicates-rules-and-proofs).
+`SHOW PREDICATES`, `SHOW INFERENCE RULES` and `SHOW FACT MAPPINGS` list what a scope has. `CREATE RULE` is a Postgres
+statement, which is why this one is `CREATE INFERENCE RULE`.
 
 ## 13. How we'll know it works
 
-**Correctness** (every build): generated rule sets and facts, compared with a simple reference evaluator in the tests.
-Every premise in every proof must exist, and every proof must end in facts.
+**Correctness** (every build): generated rule sets and facts, compared with a simple reference evaluator in
+`test/reasoning.test.ts`. Every premise in every proof must exist, and every proof must end in facts.
 
 **Usefulness** (evals, real model): one set of questions whose answers need one to five steps over stored facts, run
-three ways: Pingu today, Pingu with `prove`, and Pingu with `prove` and `check_claims`.
+three ways: Pingu without rules, with `prove`, and with `prove` and `check_claims`. The rules are told in words in every
+question, so only the reasoning differs.
+
+```
+ANTHROPIC_API_KEY=… npx tsx bench/reasoning-eval.ts [cases per kind and depth] [model]
+```
+
+The cases and the scoring are tested with a scripted model (`test/reasoning-eval.test.ts`). **No real model has been run
+yet**, so only the last row below has a result.
 
 | Measure | Target |
 |---|---|
@@ -475,28 +516,31 @@ three ways: Pingu today, Pingu with `prove`, and Pingu with `prove` and `check_c
 | Says "unknown" when a needed fact was removed | At least 95% |
 | Claims that should have been listed but weren't | Measured first, then a target is set |
 | Extra model calls per answer | At most one on average |
-| Added time at the gate when nothing changed | Under 5 ms |
+| Added time at the gate when nothing changed | Under 5 ms. **Measured: 0.3–0.5 ms** |
 
-The targets are proposals, not results. If the second row shows no gain, stop after Phase 2: proofs in policies are
-worth having even if they don't make Pingu's answers better.
+The targets are proposals. If the second row shows no gain, turn `check_claims` off for Pingu: proofs in policies are worth
+having even if they don't make its answers better.
 
 ## 14. Risks
 
-- **Right logic, wrong facts.** A proof is only as good as its facts, and "proven" sounds absolute. Igloo should say
-  "follows from 3 verified facts" and show them.
+- **Right logic, wrong facts.** A proof is only as good as its facts, and "proven" sounds absolute. Igloo says
+  "Follows from 3 verified facts" and shows them.
 - **Too few rules.** Someone has to write them, and an empty scope gives no benefit. Phase 4 helps, and so would
   packaged rule sets for common domains. This is the main adoption risk.
 - **Too much blocking.** Doubt blocks by design, and people will be tempted to loosen it. `unknown` must always name
   what is missing.
 - **Names that don't match.** Strict identity can miss a real dependency, and a missed `down` weakens the check. The
-  witness doesn't catch this, because the check did run. Mapped tools should return stable ids, and near misses must be visible.
+  witness doesn't catch this, because the check did run. Mapped tools should return stable ids, and near misses must
+be visible.
 - **Wrong `CLOSED` or mapping declarations.** The engine trusts a person's promise that a check is complete.
 - **Full rebuilds.** A scope with constant writes and a large graph could rebuild all the time. Incremental upkeep is
   the next step if the measurements call for it.
 
-## 15. Decisions to confirm
+## 15. Decisions
 
-| # | Question | Recommendation |
+Built as recommended here; each can still be changed.
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | Datalog in `$$`, or an SQL-like `IF … THEN`? | Datalog. It is short, well defined, and models already write it. The cost is that it looks foreign in SQL |
 | 2 | May an agent's own `remember` ever count as verified? | No. A person confirms it |

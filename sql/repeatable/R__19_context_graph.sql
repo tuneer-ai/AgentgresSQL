@@ -430,9 +430,15 @@ END $$;
 
 -- Say yourself that two names are one thing (or, with unalias, that they aren't): a same_as edge with
 -- confidence 1, and each name kept among the other's aliases.
-CREATE OR REPLACE FUNCTION memory.alias_entity(p_a text, p_b text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DROP FUNCTION IF EXISTS memory.alias_entity(text, text);   -- before p_scope
+-- p_scope: also one thing for that memory scope's rules, which takes ALTER on it (R__24).
+CREATE OR REPLACE FUNCTION memory.alias_entity(p_a text, p_b text, p_scope text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE t text := agentsql.tenant(); na uuid; nb uuid;
 BEGIN
+  IF p_scope IS NOT NULL THEN
+    PERFORM memory.alias_for_rules(p_scope, p_a, p_b);
+    IF memory.entity_key(p_a) = memory.entity_key(p_b) THEN RETURN '{}'; END IF;   -- one node in the graph already
+  END IF;
   IF memory.entity_key(p_a) = '' OR memory.entity_key(p_b) = '' OR memory.entity_key(p_a) = memory.entity_key(p_b) THEN
     RAISE EXCEPTION 'give two different names';
   END IF;
@@ -444,9 +450,12 @@ BEGIN
   RETURN jsonb_build_object('a', na, 'b', nb);
 END $$;
 
-CREATE OR REPLACE FUNCTION memory.unalias_entity(p_a text, p_b text) RETURNS int LANGUAGE plpgsql AS $$
+DROP FUNCTION IF EXISTS memory.unalias_entity(text, text);   -- before p_scope
+CREATE OR REPLACE FUNCTION memory.unalias_entity(p_a text, p_b text, p_scope text DEFAULT NULL) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE t text := agentsql.tenant(); na uuid := memory.graph_node('entity', p_a); nb uuid := memory.graph_node('entity', p_b); n int;
 BEGIN
+  IF p_scope IS NOT NULL THEN PERFORM memory.unalias_for_rules(p_scope, p_a, p_b); END IF;
+  IF na = nb THEN RETURN 0; END IF;
   IF na IS NULL OR nb IS NULL THEN RETURN 0; END IF;
   UPDATE memory.edges SET valid_to = clock_timestamp()
    WHERE rel = 'same_as' AND valid_to IS NULL AND ((src = na AND dst = nb) OR (src = nb AND dst = na));
@@ -770,9 +779,33 @@ END $$;
 
 -- Why something was done (19 §8): for a decision, a step, a file or fact a step made, or a run, the decisions behind
 -- it, who made each, and what informed each (the goal, the results in view), oldest decision first.
+-- A proof as indented lines, for reading: at most 200.
+CREATE OR REPLACE FUNCTION memory.proof_text(p_tree jsonb) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE stack jsonb := jsonb_build_array(jsonb_build_array(p_tree->>'root', 0)); top jsonb; n jsonb; f jsonb; pad text; seen text[] := '{}'; out text[] := '{}';
+BEGIN
+  IF p_tree IS NULL THEN RETURN NULL; END IF;
+  WHILE jsonb_array_length(stack) > 0 AND cardinality(out) < 200 LOOP
+    top := stack->-1; stack := stack - (jsonb_array_length(stack) - 1); pad := repeat('  ', (top->>1)::int); n := p_tree->'nodes'->(top->>0); f := n->'fact';
+    CONTINUE WHEN n IS NULL;
+    IF top->>0 = ANY (seen) AND n ? 'premises' THEN out := out || (pad || (n->>'claim') || '  (shown above)'); CONTINUE; END IF;
+    seen := seen || (top->>0);
+    out := out || (pad || (n->>'claim') || CASE
+      WHEN n ? 'redacted' THEN ''
+      WHEN f IS NOT NULL THEN format('  %s fact%s%s%s', n->>'trust', coalesce(' from ' || (f->>'from'), ''), coalesce(', run ' || left(f->>'run_id', 8), ''), coalesce(', ' || replace(left(f->>'at', 16), 'T', ' '), ''))
+      WHEN n ? 'rule' THEN format('  %s, by rule %s', n->>'trust', n->>'rule')
+      WHEN n ? 'premises' THEN '  two values where there can be one'
+      ELSE '  ' || (n->>'trust') END);
+    IF n ? 'absent' THEN out := out || (pad || '  ' || (SELECT string_agg('nothing says ' || a, '; ') FROM jsonb_array_elements_text(n->'absent') a)); END IF;
+    stack := stack || coalesce((SELECT jsonb_agg(jsonb_build_array(c, (top->>1)::int + 1) ORDER BY k DESC) FROM jsonb_array_elements_text(n->'premises') WITH ORDINALITY x(c, k)), '[]');
+  END LOOP;
+  RETURN array_to_string(out, E'\n');
+END $$;
+
+DROP FUNCTION IF EXISTS memory.why(uuid, int);
+-- proof: what a policy proved, or couldn't, about the step (R__25)
 CREATE OR REPLACE FUNCTION memory.why(p_node uuid, p_limit int DEFAULT 20)
 RETURNS TABLE (decision_id uuid, decision text, what text, decided_by text, made_at timestamptz, step_id uuid,
-               informed_by text, informed_kind text, seq int, detail text) LANGUAGE sql STABLE AS $$
+               informed_by text, informed_kind text, seq int, detail text, proof text) LANGUAGE sql STABLE AS $$
   WITH start AS (SELECT n.* FROM memory.nodes n WHERE n.node_id = p_node AND memory.graph_visible(n)),
   -- the steps behind the node
   steps AS (
@@ -797,7 +830,9 @@ RETURNS TABLE (decision_id uuid, decision text, what text, decided_by text, made
                                                        FROM agentsql.runs r WHERE r.run_id = i.ref::uuid), ''), 300)
            WHEN 'step' THEN (SELECT left(coalesce(CASE WHEN s.kind = 'message' THEN s.thought END, s.result::text, s.error::text, ''), 300)
                               FROM agentsql.steps s WHERE s.step_id = i.ref::uuid)
-           WHEN 'decision' THEN i.props->>'message' END
+           WHEN 'decision' THEN i.props->>'message' END,
+         (SELECT string_agg(coalesce(memory.proof_text(p.tree), p.missing), E'\n' ORDER BY p.at) FROM memory.proofs p
+           WHERE p.step_id::text = sn.ref AND p.used_for = 'policy' AND memory.sees(p.owner, agentsql.principal()))
   FROM dd
   LEFT JOIN memory.nodes sn ON sn.node_id = dd.by_step
   LEFT JOIN memory.edges ie ON ie.src = dd.node_id AND ie.rel = 'informed_by'
@@ -828,7 +863,7 @@ CREATE TRIGGER graph_run_done AFTER UPDATE OF status ON agentsql.runs
 -- Tools whose results restate memory or the agent's own bookkeeping: not material for extraction.
 CREATE OR REPLACE FUNCTION memory.graph_unread_tools() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
   SELECT ARRAY['update_plan', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'recall', 'remember', 'explore_context',
-               'search_chats', 'read_chat', 'list_files']
+               'search_chats', 'read_chat', 'list_files', 'prove', 'propose_rule']
 $$;
 
 -- Claim a job: what the run saw and made, as labeled passages (goal, S<seq> for steps, F<n> for files, answer), at most
@@ -876,7 +911,7 @@ BEGIN
   UPDATE memory.graph_extractions SET status = 'running', worker = p_worker, attempts = attempts + 1, sources = src,
          lease_until = now() + make_interval(secs => p_lease) WHERE extraction_id = j.extraction_id;
   RETURN jsonb_build_object('extraction_id', j.extraction_id, 'tenant_id', j.tenant_id, 'run_id', r.run_id, 'scope', j.scope,
-    'material', array_to_string(parts, E'\n\n'), 'labels', (SELECT jsonb_agg(k2) FROM jsonb_object_keys(src) k2),
+    'predicates', memory.vocabulary(j.tenant_id, j.scope), 'material', array_to_string(parts, E'\n\n'), 'labels', (SELECT jsonb_agg(k2) FROM jsonb_object_keys(src) k2),
     'model', to_jsonb(m), 'agent', jsonb_build_object('name', ag.name, 'version', ag.version));
 END $$;
 
@@ -929,6 +964,18 @@ BEGIN
        OR memory.is_file_name(x->>'subject') OR memory.is_file_name(x->>'object')
        OR agentsql.contains_pii(x::text) OR agentsql.contains_secret(x::text) THEN
       skipped := skipped + 1; CONTINUE;
+    END IF;
+    -- a relation the scope declares is a fact, on the agent's word only; anything else is a noticed edge
+    IF j.scope IS NOT NULL AND who IS NOT NULL AND (memory.find_predicate(j.tenant_id, j.scope, x->>'relation')).name IS NOT NULL THEN
+      lbl := x->>'source';
+      BEGIN
+        PERFORM memory.upsert_fact(j.scope, btrim(x->>'subject'), x->>'relation', to_jsonb(btrim(x->>'object')),
+          least(greatest(coalesce(CASE WHEN jsonb_typeof(x->'confidence') = 'number' THEN (x->>'confidence')::numeric END, 0.7), 0.3), 0.9), 'model', j.run_id,
+          CASE WHEN lbl ~ '^S\d+$' THEN (SELECT st.step_id FROM agentsql.steps st WHERE st.run_id = j.run_id AND st.seq = substr(lbl, 2)::int AND st.status = 'committed' LIMIT 1) END, j.tenant_id, who);
+        nfacts := nfacts + 1;
+      EXCEPTION WHEN OTHERS THEN skipped := skipped + 1;
+      END;
+      CONTINUE;
     END IF;
     a := memory.gnode(j.tenant_id, 'entity', memory.entity_key(x->>'subject'), btrim(x->>'subject'));
     b := memory.gnode(j.tenant_id, 'entity', memory.entity_key(x->>'object'), btrim(x->>'object'));

@@ -93,7 +93,7 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
     if grants::is_access(&words(tokens, 64)) {
         return true;
     }
-    if more::is_more(&w) {
+    if more::is_more(&w) || reasoning::is_reasoning(&w) {
         return true;
     }
     let s = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
@@ -1258,6 +1258,11 @@ impl<'a> P<'a> {
                 self.expect("RUN")?;
                 self.expect("START")?;
                 phase = Some("on_run_start");
+            } else if self.eat("USING") {
+                // the memory scope whose rules proven(…) asks
+                self.expect("RULES")?;
+                self.expect("IN")?;
+                opts.insert("rule_scope".into(), json!(self.ident("a memory scope")?));
             } else if self.eat("CHECK") {
                 check = Some(self.raw_parenthesized()?);
             } else if self.eat("ELSE") {
@@ -1291,7 +1296,7 @@ impl<'a> P<'a> {
             } else if self.eat("WITH") {
                 opts.extend(self.options()?);
             } else {
-                return self.err("BEFORE CALL, BEFORE OUTPUT, ON RUN START, CHECK, ELSE, MESSAGE, PRIORITY or WITH");
+                return self.err("BEFORE CALL, BEFORE OUTPUT, ON RUN START, USING RULES IN, CHECK, ELSE, MESSAGE, PRIORITY or WITH");
             }
         }
         let phase = match (phase, target["kind"].as_str()) {
@@ -1418,11 +1423,18 @@ fn translate_statement(tokens: Vec<TokenWithSpan>, src: &str, index: &LineIndex)
         && more::CREATES.contains(&w.get(if w.get(1).map(String::as_str) == Some("OR") { 3 } else { 1 }).map(String::as_str).unwrap_or(""));
     let df = DFParserBuilder::new(tokens).with_dialect(&dialect).build().map_err(|e| e.to_string())?;
     let mut p = P { p: df.parser, src, index };
-    if create_more || more::is_more(&w) { p.more() } else { p.statement() }
+    if reasoning::is_reasoning(&w) {
+        p.reasoning()
+    } else if create_more || more::is_more(&w) {
+        p.more()
+    } else {
+        p.statement()
+    }
 }
 
 mod grants;
 mod more;
+mod reasoning;
 
 #[cfg(test)]
 mod tests;

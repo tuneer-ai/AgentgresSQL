@@ -94,6 +94,17 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
       out.push(`SELECT agentsql.create_agent(${sqlText(name)}, ${sqlText(model)},\n${sqlText(instructions)},\n  ${textArray(ts)}, ${json(output_schema)}, ${json(options)});`);
     }
   }
+  for (const r of b.reasoning ?? []) {
+    section(`what ${r.scope} reasons with: predicates, rules and their tests, tools whose results are facts`);
+    const fn = (name: string, ...args: string[]) => out.push(`SELECT memory.${name}(${[sqlText(r.scope), ...args].join(', ')});`);
+    for (const { name, ...def } of r.predicates) { if (native) out.push(nativeSql.predicate(r.scope, name, def)); else fn('create_predicate', sqlText(name), json(def)); }
+    for (const x of r.rules) { if (native) out.push(nativeSql.rule(r.scope, x.name, x.rule)); else fn('create_rule', sqlText(x.name), sqlText(x.rule)); }
+    for (const t of r.rule_tests) {
+      out.push(`SELECT memory.add_rule_test(${[r.scope, t.rule, t.given, t.expect].map(sqlText).join(', ')})\n  WHERE NOT EXISTS (SELECT 1 FROM memory.rule_tests WHERE ${T}`
+        + ` AND scope = ${sqlText(r.scope)} AND rule = ${sqlText(t.rule)} AND given_text = ${sqlText(t.given)} AND expect_text = ${sqlText(t.expect)});`);
+    }
+    for (const m of r.mappings) { if (native) out.push(nativeSql.mapTool(r.scope, m.tool, m.subject, m.fields)); else fn('map_tool', sqlText(m.tool), sqlText(m.subject), json(m.fields)); }
+  }
   if (b.policies?.length) {
     section('policies');
     for (const p of b.policies) {
@@ -115,4 +126,4 @@ export function bundleToSql(b: Bundle, opts: { format?: SqlFormat; exportedAt?: 
 }
 
 /** Whether a script uses native statements (and so must run through agentsql-proxy). */
-export const usesNativeSql = (sql: string) => /^\s*(CREATE\s+(OR\s+REPLACE\s+)?(MODEL|TOOL|AGENT|POLICY|SKILL|MEMORY\s+SCOPE)|ADD\s+TEST|RUN\s+AGENT|ATTACH\s+SKILL)\b/im.test(sql);
+export const usesNativeSql = (sql: string) => /^\s*(CREATE\s+(OR\s+REPLACE\s+)?(MODEL|TOOL|AGENT|POLICY|SKILL|MEMORY\s+SCOPE|PREDICATE|INFERENCE\s+RULE)|MAP\s+TOOL|ADD\s+TEST|RUN\s+AGENT|ATTACH\s+SKILL)\b/im.test(sql);

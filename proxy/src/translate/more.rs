@@ -4,7 +4,7 @@
 //!   REMEMBER 'Billing Service' owner = 'Platform team' IN super_memory [FOR ME | FOR GROUP g | FOR EVERYONE]
 //!   SHARE FACT '<id>' [WITH GROUP g | WITH EVERYONE]          FORGET RUN '<id>'
 //!   RETIRE PLAN '<id>'    PROMOTE PLAN '<id>'    REWORD PLANS IN scope
-//!   ALIAS ENTITY 'Ledger' AS 'Ledger DB'                      UNALIAS ENTITY 'Ledger' FROM 'Ledger DB'
+//!   ALIAS ENTITY 'Ledger' AS 'Ledger DB' [IN scope]           UNALIAS ENTITY 'Ledger' FROM 'Ledger DB' [IN scope]
 //!   SHOW FACTS ABOUT 'subject' [predicate] IN scope [AS OF 'time']
 //!   SHOW CONTEXT FOR 'question' [IN scope]
 //!   SHOW NEIGHBORS OF ENTITY 'x' [DEPTH n] [VIA (rel, …)] [AS OF 'time']
@@ -82,7 +82,7 @@ impl<'a> P<'a> {
         Ok(Value::Object(self.options()?))
     }
     /// A name kept as written (environment variables, package names): a word or a string.
-    fn word_as_written(&mut self, what: &str) -> R<String> {
+    pub(super) fn word_as_written(&mut self, what: &str) -> R<String> {
         match self.peek() {
             Token::Word(w) => {
                 self.p.next_token();
@@ -92,7 +92,7 @@ impl<'a> P<'a> {
         }
     }
     /// A predicate or a group: a word (lower-cased) or a string (as written, may have spaces).
-    fn name_or_text(&mut self, what: &str) -> R<String> {
+    pub(super) fn name_or_text(&mut self, what: &str) -> R<String> {
         match self.peek() {
             Token::Word(_) => {
                 // dotted, as tool facts are named: get_order.status
@@ -178,7 +178,9 @@ impl<'a> P<'a> {
                 let a = self.text("a name")?;
                 self.expect(if first == "ALIAS" { "AS" } else { "FROM" })?;
                 let b = self.text("the other name")?;
-                format!("SELECT memory.{}_entity({}, {}) AS result", first.to_lowercase(), a.sql(), b.sql())
+                // IN scope: one thing for that scope's rules too, not only in the context graph
+                let scope = if self.is("IN") { format!(", {}", self.in_scope()?) } else { String::new() };
+                format!("SELECT memory.{}_entity({}, {}{scope}) AS result", first.to_lowercase(), a.sql(), b.sql())
             }
             "ADD" => {
                 let many = self.eat("CASES");
@@ -322,7 +324,7 @@ impl<'a> P<'a> {
                 let scope = self.ident("a memory scope")?;
                 let at = self.as_of()?;
                 format!(
-                    "SELECT subject, predicate, object, confidence, source, valid_from, valid_to FROM memory.query_facts({}, {}, {}, {at})",
+                    "SELECT subject, predicate, object, confidence, source, valid_from, valid_to, trust, fact_id FROM memory.query_facts({}, {}, {}, {at})",
                     lit(&scope), subject.sql(), predicate.map(|p| lit(&p)).unwrap_or_else(|| "NULL".into())
                 )
             }
@@ -349,7 +351,7 @@ impl<'a> P<'a> {
                 self.expect("OF")?;
                 format!("SELECT depth, rel, kind, name, valid_from FROM memory.lineage({})", self.node()?)
             }
-            "WHY" => format!("SELECT decision, decided_by, informed_by, detail, made_at FROM memory.why({})", self.node()?),
+            "WHY" => format!("SELECT decision, decided_by, informed_by, detail, proof, made_at FROM memory.why({})", self.node()?),
             "MEMORY" => {
                 self.expect("STATS")?;
                 self.expect("FOR")?;

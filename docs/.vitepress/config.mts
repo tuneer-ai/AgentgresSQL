@@ -59,7 +59,7 @@ const capabilities = [
     { text: 'Reference: memory', link: '/memory' },
   ] },
   { text: 'Semantic context', collapsed: false, items: [
-    f('Facts and the context graph', 'context-graph'),
+    f('Facts and the context graph', 'context-graph'), f('Rules and proofs', 'reasoning'),
     { text: 'Reference: the context graph', link: '/memory#the-context-graph' },
   ] },
   { text: 'Evals and testing', collapsed: false, items: [
