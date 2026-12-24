@@ -735,7 +735,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'group', type: 'string', required: false, description: 'Keep it for one of the person\'s groups instead (their team; the groups are listed in the task\'s first message)' }],
     body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id'),
              CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL
-                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END) AS fact_id` });
+                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END) AS fact_id,
+             memory.kept_instead('${SUPER_MEMORY}', :subject, :predicate, :run_id, :tenant_id) AS not_saved` });
   // the context graph: everything known around a subject, following what connects it to other things
   await client.createTool({ name: 'explore_context', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'See what is known around a subject: the facts about it and about the things it is connected to (its owner, what it depends on, '
@@ -786,6 +787,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     tool_search_core: coreTools,
     map_agent: false,   // its one agent tool, app_builder, never runs over a list
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
+    // once people declare predicates in its memory: claims about them are checked, and it may suggest rules
+    check_claims: true, propose_rules: true,
     about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`,
     attachments_sql: 'SELECT path, text FROM workspace.attached_text(:tenant_id, :workspace_id::uuid, :input)', ask_user: true, feed: false, max_steps: 60,
     // a plan step marked done must have produced its file

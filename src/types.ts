@@ -134,6 +134,8 @@ export interface RunContext {
    * and how many more it can find with search_tools. Without it every tool in `tools` is sent.
    */
   toolSearch?: { offered: ToolDef[]; hidden: number; hiddenSkills: number };
+  /** What the agent can ask prove about: the predicates its memory scope declares. */
+  vocabulary?: { name: string; form: string; description?: string }[] | null;
   /** Whether the tenant's feed of agent-made tools has anything in it (the run is offered search_feed). */
   feed?: boolean;
 }
@@ -160,7 +162,7 @@ export interface ModelTurn {
 }
 
 /** Side calls the executor makes besides acting: planning, self-review and summarizing history. */
-export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse' | 'same_entity' | 'extract_graph';
+export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse' | 'same_entity' | 'extract_graph' | 'suggest_rule';
 export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
 
 export interface ModelProvider {

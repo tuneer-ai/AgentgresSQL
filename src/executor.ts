@@ -12,6 +12,8 @@ import { ConnectionWorker, connectionResolver } from './connections.js';
 import { CodeToolAdapter, ExecutorCrash, HttpToolAdapter, McpToolAdapter, SqlToolAdapter, limitItems, limitResult, resolveStub, selectFields, type CodeSandboxProvider, type McpServerConfig, type ToolAdapter, type ToolResult } from './tools.js';
 import { EntityToolAdapter } from './apps.js';
 import { answerTextOf, checkVisuals } from './visual-check.js';
+import { checksClaims, claimProblems, PROPOSE_RULE_TOOL, proveTool, type CheckedClaim } from './claims.js';
+import { RuleSuggestionWorker } from './rule-suggestions.js';
 import { applyEdits, buildApp } from './app-build.js';
 
 export interface ExecutorOptions {
@@ -425,6 +427,7 @@ export class Executor {
   private reuse: ReuseWorker;
   private entities: EntityWorker;
   private graphExtraction: GraphExtractionWorker;
+  private ruleSuggestions: RuleSuggestionWorker;
   private connections?: ConnectionWorker;
   private embeddings?: EmbeddingWorker;
   /** Vectors of tool and skill descriptions for tool search, per model and version. */
@@ -449,6 +452,7 @@ export class Executor {
     this.entities = new EntityWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
     if (opts.connectionWorker !== false) this.connections = new ConnectionWorker(this.db, { id: this.id, onEvent: opts.onEvent });
     this.graphExtraction = new GraphExtractionWorker({ db: this.db, id: this.id, model: opts.model, leaseSeconds: opts.leaseSeconds, onEvent: opts.onEvent });
+    this.ruleSuggestions = new RuleSuggestionWorker({ db: this.db, id: this.id, model: opts.model, onEvent: opts.onEvent });
   }
 
   /** Review finished runs for reuse (agentsql.reuse_reviews): make a tool, skill or agent where one is worth keeping. */
@@ -476,6 +480,18 @@ export class Executor {
     return this.graphExtraction.drain(max);
   }
 
+  /** Ask for rules that would settle claims that keep going unproven (agents with the option propose_rules). */
+  async suggestRules(max = 100): Promise<number> {
+    return this.ruleSuggestions.drain(max);
+  }
+
+  /** Derive what follows from facts that changed, before a run has to wait for it. Returns the scopes done. */
+  async deriveRules(max = 100): Promise<number> {
+    let n = 0;
+    while (n < max && (await this.db.query('SELECT memory.derive_next() AS s')).rows[0]?.s) n++;
+    return n;
+  }
+
   /** Run pending memory extraction jobs (background Gherkin writing by the scope's extractor_model). */
   async extractMemory(max = 100): Promise<number> {
     return this.memory.drain(max);
@@ -497,6 +513,7 @@ export class Executor {
           // connections asked for in SQL (CREATE / REFRESH CONNECTION): rare, so looked for every few rounds
           if (n % 5 === 1 && this.connections) await this.connections.drain(2).catch(() => 0);
           const did = (await this.startAutomations()) + await this.tick();
+          if (this.opts.memoryWorker !== false) await this.deriveRules(1).catch(() => 0);   // facts changed: work out what follows
           const extracted = !did && this.opts.memoryWorker !== false ? await this.memory.drain(1).catch(() => 0) : 0;
           const embedded = !did && !extracted && this.embeddings ? await this.embeddings.drain(1).catch(() => 0) : 0;
           const reviewed = !did && !extracted && !embedded && this.opts.reuseWorker !== false ? await this.reuse.drain(1).catch(() => 0) : 0;
@@ -504,9 +521,10 @@ export class Executor {
           const checked = !did && !extracted && !embedded && !reviewed && this.opts.memoryWorker !== false ? await this.entities.drain(1).catch(() => 0) : 0;
           // and what finished runs mention, read by a cheap model
           const read = !did && !extracted && !embedded && !reviewed && !checked && this.opts.memoryWorker !== false ? await this.graphExtraction.drain(1).catch(() => 0) : 0;
+          const suggested = !did && !extracted && !embedded && !reviewed && !checked && !read && this.opts.memoryWorker !== false ? await this.ruleSuggestions.drain(1).catch(() => 0) : 0;
           if (failures) this.emit('db_recovered', '', { after_failures: failures });
           failures = 0;
-          if (!did && !extracted && !embedded && !reviewed && !checked && !read) await sleep(this.opts.pollMs ?? 200);
+          if (!did && !extracted && !embedded && !reviewed && !checked && !read && !suggested) await sleep(this.opts.pollMs ?? 200);
         } catch (e) {
           // The database went away (restart, failover, network). Keep polling with backoff instead of
           // dying: runs are durable, and leases let this or another executor pick them up again.
@@ -600,6 +618,10 @@ export class Executor {
     if (ctx.agent.options?.create_agents) ctx.tools.push(CREATE_AGENT_TOOL);
     if (ctx.agent.options?.build_apps) ctx.tools.push(DEFINE_ENTITY_TOOL, DEFINE_ACTION_TOOL, DEFINE_SURFACE_TOOL, DEFINE_AUTOMATION_TOOL, DEFINE_CONNECTOR_TOOL, DEFINE_APP_TOOL, READ_APP_TOOL);
     if (ctx.feed) ctx.tools.push(SEARCH_FEED_TOOL);
+    if (ctx.vocabulary?.length) {
+      ctx.tools.push(proveTool(ctx.vocabulary));
+      if (ctx.agent.options?.propose_rules) ctx.tools.push(PROPOSE_RULE_TOOL);
+    }
     // agents with agent tools of their own can run one over a list, if a sub-agent may go one level deeper
     // (agent option map_agent: false leaves it out, for an agent whose agent tools never run over a list)
     if (ctx.agent.options?.map_agent !== false && ctx.run.depth + 1 <= (ctx.agent.max_depth ?? 3)
@@ -1339,6 +1361,19 @@ export class Executor {
       const problems = /```|~~~/.test(text) ? await checkVisuals(text, (src) => this.workspaceFile(ctx.run, src)) : [];
       if (problems.length) results.push({ name: 'visual_blocks', ok: false, message: `${problems.join('; ')}. Fix the block${problems.length > 1 ? 's' : ''} and answer again` });
     }
+    // the claims the answer lists: a wrong one goes back to the agent, and what is known about each goes with the answer
+    const strictClaims = o.check_claims === 'strict';
+    const listed = checksClaims(ctx) ? (output as { claims?: unknown })?.claims : undefined;
+    const claims: CheckedClaim[] = Array.isArray(listed) && listed.length
+      ? (await this.db.query('SELECT agentsql.exec_check_claims($1, $2, $3) AS c', [ctx.run.run_id, this.id, JSON.stringify(listed)])).rows[0].c : [];
+    if (claims.length) {
+      const problems = claimProblems(claims, strictClaims);
+      const tries = ctx.steps.filter((s) => s.kind === 'check' && (s.args?.results ?? []).some((r: any) => r.name === 'claims' && !r.ok)).length;
+      // after max_revisions tries the answer goes out with each claim marked as it is; strict fails the run instead
+      const giveUp = !strictClaims && tries >= Number(o.max_revisions ?? 2);
+      results.push({ name: 'claims', ok: !problems.length || giveUp, message: problems.length
+        ? `${problems.join('; ')}. Correct the answer and its claims to what is known, and answer again` : undefined });
+    }
     if (!checks.length && !results.length) return 'pass';
     for (const c of checks) {
       const name = String(c.name ?? (c.sql ? 'sql_check' : 'code_check'));
@@ -1360,7 +1395,7 @@ export class Executor {
     const failed = results.filter((r) => !r.ok);
     const prior = ctx.steps.filter((s) => s.kind === 'check' && s.args?.phase === 'checks' && s.args?.verdict === 'revise').length;
     const reason = failed.length ? failed.map((f) => `${f.name}: ${f.message}`).join('; ') : `all ${results.length} checks passed`;
-    await this.note(ctx, 'check', reason, { phase: 'checks', verdict: failed.length ? 'revise' : 'approve', reason, results, output });
+    await this.note(ctx, 'check', reason, { phase: 'checks', verdict: failed.length ? 'revise' : 'approve', reason, results, output, ...(claims.length ? { claims } : {}) });
     this.emit('checks', ctx.run.run_id, { passed: results.length - failed.length, failed: failed.length });
     if (!failed.length) return 'pass';
     if (prior + 1 > Number(o.max_revisions ?? 2)) {
@@ -1516,6 +1551,7 @@ export class Executor {
         : tool.name === 'write_skill' || tool.name === 'create_agent' ? await this.make(ctx, tool.name, s.args ?? {})
         : tool.name === 'define_app' ? await this.defineGeneratedApp(ctx, s.args ?? {})
         : tool.name === 'read_app' ? await this.readApp(ctx, s.args ?? {})
+        : tool.name === 'prove' || tool.name === 'propose_rule' ? await this.reason(ctx, s)
         : ['define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector'].includes(tool.name) ? await this.defineApp(tool.name as any, ctx, s.args ?? {})
         : await this.builtin(tool.name, s.args ?? {}, run.tenant_id);
       // a skill with a plan template (metadata.plan) gives a run that has no plan yet its steps: a weak model
@@ -1646,6 +1682,21 @@ export class Executor {
     return { ok: true, result: { updated: true, open, done: items.filter((i) => i.status === 'done').length,
       changed_items: items.length !== prev.length || items.some((i, k) => i.task !== prev[k]?.task),
       ...(notDone.length ? { not_done: notDone.map((n) => `${n.task}: ${n.output} isn't in the workspace yet, so the step is still in progress. Produce it, then mark the step done.`) } : {}) } };
+  }
+
+  /** prove and propose_rule: the database answers; what is wrong with the question goes back to the agent. */
+  private async reason(ctx: RunContext, s: StepRow): Promise<ToolResult> {
+    const args = JSON.stringify(s.args ?? {});
+    try {
+      const r = s.tool_name === 'prove'
+        ? await this.db.query('SELECT agentsql.exec_prove($1, $2, $3, $4) AS r', [ctx.run.run_id, this.id, s.step_id, args])
+        : await this.db.query('SELECT agentsql.exec_propose_rule($1, $2, $3) AS r', [ctx.run.run_id, this.id, args]);
+      return { ok: true, result: r.rows[0].r };
+    } catch (e) {
+      const message = String((e as Error).message ?? e);
+      if (!/^(MEM\d+|AS450):/.test(message)) throw e;
+      return { ok: false, error: { class: 'validation', message: message.replace(/^\w+: /, ''), retryable: false } };
+    }
   }
 
   private async builtin(name: string, args: Record<string, any>, tenant: string): Promise<ToolResult> {

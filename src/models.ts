@@ -1,3 +1,4 @@
+import { checksClaims, withClaims } from './claims.js';
 import { secretAllowed } from './tools.js';
 import { REPLY_FIELDS, ReplyStreamer, StreamIdleError, sseEvents } from './streaming.js';
 import type { Completion, CompletionPurpose, DeltaHandler, ModelProvider, ModelTurn, RunContext, StepRow, ToolCall } from './types.js';
@@ -58,6 +59,8 @@ export interface ScriptSet {
   same_entity?: (c: ScriptContext, view: any) => any;
   /** Reading a finished run for the context graph: receives the labeled material, returns {entities, relations}. */
   extract_graph?: (c: ScriptContext, material: string) => any;
+  /** Suggesting a rule for claims that keep going unproven: receives {unproven, claims, predicates, rules, facts}, returns {name, rule, why}. */
+  suggest_rule?: (c: ScriptContext, view: any) => any;
 }
 
 /** What a scripted extractor writes when no extract script is given: one plain scenario per plan node. */
@@ -202,7 +205,7 @@ export class ScriptedModel implements ModelProvider {
   }
   async complete(ctx: RunContext, purpose: CompletionPurpose, input: string): Promise<Completion> {
     // extraction works without a script for the agent (falls back to the template wording)
-    const set = (purpose === 'extract' || purpose === 'reuse' || purpose === 'same_entity' || purpose === 'extract_graph') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
+    const set = (purpose === 'extract' || purpose === 'reuse' || purpose === 'same_entity' || purpose === 'extract_graph' || purpose === 'suggest_rule') && !this.scripts[ctx.agent.name] ? { act: () => ({}) } as ScriptSet : this.set(ctx);
     const c = scriptContext(ctx);
     let text: string;
     if (purpose === 'plan') {
@@ -211,6 +214,8 @@ export class ScriptedModel implements ModelProvider {
       text = JSON.stringify(set.progress?.(c, input) ?? { verdict: 'continue', reason: 'On track.' });
     } else if (purpose === 'review') {
       text = JSON.stringify(set.review?.(c, JSON.parse(input)) ?? { verdict: 'approve', reason: 'The answer follows from the results.' });
+    } else if (purpose === 'suggest_rule') {
+      text = JSON.stringify(set.suggest_rule?.(c, JSON.parse(input)) ?? {});
     } else if (purpose === 'extract_graph') {
       text = JSON.stringify(set.extract_graph?.(c, input) ?? { entities: [], relations: [] });
     } else if (purpose === 'same_entity') {
@@ -253,6 +258,10 @@ export function systemPrompt(ctx: RunContext): string {
   }
   if (ctx.feed && ctx.tools.some((t) => t.name === 'search_feed')) {
     s += `\n\nAgents here share the tools, skills and agents they make in a feed: check search_feed before writing code or working out a procedure.`;
+  }
+  if (ctx.vocabulary?.length) {
+    s += '\n\nWhat follows from the facts is worked out by the database, not by you: for anything prove knows about, ask prove and explain its answer. Never say '
+      + 'something is proven, safe or certain because it seems likely. When prove says unknown, say what is missing, or get it and ask again.';
   }
   const o = ctx.agent.options ?? {};
   const can = [o.build_tools && 'build_tool', o.write_skills && 'write_skill', o.create_agents && 'create_agent',
@@ -497,10 +506,15 @@ export function toolSchemas(ctx: RunContext) {
   tools.push({
     name: FINAL_TOOL,
     description: 'Give your final answer and end the task. Call it once, when the work is done (or when you can do no more: then say what is missing).',
-    input_schema: ctx.agent.output_schema ?? { type: 'object', properties: { answer: { type: 'string',
-      description: 'Your reply to the person who asked (Markdown): the answer first, then the details, and the paths of files you made' } }, required: ['answer'] },
+    input_schema: finalSchema(ctx),
   });
   return tools;
+}
+
+function finalSchema(ctx: RunContext) {
+  const schema = ctx.agent.output_schema ?? { type: 'object', properties: { answer: { type: 'string',
+      description: 'Your reply to the person who asked (Markdown): the answer first, then the details, and the paths of files you made' } }, required: ['answer'] };
+  return checksClaims(ctx) ? withClaims(schema) : schema;
 }
 
 /** Plain-text rendering of steps, used when asking a model to summarize history. */
@@ -535,6 +549,11 @@ const PURPOSE_PROMPTS: Record<CompletionPurpose, string> = {
     + 'work, the thing\'s name (who owns a service, what a term means here). Leave out what tools found or the agent wrote, one-off details of '
     + 'this request, anything they asked to forget, and never health, money, family, contact details, passwords or ID numbers.\n'
     + 'Empty lists are a fine answer.',
+  suggest_rule: 'An agent keeps making or asking about the same kind of claim, and the database can\'t prove it. Below are the claims, the predicates it knows, '
+    + 'the rules it has or a person turned down, and some facts. If one general rule would settle such claims, write it: conclusion(X) :- premise(X, Y), other(Y, \'value\'). '
+    + 'Capitalized names stand for anything; values are in quotes; use only the listed predicates, each with the arguments its form shows; every variable of the conclusion must '
+    + 'be in a premise, and premises must share variables. It must hold every time, not usually: a rule about particular names, or one that only fits these facts, is worse than none. '
+    + 'Reply with JSON only: {"name": "snake_case", "rule": "…", "why": "one or two sentences for the person who decides, with when it might not hold"}, or {} when there is no such rule.',
   same_entity: 'You are keeping a knowledge graph tidy. Two names were recorded separately, and their meanings are close. Decide whether they '
     + 'name the same thing (one entity, as with "billing" and "Billing Service", or an abbreviation and its full name), using the names and what '
     + 'is known about each. Different things that are merely related (a team and its lead, a service and its database) are not the same. '
@@ -566,7 +585,7 @@ export function completionPrompt(ctx: RunContext, purpose: CompletionPurpose, in
   const task = typeof ctx.run.input === 'string' ? ctx.run.input : JSON.stringify(ctx.run.input);
   const tools = ctx.tools.filter((t) => t.kind !== 'builtin').map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const plan = currentPlan(ctx.steps)?.thought ?? '(none)';
-  const content = purpose === 'extract' || purpose === 'reuse' || purpose === 'summarize_thread' ? input : purpose === 'plan'
+  const content = purpose === 'extract' || purpose === 'reuse' || purpose === 'summarize_thread' || purpose === 'suggest_rule' ? input : purpose === 'plan'
     ? `Task:\n${task}\n\nAvailable tools:\n${tools}${ctx.plan ? `\n\nA plan that worked before:\n${ctx.plan.gherkin}` : ''}${input ? `\n\n${input}` : ''}`
     : purpose === 'review'
       ? `Task:\n${task}\n\nPlan:\n${plan}\n\nSteps and results:\n${renderSteps(ctx.steps)}\n\nProposed final answer:\n${input}`
