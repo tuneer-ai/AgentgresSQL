@@ -503,7 +503,7 @@ worth having even if they don't make Pingu's answers better.
 | 3 | Rebuild on demand, or on every write? | On demand. Writers never pay for rules they don't use |
 | 4 | Should `check_claims` be on for Pingu by default? | Only in scopes that have rules, and not `strict`, until the evals are in |
 | 5 | Open source or managed? | Open source: this is runtime, not people-facing access |
-| 6 | Does this touch the provisional patent filing? | Ask counsel **before this is pushed or opened as a PR**. The repository is public, and this describes new mechanisms |
+| 6 | Can this be published? | Yes. Decided Dec 24, 2026: the provisional application is filed |
 
 ## 16. Alternatives considered
 
