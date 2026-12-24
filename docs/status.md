@@ -137,6 +137,17 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Background extraction of entities and relations from finished runs (`graph_extraction`), below full confidence | ✅ phase 3 |
 | Studio: knowledge view by default, activity view, Why panel, starting page | ✅ |
 
+## Rules and proofs (docs/design/21-neurosymbolic-reasoning.md)
+
+| Item | Status |
+|---|---|
+| Predicates, trust, freshness, tool results as facts, strict names | ✅ |
+| Rules worked out in the database, with proofs, tests and `proven()` in policies | ✅ checked against a separate evaluator on random rule sets |
+| `prove`, checked claims, marks and proofs in Igloo, a Rules page | ✅ |
+| Suggested rules, tried on past facts, approved by a person | ✅ |
+| Eval against Pingu without rules | 🟡 built (`bench/reasoning-eval.ts`), not run with a real model yet |
+| Constraint solving and planning | ❌ separate design |
+
 ## Personal, group and shared memory
 | Item | Status |
 |---|---|

@@ -22,6 +22,9 @@ Set with `CREATE AGENT … WITH (key = value, …)`, alongside `memory_scope`, `
 | `review_on_error`, `review_every`, `max_progress_reviews` | false, 0, 5 | Mid-run progress reviews (`continue`/`adjust`) |
 | `checks`, `max_revisions` | [], 2 | Output checks: `{name, sql}` (boolean over `:output`, `:input`, read-only) or `{name, code}` (JS with `output`, `input`, `results`) |
 | `check_visuals`, `max_visual_revisions` | true, 2 | The answer's ```` ```chart ````, ```` ```dashboard ````, ```` ```whiteboard ```` and ```` ```mermaid ```` blocks must draw (Mermaid diagrams with Mermaid's own parser): a broken one goes back to the agent as a `visual_blocks` check with the error and a hint. After `max_visual_revisions` tries the answer is accepted anyway (the chat shows what can't be drawn); the run never fails for it |
+| `prove` | true | The `prove` built-in, offered when the agent's memory scope declares predicates: ask whether something [follows from the facts](features/reasoning.md) |
+| `check_claims` | false | The answer lists its statements about the scope's predicates, and each is checked before it goes out. A contradicted one goes back to the agent, up to `max_revisions` times; the others are marked. `'strict'` sends back everything that isn't proven, and fails the run if it stays that way |
+| `propose_rules` | false | The `propose_rule` built-in, and suggestions for statements that keep coming up unproven. A person approves each rule |
 | `reviewer_model` | null | Model row used for progress and final reviews |
 | `ask_user` | false | The `ask_user` built-in outside conversation threads (answer with `ANSWER RUN … WITH …`) |
 | `max_repeated_failures` | 3 | Block a tool after this many identical failures in a row; `0` turns it off |
@@ -37,7 +40,17 @@ Step kinds: `tool`, `subagent`, `output`, `note`, `plan`, `check`, `compaction`,
 
 Bind variables: `:run_id`, `:agent`, `:tool`, `:invoker`, `:sandbox_mode`, `:step_seq`, `:depth`, `:args`, `:output`, `:input`, and any tool parameter (`before_tool`) or output field (`before_output`) by name, typed from its schema.
 
-Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count(tool)` (committed calls, plus `map_agent` items already let through), `spent_usd('run'|'root'|'agent_day')`, `contains_pii(text)`, `contains_secret(text)`, `run_depth()`, `tool_idempotent(tool)`.
+Built-ins: `approval_granted()`, `step_exists(tool, predicate_sql)`, `step_count(tool)` (committed calls, plus `map_agent` items already let through), `spent_usd('run'|'root'|'agent_day')`, `contains_pii(text)`, `contains_secret(text)`, `run_depth()`, `tool_idempotent(tool)`, and in a policy with `USING RULES IN scope`: `proven(predicate, subject [, object] [, trust])`. `trust` is `verified` (the default), `stated` or `inferred`. Only what everyone may see counts. `NOT proven(…)` is refused: not proven isn't the same as false. In a policy test, `"facts"` in the context holds the facts to reason from.
+
+## Memory scope options for rules
+
+Set with `CREATE OR REPLACE MEMORY SCOPE … WITH (…)`. Past a limit, the scope's rules stop: nothing counts as proven, and policies that ask deny.
+
+| Key | Default | Effect |
+|---|---|---|
+| `max_derived` | 100000 | Most facts and conclusions |
+| `max_rule_rounds` | 200 | Most rounds of applying the rules, which is about the longest chain |
+| `max_rule_seconds` | 5 | Longest time working them out, checked between rules |
 
 Gate order: structural limits (tool allowed, arguments match the tool's parameters, depth, max_fanout subagents per turn; a `map_agent` call's items are each gated too, and started `max_fanout` at a time) → run budget → output schema (outputs) → policies by priority (own agent, tool, all-agents, and inherited ancestor-agent policies). First `deny` blocks; failing `require_approval` policies create approval requests; errors fail closed.
 
@@ -45,4 +58,4 @@ Gate order: structural limits (tool allowed, arguments match the tool's paramete
 
 Errors are raised as `AS###: message` (SQLSTATE `P0001`, with the code as the hint).
 
-AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs exactly one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS450 permission denied · AS451 revoke has dependent grants (use CASCADE) · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss · MEM101 extraction job not held by this worker · MEM102 memory scope has no extractor_model · MEM201 fact contains personal data or a secret
+AS001 bad step insert · AS002 illegal transition · AS100 bad option · AS101 not found · AS103 bad tool definition · AS104 function tool needs exactly one target · AS105 unknown or misplaced tool option · AS210 eval gate failed · AS212 policy tests failed · AS300 policy compile error · AS320 approval not found/decided · AS403 fan-out exceeded · AS450 permission denied · AS451 revoke has dependent grants (use CASCADE) · AS500 lease lost · AS501 uncertain outcome (non-idempotent write after crash) · AS700 stub miss · MEM101 extraction job not held by this worker · MEM102 memory scope has no extractor_model · MEM201 fact contains personal data or a secret · MEM301 value a predicate doesn't allow · MEM302 unknown predicate, rule or test · MEM303 only a person may do this · MEM304 bad predicate declaration or name · MEM305 in use, or would break a rule · MEM306 bad tool mapping · MEM310 rule can't be read · MEM311 rule doesn't fit the predicates · MEM312 `not` without `CLOSED WHEN`, or nested · MEM313 a test fails · MEM314 rule already suggested or turned down · MEM320 a scope's rules can't run · MEM321 `proven()` without `USING RULES IN` · MEM322 `NOT proven(…)`

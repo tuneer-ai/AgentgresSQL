@@ -32,6 +32,7 @@
 | 18 | `18-apps.md` | Agentgres Apps (proposal): a meta API and meta UI. Entities, actions (tools bound to entities) and A2UI surfaces that agents build, share through the feed and a registry, with HA, real-time and consumer-app extensions |
 | 19 | `19-context-graph.md` | A context graph over runs, steps, facts, files and the feed: nodes and edges with provenance and validity, traversal in SQL, context for runs, decision traces, Studio view, phased plan |
 | 20 | `20-generative-ui-and-mcp-apps.md` | Apps from a sentence: pick connections, describe the app, and Pingu generates a modern app (React on Igloo's UI kit) that runs as a sandboxed MCP App, like vendor UIs (MCP Apps); every call from a UI is a governed run as the viewer. Quality bar, architecture, manifest, quality loop, phases, tests, open decisions |
+| 21 | `21-neurosymbolic-reasoning.md` | Neurosymbolic reasoning (proposal): declared predicates, facts with trust levels, inference rules derived in SQL with proofs, answers whose claims are checked, and policies that require a proof. Prototype timings, security, phases, open decisions |
 
 `AgentSQL-design-packet-combined.md` contains all documents in one file.
 

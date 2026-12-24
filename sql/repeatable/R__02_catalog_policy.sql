@@ -442,7 +442,7 @@ CREATE OR REPLACE FUNCTION agentsql.create_policy(
 RETURNS int LANGUAGE plpgsql AS $$
 DECLARE
   v int; fn text; expr text; t record; ok boolean; failures jsonb := '[]'; path text;
-  tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN CASE WHEN target->>'kind' = 'tool' THEN target->>'name' ELSE '*' END END);
+  rscope text := options->>'rule_scope'; tk text := target->>'kind'; tn text := target->>'name'; ptool text := coalesce(options->>'phase_tool', CASE WHEN phase = 'before_tool' THEN CASE WHEN target->>'kind' = 'tool' THEN target->>'name' ELSE '*' END END);
   cur agentsql.policies; prev_internal text;
 BEGIN
   -- the caller's right to save this policy comes first: compiling the check and running its tests
@@ -464,6 +464,15 @@ BEGIN
   END IF;
   PERFORM agentsql.check_definition('policy', jsonb_build_object('tenant_id', agentsql.tenant(), 'name', create_policy.name, 'target_kind', tk, 'target_name', tn),
                                     CASE WHEN cur.name IS NOT NULL THEN to_jsonb(cur) END);
+  IF rscope IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM memory.scopes s WHERE s.tenant_id = agentsql.tenant() AND s.name = rscope) THEN PERFORM agentsql.raise('AS101', format('no memory scope "%s" here', rscope)); END IF;
+    PERFORM agentsql.require('memory_scope', rscope, 'READ');
+  ELSIF check_sql ~* '\mproven\s*\(' THEN PERFORM agentsql.raise('MEM321', 'proven() needs USING RULES IN a memory scope');
+  END IF;
+  -- not knowing isn't knowing it isn't so: allowing what can't be proven would let missing facts enable
+  IF check_sql ~* '\mnot\s*\(?\s*proven\s*\(' OR check_sql ~* '\mproven\s*\([^()]*\)\s*(=\s*false|is\s+(false|not\s+true)|<>\s*true|!=\s*true)' THEN
+    PERFORM agentsql.raise('MEM322', 'a policy can''t allow because something isn''t proven: write a rule for what does allow it, and check that');
+  END IF;
   SELECT coalesce(max(p.version), 0) + 1 INTO v FROM agentsql.policies p WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
   -- the hash keeps tenants' and policies' function names apart however their names normalize
   fn := format('agentsql_pol.%I', left(regexp_replace(lower(agentsql.tenant() || '__' || name), '[^a-z0-9_]', '_', 'g'), 40)
@@ -489,7 +498,7 @@ BEGIN
   prev_internal := coalesce(current_setting('agentsql.internal', true), '');
   PERFORM set_config('agentsql.internal', '1', true);
   FOR t IN SELECT * FROM agentsql.policy_tests pt WHERE pt.tenant_id = agentsql.tenant() AND pt.policy_name = create_policy.name LOOP
-    ok := agentsql.eval_policy_fn(fn, t.context);
+    ok := agentsql.run_policy_test(fn, t.context, rscope);
     IF (ok AND t.expected = 'fail') OR (NOT ok AND t.expected = 'pass') THEN
       failures := failures || jsonb_build_object('test_id', t.test_id, 'expected', t.expected, 'got', CASE WHEN ok THEN 'pass' ELSE 'fail' END);
     END IF;
@@ -500,10 +509,10 @@ BEGIN
   END IF;
   UPDATE agentsql.policies p SET is_current = false WHERE p.tenant_id = agentsql.tenant() AND p.name = create_policy.name;
   INSERT INTO agentsql.policies (name, version, target_kind, target_name, phase, phase_tool, check_sql, fn_name, on_fail,
-                                 approver_role, approval_ttl, message, priority, inherit)
+                                 approver_role, approval_ttl, message, priority, inherit, rule_scope)
   VALUES (name, v, tk, tn, phase, ptool, check_sql, fn, on_fail, options->>'approver_role',
           coalesce((options->>'approval_ttl')::interval, '24 hours'), options->>'message',
-          coalesce((options->>'priority')::int, 100), coalesce((options->>'inherit')::boolean, true));
+          coalesce((options->>'priority')::int, 100), coalesce((options->>'inherit')::boolean, true), rscope);
   RETURN v;
 END $$;
 
@@ -541,6 +550,20 @@ EXCEPTION WHEN OTHERS THEN
   RETURN false;
 END $$;
 
+-- One policy test. A policy that rests on rules is tested on made-up facts, in the context's "facts" (e.g.
+-- "service('billing'), health_checked('billing')"), with the scope's rules or p_rules run on them.
+CREATE OR REPLACE FUNCTION agentsql.run_policy_test(fn text, ctx jsonb, p_scope text, p_rules jsonb DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE s uuid; ok boolean; t text := agentsql.tenant();
+BEGIN
+  IF p_scope IS NULL THEN RETURN agentsql.eval_policy_fn(fn, ctx); END IF;
+  s := memory.test_set(t, p_scope, coalesce(ctx->>'facts', ''), coalesce(p_rules, memory.active_rules(t, p_scope)));
+  PERFORM set_config('agentsql.rule_set', jsonb_build_object('set', s, 'tenant', t, 'scope', p_scope)::text, true);
+  ok := agentsql.eval_policy_fn(fn, ctx);
+  PERFORM set_config('agentsql.rule_set', '', true);
+  DELETE FROM memory.derived d WHERE d.set_id = s;
+  RETURN ok;
+END $$;
+
 -- A policy's tests decide whether its next version may be saved: adding one needs ALTER on it (or
 -- CREATE POLICY before it exists).
 CREATE OR REPLACE FUNCTION agentsql.create_policy_test(policy text, context jsonb, expected text) RETURNS uuid
@@ -560,12 +583,12 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.test_policies(policy text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE t record; ok boolean; total int := 0; failures jsonb := '[]';
 BEGIN
-  FOR t IN SELECT pt.*, p.fn_name FROM agentsql.policy_tests pt
+  FOR t IN SELECT pt.*, p.fn_name, p.rule_scope FROM agentsql.policy_tests pt
            JOIN agentsql.policies p ON p.tenant_id = pt.tenant_id AND p.name = pt.policy_name AND p.is_current
            WHERE pt.tenant_id = agentsql.tenant() AND (policy IS NULL OR pt.policy_name = policy)
              AND agentsql.has_privilege(pt.tenant_id, agentsql.principal(), 'policy', pt.policy_name, 'ALTER') LOOP
     total := total + 1;
-    ok := agentsql.eval_policy_fn(t.fn_name, t.context);
+    ok := agentsql.run_policy_test(t.fn_name, t.context, t.rule_scope);
     IF (ok AND t.expected = 'fail') OR (NOT ok AND t.expected = 'pass') THEN
       failures := failures || jsonb_build_object('policy', t.policy_name, 'test_id', t.test_id, 'expected', t.expected,
                                                  'got', CASE WHEN ok THEN 'pass' ELSE 'fail' END, 'context', t.context);
@@ -599,7 +622,7 @@ END $$;
 CREATE OR REPLACE FUNCTION agentsql.eval_policies(p_phase text, p_run agentsql.runs, p_tool text, p_ctx jsonb, p_step uuid)
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
-  p record; ok boolean; msg text; results jsonb := '[]'; need_approval boolean := false; appr record;
+  p record; ok boolean; msg text; asked text; proofs jsonb; results jsonb := '[]'; need_approval boolean := false; appr record;
   tool_v text := (SELECT x.version::text FROM agentsql.tools x WHERE x.tenant_id = p_run.tenant_id AND x.name = p_tool AND x.is_current);
 BEGIN
   -- the gate's: for a run as stored and one of its steps (a row made up by a caller is refused)
@@ -628,24 +651,36 @@ BEGIN
     ORDER BY x.priority, x.name
   LOOP
     PERFORM set_config('agentsql.cur_policy', p.name, true);
-    msg := p.message;
+    msg := p.message; asked := NULL; proofs := NULL;
+    IF p.rule_scope IS NOT NULL THEN   -- before the read-only part: deriving writes
+      PERFORM set_config('agentsql.rule_set', jsonb_build_object('set', memory.set_for(p_run.tenant_id, p.rule_scope), 'tenant', p_run.tenant_id, 'scope', p.rule_scope)::text, true);
+      PERFORM set_config('agentsql.proven_log', '', true);
+    END IF;
     -- A check is the policy author's SQL, run here with whoever's rights are evaluating it (often the
     -- executor's): read-only, so a check can't change anything, and in a subtransaction that the
     -- result is raised out of, which also undoes the read-only setting.
     BEGIN
       SET LOCAL transaction_read_only = on;
       EXECUTE format('SELECT %s($1)', p.fn_name) INTO ok USING p_ctx;
-      RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(ok, false)::text;
+      RAISE SQLSTATE 'AS998' USING MESSAGE = coalesce(ok, false)::text, DETAIL = coalesce(current_setting('agentsql.proven_log', true), '');
     EXCEPTION
-      WHEN SQLSTATE 'AS998' THEN ok := SQLERRM = 'true';
+      WHEN SQLSTATE 'AS998' THEN
+        ok := SQLERRM = 'true';
+        GET STACKED DIAGNOSTICS asked = PG_EXCEPTION_DETAIL;
       WHEN OTHERS THEN ok := false; p.on_fail := 'deny'; msg := 'policy_error: ' || SQLERRM;   -- fail closed
     END;
+    IF p.rule_scope IS NOT NULL THEN
+      SELECT jsonb_agg(memory.keep_proof((current_setting('agentsql.rule_set')::jsonb->>'set')::uuid, p_run.tenant_id, p.rule_scope, q->'claim', q->'verdict', q->>'missing', 'policy', p_run.run_id, p_step, p.name)),
+             CASE WHEN ok THEN msg ELSE concat_ws('. ', msg, string_agg(q->>'missing', '; ')) END
+        INTO proofs, msg FROM jsonb_array_elements(coalesce(nullif(asked, ''), '[]')::jsonb) q;
+      PERFORM set_config('agentsql.rule_set', '', true);
+    END IF;
     IF ok THEN
-      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'pass');
+      results := results || jsonb_strip_nulls(jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'pass', 'proofs', proofs));
       CONTINUE;
     END IF;
     IF p.on_fail = 'warn' THEN
-      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'warn', 'message', msg);
+      results := results || (jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'warn', 'message', msg) || jsonb_strip_nulls(jsonb_build_object('proofs', proofs)));
     ELSIF p.on_fail = 'require_approval' AND p_step IS NOT NULL THEN
       SELECT * INTO appr FROM agentsql.approvals a WHERE a.step_id = p_step AND a.policy_name = p.name ORDER BY a.created_at DESC LIMIT 1;
       -- an approval is for the tool as it was when asked: if the tool has changed since, ask again
@@ -669,9 +704,9 @@ BEGIN
                 now() + p.approval_ttl);
       END IF;
       need_approval := true;
-      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'require_approval', 'message', msg);
+      results := results || (jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'require_approval', 'message', msg) || jsonb_strip_nulls(jsonb_build_object('proofs', proofs)));
     ELSE
-      results := results || jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'deny', 'message', coalesce(msg, p.name || ' failed'));
+      results := results || (jsonb_build_object('policy', p.name, 'version', p.version, 'outcome', 'deny', 'message', coalesce(msg, p.name || ' failed')) || jsonb_strip_nulls(jsonb_build_object('proofs', proofs)));
       RETURN jsonb_build_object('decision', 'deny', 'results', results);
     END IF;
   END LOOP;
@@ -718,7 +753,7 @@ BEGIN
 
   -- Every pass through the gate (a re-gate after an approval too) judges the tool as it is now: its
   -- current version and kind. The executor runs only that version.
-  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent') THEN
+  IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent', 'prove', 'propose_rule') THEN
     SELECT x.version, CASE WHEN x.kind = 'agent' THEN 'subagent' ELSE 'tool' END INTO tv, tk
     FROM agentsql.tools x WHERE x.tenant_id = r.tenant_id AND x.name = NEW.tool_name AND x.is_current;
     IF tk IS NULL THEN
@@ -843,6 +878,11 @@ BEGIN
       END IF;
     ELSIF NEW.tool_name = 'map_agent' THEN      -- one of its agent tools, once per item (R__22); each item is gated too
       err := agentsql.map_agent_error(r, a, NEW.args);
+    ELSIF NEW.tool_name IN ('prove', 'propose_rule') THEN   -- reasoning over its memory scope (R__25)
+      err := CASE WHEN agentsql.reasoning_scope(r) IS NULL THEN format('agent %s has no memory scope to reason over', a.name)
+        WHEN NEW.tool_name = 'propose_rule' AND NOT coalesce((a.options->>'propose_rules')::boolean, false) THEN format('agent %s doesn''t propose rules', a.name)
+        WHEN NEW.tool_name = 'prove' AND (coalesce(btrim(NEW.args->>'predicate'), '') = '' OR coalesce(btrim(NEW.args->>'subject'), '') = '') THEN 'prove needs a predicate and a subject'
+        WHEN NEW.tool_name = 'propose_rule' AND (coalesce(btrim(NEW.args->>'name'), '') = '' OR coalesce(btrim(NEW.args->>'rule'), '') = '') THEN 'propose_rule needs a name and a rule' END;
     ELSIF NEW.tool_name = 'search_feed' THEN    -- finds what agents made; their tools are usable by any agent
       IF coalesce(btrim(NEW.args->>'query'), '') = '' THEN
         err := 'search_feed needs a query (what you want to do)';
@@ -880,7 +920,7 @@ BEGIN
     -- An agent with plan sign-off acts only once a plan is committed (approved, or reused from memory
     -- under 'new_only'). Asking the user and reading skills are not actions.
     IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
-       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed')
+       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'prove')
        -- only a plan that went through sign-off counts (a to-do list the agent wrote itself with
        -- update_plan, or a review's adjustment, doesn't), or under 'new_only' one reused from memory
        AND NOT EXISTS (SELECT 1 FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
@@ -892,7 +932,7 @@ BEGIN
     -- ... and acts within it: the tools the signed-off plan names (or, reused from memory, the remembered
     -- plan's own steps). A tool outside it needs a new plan and a new sign-off.
     IF err IS NULL AND a.options->>'plan_approval' IN ('true', 'new_only')
-       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed') THEN
+       AND NEW.tool_name NOT IN ('update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'search_tools', 'search_feed', 'prove') THEN
       SELECT p.args INTO pargs FROM agentsql.steps p WHERE p.run_id = r.run_id AND p.kind = 'plan' AND p.status = 'committed'
         AND (p.args->>'approval' = 'required'
              OR (a.options->>'plan_approval' = 'new_only' AND p.args->>'source' = 'memory'
@@ -952,7 +992,7 @@ BEGIN
       RETURN NEW;
     END IF;
     -- arguments must match the tool's declared parameters (built-ins validate their own)
-    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent') THEN
+    IF NEW.tool_name NOT IN ('update_plan', 'load_skill', 'read_skill_file', 'ask_user', 'search_tools', 'search_feed', 'build_tool', 'write_skill', 'create_agent', 'define_entity', 'define_action', 'define_surface', 'define_automation', 'define_connector', 'define_app', 'read_app', 'map_agent', 'prove', 'propose_rule') THEN
       err := agentsql.validate_output((SELECT t.params_schema FROM agentsql.tools t WHERE t.tenant_id = r.tenant_id AND t.name = NEW.tool_name AND t.is_current),
                                       coalesce(NEW.args, '{}'));
       IF err IS NOT NULL THEN
@@ -987,12 +1027,13 @@ BEGIN
     -- back as this call's. Models asked the same sub-agent the same task a dozen times in a row; refusing the
     -- call instead left a model whose history had been compacted (the result summarised away) asking for it
     -- again and again. Reading a file after editing it still runs.
-    IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'final_answer', 'ask_user') THEN
+    -- What is proven changes as facts come in, so prove is always asked; so is a tool whose facts are out of date.
+    IF NEW.kind IN ('tool', 'subagent') AND NEW.tool_name NOT IN ('update_plan', 'final_answer', 'ask_user', 'prove') THEN
       SELECT x.* INTO prev_call FROM agentsql.steps x
       WHERE x.run_id = NEW.run_id AND x.seq < NEW.seq AND x.status = 'committed' AND x.tool_name = NEW.tool_name
         AND coalesce(x.args, '{}') = coalesce(NEW.args, '{}')
       ORDER BY x.seq DESC, x.group_seq DESC LIMIT 1;
-      IF prev_call.step_id IS NOT NULL AND NOT EXISTS (
+      IF prev_call.step_id IS NOT NULL AND NOT memory.facts_outdated(r.tenant_id, NEW.tool_name, prev_call.ended_at) AND NOT EXISTS (
            SELECT 1 FROM agentsql.steps y LEFT JOIN agentsql.tools t ON t.tenant_id = r.tenant_id AND t.name = y.tool_name AND t.version = y.tool_version
            WHERE y.run_id = NEW.run_id AND y.seq > prev_call.seq AND y.seq < NEW.seq AND y.status = 'committed' AND y.kind IN ('tool', 'subagent')
              AND (y.kind = 'subagent' OR coalesce(t.side_effect, 'read') <> 'read')

@@ -129,18 +129,36 @@ steps, facts, feed posts and workspace files are recorded; queries see the calle
 | `memory.share_fact(fact, run, to)` / `memory.share_edge(edge, run, to)` | Share a person's (or a group's) fact or noticed link with a group they're in (`to`), or everyone (`to` NULL): its owner or a member, an executor for their run, or an ADMIN |
 | `memory.sees(owner, viewer, tenant)` / `memory.viewer_groups(tenant, viewer)` / `memory.owner_label(owner, viewer)` | Whether a viewer sees an owner's fact or edge (shared, theirs, or a group's they're in); their groups (from `agentsql.principal_groups`, once per transaction); "everyone", "you" or the group |
 | `memory.viewer(p)` / `memory.require_owner(owner, run)` | Who is looking; who may keep a fact as a person's or group's |
-| `memory.why(node, limit)` | Why a step, file, fact, run or decision came about: each decision behind it (decision, what, decided_by, made_at) with what informed it (informed_by, informed_kind, seq, detail: the goal or a result excerpt) |
+| `memory.why(node, limit)` | Why a step, file, fact, run or decision came about: each decision behind it (decision, what, decided_by, made_at) with what informed it (informed_by, informed_kind, seq, detail: the goal or a result excerpt), and the proof a policy asked for |
 | `memory.graph_decide(step)` / `memory.graph_backfill_decisions()` | Record a step's decisions (a policy's outcome, an action, a delegation, the answer, a plan change, the person's answer); triggers call it. The backfill adds those recorded before |
 | `memory.graph_extractions` / `claim_graph_extraction` / `apply_graph_extraction` / `fail_graph_extraction` | Background extraction (agent option `graph_extraction`): one job per succeeded run, its status and `found`; the worker's protocol (the executor runs it) |
 | `memory.graph_backfill()` → jsonb | Adds what was recorded before the graph existed (runs automatically once on upgrade) |
 | `memory.entity_key(text)` | An entity's key: lower case, punctuation and spacing collapsed |
 | `memory.context(question, vector, model, scope, k, hops, budget, tenant)` | What is known that bears on a question: line ("subject — predicate: object (since date)"), score, fact_id, entity, hops, source_run_id, valid_from; best first. Seeds by name, distinctive words and (with a vector) meaning; walks up to `hops` (≤3) between entities |
-| `memory.alias_entity(a, b)` / `memory.unalias_entity(a, b)` | Two entity names are one thing (`same_as`, confidence 1) / are not, for good |
+| `memory.alias_entity(a, b, scope)` / `memory.unalias_entity(a, b, scope)` | Two entity names are one thing (`same_as`, confidence 1) / are not, for good. With a scope, its rules treat them as one too |
 | `memory.resolve_entity(node, model)` | Links an entity to near-identical ones (similarity ≥ `agentsql.graph_same_as`, default 0.93) and queues checks for close ones (≥ `agentsql.graph_ask_from`, 0.85); called when its embedding is stored |
 | `memory.entity_checks` / `claim_entity_check` / `apply_entity_check` / `fail_entity_check` | Close pairs waiting for a model's verdict (`pending`, `running`, `same`, `different`, `failed`) and the worker's protocol (the executor runs it) |
 
 Relations: `in_thread`, `subrun_of`, `step_of`, `called`, `delegated_to`, `wrote`, `attached_to`, `asserted`, `about`,
 `made`, `reused`, `same_as`, `decided`, `informed_by`, `mentions`, each fact's predicate, and the relations extraction noticed (`props.method = 'extraction'`) (subject → object, while the fact holds).
+
+## Rules and proofs
+
+What [the statements](native-sql.md#predicates-rules-and-proofs) become. Changing anything takes `ALTER` on the scope, and asking takes `READ`.
+
+| Function | What it does |
+|---|---|
+| `memory.create_predicate(scope, name, def jsonb)` / `memory.drop_predicate(scope, name)` | Declare what rules can use: `subject`, `object`, `check`, `many`, `inverse_of`, `fresh_for`, `closed_when`, `also_called`, `description` |
+| `memory.create_rule(scope, name, rule)` → version / `memory.drop_rule(scope, name)` | A rule; a new version is saved only when the scope's tests pass |
+| `memory.add_rule_test(scope, rule, given, expect)` / `memory.drop_rule_test(scope, rule, given, expect)` / `memory.test_rules(scope, rule)` | A rule's tests |
+| `memory.decide_rule(scope, name, approve, reason)` → status | A person's decision on a suggested rule |
+| `memory.map_tool(scope, tool, subject, fields jsonb)` / `memory.unmap_tool(scope, tool)` | Save a reading tool's results as verified facts |
+| `memory.confirm_fact(fact_id)` / `memory.retract_fact(fact_id)` | A person vouches for a fact / it no longer holds (a verified one needs `ALTER`) |
+| `memory.prove(scope, predicate, subject, object, trust)` | One row for each answer: claim, verdict, trust, confidence, proof or what is missing, and the kept proof's id |
+| `memory.show_proof(proof_id)`, `memory.show_predicates(scope)`, `memory.show_rules(scope)`, `memory.show_mappings(scope)`, `memory.show_problems(scope)` | Looking around |
+| `agentsql.proven(predicate, subject, object, trust)` → boolean | In a policy with `rule_scope` |
+
+Kept proofs are in `memory.proofs` (claim, verdict, trust, `tree` jsonb, run and step).
 
 ## Feed and reuse reviews
 | Object | Notes |

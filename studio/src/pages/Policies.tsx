@@ -46,7 +46,7 @@ function TestResults({ r }: { r: any }) {
 function defOf(p: any) {
   return { name: p.name, target: { kind: p.target_kind, ...(p.target_name ? { name: p.target_name } : {}) }, phase: p.phase, check: p.check_sql, on_fail: p.on_fail,
     ...(p.phase_tool ? { phase_tool: p.phase_tool } : {}), ...(p.message ? { message: p.message } : {}), ...(p.approver_role ? { approver_role: p.approver_role } : {}),
-    ...(p.approval_ttl ? { approval_ttl: p.approval_ttl } : {}), ...(p.priority !== 100 ? { priority: p.priority } : {}), ...(p.inherit === false ? { inherit: false } : {}) };
+    ...(p.approval_ttl ? { approval_ttl: p.approval_ttl } : {}), ...(p.priority !== 100 ? { priority: p.priority } : {}), ...(p.inherit === false ? { inherit: false } : {}), ...(p.rule_scope ? { rule_scope: p.rule_scope } : {}) };
 }
 
 function PolicyPanel({ p, onEdit }: { p: any; onEdit: () => void }) {
@@ -69,7 +69,7 @@ function PolicyPanel({ p, onEdit }: { p: any; onEdit: () => void }) {
 }
 
 function TestDialog({ policy, onClose, onDone }: { policy: any; onClose: () => void; onDone: () => void }) {
-  const sample = policy.phase === 'before_tool' ? '{"args": {}}' : policy.phase === 'before_output' ? '{"output": {}}' : '{"input": {}}';
+  const sample = policy.rule_scope ? '{"args": {}, "facts": ""}' : policy.phase === 'before_tool' ? '{"args": {}}' : policy.phase === 'before_output' ? '{"output": {}}' : '{"input": {}}';
   const [ctx, setCtx] = useState(sample);
   const [expected, setExpected] = useState<'pass' | 'fail'>('pass');
   const [err, setErr] = useState<string>();
@@ -78,7 +78,7 @@ function TestDialog({ policy, onClose, onDone }: { policy: any; onClose: () => v
   let preview = ''; try { preview = nativeSql.policyTest(policy.name, JSON.parse(ctx), expected); } catch { /* invalid JSON */ }
   return <Modal title={`Add a test to ${policy.name}`} onClose={onClose} foot={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy} onClick={() => void save()}>Add</Btn></>}>
     <ErrorBox error={err} />
-    <Field label="Context" hint={CONTEXT_HINT[policy.phase]}><CodeEditor lang="json" value={ctx} onChange={(v) => setCtx(v)} /></Field>
+    <Field label="Context" hint={policy.rule_scope ? "with the facts to reason from, e.g. \"facts\": \"service('a'), status('a', 'up')\"" : CONTEXT_HINT[policy.phase]}><CodeEditor lang="json" value={ctx} onChange={(v) => setCtx(v)} /></Field>
     <div className="row mb"><Btn kind={expected === 'pass' ? 'good' : undefined} onClick={() => setExpected('pass')}>Should pass</Btn><Btn kind={expected === 'fail' ? 'danger' : undefined} onClick={() => setExpected('fail')}>Should fail</Btn></div>
     {preview && <Code sql={preview} wrap />}
   </Modal>;
@@ -88,10 +88,11 @@ function PolicyBuilder({ init, onClose, onDone }: { init: any; onClose: () => vo
   const agents = useQuery<any[]>('agents').data ?? [];
   const tools = useQuery<any[]>('tools').data ?? [];
   const skills = useQuery<any[]>('skills').data ?? [];
+  const scopes = useQuery<any[]>('memory_scopes').data ?? [];
   const [f, setF] = useState({
     name: init.name ?? '', targetKind: init.target_kind ?? 'tool', targetName: init.target_name ?? '', phase: init.phase ?? 'before_tool', phaseTool: init.phase_tool ?? '',
     check: init.check_sql ?? '', onFail: init.on_fail ?? 'deny', message: init.message ?? '', approver: init.approver_role ?? '', ttl: init.approval_ttl ?? '',
-    priority: String(init.priority ?? 100), inherit: init.inherit !== false,
+    priority: String(init.priority ?? 100), inherit: init.inherit !== false, ruleScope: init.rule_scope ?? '',
   });
   const set = (k: keyof typeof f, v: any) => setF({ ...f, [k]: v });
   const targets = f.targetKind === 'agent' ? agents.map((a) => a.name) : f.targetKind === 'tool' ? tools.map((t) => t.name) : f.targetKind === 'skill' ? skills.map((s) => s.name) : [];
@@ -99,7 +100,7 @@ function PolicyBuilder({ init, onClose, onDone }: { init: any; onClose: () => vo
     name: f.name, target: { kind: f.targetKind, ...(f.targetKind !== 'all_agents' ? { name: f.targetName } : {}) }, phase: f.phase, check: f.check, on_fail: f.onFail,
     ...(f.phase === 'before_tool' && f.targetKind !== 'tool' && f.phaseTool ? { phase_tool: f.phaseTool } : {}), ...(f.message ? { message: f.message } : {}),
     ...(f.onFail === 'require_approval' && f.approver ? { approver_role: f.approver } : {}), ...(f.onFail === 'require_approval' && f.ttl ? { approval_ttl: f.ttl } : {}),
-    ...(Number(f.priority) !== 100 ? { priority: Number(f.priority) } : {}), ...(!f.inherit ? { inherit: false } : {}),
+    ...(Number(f.priority) !== 100 ? { priority: Number(f.priority) } : {}), ...(!f.inherit ? { inherit: false } : {}), ...(f.ruleScope ? { rule_scope: f.ruleScope } : {}),
   }), [f]);
   const { busy, run } = useAction();
   const ok = f.name && f.check.trim() && (f.targetKind === 'all_agents' || f.targetName);
@@ -113,6 +114,8 @@ function PolicyBuilder({ init, onClose, onDone }: { init: any; onClose: () => vo
       <Field label="When"><select className="select" value={f.phase} onChange={(e) => set('phase', e.target.value)}>{Object.entries(PHASE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
       {f.phase === 'before_tool' && f.targetKind !== 'tool' && <Field label="Only calls of" hint="optional; otherwise every tool call"><select className="select" value={f.phaseTool} onChange={(e) => set('phaseTool', e.target.value)}><option value="">any tool</option>{tools.map((t) => <option key={t.name}>{t.name}</option>)}</select></Field>}
       <Field label="Check" hint={<>a SQL boolean; it can read your own tables. Context: {CONTEXT_HINT[f.phase]}</>}><CodeEditor lang="sql" style={{ minHeight: 110 }} value={f.check} onChange={(v) => set('check', v)} /></Field>
+      <Field label="Rules it asks" hint={<>optional: lets the check use <code>proven('deployable', :service)</code></>}><select className="select" value={f.ruleScope} onChange={(e) => set('ruleScope', e.target.value)}>
+        <option value="">none</option>{scopes.map((s) => <option key={s.name} value={s.name}>the rules of {s.name}</option>)}</select></Field>
       <Field label="If it fails"><select className="select" value={f.onFail} onChange={(e) => set('onFail', e.target.value)}><option value="deny">Deny the action</option><option value="require_approval">Ask a person to approve</option><option value="warn">Allow, but record a warning</option></select></Field>
       {f.onFail === 'require_approval' && <div className="grid g2"><Field label="Approver role" hint="optional"><input className="input" value={f.approver} onChange={(e) => set('approver', e.target.value)} placeholder="sre_lead" /></Field>
         <Field label="Expires after" hint="optional"><input className="input" value={f.ttl} onChange={(e) => set('ttl', e.target.value)} placeholder="1 hour" /></Field></div>}

@@ -91,7 +91,7 @@ export class GraphExtractionWorker {
       } as any as RunContext;
       const m = typeof this.opts.model === 'function' ? this.opts.model(ctx) : this.opts.model;
       if (!m.complete) throw new Error('the model provider cannot answer this');
-      const c = await m.complete(ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}\n\n${job.material}`);
+      const c = await m.complete(ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}${vocabularyNote(job.predicates)}\n\n${job.material}`);
       cost = c.usage.usd;
       const found = (await db.query('SELECT memory.apply_graph_extraction($1, $2, $3, $4) AS f',
         [job.extraction_id, this.opts.id, JSON.stringify(parseProposals(c.text)), cost])).rows[0].f;
@@ -110,6 +110,10 @@ export class GraphExtractionWorker {
     return n;
   }
 }
+
+/** The relations this memory has a name for, so that extraction uses them; others stay in the model's own words. */
+const vocabularyNote = (predicates: { form: string; description?: string }[] | null) => predicates?.length
+  ? `\nFor relations and facts, use these predicates where they fit (the subject comes first): ${predicates.map((p) => p.form + (p.description ? ` (${p.description})` : '')).join('; ')}` : '';
 
 /** The model's proposals, from the first JSON object in its answer; nothing when there is none. */
 export function parseProposals(text: string): { entities: unknown[]; relations: unknown[]; facts: unknown[] } {

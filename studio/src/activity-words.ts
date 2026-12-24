@@ -56,6 +56,8 @@ export function describe(name: string, args: any, kind: string, tool?: Tool, age
     case 'search_chats': return w(`Searched past conversations${a.query ? ` for ${quote(a.query)}` : ''}`, `Searching past conversations${a.query ? ` for ${quote(a.query)}` : ''}`, 'searched past conversations');
     case 'read_chat': return w('Opened a past conversation', 'Opening a past conversation', 'read a past conversation');
     // built-ins
+    case 'prove': return w(`Checked whether ${str(a.subject) || 'it'} is provably ${humanize(str(a.predicate) || 'so').toLowerCase()}`, `Checking what follows about ${str(a.subject) || 'it'}`, 'checked what can be proven');
+    case 'propose_rule': return w(`Suggested a rule: ${humanize(str(a.name) || 'rule')}`, 'Suggesting a rule', 'suggested a rule');
     case 'load_skill': return w(`Followed the ${humanize(str(a.name) || 'skill')} skill`, `Loading the ${humanize(str(a.name) || 'skill')} skill`, 'followed a skill');
     case 'read_skill_file': return w(`Read the skill's ${file(a.path)}`, `Reading the skill's ${file(a.path)}`, 'followed a skill');
     case 'write_skill': return w(`Wrote a skill: ${humanize(str(a.name) || 'skill')}`, 'Writing a skill', 'wrote a skill');

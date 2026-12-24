@@ -23,3 +23,6 @@ export { createStudio, studioDir, type StudioOptions } from './studio.js';
 export { exportBundle, importBundle, type Bundle, type ImportResult } from './bundles.js';
 export { nativeSql } from './native-sql.js';
 export { bundleToSql, usesNativeSql, type SqlFormat } from './sql-export.js';
+export { exportReasoning, importReasoning, type PredicateDef, type FactField, type ScopeReasoning } from './reasoning.js';
+export type { CheckedClaim, Claim } from './claims.js';
+export { RuleSuggestionWorker } from './rule-suggestions.js';
