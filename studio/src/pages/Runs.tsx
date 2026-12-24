@@ -53,7 +53,7 @@ export function RunDetail({ id }: { id: string }) {
   if (error) return <div className="page"><ErrorBox error={error} /></div>;
   if (!r) return null;
   const active = ['running', 'runnable', 'waiting', 'pending'].includes(r.status);
-  const kindOf = (name: string) => tools.find((t) => t.name === name)?.kind ?? (['update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'map_agent'].includes(name) ? 'builtin' : 'agent');
+  const kindOf = (name: string) => tools.find((t) => t.name === name)?.kind ?? (['update_plan', 'ask_user', 'load_skill', 'read_skill_file', 'map_agent', 'prove', 'propose_rule'].includes(name) ? 'builtin' : 'agent');
   const pending = (r.approvals ?? []).filter((a: any) => a.status === 'pending');
   return <div className="page wide">
     <PageHead title={<span className="row" style={{ gap: 12 }}><AgentAvatar name={r.agent_name} size={30} /><a href={href(`agents/${r.agent_name}`)} style={{ color: 'inherit' }}>{r.agent_name}</a><span className="muted mono" style={{ fontSize: 14, fontWeight: 400 }}>{short(r.run_id)}</span><Status s={r.status} />

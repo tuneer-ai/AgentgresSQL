@@ -2,7 +2,7 @@
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Answer, CodeBlock, Markdown, Value, answerText, guessLang, langOfPath } from '../studio/src/rich';
+import { Answer, CodeBlock, Markdown, Value, answerText, guessLang, langOfPath, markClaims, withoutClaimMarks } from '../studio/src/rich';
 
 const html = (el: any) => renderToStaticMarkup(el);
 
@@ -57,5 +57,17 @@ describe('studio Markdown and highlighting', () => {
     expect(answerText({ rows: [1, 2] })?.json).toBe(true);
     const out = html(h(Answer, { v: { answer: 'Total is **42**' } }));
     expect(out).toContain('<strong>42</strong>');
+  });
+});
+
+describe('the marks of an answer\'s checked claims', () => {
+  it('become links where they are said, not in code or for claims it doesn\'t list', () => {
+    expect(markClaims('It is at risk [c1], maybe [c2].', ['c1'])).toBe('It is at risk [c1](#claim-c1), maybe [c2].');
+    expect(markClaims('`[c1]` and\n```\n[c1]\n```\n[c1](https://x)', ['c1'])).toBe('`[c1]` and\n```\n[c1]\n```\n[c1](https://x)');
+    expect(markClaims('No claims [c1]', [])).toBe('No claims [c1]');
+  });
+  it('are left out of a copied answer', () => {
+    expect(withoutClaimMarks('It is at risk [c1], so wait.[c2] See [3].', [{ id: 'c1' }, { id: 'c2' }])).toBe('It is at risk, so wait. See [3].');
+    expect(withoutClaimMarks('Plain [c1]')).toBe('Plain [c1]');
   });
 });
