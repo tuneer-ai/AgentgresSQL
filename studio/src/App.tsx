@@ -29,7 +29,7 @@ import { SurfaceView } from './surface';
 import { UpdateBanner } from './update';
 
 // pages laid out as a conversation (the default route is the home page)
-const KNOWN = new Set(['inbox', 'feed', 'apps', 'connections', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
+const KNOWN = new Set(['inbox', 'feed', 'apps', 'connections', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'rules', 'sql', 'usage', 'settings']);
 
 export function App() {
   const [info, setInfo] = useState<any>();
