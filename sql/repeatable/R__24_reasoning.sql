@@ -114,6 +114,7 @@ BEGIN
       UPDATE memory.facts SET trust = v_trust, confidence = greatest(confidence, p_confidence), observed_at = clock_timestamp(),
              observed_run_id = p_run, observed_step_id = p_step WHERE fact_id = cur.fact_id;
     END IF;
+    IF v_trust >= 2 THEN DELETE FROM memory.rests_on x WHERE x.kind = 'fact' AND x.ref = cur.fact_id::text; END IF;
     RETURN cur.fact_id;
   END IF;
   IF FOUND AND (v_trust < cur.trust OR (p_source = 'model' AND cur.source <> 'model')) THEN
@@ -169,6 +170,7 @@ BEGIN
   IF memory.arrival_trust(f.tenant_id, f.scope, NULL) < 3 THEN PERFORM agentsql.raise('MEM303', 'only a person can confirm a fact, not an agent or a tool'); END IF;
   UPDATE memory.facts SET trust = 3, observed_at = clock_timestamp(), observed_run_id = NULL, observed_step_id = NULL, confirmed_by = agentsql.principal()
    WHERE fact_id = f.fact_id;
+  DELETE FROM memory.rests_on x WHERE x.kind = 'fact' AND x.ref = f.fact_id::text;   -- on their word now, whatever it came from
   RETURN f.fact_id;
 END $$;
 
@@ -314,7 +316,7 @@ CREATE OR REPLACE FUNCTION memory.drop_reasoning(p_tenant text, p_scope text) RE
 DECLARE t text;
 BEGIN
   DELETE FROM memory.derived d USING memory.rules_state s WHERE s.tenant_id = p_tenant AND s.scope = p_scope AND d.set_id = s.set_id;
-  FOREACH t IN ARRAY ARRAY['predicates', 'rules', 'rule_tests', 'fact_mappings', 'rule_aliases', 'rule_names', 'rule_problems', 'rules_state', 'rules_dirty', 'proofs', 'rule_suggestions'] LOOP
+  FOREACH t IN ARRAY ARRAY['predicates', 'rules', 'rule_tests', 'fact_mappings', 'rule_aliases', 'rule_names', 'rule_problems', 'rules_state', 'rules_dirty', 'proofs', 'rule_suggestions', 'rests_on'] LOOP
     EXECUTE format('DELETE FROM memory.%I x WHERE x.tenant_id = $1 AND x.scope = $2', t) USING p_tenant, p_scope;
   END LOOP;
 END $$;

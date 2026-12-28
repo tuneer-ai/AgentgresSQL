@@ -6,6 +6,7 @@
 //!   CREATE INFERENCE RULE r IN scope AS $$ head(X) :- premise(X, Y) $$                DROP INFERENCE RULE r IN scope
 //!   ADD TEST TO INFERENCE RULE r IN scope GIVEN (fact('a'), …) EXPECT (head('a'), not head('b'))
 //!   DROP TEST FROM INFERENCE RULE r IN scope GIVEN (…) EXPECT (…)
+//!   SHOW OUTDATED MEMORY IN scope |  CONFIRM FILE 'workspace:path'
 //!   TEST INFERENCE RULE r IN scope | TEST INFERENCE RULES IN scope
 //!   APPROVE | DENY INFERENCE RULE r IN scope [BECAUSE '…']
 //!   MAP TOOL t TO FACTS IN scope SUBJECT :arg | '$.path' (p = true, q = '$.path', r = EACH '$.path')
@@ -32,9 +33,10 @@ pub(super) fn is_reasoning(w: &[String]) -> bool {
         "ADD" => s(1) == "TEST" && s(2) == "TO" && rule(3),
         "TEST" | "APPROVE" | "DENY" => rule(1),
         "MAP" | "UNMAP" => s(1) == "TOOL",
-        "CONFIRM" | "FORGET" => s(1) == "FACT",
+        "CONFIRM" => matches!(s(1), "FACT" | "FILE"),
+        "FORGET" => s(1) == "FACT",
         "PROVE" => true,
-        "SHOW" => matches!(s(1), "PROOF" | "PREDICATES") || rule(1) || (s(1) == "FACT" && s(2) == "MAPPINGS") || (s(1) == "RULE" && s(2) == "PROBLEMS"),
+        "SHOW" => matches!(s(1), "PROOF" | "PREDICATES") || rule(1) || (s(1) == "FACT" && s(2) == "MAPPINGS") || (s(1) == "RULE" && s(2) == "PROBLEMS") || (s(1) == "OUTDATED" && s(2) == "MEMORY"),
         _ => false,
     }
 }
@@ -96,6 +98,9 @@ impl<'a> P<'a> {
                 self.expect("FACTS")?;
                 format!("SELECT memory.unmap_tool({}, {tool})", self.in_scope()?)
             }
+            "CONFIRM" if self.eat("FILE") => {
+                format!("SELECT memory.confirm_file({}) AS file", self.text("a file's id, as SHOW OUTDATED MEMORY gives it")?.sql())
+            }
             "CONFIRM" | "FORGET" => {
                 self.expect("FACT")?;
                 let id = self.text("a fact id")?.uuid();
@@ -136,6 +141,7 @@ impl<'a> P<'a> {
                         "PREDICATES" => "show_predicates",
                         "INFERENCE" => { self.expect("RULES")?; "show_rules" }
                         "FACT" => { self.expect("MAPPINGS")?; "show_mappings" }
+                        "OUTDATED" => { self.expect("MEMORY")?; "show_outdated" }
                         _ => { self.expect("PROBLEMS")?; "show_problems" }
                     };
                     format!("SELECT * FROM memory.{f}({})", self.in_scope()?)

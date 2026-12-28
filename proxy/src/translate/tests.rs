@@ -619,6 +619,8 @@ fn predicates_rules_and_proofs() {
         tr("DROP TEST FROM INFERENCE RULE risk IN ops GIVEN (status('b', 'down')) EXPECT (at_risk('a'))"),
         "SELECT memory.drop_rule_test('ops', 'risk', 'status(''b'', ''down'')', 'at_risk(''a'')')"
     );
+    assert_eq!(tr("SHOW OUTDATED MEMORY IN ops"), "SELECT * FROM memory.show_outdated('ops')");
+    assert_eq!(tr("CONFIRM FILE 'x:outputs/a.md'"), "SELECT memory.confirm_file('x:outputs/a.md') AS file");
     assert_eq!(tr("TEST INFERENCE RULE risk IN ops"), "SELECT * FROM memory.test_rules('ops', 'risk')");
     assert_eq!(tr("TEST INFERENCE RULES IN ops"), "SELECT * FROM memory.test_rules('ops')");
     assert_eq!(tr("APPROVE INFERENCE RULE risk IN ops"), "SELECT memory.decide_rule('ops', 'risk', true, NULL) AS status");

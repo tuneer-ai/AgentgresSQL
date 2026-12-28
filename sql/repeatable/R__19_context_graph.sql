@@ -622,7 +622,7 @@ BEGIN
     JOIN memory.nodes a ON a.node_id = e.src AND a.kind = 'entity' AND NOT memory.is_file_name(a.name)
     JOIN memory.nodes b ON b.node_id = e.dst AND b.kind = 'entity' AND NOT memory.is_file_name(b.name)
   )
-  SELECT x.line, x.sc, x.fact_id, x.ename, x.h, x.source_run_id, x.valid_from FROM (
+  SELECT x.line || coalesce(' [may be out of date: ' || o.because || ']', ''), x.sc, x.fact_id, x.ename, x.h, x.source_run_id, x.valid_from FROM (
     -- one line per statement: the shared one when someone also has it as their own
     SELECT DISTINCT ON (memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object)
            k.subject || ' — ' || replace(k.predicate, '_', ' ') || ': ' || (k.object #>> '{}') || ' (since ' || to_char(k.valid_from, 'YYYY-MM-DD')
@@ -630,6 +630,7 @@ BEGIN
            k.sc, k.fact_id, k.ename, k.h, k.source_run_id, k.valid_from
     FROM known k ORDER BY memory.entity_key(k.subject), memory.entity_key(k.predicate), k.object, k.owner IS NULL DESC, k.owner = v, k.sc DESC
   ) x
+  LEFT JOIN memory.outdated_for(t, p_scope, v) o ON o.kind = 'fact' AND o.ref = x.fact_id::text
   UNION ALL
   SELECT y.line, y.sc, NULL::uuid, y.ename, y.h, y.source_run_id, y.valid_from FROM (
     SELECT DISTINCT ON (n.edge_id) n.* FROM noticed n ORDER BY n.edge_id, n.sc DESC

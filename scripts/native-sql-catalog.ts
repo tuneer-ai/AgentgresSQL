@@ -41,6 +41,7 @@ const FAMILIES: [string, RegExp][] = [
   ['MAP / UNMAP TOOL', /^(MAP|UNMAP) TOOL\b/i],
   ['PROVE', /^PROVE\b/i],
   ['CONFIRM / FORGET FACT', /^(CONFIRM|FORGET) FACT\b/i],
+  ['SHOW OUTDATED MEMORY / CONFIRM FILE', /^(SHOW OUTDATED MEMORY|CONFIRM FILE)\b/i],
   ['CREATE MODEL', /^CREATE (OR REPLACE )?MODEL\b/i], ['CREATE TOOL', /^CREATE (OR REPLACE )?TOOL\b/i],
   ['CREATE AGENT', /^CREATE (OR REPLACE )?AGENT\b/i], ['CREATE SKILL', /^CREATE (OR REPLACE )?SKILL\b/i],
   ['CREATE MEMORY SCOPE', /^CREATE (OR REPLACE )?MEMORY SCOPE\b/i], ['CREATE POLICY', /^CREATE (OR REPLACE )?POLICY\b/i],
@@ -111,6 +112,7 @@ const md = [`# Every native statement, and the SQL it becomes`, '',
     'DROP PREDICATE / INFERENCE RULE': 'Remove a predicate or a rule',
     'MAP / UNMAP TOOL': 'Save what a tool returns as verified facts, or stop',
     'PROVE': 'Ask whether something follows, with its proof or what is missing',
+    'SHOW OUTDATED MEMORY / CONFIRM FILE': 'What was built on a fact that changed, and keeping a file as it is',
     'CONFIRM / FORGET FACT': 'Vouch for a fact, or remove it',
     'REFRESH / DROP CONNECTION': 'List a connection\u2019s tools again, or disconnect it' } as Record<string, string>)[f]} |`), ''];
 for (const s of sections) {

@@ -114,7 +114,7 @@ CREATE AGENT support MODEL claude TOOLS (…) INSTRUCTIONS '…'
 
 **Is this a separate graph database?** No. It's tables and functions in the same Postgres, so it's backed up, secured and queried like everything else.
 
-**What if a fact is wrong?** Record the right value: it replaces the old one, which stays as history of what was believed before.
+**What if a fact is wrong?** Record the right value: it replaces the old one, which stays as history of what was believed before. Facts and files an agent built on the old value are [marked as out of date](../memory.md#when-a-fact-changes).
 
 **Can someone see my personal facts?** No. Your facts are only shown to you, in your runs and in Studio, until you share one.
 

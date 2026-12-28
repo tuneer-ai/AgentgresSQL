@@ -335,6 +335,7 @@ CREATE OR REPLACE FUNCTION memory.load_facts(p_set uuid, p_tenant text, p_scope 
     SELECT f.fact_id, f.rule_pred AS pred, coalesce(ns.canon, f.rule_subj) AS s, f.confidence, f.owner,
            CASE WHEN p.object_type IS NULL OR memory.is_value_type(p.object_type) THEN f.rule_obj ELSE coalesce(no.canon, f.rule_obj) END AS o,
            CASE WHEN p_at IS NOT NULL THEN f.trust
+                WHEN f.fact_id::text IN (SELECT l.ref FROM memory.outdated(p_tenant, p_scope) l WHERE l.kind = 'fact') THEN 0   -- worked out from what has changed
                 WHEN f.observed_at = '-infinity' OR coalesce(f.observed_at, f.valid_from) + p.fresh_for <= clock_timestamp() THEN 0 ELSE f.trust END AS t
       FROM memory.facts f JOIN memory.predicates p ON p.tenant_id = f.tenant_id AND p.scope = f.scope AND p.name = f.rule_pred
       LEFT JOIN memory.rule_names ns ON ns.tenant_id = f.tenant_id AND ns.scope = f.scope AND ns.key = f.rule_subj
