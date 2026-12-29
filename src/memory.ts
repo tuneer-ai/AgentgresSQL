@@ -83,7 +83,7 @@ export function placeholderize(result: Extraction, job: ExtractionMaterial): Ext
   const values = [...map.keys()].sort((a, b) => b.length - a.length);
   const fix = <T,>(s: T): T => {
     if (typeof s !== 'string') return s;
-    let out = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<EMAIL>');
+    let out = s.replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<EMAIL>');
     for (const v of values) {
       const re = /^\d+(\.\d+)?$/.test(v) ? new RegExp(`(?<![\\d.])\\$?${esc(v)}(?![\\d])`, 'g') : new RegExp(esc(v), 'gi');
       out = out.replace(re, map.get(v)!);

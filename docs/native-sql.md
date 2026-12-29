@@ -120,6 +120,8 @@ CREATE MODEL sonnet_or PROVIDER anthropic WITH (name = 'anthropic/claude-sonnet-
 
 `base_url` is used only with the model's own `SECRET`, so the executor's `ANTHROPIC_API_KEY` is never sent to an address a model names. To send every `anthropic` model somewhere else, set `ANTHROPIC_BASE_URL` where the executor runs (the desktop app has it in **API keys**). In an enforced tenant, list the key with the service's host in `AGENTSQL_SECRET_ENV` (`OPENROUTER_API_KEY@openrouter.ai`).
 
+`SECRET` names an environment variable where the executor runs, as `env:NAME`. The key itself is refused (`AS100`): it would stay in SQL history and logs.
+
 With `IF NOT EXISTS` nothing happens when the tenant already has a model of that name (exports use it, so importing never replaces the target's own model).
 
 ### Memory scopes
@@ -221,7 +223,7 @@ Every `CREATE` makes a new version, so `OR REPLACE` is accepted but changes noth
 ```sql
 CREATE [OR REPLACE] POLICY name
   ON TOOL tool | ON AGENT agent | ON SKILL skill | ON ALL AGENTS
-  [BEFORE CALL [OF tool] | BEFORE OUTPUT | ON RUN START]
+  [BEFORE CALL [OF tool] | BEFORE OUTPUT | ON RUN START] [USING RULES IN scope]
   CHECK (condition)
   [ELSE DENY | ELSE WARN | ELSE REQUIRE APPROVAL [FROM role] [WITHIN 'interval']]
   [MESSAGE 'text'] [PRIORITY n] [WITH (inherit = false, …)]
@@ -238,6 +240,10 @@ CREATE POLICY fraud_first ON TOOL issue_refund
   MESSAGE 'Run fraud_check first; risk must be below 0.3';
 
 CREATE POLICY no_pii_out ON ALL AGENTS BEFORE OUTPUT CHECK (NOT contains_pii(:output::text));
+
+CREATE POLICY deploy_only_when_safe ON TOOL deploy_service USING RULES IN ops
+  CHECK (proven('deployable', :service))
+  MESSAGE 'Deploy only what is proven safe';
 ```
 
 The condition is SQL, with the [bind variables and built-in functions](options-and-errors.md#policy-expressions) of a policy expression. On a tool, the phase defaults to `BEFORE CALL` and binds such as `:amount` are typed from that tool's parameters. The default outcome is `ELSE DENY`. A new policy version must pass its policy tests before it takes effect.
@@ -247,9 +253,12 @@ The condition is SQL, with the [bind variables and built-in functions](options-a
 
 ```sql
 ADD TEST TO POLICY refund_cap CONTEXT '{"args": {"amount": 900}}' EXPECT FAIL;
+ADD TEST TO POLICY deploy_only_when_safe CONTEXT $${"args": {"service": "a"}, "facts": "service('a')"}$$ EXPECT FAIL;
 TEST POLICY refund_cap;
 TEST POLICIES;
 ```
+
+For a policy with `USING RULES IN`, `facts` in the context holds the facts its rules reason from.
 
 ### Runs
 
@@ -316,6 +325,19 @@ DETACH SKILL refund_procedure FROM AGENT refund_agent;
 ```
 
 A skill folder (SKILL.md and its files) can also be imported with `agentsql skill import <dir>`.
+
+**Learned skills.** A plan memory has learned becomes a draft skill for a person to review; agents don't see a draft until it is published:
+
+```sql
+CREATE SKILL "learned-refund" FROM PLAN '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';   -- → its version, as a draft
+SHOW SKILL "learned-refund" VERSION 1;                                          -- the instructions written for it
+PUBLISH SKILL "learned-refund" VERSION 1;                                       -- active, and attachable
+SHOW SKILL "refund-procedure" FILE 'references/refund-policy.md';               -- one of a skill's files
+EXPORT SKILL "learned-refund";                                                  -- the skill as a row, for a SKILL.md folder
+RETIRE SKILL "learned-refund";                                                  -- no longer offered to agents
+```
+
+`SHOW SKILL` and `EXPORT SKILL` take the current version without `VERSION`.
 
 ### Entities and actions (Agentgres Apps)
 
@@ -433,7 +455,10 @@ SHOW MEMORY STATS FOR support_memory [BY BATCH 10];                    -- reuse 
 SHOW PLAN FOR 'Order Z-9 arrived broken' IN support_memory [MODE m];    -- what the next run would get
 SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory;
 RATE RUN 'run-id' SUCCESS | FAILURE [SCORE 0.9] [BECAUSE 'refund reversed'];   -- rescores the plans it used
+RATE RUN 'run-id' FAILURE BECAUSE 'refund reversed';
 FORGET RUN 'run-id';                             -- removes what a run taught: plans, facts, provenance
+SHOW OUTDATED MEMORY IN super_memory;            -- facts and files built on something that changed
+CONFIRM FILE 'thread-id:outputs/week.md';        -- the file is right as it is (CONFIRM FACT for a fact)
 RETIRE PLAN 'plan-id';  PROMOTE PLAN 'plan-id';  -- stop reusing a plan, or prefer it
 REWORD PLANS IN refund_memory;                   -- have the extractor model reword older plans
 ```
@@ -448,10 +473,57 @@ SHOW NEIGHBORS OF ENTITY 'Billing Service' [DEPTH 2] [VIA (owner, depends_on)] [
 SHOW LINEAGE OF FILE 'thread-id:outputs/q3.md';     -- what it came from
 SHOW WHY STEP 'step-id';                            -- the decision, who made it, what informed it
 ALIAS ENTITY 'Ledger' AS 'Ledger DB';               -- one thing, two names
+ALIAS ENTITY 'Ledger' AS 'Ledger DB' IN ops;        -- for the rules of ops too
 UNALIAS ENTITY 'Ledger' FROM 'Ledger DB';           -- not the same, for good
 ```
 
 A node is `ENTITY`, `STEP`, `FILE`, `RUN`, `TOOL`, `AGENT`, `FACT` or `DECISION`, then its name or id.
+
+### Predicates, rules and proofs
+
+What can be concluded from a scope's facts, by the database instead of a model. [Rules and proofs](features/reasoning.md) explains the ideas.
+
+```sql
+CREATE [OR REPLACE] PREDICATE name (subject type [, object type [CHECK IN ('value', …)]]) | name INVERSE OF other IN scope
+  [MANY] [FRESH FOR 'interval'] [CLOSED WHEN predicate] [ALSO CALLED (name, …)] [DESCRIPTION 'text'];
+```
+
+```sql
+CREATE PREDICATE service (subject service) IN ops;                    -- yes or no
+CREATE PREDICATE depends_on (subject service, object service) IN ops MANY ALSO CALLED ('relies on', 'needs to run');
+CREATE PREDICATE used_by INVERSE OF depends_on IN ops;              -- said either way, stored one way
+CREATE PREDICATE status (subject service, object text CHECK IN ('up', 'down')) IN ops FRESH FOR '5 minutes';
+CREATE PREDICATE health_checked (subject service) IN ops FRESH FOR '5 minutes' DESCRIPTION 'Everything it needs was checked too';
+CREATE PREDICATE at_risk (subject service) IN ops CLOSED WHEN health_checked;  -- so rules may say "not at_risk"
+SHOW PREDICATES IN ops;
+DROP PREDICATE used_by IN ops;
+
+CREATE INFERENCE RULE risk IN ops AS $$ at_risk(X) :- depends_on(X, Y), status(Y, 'down') $$;
+ADD TEST TO INFERENCE RULE risk IN ops
+  GIVEN (depends_on('a', 'b'), status('b', 'down'), status('c', 'up')) EXPECT (at_risk('a'), not at_risk('c'));
+TEST INFERENCE RULE risk IN ops;
+TEST INFERENCE RULES IN ops;
+DROP TEST FROM INFERENCE RULE risk IN ops
+  GIVEN (depends_on('a', 'b'), status('b', 'down'), status('c', 'up')) EXPECT (at_risk('a'), not at_risk('c'));
+SHOW INFERENCE RULES IN ops;                                          -- and the ones agents suggested
+APPROVE INFERENCE RULE down_is_risk IN ops;
+DENY INFERENCE RULE all_gold IN ops BECAUSE 'not all of them';
+DROP INFERENCE RULE risk IN ops;
+
+MAP TOOL get_service TO FACTS IN ops SUBJECT :name (                  -- what a tool that reads returns, as verified facts
+  service = true, depends_on = EACH '$.dependencies[*].name');
+SHOW FACT MAPPINGS IN ops;
+UNMAP TOOL get_service FROM FACTS IN ops;
+
+PROVE at_risk('checkout') IN ops;                                     -- verdict, trust, proof, or what is missing
+PROVE depends_on('checkout', X) IN ops TRUST stated;                  -- every value; stated is trusted enough here
+SHOW PROOF '7b0c5a52-3c1f-4a55-9d53-0f6a3c1d2e4b';                    -- one kept with a policy decision, an answer or a PROVE
+SHOW RULE PROBLEMS IN ops;                                            -- contradictions, unreadable results, near-miss names
+CONFIRM FACT '7b0c5a52-3c1f-4a55-9d53-0f6a3c1d2e4b';                  -- a person vouches for it: verified
+FORGET FACT '7b0c5a52-3c1f-4a55-9d53-0f6a3c1d2e4b';
+```
+
+A predicate's types are kinds of thing (`service`), or `text`, `numeric` or `boolean` for the object; with no object it is yes or no. In a rule, capitalized names are variables, a premise may be `not p(X)` for a closed predicate or a comparison (`Y <> 'internal'`), and `contradiction(X)` as the conclusion says what can't be. A rule's body is not SQL. A test that fails when it is added is refused, and so is a change that would break a test of the scope or of a policy that rests on it.
 
 ### Evals
 
@@ -460,11 +532,12 @@ CREATE DATASET refund_cases [DESCRIPTION '…'];
 ADD CASE TO DATASET refund_cases INPUT 'Order A-1042 arrived broken' [EXPECT (decision = 'refunded')]
   [WITH (mocks = JSON '[…]', expected_trajectory = JSON '{"must_call": ["issue_refund"]}', expected_policy = JSON '{…}', tags = (…), weight = 1)];
 ADD CASES TO DATASET refund_cases FROM RUNS WHERE agent_name = 'support' AND status = 'succeeded';
-CREATE SCORER decision_exact KIND exact [WITH (field = 'decision')];
+CREATE SCORER decision_exact KIND exact WITH (field = 'decision');
 CREATE EVAL refund_accuracy FOR AGENT support ON DATASET refund_cases
   SCORERS (decision_exact WEIGHT 0.6, right_path WEIGHT 0.3, cheap_enough WEIGHT 0.1) [THRESHOLD 0.8]
   [WITH (aggregate = min, repeats = 3)];
 ACTIVATE AGENT support VERSION 5;               -- refused until its required eval has passed
+SHOW EVAL RUN '9b2d0c1e-7f3a-4e5b-8c6d-1a2b3c4d5e6f';  -- an eval run's scores, case by case
 ```
 
 `INPUT` is text, or `JSON '…'` for structured input. Scorer kinds: `exact`, `numeric`, `schema`, `trajectory`, `policy`, `cost`, `sql`. Run an eval with `agentsql eval refund_accuracy` or from Studio's **Evals** page.
@@ -506,12 +579,17 @@ START THREAD WITH AGENT support [TITLE 'Refund for Ada'];     -- → thread_id
 SEND MESSAGE 'My parcel arrived broken' TO THREAD 'thread-id';
 SHOW MESSAGES IN THREAD 'thread-id' [AFTER n];
 ANSWER RUN 'run-id' WITH 'A-1042';                  -- a run that asked a question outside a thread
+ALTER THREAD 'thread-id' SET MODEL haiku;           -- the model its next runs use; SET MODEL NONE goes back to the agent's
+CLOSE THREAD 'thread-id';                           -- no more messages
 ```
 
 ### Allowlists
 
 ```sql
 ALLOW PYTHON PACKAGE pandas;                                        -- ADMIN
+DISALLOW PYTHON PACKAGE pandas;                                     -- ADMIN: tools that use it stop working
+SHOW PYTHON PACKAGES;                                               -- the packages this tenant allows
+SHOW TOOL DRAFT fit_curve;                                          -- ADMIN: a tool an agent built that waits on packages
 ALLOW HOST 'api.weather.example' [WITH SECRETS (WEATHER_KEY)] [NOTE 'Forecasts'];   -- ADMIN: for connectors agents build
 DISALLOW HOST 'api.weather.example';
 SHOW CONNECTION TOOLS FOR AGENT super_agent;        -- the tools an agent gets from connections

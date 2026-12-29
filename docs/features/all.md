@@ -150,6 +150,18 @@ Everything Agentgres does, in one list. Each section links to the page that expl
 
 [Facts and the context graph](context-graph.md)
 
+## Rules and proofs
+
+- **A vocabulary:** `CREATE PREDICATE` says what matters, what values it can have, and how long a fact stays fresh.
+- **Rules** (`CREATE INFERENCE RULE`): the database works out what follows, over any number of steps, with tests and versions.
+- **Verified facts from tools** (`MAP TOOL … TO FACTS`), with no model in between. What an agent remembers never counts as verified.
+- **Proofs** (`PROVE`, `SHOW PROOF`): proven, supported, contradicted or unknown, and why, or what is missing.
+- **Policies that need a proof:** `USING RULES IN … CHECK (proven(…))`.
+- **Checked answers** (`check_claims`): statements about your predicates are checked before an answer goes out, and marked in Igloo.
+- **Suggested rules:** an agent can suggest one; a person sees how it would have done on past facts, and decides.
+
+[Rules and proofs](reasoning.md)
+
 ## Skills
 
 - **The open Agent Skills format:** a folder with `SKILL.md` and files, imported and exported as is.

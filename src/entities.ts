@@ -10,7 +10,7 @@ import { askModel, drainJobs, jobContext, replyObject, type JobModel } from './m
 
 const GRAPH_KEEPER = 'You keep the knowledge graph of an organization\'s agents accurate.';
 
-interface EntityWorkerOptions {
+export interface EntityWorkerOptions {
   db: Db; id: string; model: JobModel; leaseSeconds?: number;
   onEvent?: (e: { type: string; run_id: string; [k: string]: unknown }) => void;
 }
@@ -73,7 +73,7 @@ export class GraphExtractionWorker {
       if (!job.model) throw new Error('no model to read the run with: set the memory scope\'s extractor_model');
       const ctx = jobContext({ run_id: job.run_id, tenant_id: job.tenant_id, input: '', name: job.agent?.name ?? 'context_graph',
         version: job.agent?.version, instructions: GRAPH_KEEPER, memory_scope: job.scope, model: job.model });
-      const c = await askModel(this.opts.model, ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}\n\n${job.material}`,
+      const c = await askModel(this.opts.model, ctx, 'extract_graph', `Labels: ${(job.labels ?? []).join(', ')}${vocabularyNote(job.predicates)}\n\n${job.material}`,
         'the model provider cannot answer this');
       cost = c.usage.usd;
       const found = (await db.query('SELECT memory.apply_graph_extraction($1, $2, $3, $4) AS f',
@@ -91,6 +91,10 @@ export class GraphExtractionWorker {
     return drainJobs(() => this.runOnce(), max);
   }
 }
+
+/** The relations this memory has a name for, so that extraction uses them; others stay in the model's own words. */
+const vocabularyNote = (predicates: { form: string; description?: string }[] | null) => predicates?.length
+  ? `\nFor relations and facts, use these predicates where they fit (the subject comes first): ${predicates.map((p) => p.form + (p.description ? ` (${p.description})` : '')).join('; ')}` : '';
 
 /** The model's proposals, from the first JSON object in its answer; nothing when there is none. */
 export function parseProposals(text: string): { entities: unknown[]; relations: unknown[]; facts: unknown[] } {

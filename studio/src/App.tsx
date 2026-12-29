@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, GitBranch, Brain, Building2, ChartColumn, ChevronDown, ChevronRight, ChevronsUpDown, CloudUpload, Database, FileCode2, FlaskConical, History, Inbox as InboxIcon,
-  LayoutGrid, LayoutTemplate, Menu, Plug, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Shield, Sun, Terminal } from 'lucide-react';
+  LayoutGrid, LayoutTemplate, Menu, Plug, MessageSquare, Monitor, Moon, PanelLeft, Plus, Puzzle, Rss, Search, Settings as SettingsIcon, Scale, Shield, Sun, Terminal } from 'lucide-react';
 import { BACKGROUNDS, useTheme } from './theme';
 import { MASCOT_NAME, Mascot } from './mascot';
 import { api, auth } from './api';
@@ -17,6 +17,7 @@ import { Memory } from './pages/Memory';
 import { Graph } from './pages/Graph';
 import { Evals } from './pages/Evals';
 import { Policies } from './pages/Policies';
+import { Rules } from './pages/Rules';
 import { SqlConsole } from './pages/Sql';
 import { Usage } from './pages/Usage';
 import { Settings } from './pages/Settings';
@@ -29,7 +30,7 @@ import { UpdateBanner } from './update';
 import { useEscape } from './keys';
 
 // pages laid out as a conversation (the default route is the home page)
-const KNOWN = new Set(['inbox', 'feed', 'apps', 'connections', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'sql', 'usage', 'settings']);
+const KNOWN = new Set(['inbox', 'feed', 'apps', 'connections', 'agents', 'templates', 'tools', 'skills', 'runs', 'memory', 'graph', 'evals', 'policies', 'rules', 'sql', 'usage', 'settings']);
 
 export function App() {
   const [info, setInfo] = useState<any>();
@@ -91,6 +92,7 @@ function Shell() {
     case 'graph': body = <Graph id={a} depth={b} />; break;
     case 'evals': body = <Evals view={a} name={b} />; break;
     case 'policies': body = <Policies name={a} />; break;
+    case 'rules': body = <Rules scope={a} />; break;
     case 'sql': body = <SqlConsole />; break;
     case 'usage': body = <Usage />; break;
     case 'settings': body = <Settings />; break;
@@ -156,6 +158,7 @@ function Sidebar({ page, onCollapse, onSearch, onZip }: { page: string; onCollap
         <Item to="graph" icon={<GitBranch size={17} />} label="Context graph" />
         <Item to="evals" icon={<FlaskConical size={17} />} label="Evals" />
         <Item to="policies" icon={<Shield size={17} />} label="Policies" />
+        <Item to="rules" icon={<Scale size={17} />} label="Rules" />
         <Item to="sql" icon={<Terminal size={17} />} label="SQL console" />
       </>}
       {threads.length > 0 && <>
@@ -198,9 +201,9 @@ function ThemeButton() {
 
 const TITLES: Record<string, string> = Object.fromEntries([
   ['home', MASCOT_NAME], ['chat', 'Chat'], ['inbox', 'Inbox'], ['feed', 'Feed'], ['apps', 'Apps'], ['connections', 'Connections'], ['agents', 'Agents'], ['templates', 'Templates'], ['tools', 'Tools & integrations'],
-  ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'], ['policies', 'Policies'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
+  ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'], ['policies', 'Policies'], ['rules', 'Rules'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ]);
-const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', graph: 'Operate', evals: 'Operate', policies: 'Operate', sql: 'Operate' };
+const GROUP: Record<string, string> = { agents: 'Build', templates: 'Build', tools: 'Build', skills: 'Build', runs: 'Operate', memory: 'Operate', graph: 'Operate', evals: 'Operate', policies: 'Operate', rules: 'Operate', sql: 'Operate' };
 
 function Crumbs({ route }: { route: string[] }) {
   const [page, a, b] = route;
@@ -223,7 +226,7 @@ const useInfoPrincipal = () => String(useInfo()?.principal ?? 'you');
 const PAGES = [
   ['home', MASCOT_NAME], ['inbox', 'Inbox'], ['feed', 'Feed'], ['connections', 'Connections'], ['agents', 'Agents'], ['agents/new', 'New agent'], ['templates', 'Templates'],
   ['tools', 'Tools & integrations'], ['tools/new', 'New tool'], ['skills', 'Skills'], ['runs', 'Runs'], ['memory', 'Memory'], ['graph', 'Context graph'], ['evals', 'Evals'],
-  ['policies', 'Policies'], ['policies/new', 'New policy'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
+  ['policies', 'Policies'], ['policies/new', 'New policy'], ['rules', 'Rules'], ['sql', 'SQL console'], ['usage', 'Usage'], ['settings', 'Settings'],
 ];
 
 function Palette({ onClose }: { onClose: () => void }) {

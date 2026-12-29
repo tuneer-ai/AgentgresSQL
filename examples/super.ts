@@ -16,12 +16,11 @@
  * Nothing here is special to the runtime: the same statements work for any agent. The shipped Studio
  * template (studio/public/templates/super.json) is this setup exported as a bundle.
  */
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { AgentSQL } from '../src/client.js';
 import { importSkill } from '../src/skills.js';
 import type { Script, ScriptSet } from '../src/models.js';
+import { skillsDir } from './skills-dir.js';
 
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
@@ -31,13 +30,8 @@ export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document
 export const APP_BUILDER = 'app_builder';
 export const APP_BUILDER_SKILLS = ['build-app', 'build-ui'];
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 /** Where web_search sends queries: a SearXNG instance with JSON output on (deploy/searxng). No trailing slash. */
 export const searxngUrl = () => (process.env.SEARXNG_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
-function skillsDir(): string {
-  for (const c of [path.join(here, 'skills'), path.join(here, '..', '..', 'examples', 'skills')]) if (fs.existsSync(c)) return c;
-  throw new Error('examples/skills not found');
-}
 
 /** Tables and functions the workspace tools use. Safe to run again. */
 export const SUPER_SETUP_SQL = String.raw`
@@ -64,7 +58,9 @@ ALTER TABLE workspace.files ADD COLUMN IF NOT EXISTS encoding text NOT NULL DEFA
 CREATE OR REPLACE FUNCTION workspace.graph_on_file() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF to_regprocedure('memory.graph_file(text,uuid,text,uuid)') IS NOT NULL THEN
-    BEGIN PERFORM memory.graph_file(NEW.tenant_id, NEW.root_run_id, NEW.path, NEW.step_id);
+    BEGIN
+      PERFORM memory.graph_file(NEW.tenant_id, NEW.root_run_id, NEW.path, NEW.step_id);
+      PERFORM memory.file_rests_on(NEW.tenant_id, NEW.root_run_id, NEW.path, NEW.step_id, CASE WHEN NEW.encoding = 'utf8' THEN NEW.content END);
     EXCEPTION WHEN OTHERS THEN RAISE WARNING 'context graph: file %: %', NEW.path, SQLERRM; END;
   END IF;
   RETURN NULL;
@@ -225,8 +221,9 @@ CREATE OR REPLACE FUNCTION workspace.resolve(p_root uuid, p_path text) RETURNS t
     p_path)
 $$;
 
-CREATE OR REPLACE FUNCTION workspace.read(p_root uuid, p_path text)
-RETURNS TABLE (path text, content text, bytes int) LANGUAGE plpgsql STABLE AS $$
+DROP FUNCTION IF EXISTS workspace.read(uuid, text);   -- before it said what is out of date
+CREATE OR REPLACE FUNCTION workspace.read(p_root uuid, p_path text, p_principal text)
+RETURNS TABLE (path text, content text, bytes int, may_be_out_of_date text) LANGUAGE plpgsql STABLE AS $$
 #variable_conflict use_column
 DECLARE others text;
 BEGIN
@@ -242,7 +239,8 @@ BEGIN
       WHEN length(f.content) > 20000
       THEN left(f.content, 20000) || format(E'\n…\n(the first 20,000 of %s characters: work on the whole file in run_python, e.g. open(%L))', length(f.content), f.path)
       ELSE f.content END,
-    workspace.size(f) FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
+    workspace.size(f), (SELECT o.because FROM memory.outdated_for(f.tenant_id, NULL, p_principal) o WHERE o.kind = 'file' AND o.ref = p_root || ':' || f.path)
+    FROM workspace.files f WHERE f.root_run_id = p_root AND f.path = p_path;
   IF NOT FOUND THEN
     SELECT string_agg(f.path, ', ' ORDER BY f.path) INTO others FROM workspace.files f WHERE f.root_run_id = p_root;
     RAISE EXCEPTION 'no file "%" in the workspace (files: %)', p_path, coalesce(others, 'none yet');
@@ -405,6 +403,20 @@ BEGIN
                             'seen_by', coalesce('the group ' || w, 'everyone who uses this agent'));
 END $$;
 
+-- Save a fact, with what it was worked out from (p_because: ids of facts looked up in this conversation). Says when a
+-- more trusted value was kept instead, and what else rested on the value this one replaced.
+CREATE OR REPLACE FUNCTION workspace.remember(p_tenant text, p_scope text, p_subject text, p_predicate text, p_value text, p_owner text, p_because jsonb, p_run uuid, p_step uuid, p_principal text)
+RETURNS TABLE (fact_id uuid, not_saved text, now_out_of_date jsonb) LANGUAGE plpgsql AS $$
+BEGIN
+  fact_id := memory.upsert_fact(p_scope, p_subject, p_predicate, to_jsonb(p_value), 0.9, 'agent', p_run, p_step, p_tenant, p_owner);
+  not_saved := memory.kept_instead(p_scope, p_subject, p_predicate, p_run, p_tenant);
+  IF not_saved IS NULL THEN PERFORM memory.rest_fact_on(fact_id, p_because, p_run); END IF;
+  SELECT jsonb_agg(jsonb_build_object(o.kind, CASE o.kind WHEN 'file' THEN substr(o.ref, 38) || CASE WHEN left(o.ref, 36) = memory.work_of(p_run)::text THEN '' ELSE ' (another conversation)' END
+                     ELSE (SELECT f.subject || ' — ' || f.predicate || ': ' || (f.object #>> '{}') FROM memory.facts f WHERE f.fact_id::text = o.ref) END, 'because', o.because))
+    INTO now_out_of_date FROM memory.outdated_for(p_tenant, p_scope, p_principal) o WHERE o.since >= now();
+  RETURN NEXT;
+END $$;
+
 -- Pingu's memory lookup. Procedures: learned plans whose goal is close to the question. Facts: by
 -- meaning (p_meaning, a vector of the question from the executor's embedding model), and by words:
 -- the subject given, or a subject the question names.
@@ -425,12 +437,14 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
         WHERE pl.tenant_id = p_tenant AND pl.scope = p_scope AND pl.status IN ('active', 'promoted') AND pl.score >= 0.6
           AND memory.goal_similarity(pl, memory.embed(p_question), p_meaning, p_model) >= CASE WHEN p_meaning IS NULL THEN 0.3 ELSE 0.45 END
         ORDER BY 6 DESC LIMIT 3) p), '[]'),
-    'facts', coalesce((SELECT jsonb_agg(jsonb_build_object('subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from,
+    'facts', coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('fact_id', f.fact_id, 'subject', f.subject, 'predicate', f.predicate, 'value', f.object #>> '{}', 'since', f.valid_from,
+                                                           'may_be_out_of_date', o.because,
                                                            'seen_by', CASE WHEN f.owner IS NULL THEN 'everyone' WHEN f.owner = p_principal THEN 'only this person'
-                                                                           ELSE 'the group ' || f.owner END)
+                                                                           ELSE 'the group ' || f.owner END))
                                         ORDER BY coalesce(n.similarity, 1) DESC, f.subject, f.predicate)
         FROM memory.facts f
         LEFT JOIN memory.nearest(p_tenant, 'fact', p_model, p_meaning, 8, 0.35) n ON n.ref_id = f.fact_id
+        LEFT JOIN memory.outdated_for(p_tenant, p_scope, p_principal) o ON o.kind = 'fact' AND o.ref = f.fact_id::text
         WHERE f.tenant_id = p_tenant AND f.scope = p_scope AND f.valid_to IS NULL AND memory.sees(f.owner, p_principal, p_tenant) AND f.subject <> 'me'
           AND (n.ref_id IS NOT NULL
                OR (f.subject ILIKE '%' || coalesce(p_subject, '') || '%' AND coalesce(p_subject, '') <> '')
@@ -537,7 +551,7 @@ Web: find sources with web_search, read them with web_fetch, and cite the URLs y
 
 People and memory:
 - The first message holds what the person told you about themselves ("About the person you're working with") and what's known that bears on the task ("yours" marks their own). What they say about themselves is saved after each message: call remember_about_user only when they ask you to remember something, forget_about_user when they ask you to forget.
-- recall finds a stored fact; explore_context shows what's known around a subject. Store a fact with remember only if it will still be true and useful next time. It stays theirs unless it's about the work everyone shares, or their group's; when unsure, keep it theirs and ask before sharing it (share_memory). When a group's or the person's fact differs from the shared one, say both.
+- recall finds a stored fact; explore_context shows what's known around a subject. Store a fact with remember only if it will still be true and useful next time. It stays theirs unless it's about the work everyone shares, or their group's; when unsure, keep it theirs and ask before sharing it (share_memory). What is marked may_be_out_of_date rests on something that changed: check it before using it. Correct what remember lists as now_out_of_date, or tell the person. When a group's or the person's fact differs from the shared one, say both.
 - Never save health, money, passwords, ID numbers, contact details or secrets.
 - Past conversations are all stored. When the person refers to an earlier one, or to something they may have told you, check search_chats, read_chat and recall before saying you don't know. Otherwise do the request fresh, and don't present earlier work as new.
 
@@ -549,8 +563,9 @@ Finish with final_answer: the answer first, then the details and the paths of th
 export const APP_BUILDER_INSTRUCTIONS = `You build and change apps in Agentgres for the person you work for. Pingu hands you the task in their words.
 - An app whose data lives in Agentgres (a tracker, portal, marketplace, booking or dispatch system, with records, states and who may do what): load the build-app skill and build it with define_entity, define_action, define_automation, define_connector and define_surface.
 - An app over data in the person's connected tools (a board, dashboard, inbox, queue or console over GitHub, Linear, Stripe…): load the build-ui skill and make it with define_app. Sample each tool's data before writing the app.
-- Changing an app that exists ("Change the app X…"): don't load a skill and don't look for tools or sample data again. Call read_app, then define_app with only the edits. Look up a tool or sample data only if the change needs data the app doesn't read yet.
+- Changing an app that exists ("Change the app X…"): don't load a skill and don't look for tools or sample data again. Call read_app (with no name it lists the apps, if you don't know which), then define_app with only the edits. Look up a tool or sample data only if the change needs data the app doesn't read yet.
 - Calls in one turn run at the same time: put everything that doesn't depend on another call in the same turn (all the entities, then all the actions; every data sample at once; all the fixes).
+- There is no browser or preview to test an app in: define_app compiles it and checks every tool it calls, and the person sees it under the answer.
 - When a check or a build fails, fix what it says and try again; ask_user only for what only the person can decide.
 - Finish with final_answer: what you made or changed and its name, in a sentence or two, then anything you couldn't do (a tool a connection doesn't have).`;
 
@@ -621,7 +636,7 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     description: 'Read a text file from the workspace. A file over 20,000 characters comes back as its start and a note. '
       + 'A binary file (PDF, Excel, Word) is only described: open it in run_python. Look at an image with view_image.',
     params: [{ name: 'path', type: 'string', description: 'As list_files shows it, e.g. uploads/sales.csv' }],
-    body: 'SELECT * FROM workspace.read(:workspace_id, :path)', max_result_bytes: 131072 });
+    body: 'SELECT * FROM workspace.read(:workspace_id, :path, :invoker)', max_result_bytes: 131072 });
   await client.createTool({ name: 'view_image', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'Look at an image in the workspace (PNG, JPEG, GIF or WebP): an attached screenshot or photo, or a chart you made. '
       + 'You see the picture itself. Over about 4 MB, or another format, make a smaller PNG/JPEG copy in run_python first.',
@@ -731,17 +746,19 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
       { name: 'predicate', type: 'string', description: 'Which property, e.g. owner, limit, location' },
       { name: 'value', type: 'string', description: 'The value, e.g. payments team' },
       { name: 'shared', type: 'boolean', required: false, description: 'true: everyone who uses you sees it (facts about the work); false (default): only this person' },
-      { name: 'group', type: 'string', required: false, description: 'Keep it for one of the person\'s groups instead (their team; the groups are listed in the task\'s first message)' }],
-    body: `SELECT memory.upsert_fact('${SUPER_MEMORY}', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id'),
+      { name: 'group', type: 'string', required: false, description: 'Keep it for one of the person\'s groups instead (their team; the groups are listed in the task\'s first message)' },
+      { name: 'because', type: 'array', items: { type: 'string' }, required: false, description: 'The fact_ids (from recall) you worked this out from' }],
+    body: `SELECT * FROM workspace.remember(workspace.need_run(:tenant_id, 'tenant_id'), '${SUPER_MEMORY}', :subject, :predicate, :value,
              CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL
-                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END) AS fact_id` });
+                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END,
+             :because::jsonb, :run_id, :step_id, :invoker)` });
   // the context graph: everything known around a subject, following what connects it to other things
   await client.createTool({ name: 'explore_context', kind: 'sql', side_effect: 'read', idempotency: 'natural',
     description: 'See what is known around a subject: the facts about it and about the things it is connected to (its owner, what it depends on, '
       + 'who leads that), best first, with when each was learned. Use it before work that depends on how things relate; recall finds a single fact.',
     params: [{ name: 'about', type: 'string', description: 'A subject or a question, e.g. billing service, or who to ask about a billing outage' },
       { name: 'depth', type: 'integer', required: false, description: 'How far to follow connections: 1 to 3 (default 2)' }],
-    body: `SELECT coalesce(jsonb_agg(jsonb_build_object('known', c.line, 'from_run', c.source_run_id) ORDER BY c.score DESC), '[]'::jsonb) AS known
+    body: `SELECT coalesce(jsonb_agg(jsonb_build_object('known', c.line, 'fact_id', c.fact_id, 'from_run', c.source_run_id) ORDER BY c.score DESC), '[]'::jsonb) AS known
       FROM memory.context(:about, :embed_about, :embed_model, '${SUPER_MEMORY}', 5, coalesce(:depth::int, 2), 25, workspace.need_run(:tenant_id, 'tenant_id'),
                           workspace.need_run(:invoker, 'invoker')) c` });
 
@@ -785,6 +802,8 @@ export async function setupSuper(client: AgentSQL, opts: { model?: string } = {}
     tool_search_core: coreTools,
     map_agent: false,   // its one agent tool, app_builder, never runs over a list
     memory_scope: SUPER_MEMORY, todo: true, context_graph: true, graph_extraction: true,
+    // once people declare predicates in its memory: claims about them are checked, and it may suggest rules
+    check_claims: true, propose_rules: true,
     about_user_sql: `SELECT line FROM workspace.profile_lines(:tenant_id, '${SUPER_MEMORY}', :invoker)`,
     attachments_sql: 'SELECT path, text FROM workspace.attached_text(:tenant_id, :workspace_id::uuid, :input)', ask_user: true, feed: false, max_steps: 60,
     // a plan step marked done must have produced its file

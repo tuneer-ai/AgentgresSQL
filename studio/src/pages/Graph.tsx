@@ -23,7 +23,7 @@ const kindOf = (k: string) => KIND[k] ?? { label: k, color: '#94a3b8', Icon: Dat
 const REL: Record<string, string> = { in_thread: 'in conversation', subrun_of: 'sub-run of', step_of: 'step of', called: 'called', delegated_to: 'delegated to',
   wrote: 'wrote', asserted: 'asserted', about: 'about', made: 'made', reused: 'reused', attached_to: 'attached to',
   decided: 'decided', informed_by: 'informed by', mentions: 'mentions', same_as: 'same as', learned: 'learned about' };
-type Why = { decision_id: string; decision: string; what: string; decided_by: string | null; made_at: string;
+type Why = { decision_id: string; decision: string; what: string; decided_by: string | null; made_at: string; proof?: string | null;
   informed_by: string | null; informed_kind: string | null; seq: number | null; detail: string | null };
 const relText = (r: string) => REL[r] ?? r.replace(/_/g, ' ');
 
@@ -157,6 +157,7 @@ function Explore({ id, depth }: { id: string; depth: '1' | '2' | '3' }) {
         {decisions.map((d) => <div key={d.decision_id} className="graph-decision">
           <div><button className="link-btn" onClick={() => go(`graph/${d.decision_id}`)}><b>{d.decision}</b></button>
             <span className="muted small"> · {d.decided_by?.replace(/^agent:/, 'agent ').replace(/^policy:/, 'policy ') ?? 'unknown'} · {ago(d.made_at)}</span></div>
+          {d.proof && <pre className="proof-text">{d.proof}</pre>}
           {d.inputs.length > 0 && <ul>{d.inputs.map((i, n) => <li key={n} className="small">
             <span className="muted">{i.informed_kind === 'run' ? 'the goal' : i.informed_by}</span>
             {i.detail && i.informed_kind !== 'run' && <span className="graph-why-detail"> {i.detail}</span>}

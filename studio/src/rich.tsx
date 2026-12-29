@@ -1,6 +1,6 @@
 // Markdown and syntax highlighting for Studio: model answers, thoughts and notes render as Markdown;
 // code, SQL, JSON and files are highlighted, and code inputs are highlighted as you type.
-import { Children, isValidElement, useState, type CSSProperties, type ReactElement, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { Children, createContext, isValidElement, useContext, useState, type CSSProperties, type ReactElement, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js/lib/core';
@@ -105,6 +105,21 @@ export const InlineSql = ({ sql }: { sql: string }) => <code className="hl-inlin
 // ---------------------------------------------------------------- Markdown
 const textOf = (n: ReactNode): string => Children.toArray(n).map((c) => (typeof c === 'string' || typeof c === 'number' ? String(c) : isValidElement(c) ? textOf((c.props as any).children) : '')).join('');
 
+export type ClaimVerdict = 'proven' | 'supported' | 'contradicted' | 'unknown' | 'invalid';
+/** The checked claims of the answer being shown, for its [c1] marks. */
+export const ClaimContext = createContext<{ verdicts: Record<string, ClaimVerdict>; open: (id: string) => void }>({ verdicts: {}, open: () => {} });
+const MARK: Record<ClaimVerdict, string> = { proven: '✓ proven', supported: 'not verified', contradicted: 'contradicted', unknown: 'not known', invalid: 'unchecked' };
+function ClaimMark({ id }: { id: string }) {
+  const { verdicts, open } = useContext(ClaimContext);
+  const v = verdicts[id];
+  return v ? <button className={`claim-mark ${v}`} title="See why" onClick={() => open(id)}>{MARK[v]}</button> : null;
+}
+/** [c1] in an answer's prose becomes a link that is drawn as the claim's mark; code is left alone. */
+export const markClaims = (text: string, ids: string[]) => (ids.length
+  ? text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part, i) => (i % 2 ? part : part.replace(/\[(c\d+)\](?!\()/g, (m, id) => (ids.includes(id) ? `[${id}](#claim-${id})` : m)))).join('') : text);
+/** An answer to paste elsewhere: without the marks, which mean nothing there. */
+export const withoutClaimMarks = (text: string, claims?: { id?: string }[]) => (claims ?? []).reduce((t, c) => (c.id ? t.replaceAll(` [${c.id}]`, '').replaceAll(`[${c.id}]`, '') : t), text);
+
 const MD: Components = {
   pre: ({ children }) => {
     const c = Children.toArray(children)[0] as ReactElement<any> | undefined;
@@ -115,14 +130,15 @@ const MD: Components = {
     return <CodeBlock code={code} lang={lang ? (hljs.getLanguage(lang) || lang === 'sql' ? lang : undefined) : guessLang(code)} label />;
   },
   code: ({ children }) => <code className="md-code">{children}</code>,
-  a: ({ href, children }) => <a href={href} target={href?.startsWith('#') ? undefined : '_blank'} rel="noreferrer noopener">{children}</a>,
+  a: ({ href, children }) => (href?.startsWith('#claim-') ? <ClaimMark id={href.slice(7)} /> : <a href={href} target={href?.startsWith('#') ? undefined : '_blank'} rel="noreferrer noopener">{children}</a>),
   table: ({ children }) => <div className="md-table"><table>{children}</table></div>,
   img: ({ src, alt }) => <img src={typeof src === 'string' ? src : undefined} alt={alt ?? ''} loading="lazy" />,
 };
 
 /** Text written by a model or a person, rendered as Markdown (GitHub flavour; raw HTML is shown as text). */
 export function Markdown({ text, className = '' }: { text: string; className?: string }) {
-  return <div className={`md ${className}`}><ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{text}</ReactMarkdown></div>;
+  const claims = Object.keys(useContext(ClaimContext).verdicts);
+  return <div className={`md ${className}`}><ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{markClaims(text, claims)}</ReactMarkdown></div>;
 }
 
 // ---------------------------------------------------------------- values (run input/output, tool arguments and results)

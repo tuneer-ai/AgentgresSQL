@@ -93,7 +93,7 @@ fn is_native(tokens: &[TokenWithSpan]) -> bool {
     if grants::is_access(&words(tokens, 64)) {
         return true;
     }
-    if more::is_more(&w) {
+    if more::is_more(&w) || reasoning::is_reasoning(&w) {
         return true;
     }
     let s = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
@@ -253,6 +253,13 @@ impl<'a> P<'a> {
                 Ok(if w.quote_style.is_some() { w.value } else { w.value.to_lowercase() })
             }
             _ => self.err(what),
+        }
+    }
+    /// A skill's name: skill names have hyphens, so they are written quoted, as an identifier or a string.
+    fn skill_name(&mut self) -> R<String> {
+        match self.peek() {
+            Token::SingleQuotedString(_) => self.literal("a skill name"),
+            _ => self.ident("a skill name"),
         }
     }
     fn ident_list(&mut self, what: &str) -> R<Vec<String>> {
@@ -716,13 +723,15 @@ impl<'a> P<'a> {
     }
 
     /// CREATE SKILL name DESCRIPTION '…' [TOOLS (a, b)] [FILE 'path' AS $$…$$ …] [FRONTMATTER JSON '{…}'] [WITH (…)] AS $$body$$
-    /// (clauses in any order; skill names have hyphens, so write them quoted: "data-analysis").
+    /// (clauses in any order; skill names have hyphens, so write them quoted: "data-analysis"),
+    /// or CREATE SKILL name FROM PLAN '<plan id>': a draft skill written from a plan memory learned.
     fn create_skill(&mut self) -> R<String> {
         self.expect("SKILL")?;
-        let name = match self.peek() {
-            Token::SingleQuotedString(_) => self.literal("a skill name")?,
-            _ => self.ident("a skill name")?,
-        };
+        let name = self.skill_name()?;
+        if self.eat("FROM") {
+            self.expect("PLAN")?;
+            return Ok(format!("SELECT memory.draft_skill_from_plan({}, {}) AS version", self.text("a plan id")?.uuid(), lit(&name)));
+        }
         let (mut desc, mut body, mut tools, mut files, mut front, mut opts) = (None, None, Vec::new(), Vec::new(), None, Map::new());
         while !self.at_end() {
             if self.eat("DESCRIPTION") {
@@ -1258,6 +1267,11 @@ impl<'a> P<'a> {
                 self.expect("RUN")?;
                 self.expect("START")?;
                 phase = Some("on_run_start");
+            } else if self.eat("USING") {
+                // the memory scope whose rules proven(…) asks
+                self.expect("RULES")?;
+                self.expect("IN")?;
+                opts.insert("rule_scope".into(), json!(self.ident("a memory scope")?));
             } else if self.eat("CHECK") {
                 check = Some(self.raw_parenthesized()?);
             } else if self.eat("ELSE") {
@@ -1291,7 +1305,7 @@ impl<'a> P<'a> {
             } else if self.eat("WITH") {
                 opts.extend(self.options()?);
             } else {
-                return self.err("BEFORE CALL, BEFORE OUTPUT, ON RUN START, CHECK, ELSE, MESSAGE, PRIORITY or WITH");
+                return self.err("BEFORE CALL, BEFORE OUTPUT, ON RUN START, USING RULES IN, CHECK, ELSE, MESSAGE, PRIORITY or WITH");
             }
         }
         let phase = match (phase, target["kind"].as_str()) {
@@ -1418,11 +1432,18 @@ fn translate_statement(tokens: Vec<TokenWithSpan>, src: &str, index: &LineIndex)
         && more::CREATES.contains(&w.get(if w.get(1).map(String::as_str) == Some("OR") { 3 } else { 1 }).map(String::as_str).unwrap_or(""));
     let df = DFParserBuilder::new(tokens).with_dialect(&dialect).build().map_err(|e| e.to_string())?;
     let mut p = P { p: df.parser, src, index };
-    if create_more || more::is_more(&w) { p.more() } else { p.statement() }
+    if reasoning::is_reasoning(&w) {
+        p.reasoning()
+    } else if create_more || more::is_more(&w) {
+        p.more()
+    } else {
+        p.statement()
+    }
 }
 
 mod grants;
 mod more;
+mod reasoning;
 
 #[cfg(test)]
 mod tests;
