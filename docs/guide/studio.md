@@ -46,6 +46,7 @@ Open the link it prints (it carries the access token; the browser remembers it).
 | **Context graph** | Explore what agents know and made, how it connects, and **Why** a step or fact came about |
 | **Evals** | Datasets of test cases, scorers, and eval runs with per-case results |
 | **Policies** | Every policy, how often it fired, its tests; a builder for new ones |
+| **Rules** | What follows from the facts: predicates, rules, proofs, and rules agents suggested |
 | **SQL console** | Any SQL, or Agentgres statements through the proxy. ⌘/Ctrl + Enter runs it |
 | **Usage** | Spend, runs and tokens per day and per agent |
 | **Settings** | Models, and whether an executor and native SQL are available |

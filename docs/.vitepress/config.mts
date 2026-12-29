@@ -13,6 +13,7 @@ const guide = [
     { text: 'What Agentgres is', link: '/guide/' },
     { text: 'The ideas behind it', link: '/guide/why' },
     { text: 'How it compares', link: '/guide/compare' },
+    { text: "What's new in it", link: '/guide/innovation' },
     { text: 'Words used in these docs', link: '/guide/glossary' },
   ] },
   { text: 'Get started', items: [
@@ -59,7 +60,7 @@ const capabilities = [
     { text: 'Reference: memory', link: '/memory' },
   ] },
   { text: 'Semantic context', collapsed: false, items: [
-    f('Facts and the context graph', 'context-graph'),
+    f('Facts and the context graph', 'context-graph'), f('Rules and proofs', 'reasoning'),
     { text: 'Reference: the context graph', link: '/memory#the-context-graph' },
   ] },
   { text: 'Evals and testing', collapsed: false, items: [

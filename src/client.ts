@@ -1,10 +1,14 @@
 import { migrate, openDb, type Db, type PoolOptions, type SessionSettings } from './db.js';
+import type { FactField, PredicateDef } from './reasoning.js';
 
 export interface ParamDef { name: string; type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'; required?: boolean; description?: string; enum?: unknown[];
   /** for an array: the schema of its items (default: strings) */ items?: Record<string, unknown> }
 
 const j = (v: unknown) => JSON.stringify(v ?? null);
 const TERMINAL = ['succeeded', 'failed', 'cancelled', 'budget_exceeded', 'timed_out'];
+
+/** The answer to one question about a memory scope: what was asked, whether it follows, and why or why not. */
+export interface Proof { claim: string; verdict: 'proven' | 'supported' | 'contradicted' | 'unknown'; trust: string | null; proof: string | null; missing: string | null; proof_id: string | null }
 
 /** Thin TypeScript client over the AgentSQL SQL functions. Everything here can also be done in plain SQL. */
 export class AgentSQL {
@@ -54,6 +58,9 @@ export class AgentSQL {
                            max_repeated_failures?: number;
                            /** map_agent: most items in one call (default 100, at most 1000), and how long the first item starts alone so the others can reuse its prompt cache (default 3000 ms; 0 to start together). */
                            max_map_items?: number; map_stagger_ms?: number;
+                           /** Check the claims an answer lists against what is proven, in a memory scope that declares predicates; 'strict': only proven ones go out. */ check_claims?: boolean | 'strict';
+                           /** Let the agent suggest rules, for a person to approve. */ propose_rules?: boolean;
+                           /** false: don't offer the prove tool. */ prove?: boolean;
                            plan_first?: boolean; self_check?: boolean; max_checks?: number; compact_at_tokens?: number; history_window?: number;
                            /** On a conversation: messages shown word for word (default 30); older ones are folded into a rolling summary. */
                            thread_window?: number;
@@ -89,7 +96,7 @@ export class AgentSQL {
   }
   async createPolicy(def: { name: string; target: { kind: 'agent' | 'tool' | 'all_agents' | 'skill'; name?: string }; phase: 'on_run_start' | 'before_tool' | 'before_output';
                             check: string; on_fail?: 'deny' | 'require_approval' | 'warn'; phase_tool?: string; message?: string;
-                            approver_role?: string; approval_ttl?: string; priority?: number; inherit?: boolean }) {
+                            approver_role?: string; approval_ttl?: string; priority?: number; inherit?: boolean; rule_scope?: string }) {
     const { name, target, phase, check, on_fail, ...options } = def;
     const r = await this.sql('SELECT agentsql.create_policy($1, $2, $3, $4, $5, $6) AS v', [name, j(target), phase, check, on_fail ?? 'deny', j(options)]);
     return r.rows[0].v as number;
@@ -220,6 +227,20 @@ export class AgentSQL {
   }
   async upsertFact(scope: string, subject: string, predicate: string, object: unknown, confidence = 1) {
     return (await this.sql(`SELECT memory.upsert_fact($1, $2, $3, $4, $5, 'manual') AS id`, [scope, subject, predicate, j(object), confidence])).rows[0].id as string;
+  }
+
+  // ---- reasoning over facts (docs/design/21-neurosymbolic-reasoning.md)
+  /** Declare a predicate that a memory scope's rules can use. */
+  createPredicate(scope: string, name: string, def: PredicateDef) { return this.sql('SELECT memory.create_predicate($1, $2, $3)', [scope, name, j(def)]); }
+  /** A rule, like `at_risk(X) :- needs(X, Y), status(Y, 'down')`. Returns its version. */
+  async createRule(scope: string, name: string, rule: string) { return (await this.sql('SELECT memory.create_rule($1, $2, $3) AS v', [scope, name, rule])).rows[0].v as number; }
+  /** What must (and, with not, must not) follow from some facts, for a rule's next versions to be accepted. */
+  addRuleTest(scope: string, rule: string, given: string, expect: string) { return this.sql('SELECT memory.add_rule_test($1, $2, $3, $4)', [scope, rule, given, expect]); }
+  /** Make a tool's results facts. `subject` is one of its parameters (`:name`) or a path into the result. */
+  mapTool(scope: string, tool: string, subject: string, fields: FactField[]) { return this.sql('SELECT memory.map_tool($1, $2, $3, $4)', [scope, tool, subject, j(fields)]); }
+  /** Whether something follows from the scope's facts and rules, with its proof or what is missing. Without `object`, every value. */
+  async prove(scope: string, predicate: string, subject: string, object?: string, trust: 'verified' | 'stated' | 'inferred' = 'verified') {
+    return (await this.sql('SELECT * FROM memory.prove($1, $2, $3, $4, $5)', [scope, predicate, subject, object ?? null, trust])).rows as Proof[];
   }
   /** Remove what memory learned from a run (provenance, facts, and plans left with no evidence). */
   async forgetRun(runId: string) { return (await this.sql('SELECT memory.forget_run($1) AS r', [runId])).rows[0].r; }

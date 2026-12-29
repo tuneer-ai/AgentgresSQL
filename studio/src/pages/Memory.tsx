@@ -153,6 +153,7 @@ function Facts({ scope }: { scope: string }) {
   return <div>
     <div className="row mb"><input className="input" style={{ maxWidth: 320 }} placeholder="Subject, e.g. service=auth-api" value={subject} onChange={(e) => setSubject(e.target.value)} />
       <label className="check"><input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />Include superseded values</label></div>
+    <Outdated scope={scope} />
     <div className="card flush">{!f.data?.length ? <Empty title="No facts">Turn on facts for this scope (option facts: true) to remember what read tools returned.</Empty> :
       <table className="t"><thead><tr><th>Subject</th><th>Predicate</th><th>Value</th><th>Who sees it</th><th>From</th><th>Since</th></tr></thead><tbody>
         {f.data.map((x) => <tr key={x.fact_id}><td className="mono small">{x.subject}</td><td className="mono small">{x.predicate}</td><td className="mono small">{JSON.stringify(x.object)}</td>
@@ -160,6 +161,17 @@ function Facts({ scope }: { scope: string }) {
               {!x.valid_to && x.subject !== 'me' && <Btn sm onClick={() => void share(x.fact_id)}>Share</Btn>}</span> : <span className="muted small">Everyone</span>}</td>
           <td>{x.source_run_id && <a href={href(`runs/${x.source_run_id}`)}>{short(x.source_run_id)}</a>}</td><td className="muted">{ago(x.valid_from)}{x.valid_to && ' (superseded)'}</td></tr>)}</tbody></table>}</div>
   </div>;
+}
+
+/** Facts and files worked out from something that has changed: check them, then say they still hold or correct them. */
+function Outdated({ scope }: { scope: string }) {
+  const o = useQuery<{ kind: string; id: string; what: string; because: string; since: string; node_id?: string }[]>('memory_outdated', { scope });
+  const { busy, run } = useAction();
+  const confirm = async (kind: string, id: string) => { if (await run(() => api.a('confirm_memory', { kind, id }), 'Kept as it is')) void o.reload(); };
+  if (o.error || !o.data?.length) return <ErrorBox error={o.error} />;
+  return <div className="card flush mb scroll-x"><table className="t"><thead><tr><th>May be out of date</th><th>What changed</th><th>When</th><th /></tr></thead><tbody>
+    {o.data.map((x) => <tr key={x.id}><td>{x.node_id ? <a href={href(`graph/${x.node_id}`)}>{x.what}</a> : x.what}</td><td className="small">{x.because}</td><td className="muted small" style={{ whiteSpace: 'nowrap' }}>{ago(x.since)}</td>
+      <td className="num"><Btn sm disabled={busy} onClick={() => void confirm(x.kind, x.id)}>Still right</Btn></td></tr>)}</tbody></table></div>;
 }
 
 function Jobs({ scope }: { scope: string }) {

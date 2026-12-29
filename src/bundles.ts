@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { AgentSQL } from './client.js';
+import { exportReasoning, importReasoning, type ScopeReasoning } from './reasoning.js';
 
 export interface Bundle {
   format: 'agentsql-bundle';
@@ -28,6 +29,8 @@ export interface Bundle {
   policy_tests: { policy: string; context: any; expected: 'pass' | 'fail' }[];
   skills: { name: string; description: string; body: string; frontmatter: any; files: Record<string, string>; tools: string[]; status: string }[];
   memory_scopes: { name: string; options: any }[];
+  /** What those scopes (and the ones its policies name) reason with; left out when nothing is declared. */
+  reasoning?: ScopeReasoning[];
   /** A hash of what the bundle defines (not its name, description or notes): the same content, the same fingerprint. */
   fingerprint?: string;
   /** When this content was published (a date), for "a new version is available". */
@@ -72,7 +75,7 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
       OR (target_kind = 'skill' AND target_name = ANY ($3))) ORDER BY priority, name`, [agentNamesAll, toolNames, skillNames]);
   const tests = policies.length ? await q(`SELECT policy_name, context, expected FROM agentsql.policy_tests WHERE ${T} AND policy_name = ANY ($1)`, [policies.map((p) => p.name)]) : [];
   const modelNames = [...new Set([...agents.values()].flatMap((a) => [a.model, a.options?.reviewer_model].filter(Boolean)))];
-  const scopeNames = [...new Set([...agents.values()].map((a) => a.memory_scope).filter(Boolean))];
+  const scopeNames = [...new Set([...[...agents.values()].map((a) => a.memory_scope), ...policies.map((p) => p.rule_scope)].filter(Boolean))];
   const scopes = scopeNames.length ? await q(`SELECT name, options FROM memory.scopes WHERE ${T} AND name = ANY ($1)`, [scopeNames]) : [];
   for (const s of scopes) if (s.options?.extractor_model) modelNames.push(s.options.extractor_model);
   const models = modelNames.length ? await q(`SELECT name, provider, options, secret_ref FROM agentsql.models WHERE ${T} AND name = ANY ($1) ORDER BY name`, [[...new Set(modelNames)]]) : [];
@@ -101,11 +104,13 @@ export async function exportBundle(client: AgentSQL, agentNames: string[], meta:
     policies: policies.map((p) => clean({ name: p.name, target: { kind: p.target_kind, ...(p.target_name ? { name: p.target_name } : {}) }, phase: p.phase,
       phase_tool: p.phase_tool && p.phase_tool !== '*' ? p.phase_tool : undefined, check: p.check_sql, on_fail: p.on_fail, message: p.message,
       approver_role: p.approver_role, approval_ttl: p.on_fail === 'require_approval' && p.approval_ttl && p.approval_ttl !== '24:00:00' ? p.approval_ttl : undefined,
-      priority: p.priority, inherit: p.inherit })),
+      priority: p.priority, inherit: p.inherit, rule_scope: p.rule_scope })),
     policy_tests: tests.map((t) => ({ policy: t.policy_name, context: t.context, expected: t.expected })),
     skills: skills.map((s) => ({ name: s.name, description: s.description, body: s.body, frontmatter: s.frontmatter ?? {}, files: s.files ?? {}, tools: s.tools ?? [], status: s.status })),
     memory_scopes: scopes.map((s) => ({ name: s.name, options: s.options ?? {} })),
   };
+  const reasoning = (await Promise.all(scopeNames.map((s) => exportReasoning(client, s, toolNames)))).filter((r) => r !== undefined);
+  if (reasoning.length) bundle.reasoning = reasoning;
   bundle.fingerprint = bundleFingerprint(bundle);
   return bundle;
 }
@@ -192,6 +197,7 @@ export async function importBundle(client: AgentSQL, b: Bundle, opts: { overwrit
   for (const t of (b.tools ?? []).filter((t) => t.kind !== 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await step('tool', t.name, () => client.createTool(t as any)) });
   for (const t of (b.tools ?? []).filter((t) => t.kind === 'agent')) out.created.push({ kind: 'tool', name: t.name, version: await step('tool', t.name, () => client.createTool(t as any)) });
   for (const a of b.agents ?? []) out.created.push({ kind: 'agent', name: a.name, version: await step('agent', a.name, async () => client.createAgent(await keepLocalBudget(client, a) as any)) });
+  for (const r of b.reasoning ?? []) await step('reasoning in', r.scope, () => importReasoning(client, r));   // before the policies that ask it
   for (const p of b.policies ?? []) out.created.push({ kind: 'policy', name: p.name, version: await step('policy', p.name, () => client.createPolicy(p as any)) });
   const have = new Set((await client.sql(`SELECT policy_name || ':' || md5(context::text) || ':' || expected AS k FROM agentsql.policy_tests WHERE ${T}`)).rows.map((r: any) => r.k));
   const md5 = async (v: unknown) => (await client.sql('SELECT md5($1::jsonb::text) AS h', [JSON.stringify(v)])).rows[0].h;

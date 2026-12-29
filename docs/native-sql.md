@@ -120,6 +120,8 @@ CREATE MODEL sonnet_or PROVIDER anthropic WITH (name = 'anthropic/claude-sonnet-
 
 `base_url` is used only with the model's own `SECRET`, so the executor's `ANTHROPIC_API_KEY` is never sent to an address a model names. To send every `anthropic` model somewhere else, set `ANTHROPIC_BASE_URL` where the executor runs (the desktop app has it in **API keys**). In an enforced tenant, list the key with the service's host in `AGENTSQL_SECRET_ENV` (`OPENROUTER_API_KEY@openrouter.ai`).
 
+`SECRET` names an environment variable where the executor runs, as `env:NAME`. The key itself is refused (`AS100`): it would stay in SQL history and logs.
+
 With `IF NOT EXISTS` nothing happens when the tenant already has a model of that name (exports use it, so importing never replaces the target's own model).
 
 ### Memory scopes
@@ -221,7 +223,7 @@ Every `CREATE` makes a new version, so `OR REPLACE` is accepted but changes noth
 ```sql
 CREATE [OR REPLACE] POLICY name
   ON TOOL tool | ON AGENT agent | ON SKILL skill | ON ALL AGENTS
-  [BEFORE CALL [OF tool] | BEFORE OUTPUT | ON RUN START]
+  [BEFORE CALL [OF tool] | BEFORE OUTPUT | ON RUN START] [USING RULES IN scope]
   CHECK (condition)
   [ELSE DENY | ELSE WARN | ELSE REQUIRE APPROVAL [FROM role] [WITHIN 'interval']]
   [MESSAGE 'text'] [PRIORITY n] [WITH (inherit = false, …)]
@@ -238,6 +240,10 @@ CREATE POLICY fraud_first ON TOOL issue_refund
   MESSAGE 'Run fraud_check first; risk must be below 0.3';
 
 CREATE POLICY no_pii_out ON ALL AGENTS BEFORE OUTPUT CHECK (NOT contains_pii(:output::text));
+
+CREATE POLICY deploy_only_when_safe ON TOOL deploy_service USING RULES IN ops
+  CHECK (proven('deployable', :service))
+  MESSAGE 'Deploy only what is proven safe';
 ```
 
 The condition is SQL, with the [bind variables and built-in functions](options-and-errors.md#policy-expressions) of a policy expression. On a tool, the phase defaults to `BEFORE CALL` and binds such as `:amount` are typed from that tool's parameters. The default outcome is `ELSE DENY`. A new policy version must pass its policy tests before it takes effect.
@@ -247,9 +253,12 @@ The condition is SQL, with the [bind variables and built-in functions](options-a
 
 ```sql
 ADD TEST TO POLICY refund_cap CONTEXT '{"args": {"amount": 900}}' EXPECT FAIL;
+ADD TEST TO POLICY deploy_only_when_safe CONTEXT $${"args": {"service": "a"}, "facts": "service('a')"}$$ EXPECT FAIL;
 TEST POLICY refund_cap;
 TEST POLICIES;
 ```
+
+For a policy with `USING RULES IN`, `facts` in the context holds the facts its rules reason from.
 
 ### Runs
 
@@ -448,6 +457,8 @@ SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_
 RATE RUN 'run-id' SUCCESS | FAILURE [SCORE 0.9] [BECAUSE 'refund reversed'];   -- rescores the plans it used
 RATE RUN 'run-id' FAILURE BECAUSE 'refund reversed';
 FORGET RUN 'run-id';                             -- removes what a run taught: plans, facts, provenance
+SHOW OUTDATED MEMORY IN super_memory;            -- facts and files built on something that changed
+CONFIRM FILE 'thread-id:outputs/week.md';        -- the file is right as it is (CONFIRM FACT for a fact)
 RETIRE PLAN 'plan-id';  PROMOTE PLAN 'plan-id';  -- stop reusing a plan, or prefer it
 REWORD PLANS IN refund_memory;                   -- have the extractor model reword older plans
 ```
@@ -462,10 +473,57 @@ SHOW NEIGHBORS OF ENTITY 'Billing Service' [DEPTH 2] [VIA (owner, depends_on)] [
 SHOW LINEAGE OF FILE 'thread-id:outputs/q3.md';     -- what it came from
 SHOW WHY STEP 'step-id';                            -- the decision, who made it, what informed it
 ALIAS ENTITY 'Ledger' AS 'Ledger DB';               -- one thing, two names
+ALIAS ENTITY 'Ledger' AS 'Ledger DB' IN ops;        -- for the rules of ops too
 UNALIAS ENTITY 'Ledger' FROM 'Ledger DB';           -- not the same, for good
 ```
 
 A node is `ENTITY`, `STEP`, `FILE`, `RUN`, `TOOL`, `AGENT`, `FACT` or `DECISION`, then its name or id.
+
+### Predicates, rules and proofs
+
+What can be concluded from a scope's facts, by the database instead of a model. [Rules and proofs](features/reasoning.md) explains the ideas.
+
+```sql
+CREATE [OR REPLACE] PREDICATE name (subject type [, object type [CHECK IN ('value', …)]]) | name INVERSE OF other IN scope
+  [MANY] [FRESH FOR 'interval'] [CLOSED WHEN predicate] [ALSO CALLED (name, …)] [DESCRIPTION 'text'];
+```
+
+```sql
+CREATE PREDICATE service (subject service) IN ops;                    -- yes or no
+CREATE PREDICATE depends_on (subject service, object service) IN ops MANY ALSO CALLED ('relies on', 'needs to run');
+CREATE PREDICATE used_by INVERSE OF depends_on IN ops;              -- said either way, stored one way
+CREATE PREDICATE status (subject service, object text CHECK IN ('up', 'down')) IN ops FRESH FOR '5 minutes';
+CREATE PREDICATE health_checked (subject service) IN ops FRESH FOR '5 minutes' DESCRIPTION 'Everything it needs was checked too';
+CREATE PREDICATE at_risk (subject service) IN ops CLOSED WHEN health_checked;  -- so rules may say "not at_risk"
+SHOW PREDICATES IN ops;
+DROP PREDICATE used_by IN ops;
+
+CREATE INFERENCE RULE risk IN ops AS $$ at_risk(X) :- depends_on(X, Y), status(Y, 'down') $$;
+ADD TEST TO INFERENCE RULE risk IN ops
+  GIVEN (depends_on('a', 'b'), status('b', 'down'), status('c', 'up')) EXPECT (at_risk('a'), not at_risk('c'));
+TEST INFERENCE RULE risk IN ops;
+TEST INFERENCE RULES IN ops;
+DROP TEST FROM INFERENCE RULE risk IN ops
+  GIVEN (depends_on('a', 'b'), status('b', 'down'), status('c', 'up')) EXPECT (at_risk('a'), not at_risk('c'));
+SHOW INFERENCE RULES IN ops;                                          -- and the ones agents suggested
+APPROVE INFERENCE RULE down_is_risk IN ops;
+DENY INFERENCE RULE all_gold IN ops BECAUSE 'not all of them';
+DROP INFERENCE RULE risk IN ops;
+
+MAP TOOL get_service TO FACTS IN ops SUBJECT :name (                  -- what a tool that reads returns, as verified facts
+  service = true, depends_on = EACH '$.dependencies[*].name');
+SHOW FACT MAPPINGS IN ops;
+UNMAP TOOL get_service FROM FACTS IN ops;
+
+PROVE at_risk('checkout') IN ops;                                     -- verdict, trust, proof, or what is missing
+PROVE depends_on('checkout', X) IN ops TRUST stated;                  -- every value; stated is trusted enough here
+SHOW PROOF '7b0c5a52-3c1f-4a55-9d53-0f6a3c1d2e4b';                    -- one kept with a policy decision, an answer or a PROVE
+SHOW RULE PROBLEMS IN ops;                                            -- contradictions, unreadable results, near-miss names
+CONFIRM FACT '7b0c5a52-3c1f-4a55-9d53-0f6a3c1d2e4b';                  -- a person vouches for it: verified
+FORGET FACT '7b0c5a52-3c1f-4a55-9d53-0f6a3c1d2e4b';
+```
+
+A predicate's types are kinds of thing (`service`), or `text`, `numeric` or `boolean` for the object; with no object it is yes or no. In a rule, capitalized names are variables, a premise may be `not p(X)` for a closed predicate or a comparison (`Y <> 'internal'`), and `contradiction(X)` as the conclusion says what can't be. A rule's body is not SQL. A test that fails when it is added is refused, and so is a change that would break a test of the scope or of a policy that rests on it.
 
 ### Evals
 

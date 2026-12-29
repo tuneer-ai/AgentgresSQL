@@ -94,7 +94,7 @@ An app looks like Igloo: Igloo sends its colours and fonts in the MCP Apps stand
 ## Changing an app
 
 Ask in the app's conversation, or use **Point to edit**. Pingu hands the change to `app_builder`, which skips the build steps:
-1. It reads the saved app with `read_app`.
+1. It reads the saved app with `read_app`. Called with no name, `read_app` lists the apps the agent may read and the connected services' views; a name that isn't there gets that list in its error.
 2. It sends `define_app` only the edits, as exact text to find and its replacement. Everything else (title, tools, views, state, writing) stays as saved.
 3. The edits apply to the newest version, a draft included, so changes made one after another build on each other.
 

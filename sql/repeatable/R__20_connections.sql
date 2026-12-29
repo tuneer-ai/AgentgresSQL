@@ -87,9 +87,7 @@ BEGIN
   IF v_url IS NULL OR NOT (v_url ~ '^https://' OR v_url ~ '^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?/') THEN
     PERFORM agentsql.raise('AS105', 'an MCP server URL is required: https://… (plain http only on this machine)');
   END IF;
-  -- a token comes from the environment of whatever makes the connection: a token typed into SQL would sit in
-  -- the client's history and the server's logs
-  IF o ? 'token' AND o->>'token' !~ '^env:[A-Za-z_][A-Za-z0-9_]*$' THEN
+  IF o ? 'token' AND NOT agentsql.is_env_ref(o->>'token') THEN
     PERFORM agentsql.raise('AS105', 'give the token as env:NAME (an environment variable where Studio or the executor runs), not the token itself: it would be kept in SQL history and logs');
   END IF;
   v_auth := coalesce(o->>'auth', CASE WHEN cat.auth = 'oauth_or_token' THEN CASE WHEN o ? 'token' THEN 'token' ELSE 'oauth' END ELSE cat.auth END,

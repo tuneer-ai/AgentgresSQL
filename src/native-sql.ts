@@ -8,6 +8,8 @@
  * equivalent agentsql.* function call instead.
  */
 
+import type { FactField, PredicateDef } from './reasoning.js';
+
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 export interface ParamLike { name: string; type?: string; required?: boolean; description?: string; enum?: unknown[]; items?: { type?: string } & Record<string, unknown> }
 
@@ -147,12 +149,12 @@ export const nativeSql = {
   },
 
   policy(def: { name: string; target: { kind: string; name?: string }; phase: string; check: string; on_fail?: string; phase_tool?: string;
-                message?: string; approver_role?: string; approval_ttl?: string; priority?: number; inherit?: boolean; [k: string]: any }) {
-    const { name, target, phase, check, on_fail = 'deny', phase_tool, message, approver_role, approval_ttl, priority, inherit, ...rest } = def;
+                message?: string; approver_role?: string; approval_ttl?: string; priority?: number; inherit?: boolean; rule_scope?: string; [k: string]: any }) {
+    const { name, target, phase, check, on_fail = 'deny', rule_scope, phase_tool, message, approver_role, approval_ttl, priority, inherit, ...rest } = def;
     const on = target.kind === 'all_agents' ? 'ON ALL AGENTS' : `ON ${target.kind.toUpperCase()} ${ident(target.name ?? '')}`;
     const when = phase === 'before_output' ? 'BEFORE OUTPUT' : phase === 'on_run_start' ? 'ON RUN START'
       : `BEFORE CALL${phase_tool && !(target.kind === 'tool' && target.name === phase_tool) ? ` OF ${ident(phase_tool)}` : ''}`;
-    const lines = [`CREATE POLICY ${ident(name)} ${on} ${when}`, `  CHECK (${check})`];
+    const lines = [`CREATE POLICY ${ident(name)} ${on} ${when}`, ...(rule_scope ? [`  USING RULES IN ${ident(rule_scope)}`] : []), `  CHECK (${check})`];
     if (on_fail === 'require_approval') lines.push(`  ELSE REQUIRE APPROVAL${approver_role ? ` FROM ${ident(approver_role)}` : ''}${approval_ttl ? ` WITHIN ${lit(approval_ttl)}` : ''}`);
     else if (on_fail === 'warn') lines.push('  ELSE WARN');
     if (message) lines.push(`  MESSAGE ${lit(message)}`);
@@ -160,6 +162,22 @@ export const nativeSql = {
     const w: Record<string, unknown> = { ...rest };
     if (inherit === false) w.inherit = false;
     return lines.join('\n') + withOpts(w) + ';';
+  },
+
+  predicate(scope: string, name: string, d: PredicateDef) {
+    const form = d.inverse_of ? ` INVERSE OF ${ident(d.inverse_of)}`
+      : ` (subject ${ident(d.subject ?? '')}${d.object ? `, object ${ident(d.object)}${d.check ? ` CHECK IN (${d.check.map(lit).join(', ')})` : ''}` : ''})`;
+    return `CREATE PREDICATE ${ident(name)}${form} IN ${ident(scope)}${d.many ? ' MANY' : ''}${d.fresh_for ? ` FRESH FOR ${lit(d.fresh_for)}` : ''}`
+      + `${d.closed_when ? ` CLOSED WHEN ${ident(d.closed_when)}` : ''}${d.also_called?.length ? ` ALSO CALLED (${d.also_called.map(ident).join(', ')})` : ''}`
+      + `${d.description ? ` DESCRIPTION ${lit(d.description)}` : ''};`;
+  },
+  rule(scope: string, name: string, rule: string) { return `CREATE INFERENCE RULE ${ident(name)} IN ${ident(scope)} AS ${dollar(rule)};`; },
+  ruleTest(scope: string, rule: string, given: string, expect: string) {
+    return `ADD TEST TO INFERENCE RULE ${ident(rule)} IN ${ident(scope)} GIVEN (${given}) EXPECT (${expect});`;
+  },
+  mapTool(scope: string, tool: string, subject: string, fields: FactField[]) {
+    const f = fields.map((x) => `${ident(x.predicate)} = ${x.path !== undefined ? `${x.each ? 'EACH ' : ''}${lit(x.path)}` : value(x.value)}`);
+    return `MAP TOOL ${ident(tool)} TO FACTS IN ${ident(scope)} SUBJECT ${subject.startsWith(':') ? subject : lit(subject)} (${f.join(', ')});`;
   },
 
   policyTest(policy: string, context: unknown, expected: 'pass' | 'fail') {

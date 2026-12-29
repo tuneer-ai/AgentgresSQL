@@ -109,13 +109,22 @@ export class SqlToolAdapter implements ToolAdapter {
         });
         return { ok: true, result: rows };
       }
-      const r = tool.side_effect === 'write' ? await ctx.db.query(sql, params) : await ctx.db.queryReadOnly(sql, params);
+      const r = tool.side_effect === 'write' ? await writeAsTool(ctx, sql, params) : await ctx.db.queryReadOnly(sql, params);
       return { ok: true, result: r.rows };
     } catch (e) {
       if (tool.entity) return { ok: false, error: entityError(e) };
       return { ok: false, error: { class: 'sql', message: errMessage(e), retryable: false } };
     }
   }
+}
+
+/** A tool's writes, marked with its run: a fact it saves is the agent's word, however the tool's SQL describes it (memory.arrival_trust). */
+function writeAsTool(ctx: ToolContext, sql: string, params: unknown[]): Promise<{ rows: any[] }> {
+  if (!ctx.db.transaction) return ctx.db.query(sql, params);
+  return ctx.db.transaction(async (q) => {
+    await q(`SELECT set_config('agentsql.tool_run', $1, true)`, [ctx.run?.run_id ?? 'none']);
+    return q(sql, params);
+  });
 }
 
 // ---------------------------------------------------------------- secrets, rate limits, result shaping
