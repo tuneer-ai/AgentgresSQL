@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Minus, Plus } from 'lucide-react';
 import { svgSize } from './mermaid';
+import { useEscape } from '../keys';
 
 const MIN_READABLE = 0.75;   // below this, Mermaid's 14–16 px labels get too small to read
 const clamp = (z: number) => Math.min(4, Math.max(0.1, z));
@@ -48,12 +49,7 @@ export function DiagramView({ svg, maxHeight = 560 }: { svg: string; maxHeight?:
   const drag = useRef<{ x: number; y: number; l: number; t: number } | null>(null);
   const scrollable = size.width * z > avail.w || size.height * z > avail.h;
 
-  useEffect(() => {
-    if (!full) return;
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); };
-    addEventListener('keydown', esc);
-    return () => removeEventListener('keydown', esc);
-  }, [full]);
+  useEscape(() => setFull(false), full);
   useEffect(() => { setZoom(null); }, [full]);
 
   return <div className={`viz-diagram ${full ? 'full' : ''}`}>

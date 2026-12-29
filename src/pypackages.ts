@@ -17,10 +17,10 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-export interface LockPackage { name: string; version: string; file_name: string; sha256: string; depends: string[]; imports?: string[];
+interface LockPackage { name: string; version: string; file_name: string; sha256: string; depends: string[]; imports?: string[];
   /** a pure-Python wheel from PyPI (not one of Pyodide's): where it's downloaded from */
   url?: string }
-export interface PyodideLock { version: string; packages: Record<string, LockPackage> }
+interface PyodideLock { version: string; packages: Record<string, LockPackage> }
 
 /** A package name as Python packaging compares them (PEP 503): lower case, runs of -_. as one -. */
 export const normalizePackage = (n: string) => n.trim().toLowerCase().replace(/[-_.]+/g, '-');
@@ -150,7 +150,7 @@ export function missingPackages(names: string[], dir = defaultPackageDir(), { ve
   }).map((p) => p.name)];
 }
 
-export interface FetchOptions {
+interface FetchOptions {
   dir?: string;
   /**
    * Where wheels come from: a base URL (default: the Pyodide CDN for this release), a folder holding
@@ -362,7 +362,7 @@ export async function installRequirements(reqs: string[], dir = defaultPackageDi
   const failed: Record<string, string> = {};
   if (unknown.length) {
     if (process.env.AGENTSQL_PYTHON_FETCH === '0') for (const n of unknown) failed[n] = 'not one of the sandbox\'s packages, and this executor doesn\'t fetch others (AGENTSQL_PYTHON_FETCH=0)';
-    else Object.assign(failed, (await resolveFromPyPI(reqs.filter((r, k) => unknown.includes(names[k])), dir)).failed);
+    else Object.assign(failed, (await resolveFromPyPI(reqs.filter((_, k) => unknown.includes(names[k])), dir)).failed);
   }
   const toFetch = names.filter((n) => !failed[n] && missingPackages([n], dir).length);
   if (toFetch.length) Object.assign(failed, (await fetchOnDemand(toFetch, dir)).failed);

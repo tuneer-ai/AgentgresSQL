@@ -14,8 +14,7 @@ const IDEAS = [
   'Pull requests waiting on me, oldest first, with their checks',
 ];
 
-/** What Pingu is asked: the person's words, the connections to use, and the skill to follow. */
-export function appRequest(text: string, connections: { name: string; title: string }[]): string {
+function appRequest(text: string, connections: { name: string; title: string }[]): string {
   const over = connections.length ? ` Use ${connections.map((c) => `${c.title} (${c.name})`).join(' and ')}.` : '';
   const said = text.trim().replace(/([^.!?])$/, '$1.');
   return `Make me an app: ${said}${over} Load the build-ui skill and make it with define_app.`;

@@ -97,14 +97,36 @@ export interface AgentRow {
   options: any;
 }
 
+/** An argument in a remembered plan: a value seen, or where it came from (the request, or a field of an earlier result). */
+export type PlanArg = { value: unknown } | { from: 'input' } | { tool?: string; path?: string; from?: string };
+
+/** One call in a remembered plan (version 2): a tool, or the answer and the fields it gave. */
+export interface PlanNode {
+  id: string;
+  kind: string;
+  tool?: string;
+  group: number;
+  args?: Record<string, PlanArg>;
+  fields?: Record<string, unknown>;
+}
+
+/** A remembered plan: version 2 lists its calls as nodes, in groups that ran together; older ones list steps. */
+export interface Plan { version?: number; nodes?: PlanNode[]; steps?: { tool: string; args?: string[]; kind?: string }[] }
+
+/** A goal's merged plans: each node holds the calls made there, and edges carry the condition runs saw at a branch. */
+export interface PlanGraph {
+  nodes?: { id: string; calls?: PlanNode[] }[];
+  edges?: { from?: string | null; to: string; when?: string; seen?: number }[];
+}
+
 export interface PlanHint {
   plan_id: string;
   source: 'identical' | 'closest' | 'structural';
-  plan: any;
+  plan: Plan;
   gherkin: string;
   score: number;
   /** The goal's merged graph (all remembered paths with branch conditions), for identical matches with more than one path. */
-  graph?: any;
+  graph?: PlanGraph;
 }
 
 export interface RunContext {

@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import type { ToolDef } from './types.js';
 import { childEnv, fillHeaders, rateLimit, refusedError, runEnforced, secretAllowed, secretValue, type ToolAdapter, type ToolContext, type ToolResult } from './tools.js';
 import { EgressError, toolFetch } from './egress.js';
+import { errorMessage } from './errors.js';
 
 export interface FunctionRequest {
   tool: string;
@@ -145,7 +146,7 @@ export class FunctionToolAdapter implements ToolAdapter {
     } catch (e: any) {
       const eg = e instanceof EgressError ? e : e?.cause instanceof EgressError ? e.cause : undefined;
       if (eg) return { ok: false, error: { class: 'config', message: eg.message, retryable: false } };
-      return { ok: false, error: { class: e?.name === 'TimeoutError' ? 'timeout' : 'network', message: String(e?.message ?? e), retryable: true } };
+      return { ok: false, error: { class: e?.name === 'TimeoutError' ? 'timeout' : 'network', message: errorMessage(e), retryable: true } };
     }
     const text = await res.text();
     let payload: any;

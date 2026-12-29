@@ -2,10 +2,11 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import { Code2, Download, PenTool } from 'lucide-react';
 import { ChartView, DashboardView, download, fileName, useMode } from './Chart';
-import { renderMermaid, topDown } from './mermaid';
+import { drawable, useMermaidSvg } from './mermaid';
 import { DiagramView } from './Diagram';
 import { api } from '../api';
-import { findSrc, mergeSrc, parseVisual, repairMermaid, srcOf, type VisualLang, type Whiteboard } from '@lib/visual-spec';
+import { findSrc, mergeSrc, parseVisual, srcOf, type VisualLang, type Whiteboard } from '@lib/visual-spec';
+import { errorMessage } from '@lib/errors';
 
 const WhiteboardView = lazy(() => import('./Whiteboard').then((m) => ({ default: m.WhiteboardView })));
 
@@ -36,7 +37,7 @@ function SrcBlock({ lang, src, extra, runId, threadId, live, fallback }: { lang:
       if (!f) setState({ error: `there is no file ${src} in this conversation` });
       else if (f.truncated) setState({ error: `${f.path} is too large to draw here` });
       else setState({ code: mergeSrc(f.content, extra) });
-    }).catch((e) => { if (on) setState({ error: String(e?.message ?? e) }); });
+    }).catch((e) => { if (on) setState({ error: errorMessage(e) }); });
     return () => { on = false; };
   }, [runId, src, live, JSON.stringify(extra)]);
   if (live) return <Wait what={lang} />;
@@ -62,17 +63,10 @@ function JsonBlock({ lang, code, threadId, live, fallback }: { lang: Exclude<Vis
 
 function MermaidBlock({ code, threadId, live, fallback }: { code: string; threadId?: string; live?: boolean; fallback: React.ReactNode }) {
   const mode = useMode();
-  const [svg, setSvg] = useState('');
-  const [err, setErr] = useState('');
+  const { svg, err } = useMermaidSvg(code, mode, live);
   const [source, setSource] = useState(false);
   const [board, setBoard] = useState(false);
   const title = /^\s*title:?\s*(.+)$/m.exec(code)?.[1]?.trim() ?? /^\s*---[\s\S]*?title:\s*(.+)$/m.exec(code)?.[1]?.trim();
-  useEffect(() => {
-    if (live) return;
-    let on = true; setErr('');
-    renderMermaid(topDown(repairMermaid(code)), mode).then((s) => { if (on) setSvg(s); }).catch((e: unknown) => { if (on) setErr(String((e as Error)?.message ?? e).split('\n')[0]); });
-    return () => { on = false; };
-  }, [code, mode, live]);
   if (live) return <Wait what="diagram" />;
   if (err) return <Problem what="diagram" error={err} fallback={fallback} />;
   return <div className="viz viz-mermaid">
@@ -85,6 +79,6 @@ function MermaidBlock({ code, threadId, live, fallback }: { code: string; thread
       </div>
     </div>
     {source ? fallback : svg ? <DiagramView svg={svg} maxHeight={null} /> : <div className="viz-svg"><span className="muted small">Drawing the diagram…</span></div>}
-    {board && <Suspense fallback={<Wait what="whiteboard" />}><WhiteboardView board={{ kind: 'mermaid', title, mermaid: topDown(repairMermaid(code)) }} threadId={threadId} /></Suspense>}
+    {board && <Suspense fallback={<Wait what="whiteboard" />}><WhiteboardView board={{ kind: 'mermaid', title, mermaid: drawable(code) }} threadId={threadId} /></Suspense>}
   </div>;
 }

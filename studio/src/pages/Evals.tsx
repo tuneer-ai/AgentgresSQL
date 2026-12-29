@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { FlaskConical, Play, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { nativeSql } from '@lib/native-sql';
-import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, parseJson, short, text, useAction, useInfo, useQuery } from '../ui';
+import { Badge, Btn, CodeEditor, Code, Empty, ErrorBox, Field, Json, Modal, PageHead, Spinner, Status, Tabs, ago, go, href, money, parseJson, text, useAction, useInfo, useQuery } from '../ui';
 
 const SCORER_KINDS: Record<string, { label: string; spec: string }> = {
   exact: { label: 'A field equals the expected value', spec: '{"field": "action"}' },

@@ -5,6 +5,7 @@
  * document gets a text copy beside it in the workspace, and the model reads that.
  */
 import { inflateRawSync } from 'node:zlib';
+import { zipEntries } from './zip.js';
 
 const MAX_CHARS = 1_000_000;
 
@@ -53,7 +54,7 @@ function officeText(bytes: Uint8Array, want: (name: string) => boolean, para: st
   if (slides) parts.sort((a, b) => Number(a.name.match(/(\d+)\.xml$/)![1]) - Number(b.name.match(/(\d+)\.xml$/)![1]));
   const out: string[] = [];
   for (const [i, e] of parts.entries()) {
-    const xml = e.read();
+    const xml = new TextDecoder().decode(e.method === 0 ? e.data : inflateRawSync(e.data));
     const paras = xml.split(new RegExp(`</${para}>`)).map((p) =>
       [...p.matchAll(/<(?:w|a):t(?:\s[^>]*)?>([^<]*)<\/(?:w|a):t>/g)].map((m) => m[1]).join('')
         .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'));
@@ -61,25 +62,4 @@ function officeText(bytes: Uint8Array, want: (name: string) => boolean, para: st
     out.push(...paras.filter((p) => p.trim()));
   }
   return out.join('\n');
-}
-
-function zipEntries(buf: Uint8Array): { name: string; read: () => string }[] {
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  let eocd = buf.length - 22;
-  while (eocd >= 0 && dv.getUint32(eocd, true) !== 0x06054b50) eocd--;
-  if (eocd < 0) throw new Error('not a zip');
-  const out: { name: string; read: () => string }[] = [];
-  let p = dv.getUint32(eocd + 16, true);
-  for (let n = dv.getUint16(eocd + 10, true); n > 0; n--) {
-    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true), nameLen = dv.getUint16(p + 28, true);
-    const extra = dv.getUint16(p + 30, true), comment = dv.getUint16(p + 32, true), local = dv.getUint32(p + 42, true);
-    const name = new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nameLen));
-    out.push({ name, read: () => {
-      const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
-      const raw = buf.subarray(start, start + size);
-      return new TextDecoder().decode(method === 0 ? raw : inflateRawSync(raw));
-    } });
-    p += 46 + nameLen + extra + comment;
-  }
-  return out;
 }

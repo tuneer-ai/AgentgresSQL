@@ -21,10 +21,10 @@ import { FunctionToolAdapter, type LambdaClientLike } from './functions.js';
 import { CodeToolAdapter, deepContains, type ToolResult } from './tools.js';
 import type { ToolDef } from './types.js';
 
-export type Runtime = 'python' | 'javascript';
+type Runtime = 'python' | 'javascript';
 export type Placement = 'sandbox' | 'lambda' | 'http' | 'local';
 
-export interface ToolTest { name?: string; args?: Record<string, unknown>; expect?: unknown; expect_error?: boolean | string }
+interface ToolTest { name?: string; args?: Record<string, unknown>; expect?: unknown; expect_error?: boolean | string }
 
 export interface ToolSpec {
   dir: string;
@@ -132,7 +132,7 @@ export function localCommand(spec: ToolSpec): string {
   return `node --input-type=module -e ${q(JS_WRAPPER)} ${q(path.resolve(spec.dir, spec.entry))}`;
 }
 
-export function toolDef(spec: ToolSpec, where: Placement, target?: Record<string, unknown>): ToolDef {
+function toolDef(spec: ToolSpec, where: Placement, target?: Record<string, unknown>): ToolDef {
   return {
     name: spec.name, version: 0, description: spec.description, side_effect: spec.side_effect, idempotency: spec.idempotency,
     timeout_ms: spec.timeout_ms, retry: { max_attempts: 1 }, params_schema: {},
@@ -142,7 +142,7 @@ export function toolDef(spec: ToolSpec, where: Placement, target?: Record<string
   } as ToolDef;
 }
 
-export interface TestOutcome { name: string; ok: boolean; message?: string; result?: ToolResult }
+interface TestOutcome { name: string; ok: boolean; message?: string; result?: ToolResult }
 
 /** Run tool.yaml tests where the tool will run: in the sandbox, or as a local process. */
 export async function runToolTests(spec: ToolSpec, where: Placement, adapters: { code?: CodeToolAdapter; fn?: FunctionToolAdapter } = {}): Promise<TestOutcome[]> {
@@ -220,7 +220,7 @@ export function packageLambda(spec: ToolSpec, outDir = fs.mkdtempSync(path.join(
   return zip;
 }
 
-export interface LambdaDeployOptions {
+interface LambdaDeployOptions {
   client?: LambdaClientLike;
   region?: string;
   roleArn?: string;

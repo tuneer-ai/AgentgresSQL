@@ -105,7 +105,7 @@ function BudgetDialog({ agent, current, onClose, onSaved }: { agent: string; cur
   </Modal>;
 }
 
-export function RunDialog({ agent, onClose }: { agent: string; onClose: () => void }) {
+function RunDialog({ agent, onClose }: { agent: string; onClose: () => void }) {
   const [input, setInput] = useState('');
   const [sandbox, setSandbox] = useState('live');
   const [budget, setBudget] = useState('');

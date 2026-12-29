@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 
 // Light, dark or follow the system, plus a background colour for each theme. Kept per browser.
-export type ThemeChoice = 'light' | 'dark' | 'system';
-export type Theme = 'light' | 'dark';
+type ThemeChoice = 'light' | 'dark' | 'system';
+type Theme = 'light' | 'dark';
 
 /** Background options per theme: the first is the default. `bg` and `side` are only for the swatches. */
 export const BACKGROUNDS: Record<Theme, { id: string; label: string; bg: string; side: string }[]> = {
@@ -29,11 +29,11 @@ const media = () => window.matchMedia('(prefers-color-scheme: light)');
 const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
 
-export function readChoice(): ThemeChoice {
+function readChoice(): ThemeChoice {
   const v = get(KEY);
   return v === 'light' || v === 'dark' || v === 'system' ? v : 'dark';   // dark by default, like the docs
 }
-export const readBg = (t: Theme) => { const v = get(BG_KEY(t)); return BACKGROUNDS[t].some((b) => b.id === v) ? v! : BACKGROUNDS[t][0].id; };
+const readBg = (t: Theme) => { const v = get(BG_KEY(t)); return BACKGROUNDS[t].some((b) => b.id === v) ? v! : BACKGROUNDS[t][0].id; };
 
 export function applyTheme(choice: ThemeChoice = readChoice()): Theme {
   const theme: Theme = choice === 'system' ? (media().matches ? 'light' : 'dark') : choice;

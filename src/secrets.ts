@@ -48,7 +48,7 @@ export function encryptSecret(value: unknown): string {
   return PREFIX + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
 }
 
-export class SecretKeyError extends Error {}
+class SecretKeyError extends Error {}
 
 export function decryptSecret<T = any>(sealed: string | null | undefined): T | undefined {
   if (!sealed) return undefined;
