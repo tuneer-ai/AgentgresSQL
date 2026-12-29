@@ -16,12 +16,11 @@
  * Nothing here is special to the runtime: the same statements work for any agent. The shipped Studio
  * template (studio/public/templates/super.json) is this setup exported as a bundle.
  */
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { AgentSQL } from '../src/client.js';
 import { importSkill } from '../src/skills.js';
 import type { Script, ScriptSet } from '../src/models.js';
+import { skillsDir } from './skills-dir.js';
 
 export const SUPER_AGENT = 'super_agent';
 export const SUPER_MEMORY = 'super_memory';
@@ -31,13 +30,8 @@ export const SUPER_SKILLS = ['research-report', 'data-analysis', 'write-document
 export const APP_BUILDER = 'app_builder';
 export const APP_BUILDER_SKILLS = ['build-app', 'build-ui'];
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 /** Where web_search sends queries: a SearXNG instance with JSON output on (deploy/searxng). No trailing slash. */
 export const searxngUrl = () => (process.env.SEARXNG_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
-function skillsDir(): string {
-  for (const c of [path.join(here, 'skills'), path.join(here, '..', '..', 'examples', 'skills')]) if (fs.existsSync(c)) return c;
-  throw new Error('examples/skills not found');
-}
 
 /** Tables and functions the workspace tools use. Safe to run again. */
 export const SUPER_SETUP_SQL = String.raw`
