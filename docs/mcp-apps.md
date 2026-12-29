@@ -94,7 +94,7 @@ An app looks like Igloo: Igloo sends its colours and fonts in the MCP Apps stand
 ## Changing an app
 
 Ask in the app's conversation, or use **Point to edit**. Pingu hands the change to `app_builder`, which skips the build steps:
-1. It reads the saved app with `read_app`. Called with no name, `read_app` lists the apps the agent may read and the connected services' views; a name that isn't there gets that list in its error.
+1. It reads the saved app with `read_app`. Called with no name, `read_app` lists the apps the person may view (made for them, or granted) and the connected services' views; a name that isn't there gets that list in its error. An agent that builds apps also starts with that list in its first message: each app with the conversation it was made in, when it last changed and what was asked, this conversation's first. So "change my Jira board" from another conversation finds the app at once. Reading an app always needs the person's `VIEW`: running the agent that made it isn't enough.
 2. It sends `define_app` only the edits, as exact text to find and its replacement. Everything else (title, tools, views, state, writing) stays as saved.
 3. The edits apply to the newest version, a draft included, so changes made one after another build on each other.
 

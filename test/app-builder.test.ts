@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentSQL } from '../src/client.js';
 import { Executor } from '../src/executor.js';
-import { ScriptedModel, type Script } from '../src/models.js';
+import { ScriptedModel, turnMessages, type Script } from '../src/models.js';
 import { startConnect } from '../src/connections.js';
 import { APP_BUILDER, SUPER_AGENT, setupSuper } from '../examples/super.js';
 import { fakeService, type FakeService } from './fake-mcp-service.js';
@@ -29,7 +29,7 @@ const finish = (s: Parameters<Script>[0]) => {
 // Pingu hands the task on; app_builder does what the task (JSON here) says: define_app with these arguments
 const scripts: Record<string, Script> = {
   [SUPER_AGENT]: (s) => (tools(s).length ? finish(s) : { toolCalls: [{ name: APP_BUILDER, args: { task: String(s.input) } }] }),
-  [APP_BUILDER]: (s) => (tools(s).length ? finish(s) : { toolCalls: [{ name: 'define_app', args: JSON.parse(input(s).task) }] }),
+  [APP_BUILDER]: (s) => { const t = JSON.parse(input(s).task); return tools(s).length ? finish(s) : { toolCalls: [t.call ?? { name: 'define_app', args: t }] }; },
   legacy: (s) => (tools(s).length ? finish(s) : { toolCalls: [input(s).call] }),
   other: (s) => (tools(s).length ? finish(s) : { toolCalls: [input(s).call] }),
 };
@@ -105,4 +105,50 @@ describe('app_builder', () => {
     expect(v2.source.files['App.tsx']).toContain('title="New"');
     expect(v2.owner).toBe('agent:legacy');   // still the maker's, so the next change through it works too
   });
+
+  // "Change the tracker board" from another conversation sent app_builder looking for the app for dozens of turns.
+  // It now starts with the person's apps, where each was made and what was asked, and can search their conversations.
+  it('starts with the person\'s apps and where they came from, so "the tracker board" from another conversation is found at once', async () => {
+    const tA = await c.startThread(SUPER_AGENT);
+    await c.sql(`UPDATE agentsql.threads SET title = 'Tracker setup' WHERE thread_id = $1`, [tA]);
+    await c.actAs('alice');
+    try { await c.sendMessage(tA, JSON.stringify(app('Board'))); await ex.runUntilIdle(); } finally { await c.actAs(null); }
+
+    let first = ''; let tools: string[] = [];
+    const inner = new ScriptedModel({
+      [SUPER_AGENT]: scripts[SUPER_AGENT],
+      [APP_BUILDER]: (sc) => {
+        if (!first) { first = (turnMessages((sc as any).ctx ?? {})[0]?.content ?? '') as any; }
+        return { final: { answer: 'found it' } };
+      },
+    });
+    const seen = { call: (ctx: any) => {
+      if (ctx.agent.name === APP_BUILDER && !first) { first = (turnMessages(ctx)[0].content as any[]).map((x: any) => x.text ?? '').join(''); tools = ctx.tools.map((t: any) => t.name); }
+      return inner.call(ctx);
+    }, complete: (...a: any[]) => (inner as any).complete(...a) };
+    const ex2 = new Executor({ db: c.db, id: 'ex-app-builder-2', model: seen as any });
+    const tB = await c.startThread(SUPER_AGENT);
+    await c.actAs('alice');
+    try { await c.sendMessage(tB, 'Change the title of my tracker board to Team'); await ex2.runUntilIdle(); } finally { await c.actAs(null); await ex2.stop(); }
+
+    expect(first).toMatch(/Apps made for the person, this conversation's first, then newest first/);
+    expect(first).toMatch(/- issue_board: Issue board, Open issues \(made in the conversation "Tracker setup"; last changed \d{4}-\d{2}-\d{2}; asked: "\{/);
+    expect(first).toMatch(/Change the title of my tracker board to Team/);
+    expect(tools).toEqual(expect.arrayContaining(['search_chats', 'read_chat', 'read_app']));
+  }, 120000);
+
+  it('attack: another person\'s apps are not listed for someone who may not view them', async () => {
+    await c.sql(`SELECT agentsql.create_principal('mallory', 'user', NULL)`).catch(() => {});
+    await c.sql(`SELECT agentsql.set_security_mode('enforced')`);
+    try {
+      await c.sql(`SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', $1, 'mallory')`, [APP_BUILDER]);
+      const r = await runAs('mallory', APP_BUILDER, { task: JSON.stringify({ call: { name: 'read_app', args: {} } }) });
+      const list = (await c.sql(`SELECT args FROM agentsql.steps WHERE run_id = $1 AND kind = 'note' AND args->>'source' = 'apps'`, [r.id])).rows;
+      expect(list).toEqual([]);
+      // app_builder made alice's app, but running it doesn't let mallory read it
+      const read = await runAs('mallory', APP_BUILDER, { task: JSON.stringify({ call: { name: 'read_app', args: { name: 'issue_board' } } }) });
+      expect(read.out).toMatchObject({ status: "failed", result: null });
+      expect(read.out.message).toMatch(/AS450: permission denied: mallory needs VIEW on app issue_board/);
+    } finally { await c.sql(`SELECT agentsql.set_security_mode('open')`); }
+  }, 60000);
 });
