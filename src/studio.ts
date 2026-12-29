@@ -169,7 +169,7 @@ export const QUERIES: Record<string, Handler> = {
     ORDER BY p.priority, p.name`, [req(a, 'name')]),
 
   policies: (_a, c) => rows(c, `SELECT p.name, p.version, p.target_kind, p.target_name, p.phase, p.phase_tool, p.check_sql, p.on_fail, p.approver_role,
-      p.approval_ttl::text AS approval_ttl, p.message, p.priority, p.inherit, p.enabled, p.created_at,
+      p.approval_ttl::text AS approval_ttl, p.message, p.priority, p.inherit, p.enabled, p.created_at, p.rule_scope,
       (SELECT count(*)::int FROM agentsql.policy_tests t WHERE t.tenant_id = p.tenant_id AND t.policy_name = p.name) AS tests,
       (SELECT count(*)::int FROM agentsql.steps s WHERE s.tenant_id = p.tenant_id AND s.policy_result @> jsonb_build_array(jsonb_build_object('policy', p.name))
          AND s.created_at > now() - interval '7 days') AS decisions_7d
@@ -320,7 +320,7 @@ export const QUERIES: Record<string, Handler> = {
         JOIN memory.nodes n ON n.node_id = l.node_id ORDER BY l.ordinality`, [id]);
     // why it was done: the decisions behind a step, file, fact, run or decision, and what informed each
     const why = ['step', 'file', 'fact', 'run', 'decision'].includes(node.kind)
-      ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail FROM memory.why($1, 20)`, [id]) : [];
+      ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail, proof FROM memory.why($1, 20)`, [id]) : [];
     return { node: { ...node, label: (await rows(c, `SELECT memory.node_label(n) AS l FROM memory.nodes n WHERE n.node_id = $1`, [id]))[0]?.l ?? node.name },
              center: { ...center, name: center.label ?? center.name }, view, neighbors, lineage, why,
              viewer: (await rows(c, `SELECT agentsql.principal() AS p`))[0].p };
@@ -369,6 +369,24 @@ export const QUERIES: Record<string, Handler> = {
       JOIN agentsql.runs r USING (run_id) WHERE r.thread_id = $1 AND s.tool_name = 'ask_user' AND s.status = 'running' ORDER BY s.created_at DESC LIMIT 1`, [a.id]))[0] ?? null,
   }),
 
+  // the Rules page: what a memory scope reasons with, and what needs a look
+  reasoning: async (a, c) => {
+    const s = [req(a, 'scope')];
+    const problems = await rows(c, 'SELECT * FROM memory.show_problems($1)', s);   // first: it works out what follows, which the rest shows
+    const [predicates, rules, mappings, state] = await Promise.all([
+      rows(c, `SELECT s.*, p.object_type IS NOT NULL AS binary FROM memory.show_predicates($1) s JOIN memory.predicates p ON p.tenant_id = agentsql.tenant() AND p.scope = $1 AND p.name = s.name ORDER BY s.name`, s),
+      rows(c, 'SELECT * FROM memory.show_rules($1)', s), rows(c, 'SELECT * FROM memory.show_mappings($1)', s),
+      rows(c, `SELECT status, ms::float8 AS ms, rows, derived_at FROM memory.rules_state WHERE ${T} AND scope = $1`, s)]);
+    return { predicates, rules, mappings, problems, state: state[0] };
+  },
+  proof: async (a, c) => {
+    const proof = (await rows(c, 'SELECT s.*, p.tree FROM memory.show_proof($1) s JOIN memory.proofs p ON p.proof_id = $1', [req(a, 'id')]))[0];
+    if (!proof) throw new HttpError(404, 'no such proof');
+    return proof;
+  },
+  // the claims an accepted answer made, as they were checked before it went out
+  run_claims: async (a, c) => (await rows(c, `SELECT s.args->'claims' AS claims FROM agentsql.steps s JOIN agentsql.runs r USING (run_id)
+    WHERE r.${T} AND s.run_id = $1 AND s.kind = 'check' AND s.args ? 'claims' AND s.args->>'verdict' = 'approve' ORDER BY s.seq DESC LIMIT 1`, [req(a, 'run_id')]))[0]?.claims ?? [],
   memory_scopes: (_a, c) => rows(c, `SELECT x.name, x.options,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name) AS plans,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status = 'active') AS active,
@@ -565,6 +583,22 @@ export const ACTIONS: Record<string, Handler> = {
   add_policy_test: async (a, c) => { await c.client.createPolicyTest(req(a, 'policy'), a.context ?? {}, req(a, 'expected')); return { ok: true }; },
   delete_policy_test: async (a, c) => { await c.client.sql(`DELETE FROM agentsql.policy_tests WHERE ${T} AND test_id = $1`, [req(a, 'test_id')]); return { ok: true }; },
   test_policies: async (a, c) => c.client.testPolicies(a.policy || undefined),
+
+  create_predicate: async (a, c) => { await c.client.createPredicate(req(a, 'scope'), req(a, 'name'), req(a, 'def')); return { ok: true }; },
+  drop_predicate: async (a, c) => { await c.client.sql('SELECT memory.drop_predicate($1, $2)', [req(a, 'scope'), req(a, 'name')]); return { ok: true }; },
+  create_rule: async (a, c) => ({ version: await c.client.createRule(req(a, 'scope'), req(a, 'name'), req(a, 'rule')) }),
+  drop_rule: async (a, c) => { await c.client.sql('SELECT memory.drop_rule($1, $2)', [req(a, 'scope'), req(a, 'name')]); return { ok: true }; },
+  add_rule_test: async (a, c) => { await c.client.addRuleTest(req(a, 'scope'), req(a, 'rule'), a.given ?? '', req(a, 'expect')); return { ok: true }; },
+  drop_rule_test: async (a, c) => { await c.client.sql('SELECT memory.drop_rule_test($1, $2, $3, $4)', [req(a, 'scope'), req(a, 'rule'), a.given ?? '', req(a, 'expected')]); return { ok: true }; },
+  test_rules: (a, c) => rows(c, 'SELECT * FROM memory.test_rules($1)', [req(a, 'scope')]),
+  decide_rule: async (a, c) => ({ status: (await rows(c, 'SELECT memory.decide_rule($1, $2, $3) AS s', [req(a, 'scope'), req(a, 'name'), a.approve === true]))[0].s }),
+  map_tool: async (a, c) => { await c.client.mapTool(req(a, 'scope'), req(a, 'tool'), req(a, 'subject'), req(a, 'fields')); return { ok: true }; },
+  unmap_tool: async (a, c) => { await c.client.sql('SELECT memory.unmap_tool($1, $2)', [req(a, 'scope'), req(a, 'tool')]); return { ok: true }; },
+  prove: async (a, c) => {
+    const found = await c.client.prove(req(a, 'scope'), req(a, 'predicate'), req(a, 'subject'), a.object || undefined);
+    const trees = await rows(c, `SELECT proof_id, tree FROM memory.proofs WHERE ${T} AND proof_id = ANY ($1::uuid[])`, [found.map((p) => p.proof_id).filter(Boolean)]);
+    return found.map((p) => ({ ...p, tree: trees.find((t: any) => t.proof_id === p.proof_id)?.tree }));
+  },
 
   import_skill: async (a, c) => {
     const { frontmatter, body } = parseSkillMd(req(a, 'skill_md'));

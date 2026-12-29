@@ -240,7 +240,7 @@
           "description": "Keep it for one of the person's groups instead (their team; the groups are listed in the task's first message)"
         }
       ],
-      "body": "SELECT memory.upsert_fact('super_memory', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id'),\n             CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL\n                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END) AS fact_id",
+      "body": "SELECT memory.upsert_fact('super_memory', :subject, :predicate, to_jsonb(:value::text), 0.9, 'agent', :run_id, :step_id, workspace.need_run(:tenant_id, 'tenant_id'),\n             CASE WHEN lower(coalesce(:shared::text, 'false')) IN ('true', 'yes', '1') THEN NULL\n                  ELSE coalesce(nullif(btrim(coalesce(:group::text, '')), ''), workspace.need_run(:invoker, 'invoker')) END) AS fact_id,\n             memory.kept_instead('super_memory', :subject, :predicate, :run_id, :tenant_id) AS not_saved",
       "side_effect": "write",
       "idempotency": "natural",
       "timeout_ms": 60000,
@@ -631,8 +631,10 @@
       "map_agent": false,
       "max_steps": 60,
       "budget_usd": 2,
+      "check_claims": true,
       "memory_scope": "super_memory",
       "context_graph": true,
+      "propose_rules": true,
       "about_user_sql": "SELECT line FROM workspace.profile_lines(:tenant_id, 'super_memory', :invoker)",
       "attachments_sql": "SELECT path, text FROM workspace.attached_text(:tenant_id, :workspace_id::uuid, :input)",
       "graph_extraction": true,
@@ -1047,6 +1049,6 @@
       "options": {}
     }
   ],
-  "fingerprint": "3b63d2883841700e3d014c66f44fce8f967998fee0a4537fed088676cf25466b",
-  "released": "2026-12-17"
+  "fingerprint": "761aed6b08d24ff37172ccf96e2731cc2394fed93c089f78e0e8be9bcef44647",
+  "released": "2026-12-24"
 }

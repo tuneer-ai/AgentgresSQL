@@ -32,6 +32,15 @@ function split(sql: string): string[] {
 }
 
 const FAMILIES: [string, RegExp][] = [
+  ['CREATE PREDICATE', /^CREATE (OR REPLACE )?PREDICATE\b/i],
+  ['CREATE INFERENCE RULE', /^CREATE (OR REPLACE )?INFERENCE RULE\b/i],
+  ['ADD / DROP TEST … INFERENCE RULE', /^(ADD TEST TO|DROP TEST FROM) INFERENCE RULE\b/i],
+  ['TEST INFERENCE RULE / RULES', /^TEST INFERENCE RULES?\b/i],
+  ['APPROVE / DENY INFERENCE RULE', /^(APPROVE|DENY) INFERENCE RULE\b/i],
+  ['DROP PREDICATE / INFERENCE RULE', /^DROP (PREDICATE|INFERENCE RULE)\b/i],
+  ['MAP / UNMAP TOOL', /^(MAP|UNMAP) TOOL\b/i],
+  ['PROVE', /^PROVE\b/i],
+  ['CONFIRM / FORGET FACT', /^(CONFIRM|FORGET) FACT\b/i],
   ['CREATE MODEL', /^CREATE (OR REPLACE )?MODEL\b/i], ['CREATE TOOL', /^CREATE (OR REPLACE )?TOOL\b/i],
   ['CREATE AGENT', /^CREATE (OR REPLACE )?AGENT\b/i], ['CREATE SKILL', /^CREATE (OR REPLACE )?SKILL\b/i],
   ['CREATE MEMORY SCOPE', /^CREATE (OR REPLACE )?MEMORY SCOPE\b/i], ['CREATE POLICY', /^CREATE (OR REPLACE )?POLICY\b/i],
@@ -94,6 +103,15 @@ const md = [`# Every native statement, and the SQL it becomes`, '',
     'PIN / UNPIN / ACCEPT SURFACE': 'Pin a surface version, unpin it, accept a draft',
     'CREATE CONNECTION': 'Connect an outside service (MCP server) from the catalog or by URL: sign-in or a token from env',
     'ALTER CONNECTION … SHARE WITH': 'Choose which agents may use a connection (Pingu always can)',
+    'CREATE PREDICATE': 'Declare what rules can use: types, allowed values, how long it stays fresh',
+    'CREATE INFERENCE RULE': 'Say what follows from the facts',
+    'ADD / DROP TEST … INFERENCE RULE': 'A test case for a rule: the facts given, and what must follow',
+    'TEST INFERENCE RULE / RULES': 'Run rule tests',
+    'APPROVE / DENY INFERENCE RULE': 'Decide a rule that an agent suggested',
+    'DROP PREDICATE / INFERENCE RULE': 'Remove a predicate or a rule',
+    'MAP / UNMAP TOOL': 'Save what a tool returns as verified facts, or stop',
+    'PROVE': 'Ask whether something follows, with its proof or what is missing',
+    'CONFIRM / FORGET FACT': 'Vouch for a fact, or remove it',
     'REFRESH / DROP CONNECTION': 'List a connection\u2019s tools again, or disconnect it' } as Record<string, string>)[f]} |`), ''];
 for (const s of sections) {
   md.push(`## ${s.title}`, '');

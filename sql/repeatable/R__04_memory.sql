@@ -461,17 +461,29 @@ BEGIN
 END $$;
 
 DROP FUNCTION IF EXISTS memory.upsert_fact(text, text, text, jsonb, numeric, text, uuid, uuid, text);   -- before owners
+DROP FUNCTION IF EXISTS memory.upsert_fact(text, text, text, jsonb, numeric, text, uuid, uuid, text, text);   -- before trust
 -- p_owner: whose fact it is (theirs alone), or NULL for a fact shared by everyone who uses the scope's agents.
+-- p_trust_cap: at most this trusted (sharing a fact doesn't confirm it). How far it is trusted is decided by how it
+-- arrives (memory.arrival_trust): source is only a label. A declared predicate has its own rules (memory.put_fact).
 CREATE OR REPLACE FUNCTION memory.upsert_fact(p_scope text, subject text, predicate text, object jsonb, confidence numeric DEFAULT 1,
                                               source text DEFAULT 'manual', p_run uuid DEFAULT NULL, p_step uuid DEFAULT NULL,
-                                              p_tenant text DEFAULT NULL, p_owner text DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE tn text := coalesce(p_tenant, agentsql.tenant()); cur memory.facts; fid uuid;
+                                              p_tenant text DEFAULT NULL, p_owner text DEFAULT NULL, p_trust_cap int DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE tn text := coalesce(p_tenant, agentsql.tenant()); cur memory.facts; fid uuid; v_trust int; form jsonb; prev text;
 BEGIN
   IF p_tenant IS NOT NULL AND p_tenant IS DISTINCT FROM agentsql.tenant() THEN PERFORM agentsql.require_unasserted('p_tenant'); END IF;
   PERFORM memory.require_scope(p_scope, 'WRITE', p_run);
   PERFORM memory.require_owner(p_owner, p_run);
   IF agentsql.contains_pii(object::text) OR agentsql.contains_secret(object::text) OR agentsql.contains_pii(subject) THEN
     PERFORM agentsql.raise('MEM201', 'facts must not contain personal data or secrets');
+  END IF;
+  v_trust := least(memory.arrival_trust(tn, p_scope, p_run), p_trust_cap);
+  form := memory.rule_form(tn, p_scope, upsert_fact.subject, upsert_fact.predicate, upsert_fact.object);
+  IF form IS NOT NULL THEN
+    prev := coalesce(current_setting('agentsql.internal', true), '');
+    PERFORM set_config('agentsql.internal', '1', true);
+    fid := memory.put_fact(tn, p_scope, form, v_trust, upsert_fact.confidence, upsert_fact.source, p_run, p_step, p_owner);
+    PERFORM set_config('agentsql.internal', prev, true);
+    RETURN fid;
   END IF;
   -- the same subject and predicate however they're written ("Billing Service" and "billing  service")
   SELECT * INTO cur FROM memory.facts f WHERE f.tenant_id = tn AND f.scope = p_scope AND coalesce(f.owner, '') = coalesce(p_owner, '')
@@ -486,20 +498,20 @@ BEGIN
   -- tool reported or someone set: it's skipped
   IF FOUND AND upsert_fact.source = 'model' AND cur.source <> 'model' THEN RETURN cur.fact_id; END IF;
   IF FOUND THEN UPDATE memory.facts SET valid_to = now() WHERE fact_id = cur.fact_id; END IF;   -- newer value supersedes
-  INSERT INTO memory.facts (tenant_id, scope, subject, predicate, object, confidence, source, source_run_id, source_step_id, owner)
-  VALUES (tn, p_scope, upsert_fact.subject, upsert_fact.predicate, upsert_fact.object, upsert_fact.confidence, upsert_fact.source, p_run, p_step, p_owner)
+  INSERT INTO memory.facts (tenant_id, scope, subject, predicate, object, confidence, source, source_run_id, source_step_id, owner, trust)
+  VALUES (tn, p_scope, upsert_fact.subject, upsert_fact.predicate, upsert_fact.object, upsert_fact.confidence, upsert_fact.source, p_run, p_step, p_owner, v_trust)
   RETURNING fact_id INTO fid;
   RETURN fid;
 END $$;
 
 DROP FUNCTION IF EXISTS memory.query_facts(text, text, text, timestamptz);
 CREATE OR REPLACE FUNCTION memory.query_facts(p_scope text, p_subject text, p_predicate text DEFAULT NULL, as_of timestamptz DEFAULT NULL)
-RETURNS TABLE (subject text, predicate text, object jsonb, confidence numeric, source text, valid_from timestamptz, valid_to timestamptz, source_run_id uuid)
+RETURNS TABLE (subject text, predicate text, object jsonb, confidence numeric, source text, valid_from timestamptz, valid_to timestamptz, source_run_id uuid, fact_id uuid, trust text)
 LANGUAGE plpgsql STABLE AS $$
 BEGIN
   PERFORM memory.require_scope(p_scope, 'READ');
   RETURN QUERY
-  SELECT f.subject, f.predicate, f.object, f.confidence, f.source, f.valid_from, f.valid_to, f.source_run_id
+  SELECT f.subject, f.predicate, f.object, f.confidence, f.source, f.valid_from, f.valid_to, f.source_run_id, f.fact_id, memory.trust_name(f.trust)
   FROM memory.facts f
   WHERE f.tenant_id = agentsql.tenant() AND f.scope = p_scope AND memory.entity_key(f.subject) = memory.entity_key(p_subject)
     AND memory.sees(f.owner, agentsql.principal())
@@ -631,6 +643,7 @@ BEGIN
   IF (agentsql.require_run_operator(p_run, 'forget', true)).run_id IS NULL AND EXISTS (SELECT 1 FROM agentsql.runs WHERE run_id = p_run) THEN
     RETURN jsonb_build_object('facts', 0, 'plans_deleted', 0);   -- another tenant's run
   END IF;
+  PERFORM memory.forget_in_proofs((SELECT r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run), p_run);
   DELETE FROM memory.facts WHERE source_run_id = p_run;
   GET DIAGNOSTICS nf = ROW_COUNT;
   DELETE FROM memory.extraction_jobs WHERE run_id = p_run;
@@ -951,7 +964,7 @@ BEGIN
   PERFORM memory.require_owner(f.owner, p_run);
   IF p_to IS NOT NULL THEN PERFORM memory.require_owner(p_to, p_run); END IF;   -- a group they're in
   -- as the caller (their run, if any), then with the original's provenance: only an executor may name a run
-  fid := memory.upsert_fact(f.scope, f.subject, f.predicate, f.object, f.confidence, f.source, p_run, NULL, f.tenant_id, p_to);
+  fid := memory.upsert_fact(f.scope, f.subject, f.predicate, f.object, f.confidence, f.source, p_run, NULL, f.tenant_id, p_to, f.trust);
   UPDATE memory.facts SET source_run_id = f.source_run_id, source_step_id = f.source_step_id WHERE fact_id = fid AND fid <> f.fact_id;
   UPDATE memory.facts SET valid_to = now() WHERE fact_id = f.fact_id AND fid <> f.fact_id;
   RETURN fid;

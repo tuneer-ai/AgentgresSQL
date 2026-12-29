@@ -477,7 +477,7 @@ fn facts_and_the_context_graph() {
     );
     assert_eq!(
         tr("SHOW FACTS ABOUT 'Billing Service' IN super_memory"),
-        "SELECT subject, predicate, object, confidence, source, valid_from, valid_to FROM memory.query_facts('super_memory', 'Billing Service', NULL, NULL)"
+        "SELECT subject, predicate, object, confidence, source, valid_from, valid_to, trust, fact_id FROM memory.query_facts('super_memory', 'Billing Service', NULL, NULL)"
     );
     assert_eq!(
         tr("SHOW CONTEXT FOR 'who should I ask about a billing outage?'"),
@@ -493,7 +493,7 @@ fn facts_and_the_context_graph() {
     );
     assert_eq!(
         tr("SHOW WHY STEP 's1'"),
-        "SELECT decision, decided_by, informed_by, detail, made_at FROM memory.why(memory.graph_node('step', 's1'))"
+        "SELECT decision, decided_by, informed_by, detail, proof, made_at FROM memory.why(memory.graph_node('step', 's1'))"
     );
     assert!(translate("SHOW NEIGHBORS OF 'x'").unwrap_err().contains("ENTITY, STEP"));
 }
@@ -592,4 +592,62 @@ fn conversations_and_allowlists() {
     // Postgres statements that start the same way are left alone
     unchanged("START TRANSACTION");
     unchanged("SHOW plan_cache_mode");
+}
+
+#[test]
+fn predicates_rules_and_proofs() {
+    assert_eq!(
+        tr("CREATE PREDICATE status (subject service, object text CHECK IN ('up', 'down')) IN ops FRESH FOR '5 minutes' ALSO CALLED (state, 'health status')"),
+        r#"SELECT memory.create_predicate('ops', 'status', '{"also_called":["state","health status"],"check":["up","down"],"fresh_for":"5 minutes","object":"text","subject":"service"}'::jsonb) AS predicate"#
+    );
+    assert_eq!(
+        tr("CREATE PREDICATE at_risk (subject service) IN ops CLOSED WHEN health_checked DESCRIPTION 'Something it needs is down'"),
+        r#"SELECT memory.create_predicate('ops', 'at_risk', '{"closed_when":"health_checked","description":"Something it needs is down","subject":"service"}'::jsonb) AS predicate"#
+    );
+    assert_eq!(tr("CREATE PREDICATE owned_by INVERSE OF owns IN ops"), r#"SELECT memory.create_predicate('ops', 'owned_by', '{"inverse_of":"owns"}'::jsonb) AS predicate"#);
+    assert_eq!(
+        tr("CREATE OR REPLACE INFERENCE RULE risk IN ops AS $$ at_risk(X) :- needs(X, Y), status(Y, 'down') $$"),
+        "SELECT memory.create_rule('ops', 'risk', ' at_risk(X) :- needs(X, Y), status(Y, ''down'') ') AS version"
+    );
+    assert_eq!(tr("DROP INFERENCE RULE risk IN ops"), "SELECT memory.drop_rule('ops', 'risk')");
+    assert_eq!(tr("DROP PREDICATE at_risk IN ops"), "SELECT memory.drop_predicate('ops', 'at_risk')");
+    assert_eq!(
+        tr("ADD TEST TO INFERENCE RULE risk IN ops GIVEN (needs('a', 'b'), status('b', 'down')) EXPECT (at_risk('a'), not at_risk('b'))"),
+        "SELECT memory.add_rule_test('ops', 'risk', 'needs(''a'', ''b''), status(''b'', ''down'')', 'at_risk(''a''), not at_risk(''b'')') AS test_id"
+    );
+    assert_eq!(
+        tr("DROP TEST FROM INFERENCE RULE risk IN ops GIVEN (status('b', 'down')) EXPECT (at_risk('a'))"),
+        "SELECT memory.drop_rule_test('ops', 'risk', 'status(''b'', ''down'')', 'at_risk(''a'')')"
+    );
+    assert_eq!(tr("TEST INFERENCE RULE risk IN ops"), "SELECT * FROM memory.test_rules('ops', 'risk')");
+    assert_eq!(tr("TEST INFERENCE RULES IN ops"), "SELECT * FROM memory.test_rules('ops')");
+    assert_eq!(tr("APPROVE INFERENCE RULE risk IN ops"), "SELECT memory.decide_rule('ops', 'risk', true, NULL) AS status");
+    assert_eq!(tr("DENY INFERENCE RULE risk IN ops BECAUSE 'too broad'"), "SELECT memory.decide_rule('ops', 'risk', false, 'too broad') AS status");
+    assert_eq!(
+        tr("MAP TOOL get_service TO FACTS IN ops SUBJECT :name (service = true, tier = 2, depends_on = EACH '$.dependencies[*].name', status = '$.status')"),
+        r#"SELECT memory.map_tool('ops', 'get_service', ':name', '[{"predicate":"service","value":true},{"predicate":"tier","value":2},{"each":true,"path":"$.dependencies[*].name","predicate":"depends_on"},{"path":"$.status","predicate":"status"}]'::jsonb)"#
+    );
+    assert!(tr("MAP TOOL t TO FACTS IN ops SUBJECT '$.id' (service = true)").contains("'t', '$.id',"));
+    assert_eq!(tr("UNMAP TOOL get_service FROM FACTS IN ops"), "SELECT memory.unmap_tool('ops', 'get_service')");
+    assert_eq!(tr("CONFIRM FACT 'f1'"), "SELECT memory.confirm_fact('f1'::uuid) AS fact_id");
+    assert_eq!(tr("FORGET FACT 'f1'"), "SELECT memory.retract_fact('f1'::uuid) AS fact_id");
+    assert_eq!(tr("PROVE at_risk('checkout') IN ops"), "SELECT * FROM memory.prove('ops', 'at_risk', 'checkout', NULL)");
+    assert_eq!(tr("PROVE needs('checkout', X) IN ops"), "SELECT * FROM memory.prove('ops', 'needs', 'checkout', NULL)");
+    assert_eq!(tr("PROVE status('ledger', 'down') IN ops TRUST stated"), "SELECT * FROM memory.prove('ops', 'status', 'ledger', 'down', 'stated')");
+    assert_eq!(tr("PROVE replicas('ledger', 3) IN ops"), "SELECT * FROM memory.prove('ops', 'replicas', 'ledger', '3')");
+    assert_eq!(tr("SHOW PROOF 'p1'"), "SELECT * FROM memory.show_proof('p1'::uuid)");
+    assert_eq!(tr("SHOW PREDICATES IN ops"), "SELECT * FROM memory.show_predicates('ops')");
+    assert_eq!(tr("SHOW INFERENCE RULES IN ops"), "SELECT * FROM memory.show_rules('ops')");
+    assert_eq!(tr("SHOW FACT MAPPINGS IN ops"), "SELECT * FROM memory.show_mappings('ops')");
+    assert_eq!(tr("SHOW RULE PROBLEMS IN ops"), "SELECT * FROM memory.show_problems('ops')");
+    assert_eq!(tr("ALIAS ENTITY 'Ledger' AS 'Ledger DB' IN ops"), "SELECT memory.alias_entity('Ledger', 'Ledger DB', 'ops') AS result");
+    assert!(tr("CREATE POLICY safe ON TOOL deploy BEFORE CALL USING RULES IN ops CHECK (proven('deployable', :service))")
+        .contains(r#""rule_scope":"ops""#));
+    // Postgres's own rules are left alone
+    unchanged("CREATE RULE r AS ON INSERT TO t DO NOTHING");
+    unchanged("DROP RULE r ON t");
+    let e = translate("CREATE PREDICATE p (service) IN ops").unwrap_err();
+    assert!(e.contains("expected SUBJECT near"), "{e}");
+    let e = translate("PROVE at_risk('checkout')").unwrap_err();
+    assert!(e.contains("expected IN near end of statement"), "{e}");
 }

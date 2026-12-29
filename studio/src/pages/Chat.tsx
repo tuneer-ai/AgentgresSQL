@@ -1,6 +1,8 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
+import { WithClaims } from '../proof';
+import { withoutClaimMarks } from '../rich';
 import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 import { RunActivity, RunSurfaces } from './Activity';
@@ -371,10 +373,11 @@ function Message({ m, last, onRetry, onOpen, open, onNext }: { m: any; last?: bo
   if (m.role === 'system' && m.meta?.kind === 'summary') return <div className="msg system"><details className="text">
     <summary>Earlier conversation summarized, for the agent (messages it no longer sees word for word)</summary><Markdown text={m.content} /></details></div>;
   if (m.role === 'system') return <div className="msg system"><div className="text">{m.content}</div></div>;
+  const answer = <Markdown className="text answer" text={m.content ?? ''} />;
   return <div className="msg agent">
     {m.meta?.kind === 'question' && <div className="who"><Badge kind="info"><HelpCircle size={11} />question</Badge></div>}
-    <VisualContext.Provider value={{ ...visual, runId: m.run_id }}><Markdown className="text answer" text={m.content ?? ''} /></VisualContext.Provider>
-    {m.meta?.output && Object.keys(m.meta.output).some((k) => k !== 'answer' && k !== 'next_steps') && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
+    <VisualContext.Provider value={{ ...visual, runId: m.run_id }}>{m.run_id && m.meta?.output?.claims?.length ? <WithClaims runId={m.run_id}>{answer}</WithClaims> : answer}</VisualContext.Provider>
+    {m.meta?.output && Object.keys(m.meta.output).some((k) => !['answer', 'next_steps', 'claims'].includes(k)) && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
     {m.run_id && <RunFiles runId={m.run_id} answer={m.content ?? ''} onOpen={onOpen} open={open} />}
     {last && onNext && <NextSteps steps={m.meta?.output?.next_steps} onPick={onNext} />}
     {m.run_id && <MsgActions m={m} last={last} onRetry={onRetry} />}
@@ -395,7 +398,7 @@ function MsgActions({ m, last, onRetry }: { m: any; last?: boolean; onRetry: () 
   const { busy, run } = useAction();
   const rate = (success: boolean) => run(async () => { await api.a('record_outcome', { run_id: m.run_id, success, score: success ? 1 : 0 }); setVote(success); }, success ? 'Marked as a good answer' : 'Marked as a bad answer');
   return <div className={`msg-actions ${last ? 'last' : ''}`}>
-    <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(m.content ?? ''); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
+    <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(withoutClaimMarks(m.content ?? '', m.meta?.output?.claims)); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
     <button className={`icon-btn ${vote === true ? 'on' : ''}`} disabled={busy} title="Good answer (scores the learned plans this run used)" onClick={() => void rate(true)}><ThumbsUp size={16} /></button>
     <button className={`icon-btn ${vote === false ? 'on' : ''}`} disabled={busy} title="Bad answer" onClick={() => void rate(false)}><ThumbsDown size={16} /></button>
     <button className="icon-btn" title="Ask again" onClick={onRetry}><RotateCcw size={16} /></button>

@@ -146,17 +146,45 @@ describe('studio API', () => {
       graph_node: { kind: 'run', ref: run.run_id, depth: '2' }, graph_search: { q: 'refund' }, template: { file: 'refund.json' }, web_search_status: { agent: 'refund_agent' }, eval_cases: { dataset: 'refund_golden' }, eval_runs: { eval: 'refund_accuracy' }, eval_results: { id: evalRun ?? '00000000-0000-0000-0000-000000000000' },
       surface: { name: 'no_such_surface' }, surface_versions: { name: 'no_such_surface' }, connection: { name: 'no_such_connection' },
       app: { name: 'no_such_app' }, run_app_views: { id: run.run_id }, tool_view: { tool: 'no_such_tool' }, app_activity: { name: 'no_such_app' },
+      reasoning: { scope: 'refund_memory' }, proof: { id: '00000000-0000-0000-0000-000000000000' }, run_claims: { run_id: run.run_id },
     };
     const failed: string[] = [];
     for (const name of Object.keys(QUERIES)) {
       const r = await call('GET', `/api/q/${name}?${new URLSearchParams(args[name] ?? {})}`);
-      if (r.status !== 200 && !((name === 'template' || name === 'thread' || name === 'surface' || name === 'connection' || name === 'app' || name === 'app_activity') && r.status === 404)) failed.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+      if (r.status !== 200 && !((name === 'template' || name === 'thread' || name === 'surface' || name === 'connection' || name === 'app' || name === 'app_activity' || name === 'proof') && r.status === 404)) failed.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
     }
     expect(failed).toEqual([]);
     expect((await q('memory_plan', { id: plan.plan_id })).provenance.length).toBeGreaterThan(0);
     expect((await q('memory_match', { goal: 'Order A-1050 arrived broken', scope: 'refund_memory' })).length).toBeGreaterThan(0);
     const overview = await q('overview');
     expect(overview.counts.agents).toBeGreaterThan(0);
+  }, 60000);
+
+  it('the Rules page: declares, tries, asks and removes', async () => {
+    const scope = 'studio_rules';
+    await a('create_scope', { name: scope, options: {} });
+    for (const [name, def] of [['service', { subject: 'service' }], ['depends_on', { subject: 'service', object: 'service', many: true }], ['shaky', { subject: 'service' }]] as const) await a('create_predicate', { scope, name, def });
+    await a('create_rule', { scope, name: 'leans', rule: 'shaky(X) :- depends_on(X, Y)' });
+    await a('add_rule_test', { scope, rule: 'leans', given: "depends_on('a', 'b')", expect: "shaky('a')" });
+    expect((await call('POST', '/api/a/add_rule_test', { scope, rule: 'leans', given: '', expect: "shaky('a')" })).body.code).toBe('MEM313');
+    expect(await a('test_rules', { scope })).toMatchObject([{ rule: 'leans', passed: true }]);
+    await env.client.sql(`SELECT memory.upsert_fact($1, 'checkout', 'depends_on', '"payments"', 1, 'manual')`, [scope]);
+    const [found] = await a('prove', { scope, predicate: 'shaky', subject: 'checkout' });
+    expect(found).toMatchObject({ verdict: 'proven', tree: { nodes: expect.any(Object) } });
+    expect(await q('proof', { id: found.proof_id })).toMatchObject({ claim: 'shaky(checkout)', tree: found.tree });
+    expect((await a('prove', { scope, predicate: 'shaky', subject: 'search', object: '' }))[0]).toMatchObject({ verdict: 'unknown', missing: expect.any(String) });
+    await env.client.sql(`SELECT memory.propose_rule($1, $2, 'all', 'shaky(X) :- service(X)', 'why not', NULL)`, ['default', scope]);
+    expect((await q('reasoning', { scope })).rules.map((r: any) => [r.name, r.status]).sort()).toEqual([['all', 'proposed'], ['leans', 'active']]);
+    expect(await a('decide_rule', { scope, name: 'all', approve: false })).toEqual({ status: 'denied' });
+    await a('map_tool', { scope, tool: 'get_order', subject: ':order_id', fields: [{ predicate: 'service', value: true }] });
+    const x = await q('reasoning', { scope });
+    expect(x).toMatchObject({ mappings: [{ tool: 'get_order' }], problems: [], state: { status: 'ok' } });
+    expect(x.predicates.map((p: any) => [p.name, p.binary])).toEqual([['depends_on', true], ['service', false], ['shaky', false]]);
+    await a('unmap_tool', { scope, tool: 'get_order' });
+    await a('drop_rule_test', { scope, rule: 'leans', given: "depends_on('a', 'b')", expected: "shaky('a')" });
+    await a('drop_rule', { scope, name: 'leans' }); await a('drop_predicate', { scope, name: 'shaky' });
+    const left = await q('reasoning', { scope });
+    expect(left.rules).toEqual([]); expect(left.mappings).toEqual([]); expect(left.predicates).toHaveLength(2);
   }, 60000);
 
   it('turns on plan extraction for a scope and writes wording for plans learned before', async () => {

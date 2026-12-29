@@ -263,6 +263,13 @@ Pingu keeps what you say about yourself as yours, and stores facts with `remembe
 about the work (then shared). What it notices in your conversations is yours. In Studio, your own facts are marked
 "Yours" with a Share button.
 
+## Rules and proofs
+
+By default a scope's facts can have any wording, and a model draws the conclusions. Declare predicates and rules, and the
+database draws them, with a proof: see [Rules and proofs](features/reasoning.md). Each fact then has a trust: `verified`
+(a mapped tool, or a person who may change the scope), `stated` (another person) or `inferred` (an agent). Facts saved
+before this version are `inferred`; `CONFIRM FACT` vouches for the ones that matter.
+
 ## Limits in v1
 
 - Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).
