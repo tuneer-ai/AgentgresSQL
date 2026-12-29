@@ -255,6 +255,13 @@ impl<'a> P<'a> {
             _ => self.err(what),
         }
     }
+    /// A skill's name: skill names have hyphens, so they are written quoted, as an identifier or a string.
+    fn skill_name(&mut self) -> R<String> {
+        match self.peek() {
+            Token::SingleQuotedString(_) => self.literal("a skill name"),
+            _ => self.ident("a skill name"),
+        }
+    }
     fn ident_list(&mut self, what: &str) -> R<Vec<String>> {
         self.expect_tok(Token::LParen, "(")?;
         let mut v = Vec::new();
@@ -716,13 +723,15 @@ impl<'a> P<'a> {
     }
 
     /// CREATE SKILL name DESCRIPTION '…' [TOOLS (a, b)] [FILE 'path' AS $$…$$ …] [FRONTMATTER JSON '{…}'] [WITH (…)] AS $$body$$
-    /// (clauses in any order; skill names have hyphens, so write them quoted: "data-analysis").
+    /// (clauses in any order; skill names have hyphens, so write them quoted: "data-analysis"),
+    /// or CREATE SKILL name FROM PLAN '<plan id>': a draft skill written from a plan memory learned.
     fn create_skill(&mut self) -> R<String> {
         self.expect("SKILL")?;
-        let name = match self.peek() {
-            Token::SingleQuotedString(_) => self.literal("a skill name")?,
-            _ => self.ident("a skill name")?,
-        };
+        let name = self.skill_name()?;
+        if self.eat("FROM") {
+            self.expect("PLAN")?;
+            return Ok(format!("SELECT memory.draft_skill_from_plan({}, {}) AS version", self.text("a plan id")?.uuid(), lit(&name)));
+        }
         let (mut desc, mut body, mut tools, mut files, mut front, mut opts) = (None, None, Vec::new(), Vec::new(), None, Map::new());
         while !self.at_end() {
             if self.eat("DESCRIPTION") {

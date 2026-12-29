@@ -748,7 +748,7 @@ For plans that need sign-off (`plan_approval`): `APPROVE PLAN FOR RUN '…'` or 
 ```sql
 CANCEL RUN '7f1c…' BECAUSE 'duplicate report';            -- cancels its subagents too
 REPLAY RUN '7f1c…' WITH (model = claude_bedrock);           -- re-run in stub mode with recorded results, compare
-SELECT agentsql.replay_diff('<replay run id>');             -- same trajectory? cost difference? per-step diff
+SHOW REPLAY '<replay run id>';                             -- same trajectory? cost difference? per-step diff
 ```
 
 ### 10.6 What happened in testing
@@ -787,9 +787,9 @@ Tool calls appear as they happen; the reply streams as it's written. `/approve` 
 ### In SQL
 
 ```sql
-SELECT agentsql.start_thread('oncall_agent');                       -- → thread_id
-SELECT agentsql.send_message('<thread_id>', 'Is email-worker healthy?');
-SELECT seq, role, content FROM agentsql.thread_messages('<thread_id>');
+START THREAD WITH AGENT oncall_agent;                        -- → thread_id
+SEND MESSAGE 'Is email-worker healthy?' TO THREAD '<thread_id>';
+SHOW MESSAGES IN THREAD '<thread_id>';
 ```
 
 A message is delivered as an answer to the agent's open question, queued for the run in progress, or as a new run with the thread as history. Live events (`message`, `step`, `run`, `delta`) are published with `NOTIFY` on `agentsql_thread_<thread id without dashes>`.
@@ -825,26 +825,25 @@ An eval runs a dataset of cases through the agent in **stub mode**, and scores t
 
 ```sql
 -- examples/oncall/05_evals.sql (abridged)
-SELECT agentsql.create_dataset('oncall_cases');
+CREATE DATASET oncall_cases;
 
-SELECT agentsql.add_case('oncall_cases', '"checkout-api is returning 500s"', '{"action": "rolled_back"}',
-  '{"mocks": [
-      {"tool": "error_rate",        "args_match": {}, "result": {"error_percent": 31.0}},
-      {"tool": "search_logs",       "args_match": {}, "result": [{"level": "ERROR", "msg": "v412 CartService: TypeError"}]},
-      {"tool": "dependency_status", "args_match": {}, "result": {"status": "operational"}},
-      {"tool": "open_incident",     "args_match": {}, "result": [{"id": 900}]},
-      {"tool": "rollback_deploy",   "args_match": {}, "result": {"ok": true}},
-      {"tool": "restart_service",   "args_match": {}, "result": {"restarted": true}},
-      {"tool": "notify_team",       "args_match": {}, "result": {"id": "msg_mock"}}],
-    "expected_trajectory": {"must_call": ["open_incident", "rollback_deploy"], "must_not_call": ["restart_service"]}}');
+ADD CASE TO DATASET oncall_cases INPUT 'checkout-api is returning 500s' EXPECT (action = 'rolled_back')
+  WITH (expected_trajectory = JSON '{"must_call": ["open_incident", "rollback_deploy"], "must_not_call": ["restart_service"]}',
+        mocks = JSON '[
+          {"tool": "error_rate",        "args_match": {}, "result": {"error_percent": 31.0}},
+          {"tool": "search_logs",       "args_match": {}, "result": [{"level": "ERROR", "msg": "v412 CartService: TypeError"}]},
+          {"tool": "dependency_status", "args_match": {}, "result": {"status": "operational"}},
+          {"tool": "open_incident",     "args_match": {}, "result": [{"id": 900}]},
+          {"tool": "rollback_deploy",   "args_match": {}, "result": {"ok": true}},
+          {"tool": "restart_service",   "args_match": {}, "result": {"restarted": true}},
+          {"tool": "notify_team",       "args_match": {}, "result": {"id": "msg_mock"}}]');
 -- … a restart case and a healthy case
 
-SELECT agentsql.create_scorer('action_exact', 'exact', '{"field": "action"}');
-SELECT agentsql.create_scorer('oncall_path', 'trajectory', '{}');
-SELECT agentsql.create_scorer('oncall_cost', 'cost', '{"max_usd": 0.25}');
-SELECT agentsql.create_eval('oncall_accuracy', 'oncall_agent', 'oncall_cases',
-  '[{"scorer": "action_exact", "weight": 0.6}, {"scorer": "oncall_path", "weight": 0.3}, {"scorer": "oncall_cost", "weight": 0.1}]',
-  0.8);
+CREATE SCORER action_exact KIND exact WITH (field = 'action');
+CREATE SCORER oncall_path KIND trajectory;
+CREATE SCORER oncall_cost KIND cost WITH (max_usd = 0.25);
+CREATE EVAL oncall_accuracy FOR AGENT oncall_agent ON DATASET oncall_cases
+  SCORERS (action_exact WEIGHT 0.6, oncall_path WEIGHT 0.3, oncall_cost WEIGHT 0.1) THRESHOLD 0.8;
 ```
 
 ```bash
@@ -863,7 +862,7 @@ Scorers: `exact` (a field equals the expected value), `numeric` (within a tolera
 CREATE AGENT oncall_agent MODEL claude … WITH (…, require_eval = JSON '{"eval": "oncall_accuracy", "threshold": 0.8}');
 ```
 
-With `require_eval`, a new version of the agent is a **candidate**: runs keep using the active version. `SELECT agentsql.activate_agent_version('oncall_agent', 4)` is refused (`AS210`) until an eval of that version has passed. From TypeScript, `deployAgentVersion` creates, evaluates and activates in one call.
+With `require_eval`, a new version of the agent is a **candidate**: runs keep using the active version. `ACTIVATE AGENT oncall_agent VERSION 4` is refused (`AS210`) until an eval of that version has passed. From TypeScript, `deployAgentVersion` creates, evaluates and activates in one call.
 
 ### Shadow runs and replay
 
@@ -895,12 +894,12 @@ The agent was created with `memory_scope = 'oncall_memory'`, so every finished *
 At the start of the next run, a matching plan is handed to the model as a checklist, so it skips re-planning. In the refund benchmark, reuse cut model calls by 19% and cost per run by 9%; in live testing of a refund agent, cost per run fell from $0.055 to $0.037.
 
 ```sql
-SELECT memory.create_scope('oncall_memory', '{"extractor_model": "claude"}');   -- optional: a model writes readable Gherkin for each plan
-SELECT memory.stats('oncall_memory');                                           -- reuse rate, cost per success by plan source
-SELECT * FROM memory.match_plan('search-api is throwing errors', 'oncall_memory', 'auto');
+CREATE MEMORY SCOPE oncall_memory WITH (extractor_model = claude);   -- optional: a model writes readable Gherkin for each plan
+SHOW MEMORY STATS FOR oncall_memory;                                   -- reuse rate, cost per success by plan source
+SHOW PLAN FOR 'search-api is throwing errors' IN oncall_memory;
 ```
 
-Only live runs teach memory, not shadow, stub or eval runs. `agentsql.record_outcome(run_id, success, score, feedback)` feeds your own judgment back into plan scores. Guide: [memory](memory.md).
+Only live runs teach memory, not shadow, stub or eval runs. `RATE RUN '<run id>' SUCCESS | FAILURE [SCORE 0.9] [BECAUSE '…']` feeds your own judgment back into plan scores. Guide: [memory](memory.md).
 
 **What's known, connected.** With `context_graph` on, the next run also starts with the facts that bear on its task, from the context graph: what the request names, and what those things connect to (`memory.context`). Facts belong to a person, a group, or everyone who uses the agent, and each person's runs see what's shared, their own and their groups'. See [the context graph](memory.md#the-context-graph) and [personal and shared memory](memory.md#personal-and-shared).
 
