@@ -443,6 +443,8 @@ SHOW PLAN FOR 'Order Z-9 arrived broken' IN support_memory [MODE m];    -- what 
 SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory;
 RATE RUN 'run-id' SUCCESS | FAILURE [SCORE 0.9] [BECAUSE 'refund reversed'];   -- rescores the plans it used
 FORGET RUN 'run-id';                             -- removes what a run taught: plans, facts, provenance
+SHOW OUTDATED MEMORY IN super_memory;            -- facts and files built on something that changed
+CONFIRM FILE 'thread-id:outputs/week.md';        -- the file is right as it is (CONFIRM FACT for a fact)
 RETIRE PLAN 'plan-id';  PROMOTE PLAN 'plan-id';  -- stop reusing a plan, or prefer it
 REWORD PLANS IN refund_memory;                   -- have the extractor model reword older plans
 ```

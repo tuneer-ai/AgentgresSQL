@@ -158,6 +158,8 @@ What [the statements](native-sql.md#predicates-rules-and-proofs) become. Changin
 | `memory.show_proof(proof_id)`, `memory.show_predicates(scope)`, `memory.show_rules(scope)`, `memory.show_mappings(scope)`, `memory.show_problems(scope)` | Looking around |
 | `agentsql.proven(predicate, subject, object, trust)` → boolean | In a policy with `rule_scope` |
 
+`memory.show_outdated(scope)` lists facts and files built on something that changed, and `memory.confirm_file(id)` keeps a file as it is.
+
 Kept proofs are in `memory.proofs` (claim, verdict, trust, `tree` jsonb, run and step).
 
 ## Feed and reuse reviews

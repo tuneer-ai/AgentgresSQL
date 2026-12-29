@@ -137,6 +137,14 @@ Mapped against the design packet's roadmap (doc 11). Tested on PGlite 0.5 (Postg
 | Background extraction of entities and relations from finished runs (`graph_extraction`), below full confidence | ✅ phase 3 |
 | Studio: knowledge view by default, activity view, Why panel, starting page | ✅ |
 
+## Corrections (docs/design/22-memory-corrections.md)
+
+| Item | Status |
+|---|---|
+| Facts and text files built on a changed fact are marked, in lookups, SQL and Igloo | ✅ |
+| Word, Excel and PDF files, learned plans | ❌ |
+| Fading unused facts, summaries of what is known, a benchmark with many writers | ❌ next |
+
 ## Rules and proofs (docs/design/21-neurosymbolic-reasoning.md)
 
 | Item | Status |

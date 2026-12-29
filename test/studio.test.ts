@@ -146,7 +146,7 @@ describe('studio API', () => {
       graph_node: { kind: 'run', ref: run.run_id, depth: '2' }, graph_search: { q: 'refund' }, template: { file: 'refund.json' }, web_search_status: { agent: 'refund_agent' }, eval_cases: { dataset: 'refund_golden' }, eval_runs: { eval: 'refund_accuracy' }, eval_results: { id: evalRun ?? '00000000-0000-0000-0000-000000000000' },
       surface: { name: 'no_such_surface' }, surface_versions: { name: 'no_such_surface' }, connection: { name: 'no_such_connection' },
       app: { name: 'no_such_app' }, run_app_views: { id: run.run_id }, tool_view: { tool: 'no_such_tool' }, app_activity: { name: 'no_such_app' },
-      reasoning: { scope: 'refund_memory' }, proof: { id: '00000000-0000-0000-0000-000000000000' }, run_claims: { run_id: run.run_id },
+      memory_outdated: { scope: 'refund_memory' }, reasoning: { scope: 'refund_memory' }, proof: { id: '00000000-0000-0000-0000-000000000000' }, run_claims: { run_id: run.run_id },
     };
     const failed: string[] = [];
     for (const name of Object.keys(QUERIES)) {

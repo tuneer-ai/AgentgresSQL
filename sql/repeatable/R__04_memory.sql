@@ -492,6 +492,7 @@ BEGIN
     ORDER BY f.valid_from DESC LIMIT 1 FOR UPDATE;
   IF FOUND AND cur.object = upsert_fact.object THEN
     UPDATE memory.facts SET confidence = greatest(memory.facts.confidence, upsert_fact.confidence) WHERE fact_id = cur.fact_id;
+    IF v_trust >= 2 THEN DELETE FROM memory.rests_on x WHERE x.kind = 'fact' AND x.ref = cur.fact_id::text; END IF;   -- a person says it on their own word
     RETURN cur.fact_id;
   END IF;
   -- what the extraction model read into a run (which the run's input can steer) doesn't replace a fact a
@@ -646,6 +647,8 @@ BEGIN
   PERFORM memory.forget_in_proofs((SELECT r.tenant_id FROM agentsql.runs r WHERE r.run_id = p_run), p_run);
   DELETE FROM memory.facts WHERE source_run_id = p_run;
   GET DIAGNOSTICS nf = ROW_COUNT;
+  DELETE FROM memory.fact_reads WHERE run_id = p_run;
+  DELETE FROM memory.rests_on WHERE run_id = p_run;
   DELETE FROM memory.extraction_jobs WHERE run_id = p_run;
   FOR pid IN DELETE FROM memory.plan_provenance WHERE run_id = p_run RETURNING plan_id LOOP
     SELECT tenant_id, scope, goal_hash INTO g FROM memory.plans WHERE plan_id = pid;
@@ -967,5 +970,8 @@ BEGIN
   fid := memory.upsert_fact(f.scope, f.subject, f.predicate, f.object, f.confidence, f.source, p_run, NULL, f.tenant_id, p_to, f.trust);
   UPDATE memory.facts SET source_run_id = f.source_run_id, source_step_id = f.source_step_id WHERE fact_id = fid AND fid <> f.fact_id;
   UPDATE memory.facts SET valid_to = now() WHERE fact_id = f.fact_id AND fid <> f.fact_id;
+  -- what it was worked out from is the same
+  UPDATE memory.rests_on x SET ref = fid::text WHERE x.kind = 'fact' AND x.ref = f.fact_id::text AND fid <> f.fact_id
+     AND NOT EXISTS (SELECT 1 FROM memory.rests_on y WHERE y.kind = 'fact' AND y.ref = fid::text AND y.fact_id = x.fact_id);
   RETURN fid;
 END $$;

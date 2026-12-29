@@ -417,6 +417,8 @@ export const QUERIES: Record<string, Handler> = {
   memory_graphs: (a, c) => rows(c, `SELECT goal_hash, paths, gherkin, graph, updated_at,
       (SELECT goal_text FROM memory.plans p WHERE p.tenant_id = g.tenant_id AND p.scope = g.scope AND p.goal_hash = g.goal_hash LIMIT 1) AS goal_text
     FROM memory.goal_graphs g WHERE g.${T} AND g.scope = $1 ORDER BY paths DESC, updated_at DESC LIMIT 100`, [req(a, 'scope')]),
+  // facts and files resting on something that changed since
+  memory_outdated: (a, c) => rows(c, `SELECT o.*, CASE o.kind WHEN 'file' THEN memory.graph_node('file', o.id) END AS node_id FROM memory.show_outdated($1) o`, [req(a, 'scope')]),
   // shared facts and the viewer's own (marked personal); nobody else's
   memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to, owner IS NOT NULL AS personal,
       memory.owner_label(owner, agentsql.principal()) AS seen_by
@@ -583,6 +585,8 @@ export const ACTIONS: Record<string, Handler> = {
   add_policy_test: async (a, c) => { await c.client.createPolicyTest(req(a, 'policy'), a.context ?? {}, req(a, 'expected')); return { ok: true }; },
   delete_policy_test: async (a, c) => { await c.client.sql(`DELETE FROM agentsql.policy_tests WHERE ${T} AND test_id = $1`, [req(a, 'test_id')]); return { ok: true }; },
   test_policies: async (a, c) => c.client.testPolicies(a.policy || undefined),
+
+  confirm_memory: async (a, c) => { await c.client.sql(a.kind === 'file' ? 'SELECT memory.confirm_file($1)' : 'SELECT memory.confirm_fact($1)', [req(a, 'id')]); return { ok: true }; },
 
   create_predicate: async (a, c) => { await c.client.createPredicate(req(a, 'scope'), req(a, 'name'), req(a, 'def')); return { ok: true }; },
   drop_predicate: async (a, c) => { await c.client.sql('SELECT memory.drop_predicate($1, $2)', [req(a, 'scope'), req(a, 'name')]); return { ok: true }; },
