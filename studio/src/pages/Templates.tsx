@@ -32,7 +32,7 @@ export function Templates() {
 }
 
 /** Preview a bundle (from a template or an upload) and import it. */
-export function BundleImport({ source, onClose }: { source: { template?: string; bundle?: any }; onClose: () => void }) {
+function BundleImport({ source, onClose }: { source: { template?: string; bundle?: any }; onClose: () => void }) {
   const fetched = useQuery<any>(source.template ? 'template' : null, { file: source.template });
   const b = source.bundle ?? fetched.data;
   const [setup, setSetup] = useState(true);

@@ -190,6 +190,21 @@ describe('gateway', () => {
     expect(list.messages.map((m: any) => m.role)).toEqual(['user', 'agent']);
   });
 
+  it('refuses bodies of the wrong shape with 400 and a reason', async () => {
+    const post = async (path: string, body: unknown) => {
+      const r = await fetch(`${base}${path}`, { method: 'POST', headers: H, body: typeof body === 'string' ? body : JSON.stringify(body) });
+      return [r.status, (await r.json()).error];
+    };
+    expect(await post('/v1/threads', ['support_agent'])).toEqual([400, 'body must be a JSON object']);
+    expect(await post('/v1/threads', '"support_agent"')).toEqual([400, 'body must be a JSON object']);
+    expect(await post('/v1/threads', { agent: 7 })).toEqual([400, 'agent is required']);
+    expect(await post('/v1/threads', { agent: 'support_agent', title: 5 })).toEqual([400, 'title must be text']);
+    expect(await post('/v1/threads', { agent: 'support_agent', options: [] })).toEqual([400, 'options must be an object']);
+    const t = await (await fetch(`${base}/v1/threads`, { method: 'POST', headers: H, body: JSON.stringify({ agent: 'support_agent', title: null }) })).json();
+    expect(t.thread_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await post(`/v1/approvals/${t.thread_id}`, { decision: 'approve', reason: ['no'] })).toEqual([400, 'reason must be text']);
+  });
+
   it('maps errors to HTTP statuses', async () => {
     const r = await fetch(`${base}/v1/threads`, { method: 'POST', headers: H, body: JSON.stringify({ agent: 'nobody' }) });
     expect(r.status).toBe(404);

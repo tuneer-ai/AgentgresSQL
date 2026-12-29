@@ -263,6 +263,31 @@ Pingu keeps what you say about yourself as yours, and stores facts with `remembe
 about the work (then shared). What it notices in your conversations is yours. In Studio, your own facts are marked
 "Yours" with a Share button.
 
+## When a fact changes
+
+A corrected fact marks what was built on it: facts an agent worked out from it, and text files that repeat it, through
+any number of steps. Nothing is changed by itself.
+
+```sql
+SHOW OUTDATED MEMORY IN super_memory;
+--  fact | press note — send by: Monday | "launch review — day: Tuesday" is now "Wednesday"
+--  file | outputs/week.md              | "launch review — day: Tuesday" is now "Wednesday"
+CONFIRM FACT 'fact-id';                          -- it still holds
+CONFIRM FILE 'thread-id:outputs/week.md';        -- the file is right as it is
+```
+
+Pingu sees the mark next to the fact or file when it looks it up. When it saves a new value, it is told what that puts
+out of date, so it can correct it. In Igloo, the list is on **Memory → Facts**. An agent links a fact to what it came
+from with `because` in `remember`; a fact or file that repeats both the subject and the value of a fact it looked up is
+linked by itself. What an agent works out in other words, without saying from what, isn't caught.
+
+## Rules and proofs
+
+By default a scope's facts can have any wording, and a model draws the conclusions. Declare predicates and rules, and the
+database draws them, with a proof: see [Rules and proofs](features/reasoning.md). Each fact then has a trust: `verified`
+(a mapped tool, or a person who may change the scope), `stated` (another person) or `inferred` (an agent). Facts saved
+before this version are `inferred`; `CONFIRM FACT` vouches for the ones that matter.
+
 ## Limits in v1
 
 - Without an embedding model, goal similarity uses a 128-dimension hashing embedding: word overlap, no synonyms (see [Search by meaning](#search-by-meaning)).

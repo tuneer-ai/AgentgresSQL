@@ -97,14 +97,36 @@ export interface AgentRow {
   options: any;
 }
 
+/** An argument in a remembered plan: a value seen, or where it came from (the request, or a field of an earlier result). */
+export type PlanArg = { value: unknown } | { from: 'input' } | { tool?: string; path?: string; from?: string };
+
+/** One call in a remembered plan (version 2): a tool, or the answer and the fields it gave. */
+export interface PlanNode {
+  id: string;
+  kind: string;
+  tool?: string;
+  group: number;
+  args?: Record<string, PlanArg>;
+  fields?: Record<string, unknown>;
+}
+
+/** A remembered plan: version 2 lists its calls as nodes, in groups that ran together; older ones list steps. */
+export interface Plan { version?: number; nodes?: PlanNode[]; steps?: { tool: string; args?: string[]; kind?: string }[] }
+
+/** A goal's merged plans: each node holds the calls made there, and edges carry the condition runs saw at a branch. */
+export interface PlanGraph {
+  nodes?: { id: string; calls?: PlanNode[] }[];
+  edges?: { from?: string | null; to: string; when?: string; seen?: number }[];
+}
+
 export interface PlanHint {
   plan_id: string;
   source: 'identical' | 'closest' | 'structural';
-  plan: any;
+  plan: Plan;
   gherkin: string;
   score: number;
   /** The goal's merged graph (all remembered paths with branch conditions), for identical matches with more than one path. */
-  graph?: any;
+  graph?: PlanGraph;
 }
 
 export interface RunContext {
@@ -134,6 +156,8 @@ export interface RunContext {
    * and how many more it can find with search_tools. Without it every tool in `tools` is sent.
    */
   toolSearch?: { offered: ToolDef[]; hidden: number; hiddenSkills: number };
+  /** What the agent can ask prove about: the predicates its memory scope declares. */
+  vocabulary?: { name: string; form: string; description?: string }[] | null;
   /** Whether the tenant's feed of agent-made tools has anything in it (the run is offered search_feed). */
   feed?: boolean;
 }
@@ -160,7 +184,7 @@ export interface ModelTurn {
 }
 
 /** Side calls the executor makes besides acting: planning, self-review and summarizing history. */
-export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse' | 'same_entity' | 'extract_graph';
+export type CompletionPurpose = 'plan' | 'review' | 'progress' | 'summarize' | 'summarize_thread' | 'extract' | 'reuse' | 'same_entity' | 'extract_graph' | 'suggest_rule';
 export interface Completion { text: string; usage: { tokens_in: number; tokens_out: number; usd: number } }
 
 export interface ModelProvider {

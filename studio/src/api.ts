@@ -10,7 +10,7 @@ let token: string | null = (() => {
 })();
 export const auth = { get: () => token, set: (t: string | null) => { token = t; store.set(t); } };
 
-export class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
+class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },

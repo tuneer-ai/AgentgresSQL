@@ -1,24 +1,12 @@
 /** Reading Office files (Excel, Word, PowerPoint) in the browser, for previews: values and text only. */
+import { zipEntries } from '@lib/zip';
 
-/** An Office file's zip: its parts read in the browser (entries inflated with DecompressionStream, XML with DOMParser). */
-export async function openZip(blob: Blob) {
-  const buf = new Uint8Array(await blob.arrayBuffer()); const dv = new DataView(buf.buffer);
-  let eocd = buf.length - 22; while (eocd >= 0 && dv.getUint32(eocd, true) !== 0x06054b50) eocd--;
-  if (eocd < 0) throw new Error('not a zip');
-  const entries = new Map<string, { method: number; size: number; at: number }>();
-  let p = dv.getUint32(eocd + 16, true);
-  for (let n = dv.getUint16(eocd + 10, true); n > 0; n--) {
-    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true), nameLen = dv.getUint16(p + 28, true);
-    const extra = dv.getUint16(p + 30, true), comment = dv.getUint16(p + 32, true), local = dv.getUint32(p + 42, true);
-    entries.set(new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nameLen)), { method, size, at: local });
-    p += 46 + nameLen + extra + comment;
-  }
+async function openZip(blob: Blob) {
+  const entries = new Map(zipEntries(new Uint8Array(await blob.arrayBuffer())).map((e) => [e.name, e]));
   const read = async (name: string) => {
     const e = entries.get(name); if (!e) return null;
-    const start = e.at + 30 + dv.getUint16(e.at + 26, true) + dv.getUint16(e.at + 28, true);
-    const raw = buf.subarray(start, start + e.size);
-    if (e.method === 0) return new TextDecoder().decode(raw);
-    return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    if (e.method === 0) return new TextDecoder().decode(e.data);
+    return new Response(new Blob([e.data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
   };
   const xml = async (name: string) => { const t = await read(name); return t ? new DOMParser().parseFromString(t, 'application/xml') : null; };
   return { read, xml };

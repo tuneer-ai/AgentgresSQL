@@ -23,7 +23,7 @@ import { Readable } from 'node:stream';
 /** Files larger than this (bytes) go to the store when there is one. */
 export const INLINE_MAX = Number(process.env.AGENTSQL_FILE_INLINE_MAX) || 1_000_000;
 
-export interface FileStore {
+interface FileStore {
   readonly kind: 'dir' | 's3';
   readonly where: string;
   put(key: string, data: Buffer): Promise<void>;

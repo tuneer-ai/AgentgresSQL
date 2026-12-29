@@ -21,7 +21,7 @@ const later = {
 };
 
 /** The template's name for people: Pingu for the super agent, else the bundle's name without its "(…)". */
-export const templateLabel = (u: { agent: string; name: string }) => (u.agent === 'super_agent' ? MASCOT_NAME : u.name.replace(/\s*\(.*\)\s*$/, ''));
+const templateLabel = (u: { agent: string; name: string }) => (u.agent === 'super_agent' ? MASCOT_NAME : u.name.replace(/\s*\(.*\)\s*$/, ''));
 const day = (d: string | null) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null);
 
 export function UpdateBanner() {

@@ -5,7 +5,7 @@
  * Each step has three forms: `done` for a finished row, `doing` while it runs (the list's title then reads
  * "Reading the PRD…"), and `gist` for the one-line summary of a finished run ("read files, searched the web").
  */
-export type Words = { done: string; doing: string; gist: string };
+type Words = { done: string; doing: string; gist: string };
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const cut = (s: string, n = 48) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
@@ -22,7 +22,7 @@ const host = (u: unknown) => {
 };
 const quote = (q: unknown) => (str(q) ? `“${cut(str(q), 44)}”` : '');
 /** get_order → "get order"; a connection's gmail_search_messages → "search messages". */
-export const humanize = (name: string, prefix?: string) => {
+const humanize = (name: string, prefix?: string) => {
   let n = name;
   if (prefix && n.toLowerCase().startsWith(prefix.toLowerCase() + '_')) n = n.slice(prefix.length + 1);
   return n.replace(/[_-]+/g, ' ').trim();
@@ -56,6 +56,8 @@ export function describe(name: string, args: any, kind: string, tool?: Tool, age
     case 'search_chats': return w(`Searched past conversations${a.query ? ` for ${quote(a.query)}` : ''}`, `Searching past conversations${a.query ? ` for ${quote(a.query)}` : ''}`, 'searched past conversations');
     case 'read_chat': return w('Opened a past conversation', 'Opening a past conversation', 'read a past conversation');
     // built-ins
+    case 'prove': return w(`Checked whether ${str(a.subject) || 'it'} is provably ${humanize(str(a.predicate) || 'so').toLowerCase()}`, `Checking what follows about ${str(a.subject) || 'it'}`, 'checked what can be proven');
+    case 'propose_rule': return w(`Suggested a rule: ${humanize(str(a.name) || 'rule')}`, 'Suggesting a rule', 'suggested a rule');
     case 'load_skill': return w(`Followed the ${humanize(str(a.name) || 'skill')} skill`, `Loading the ${humanize(str(a.name) || 'skill')} skill`, 'followed a skill');
     case 'read_skill_file': return w(`Read the skill's ${file(a.path)}`, `Reading the skill's ${file(a.path)}`, 'followed a skill');
     case 'write_skill': return w(`Wrote a skill: ${humanize(str(a.name) || 'skill')}`, 'Writing a skill', 'wrote a skill');

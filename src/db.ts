@@ -144,9 +144,14 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
   // listener its 'error' event would crash the process.
   pool.on('error', () => {});
   const s = settingsSql(settings);
-  // if the session settings (tenant, principal) can't be applied, close the connection rather than
-  // let a query run under the wrong tenant
-  if (s) pool.on('connect', (c: any) => { c.query(s).catch(() => c.end().catch(() => {})); });
+  pool.on('connect', (c: any) => {
+    // a connection that dies while checked out (the server killed its backend, say) also emits 'error' on the
+    // client: its query already failed, and with no listener the process would crash
+    c.on('error', () => {});
+    // if the session settings (tenant, principal) can't be applied, close the connection rather than
+    // let a query run under the wrong tenant
+    if (s) c.query(s).catch(() => c.end().catch(() => {}));
+  });
   // One dedicated connection (outside the pool) carries every LISTEN of this Db.
   const subs = new Map<string, Set<(p: string) => void>>();
   let listener: Promise<any> | undefined;
@@ -158,87 +163,50 @@ export async function openPostgres(url: string, settings: SessionSettings = {}, 
     c.on('error', () => { listener = undefined; });
     return c;
   })();
+  // One connection from the pool for the work, inside `begin` … `end` when given. A failure rolls back on that same
+  // connection when the work may have opened a transaction, so the pool never gets one back mid-transaction; the
+  // connection is dropped rather than returned when the rollback fails or the error says the connection is gone.
+  const onConnection = async <T>(work: (c: any) => Promise<T>, t: { begin?: string; end?: string; rollback?: boolean } = {}): Promise<T> => {
+    const c = await pool.connect();
+    let gone: unknown;
+    try {
+      if (t.begin) await c.query(t.begin);
+      const out = await work(c);
+      if (t.end) await c.query(t.end);
+      return out;
+    } catch (e) {
+      if (t.begin || t.rollback) await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
+      if (connectionLost(e)) gone = e;
+      throw e;
+    } finally {
+      c.release(gone as any);
+    }
+  };
+  // the extended protocol: one statement per query, so no statement can end the transaction early
+  const oneStatement = (c: any, sql: string, params?: unknown[]) =>
+    c.query({ text: sql, values: (safeParams(params) ?? []) as any[], queryMode: 'extended' } as any);
   return {
     kind: 'postgres',
     query: async (sql, params) => {
-      if (!params?.length && /\b(BEGIN|START\s+TRANSACTION)\b/i.test(sql)) {
-        // a script that opens its own transaction (the SQL console, say): roll back on the same
-        // connection if it fails, so the pool never gets it back mid-transaction
-        const c = await pool.connect();
-        let broken = false;
-        try { return { rows: lastRows(await c.query(sql)) }; }
-        catch (e) { await c.query('ROLLBACK').catch(() => { broken = true; }); throw e; }
-        finally { c.release(broken); }
-      }
-      // pool.query would drop the connection on any error, and the session's settings (the principal
-      // a caller asserted, say) with it: keep it unless the error says the connection itself is gone
-      const c = await pool.connect();
-      let gone: unknown;
-      try { return { rows: lastRows(await c.query(sql, safeParams(params) as any[])) }; }
-      catch (e) { if (connectionLost(e)) gone = e; throw e; }
-      finally { c.release(gone as any); }
+      // a script that opens its own transaction (the SQL console, say) is rolled back if it fails. Otherwise
+      // the connection is kept, with the session's settings (the principal a caller asserted, say), unless
+      // the error says the connection itself is gone: pool.query would drop it on any error.
+      const script = !params?.length && /\b(BEGIN|START\s+TRANSACTION)\b/i.test(sql);
+      return onConnection(async (c) => ({ rows: lastRows(await (script ? c.query(sql) : c.query(sql, safeParams(params) as any[]))) }), { rollback: script });
     },
-    // One statement (the extended protocol, so "COMMIT; …" can't end the read-only transaction), ended
-    // with ROLLBACK, which also undoes any session setting the statement changed.
-    queryReadOnly: async (sql, params) => {
-      const c = await pool.connect();
-      let gone: unknown;
-      try {
-        await c.query('BEGIN READ ONLY');
-        const r = await c.query({ text: sql, values: (safeParams(params) ?? []) as any[], queryMode: 'extended' } as any);
-        await c.query('ROLLBACK');
-        return { rows: r.rows };
-      } catch (e) {
-        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
-        throw e;
-      } finally {
-        c.release(gone as any);
-      }
-    },
-    querySystem: async (sql, params) => {
-      const c = await pool.connect();
-      let gone: unknown;
-      try {
-        await c.query('BEGIN');
+    // One statement (so "COMMIT; …" can't end the read-only transaction), ended with ROLLBACK, which also undoes
+    // any session setting the statement changed.
+    queryReadOnly: (sql, params) =>
+      onConnection(async (c) => ({ rows: (await oneStatement(c, sql, params)).rows }), { begin: 'BEGIN READ ONLY', end: 'ROLLBACK' }),
+    querySystem: (sql, params) =>
+      onConnection(async (c) => {
         await c.query(`SELECT set_config('agentsql.principal', '', true)`);
-        const r = await c.query(sql, safeParams(params) as any[]);
-        await c.query('COMMIT');
-        return { rows: lastRows(r) };
-      } catch (e) {
-        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
-        if (connectionLost(e)) gone = e;
-        throw e;
-      } finally {
-        c.release(gone as any);
-      }
-    },
-    transaction: async (fn, opts = {}) => {
-      const c = await pool.connect();
-      let gone: unknown;
-      try {
-        await c.query(opts.readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
-        // the extended protocol: one statement per query, so no statement can end the transaction early
-        const out = await fn(async (sql, params) =>
-          ({ rows: (await c.query({ text: sql, values: (safeParams(params) ?? []) as any[], queryMode: 'extended' } as any)).rows }));
-        await c.query(opts.readOnly ? 'ROLLBACK' : 'COMMIT');
-        return out;
-      } catch (e) {
-        await c.query('ROLLBACK').catch((x: unknown) => { gone = x; });
-        if (connectionLost(e)) gone = e;
-        throw e;
-      } finally {
-        c.release(gone as any);
-      }
-    },
-    exec: async (sql) => {
-      // Same connection for the rollback: a script with its own BEGIN that fails must not go back to
-      // the pool in an aborted transaction.
-      const c = await pool.connect();
-      let broken = false;
-      try { await c.query(sql); }
-      catch (e) { await c.query('ROLLBACK').catch(() => { broken = true; }); throw e; }
-      finally { c.release(broken); }
-    },
+        return { rows: lastRows(await c.query(sql, safeParams(params) as any[])) };
+      }, { begin: 'BEGIN', end: 'COMMIT' }),
+    transaction: (fn, opts = {}) =>
+      onConnection((c) => fn(async (sql, params) => ({ rows: (await oneStatement(c, sql, params)).rows })),
+        { begin: opts.readOnly ? 'BEGIN READ ONLY' : 'BEGIN', end: opts.readOnly ? 'ROLLBACK' : 'COMMIT' }),
+    exec: async (sql) => { await onConnection((c) => c.query(sql), { rollback: true }); },
     close: async () => {
       if (listener) await (await listener).end().catch(() => {});
       await pool.end();

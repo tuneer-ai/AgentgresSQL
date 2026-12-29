@@ -1,7 +1,9 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, Brain, Check, ChevronDown, Copy, Cpu, Download, ExternalLink, Hand, HelpCircle, LoaderCircle, Paperclip, Plus, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { api } from '../api';
-import { AgentAvatar, Badge, Btn, Code, CodeBlock, Json, KIND_LABEL, Markdown, Seg, Value, KindIcon, Status, go, href, money, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
+import { WithClaims } from '../proof';
+import { withoutClaimMarks } from '../rich';
+import { AgentAvatar, Badge, Btn, Code, Json, Markdown, Seg, KindIcon, go, href, short, text, useAction, useInfo, useQuery, useToast } from '../ui';
 import { nativeSql } from '@lib/native-sql';
 import { RunActivity, RunSurfaces } from './Activity';
 import { BIN_LABEL, FileIcon, FilePreview, Source, fileBlob, fileKind, hasPreview, isBinaryKind, resultFiles } from './FileView';
@@ -9,6 +11,7 @@ import { MASCOT_NAME, Mascot, type MascotState } from '../mascot';
 import { VisualContext } from '../visual/Visual';
 import { AppFrame, AppHostContext } from '../apps/AppFrame';
 import { RunAppViews } from '../apps/AppViews';
+import { useEscape } from '../keys';
 
 const LAST = 'agentsql.studio.agent';
 const remember = { get: () => { try { return localStorage.getItem(LAST) ?? undefined; } catch { return undefined; } }, set: (v: string) => { try { localStorage.setItem(LAST, v); } catch { /* */ } } };
@@ -21,7 +24,7 @@ export const lastModel = {
 };
 
 /** Picks one of the registered models. Shows the agent's own model until another is picked. */
-export function ModelPicker({ models, agentModel, value, onChange, right }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void; right?: boolean }) {
+function ModelPicker({ models, agentModel, value, onChange, right }: { models: any[]; agentModel?: string; value?: string; onChange: (v: string | undefined) => void; right?: boolean }) {
   const [open, setOpen] = useState(false);
   const current = value ?? agentModel;
   // picking the agent's own model clears the choice
@@ -36,7 +39,7 @@ export function ModelPicker({ models, agentModel, value, onChange, right }: { mo
   </div>;
 }
 
-export function AgentPicker({ agents, value, onChange }: { agents: any[]; value?: string; onChange: (v: string) => void }) {
+function AgentPicker({ agents, value, onChange }: { agents: any[]; value?: string; onChange: (v: string) => void }) {
   const [open, setOpen] = useState(false);
   const cur = agents.find((a) => a.name === value);
   return <div style={{ position: 'relative' }}>
@@ -371,10 +374,11 @@ function Message({ m, last, onRetry, onOpen, open, onNext }: { m: any; last?: bo
   if (m.role === 'system' && m.meta?.kind === 'summary') return <div className="msg system"><details className="text">
     <summary>Earlier conversation summarized, for the agent (messages it no longer sees word for word)</summary><Markdown text={m.content} /></details></div>;
   if (m.role === 'system') return <div className="msg system"><div className="text">{m.content}</div></div>;
+  const answer = <Markdown className="text answer" text={m.content ?? ''} />;
   return <div className="msg agent">
     {m.meta?.kind === 'question' && <div className="who"><Badge kind="info"><HelpCircle size={11} />question</Badge></div>}
-    <VisualContext.Provider value={{ ...visual, runId: m.run_id }}><Markdown className="text answer" text={m.content ?? ''} /></VisualContext.Provider>
-    {m.meta?.output && Object.keys(m.meta.output).some((k) => k !== 'answer' && k !== 'next_steps') && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
+    <VisualContext.Provider value={{ ...visual, runId: m.run_id }}>{m.run_id && m.meta?.output?.claims?.length ? <WithClaims runId={m.run_id}>{answer}</WithClaims> : answer}</VisualContext.Provider>
+    {m.meta?.output && Object.keys(m.meta.output).some((k) => !['answer', 'next_steps', 'claims'].includes(k)) && <details className="small muted" style={{ marginTop: 6 }}><summary>Structured output</summary><Json v={m.meta.output} /></details>}
     {m.run_id && <RunFiles runId={m.run_id} answer={m.content ?? ''} onOpen={onOpen} open={open} />}
     {last && onNext && <NextSteps steps={m.meta?.output?.next_steps} onPick={onNext} />}
     {m.run_id && <MsgActions m={m} last={last} onRetry={onRetry} />}
@@ -395,7 +399,7 @@ function MsgActions({ m, last, onRetry }: { m: any; last?: boolean; onRetry: () 
   const { busy, run } = useAction();
   const rate = (success: boolean) => run(async () => { await api.a('record_outcome', { run_id: m.run_id, success, score: success ? 1 : 0 }); setVote(success); }, success ? 'Marked as a good answer' : 'Marked as a bad answer');
   return <div className={`msg-actions ${last ? 'last' : ''}`}>
-    <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(m.content ?? ''); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
+    <button className="icon-btn" title="Copy" onClick={() => { void navigator.clipboard?.writeText(withoutClaimMarks(m.content ?? '', m.meta?.output?.claims)); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
     <button className={`icon-btn ${vote === true ? 'on' : ''}`} disabled={busy} title="Good answer (scores the learned plans this run used)" onClick={() => void rate(true)}><ThumbsUp size={16} /></button>
     <button className={`icon-btn ${vote === false ? 'on' : ''}`} disabled={busy} title="Bad answer" onClick={() => void rate(false)}><ThumbsDown size={16} /></button>
     <button className="icon-btn" title="Ask again" onClick={onRetry}><RotateCcw size={16} /></button>
@@ -451,7 +455,7 @@ function FilePanel({ file, onClose }: { file: RunFile; onClose: () => void }) {
   const [view, setView] = useState<'preview' | 'source'>('preview');
   const [copied, setCopied] = useState(false);
   useEffect(() => { setView('preview'); }, [file.path]);
-  useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [onClose]);
+  useEscape(onClose);
   const remote = file.stored && file.workspace ? api.fileUrl(file.workspace, file.path) : null;
   const download = () => {
     if (remote) { const a = document.createElement('a'); a.href = remote; a.download = file.path.split('/').pop() || 'file'; a.click(); return; }
@@ -524,12 +528,18 @@ function MapApprovalCard({ aps, who, onDone }: { aps: any[]; who?: string; onDon
       <span className="mono ellipsis grow">{JSON.stringify(a.request?.args ?? {})}</span>{deny.has(a.approval_id) && <Badge kind="bad">deny</Badge>}</label>)}</div>
     <p className="muted small">Untick an item to deny it while approving the others.</p>
     <div className="row mt wrap">
-      <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
-      <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+      <DecisionFields reason={reason} setReason={setReason} by={by} setBy={setBy} />
       <Btn kind="good" disabled={busy || deny.size === aps.length} onClick={() => void decide('approve')}>{deny.size ? `Approve ${aps.length - deny.size}, deny ${deny.size}` : `Approve all ${aps.length}`}</Btn>
       <Btn kind="danger" disabled={busy} onClick={() => { setDeny(new Set()); void decide('deny'); }}>Deny all</Btn>
     </div>
   </div>;
+}
+
+function DecisionFields({ reason, setReason, by, setBy }: { reason: string; setReason: (v: string) => void; by: string; setBy: (v: string) => void }) {
+  return <>
+    <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
+    <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+  </>;
 }
 
 /** The pending call shown in its service's own view (Slack's draft, an Asana task), so the approver sees what it will do.
@@ -556,8 +566,7 @@ function ApprovalCard({ ap, who, onDone }: { ap: any; who?: string; onDone: () =
     {ap.tool_name && req.args && <PendingCallView tool={ap.tool_name} args={req.args} />}
     {Array.isArray(req.allowed_tools) && <p className="muted">Approving lets the agent use: {req.allowed_tools.length ? req.allowed_tools.join(', ') : 'no tools'}</p>}
     <div className="row mt wrap">
-      <input className="input" style={{ maxWidth: 320 }} placeholder="Reason (the agent sees it)" value={reason} onChange={(e) => setReason(e.target.value)} />
-      <input className="input" style={{ maxWidth: 180 }} placeholder="Your name" value={by} onChange={(e) => setBy(e.target.value)} />
+      <DecisionFields reason={reason} setReason={setReason} by={by} setBy={setBy} />
       <Btn kind="good" disabled={busy} onClick={() => void decide('approve')}>Approve</Btn>
       <Btn kind="danger" disabled={busy} onClick={() => void decide('deny')}>Deny</Btn>
       <Btn kind="ghost" sm onClick={() => setSql(!sql)}>SQL</Btn>

@@ -137,6 +137,23 @@ describe('connections', () => {
     await ACTIONS.set_connection_agents({ name: 'tracker', agents: [] }, ctx());   // every agent again
   }, 120000);
 
+  it('Studio lists a connection\'s tools again; an unknown one is 404, another tenant\'s is not found', async () => {
+    expect(await ACTIONS.refresh_connection({ name: 'tracker' }, ctx())).toEqual({ tools: 2 });
+    await expect(ACTIONS.refresh_connection({ name: 'nothing_here' }, ctx())).rejects.toMatchObject({ status: 404 });
+    await c.sql(`SELECT set_config('agentsql.tenant_id', 'another', false)`);
+    try { await expect(ACTIONS.refresh_connection({ name: 'tracker' }, ctx())).rejects.toMatchObject({ status: 404 }); }
+    finally { await c.sql(`SELECT set_config('agentsql.tenant_id', '', false)`); }
+  }, 60000);
+
+  it('a sign-in the service refuses marks the connection as failed, with the reason', async () => {
+    const svc = await fakeService('oauth'); services.push(svc);
+    const start = await startConnect(c, { url: svc.url, title: 'Refused', auth: 'oauth' }, redirect);
+    const { state } = await signIn(start.authorize_url!);
+    await expect(finishConnect(c.db, { code: 'not-the-code', state })).rejects.toThrow();
+    expect((await c.sql(`SELECT status, error FROM agentsql.connections WHERE name = 'refused'`)).rows[0]).toMatchObject({ status: 'error', error: expect.any(String) });
+    await ACTIONS.disconnect({ name: 'refused' }, ctx());
+  }, 60000);
+
   it('tells the agent which services are connected', () => {
     const p = systemPrompt({ agent: { name: 'helper', instructions: 'Help.' }, skills: [],
       tools: [{ name: 'tracker__list_issues', kind: 'mcp', target: { server: 'tracker', tool: 'list_issues' } }, { name: 'read_file', kind: 'sql' }] } as any);

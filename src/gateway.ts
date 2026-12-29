@@ -16,9 +16,9 @@
  * Auth is a single bearer token (also accepted as ?token= for EventSource). Every request uses the
  * gateway's database session, so one gateway serves one tenant.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { AgentSQL } from './client.js';
+import { HttpError, readJsonBody, sameToken } from './http.js';
 
 export interface GatewayOptions {
   client: AgentSQL;
@@ -30,15 +30,17 @@ export interface GatewayOptions {
   heartbeatMs?: number;
 }
 
-class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
-
-async function body(req: http.IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of req) { n += c.length; if (n > 1_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'body must be JSON'); }
-}
+const body = (req: http.IncomingMessage) => readJsonBody(req, 1_000_000);
+const optionalText = (v: unknown, name: string): string | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new HttpError(400, `${name} must be text`);
+  return v;
+};
+const options = (v: unknown): Record<string, unknown> => {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'options must be an object');
+  return v as Record<string, unknown>;
+};
 
 const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
 
@@ -71,15 +73,15 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
 
       if (req.method === 'POST' && p === '/v1/threads') {
         const b = await body(req);
-        if (!b.agent) throw new HttpError(400, 'agent is required');
-        return send(res, 201, { thread_id: await client.startThread(b.agent, b.title, b.options ?? {}) });
+        if (typeof b.agent !== 'string' || !b.agent) throw new HttpError(400, 'agent is required');
+        return send(res, 201, { thread_id: await client.startThread(b.agent, optionalText(b.title, 'title'), options(b.options)) });
       }
       if ((m = p.match(new RegExp(`^/v1/threads/${UUID}/messages$`)))) {
         if (req.method === 'GET') return send(res, 200, { messages: await client.threadMessages(m[1], Number(url.searchParams.get('after') ?? 0)) });
         if (req.method === 'POST') {
           const b = await body(req);
           if (typeof b.text !== 'string' || !b.text.trim()) throw new HttpError(400, 'text is required');
-          return send(res, 202, await client.sendMessage(m[1], b.text, b.options ?? {}));
+          return send(res, 202, await client.sendMessage(m[1], b.text, options(b.options)));
         }
       }
       if (req.method === 'GET' && (m = p.match(new RegExp(`^/v1/threads/${UUID}/events$`)))) {
@@ -122,8 +124,8 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       }
       if (req.method === 'POST' && (m = p.match(new RegExp(`^/v1/approvals/${UUID}$`)))) {
         const b = await body(req);
-        if (!['approve', 'deny'].includes(b.decision)) throw new HttpError(400, 'decision must be approve or deny');
-        await client.decideApproval(m[1], b.decision, b.reason, b.decided_by);
+        if (b.decision !== 'approve' && b.decision !== 'deny') throw new HttpError(400, 'decision must be approve or deny');
+        await client.decideApproval(m[1], b.decision, optionalText(b.reason, 'reason'), optionalText(b.decided_by, 'decided_by'));
         return send(res, 200, { ok: true });
       }
       throw new HttpError(404, 'not found');
@@ -136,10 +138,4 @@ export function gatewayHandler(o: GatewayOptions): (req: http.IncomingMessage, r
       send(res, status, { error: status >= 500 ? 'internal error' : err.message, ...(code ? { code } : {}) });
     }
   };
-}
-
-/** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */
-function sameToken(got: string | null | undefined, want: string): boolean {
-  const a = createHash('sha256').update(got ?? '').digest(), b = createHash('sha256').update(want).digest();
-  return timingSafeEqual(a, b);
 }

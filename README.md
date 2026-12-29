@@ -2,10 +2,10 @@
 
 **Build, run, govern and improve AI agents with SQL — on embedded PGlite or any PostgreSQL.**
 
-Agentgres treats an agent as *data plus a loop*. Models, tools, agents and policies are rows you create with SQL. Running an agent is a function call. Every step the agent takes is a row that a database trigger checks against your policies *before* anything happens. Runs are durable, queryable and replayable, and successful runs become plans that make the next similar request cheaper.
+Agentgres treats an agent as *data plus a loop*. Models, tools, agents and policies are rows you create with SQL. Running an agent is one statement. Every step the agent takes is a row that a database trigger checks against your policies *before* anything happens. Runs are durable, queryable and replayable, and successful runs become plans that make the next similar request cheaper.
 
 ```sql
-SELECT agentsql.run_agent('refund_agent', '"Order A-1042 arrived broken"');
+RUN AGENT refund_agent WITH INPUT 'Order A-1042 arrived broken';
 ```
 
 > **Names.** Agentgres was called AgentSQL. The project, docs and Studio now say Agentgres; the npm package and CLI (`agentsql`), the Postgres schemas (`agentsql`, `memory`), the proxy (`agentsql-proxy`) and the TypeScript class (`AgentSQL`) keep their names, so existing databases, scripts and code keep working. The super agent is **Pingu** (called Atlas before; its agent is still named `super_agent`).
@@ -83,7 +83,7 @@ flowchart LR
     GATE{{Policy gate<br/>trigger}}
     MEM[Memory<br/>plans · scores]
   end
-  U[SQL client / SDK] -->|run_agent| RUN
+  U[SQL client / SDK] -->|RUN AGENT| RUN
   EX[Executor<br/>stateless] -->|claim · propose · complete| RUN
   RUN --> GATE --> RUN
   EX -->|model call| M[Model API]
@@ -154,7 +154,7 @@ Demo costs come from a scripted model that estimates tokens from request size. T
 
 ## Tutorial: a governed refund agent
 
-Everything here is plain SQL. You can run it in `psql` against any Postgres where the schema is installed (`agentsql migrate --db <url>`).
+Everything here is SQL. Install the schema in any Postgres (`agentsql migrate --db <url>`), start [agentsql-proxy](#native-sql-agentsql-proxy) in front of it, and run it in `psql` connected to the proxy. The tables and queries are ordinary SQL; the Agentgres statements (`CREATE AGENT`, `RUN AGENT` and the rest) are what the proxy adds.
 
 ### 1. Data the agent will use
 
@@ -168,44 +168,39 @@ INSERT INTO orders VALUES ('A-1042', 'c1', 42), ('A-2001', 'c1', 900);
 ### 2. A model
 
 ```sql
-SELECT agentsql.create_model('claude', 'anthropic',
-  '{"name":"claude-sonnet-5-5","temperature":0.2,"price_in_per_mtok":3,"price_out_per_mtok":15}',
-  'env:ANTHROPIC_API_KEY');            -- a reference; secrets are never stored
+CREATE MODEL claude PROVIDER anthropic
+  WITH (name = 'claude-sonnet-5-5', temperature = 0.2, price_in_per_mtok = 3, price_out_per_mtok = 15)
+  SECRET 'env:ANTHROPIC_API_KEY';      -- a reference; secrets are never stored
 ```
 
 ### 3. Tools
 
 ```sql
 -- A SQL tool: the body is a query; :order_id is bound from the arguments
-SELECT agentsql.create_tool('get_order', 'sql',
-  '[{"name":"order_id","type":"string","description":"Order ID like A-1042"}]',
-  'Fetch an order with its customer tier',
-  $$ SELECT o.id, o.amount, c.tier FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id $$);
+CREATE TOOL get_order KIND sql PARAMS (order_id text DESCRIPTION 'Order ID like A-1042')
+  DESCRIPTION 'Fetch an order with its customer tier'
+  AS $$ SELECT o.id, o.amount, c.tier FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = :order_id $$;
 
 -- An MCP tool that changes something: declared as a write with idempotency keys
-SELECT agentsql.create_tool('issue_refund', 'mcp',
-  '[{"name":"order_id","type":"string"},{"name":"amount","type":"number"}]',
-  'Issue a refund through the payments API',
-  NULL, '{"server":"payments","tool":"refund","idempotency_arg":"idempotency_key"}',
-  '{"side_effect":"write","idempotency":"key"}');
+CREATE TOOL issue_refund KIND mcp PARAMS (order_id text, amount numeric)
+  DESCRIPTION 'Issue a refund through the payments API'
+  TARGET MCP payments.refund
+  WITH (side_effect = write, idempotency = key, idempotency_arg = idempotency_key);
 
 -- An agent tool: calling it starts a subagent run
-SELECT agentsql.create_tool('fraud_check', 'agent',
-  '[{"name":"order_id","type":"string"}]', 'Ask the fraud agent for a risk score between 0 and 1',
-  NULL, '{"agent":"fraud_agent"}');
+CREATE TOOL fraud_check KIND agent PARAMS (order_id text)
+  DESCRIPTION 'Ask the fraud agent for a risk score between 0 and 1'
+  TARGET AGENT fraud_agent;
 ```
 
 ### 4. The agent
 
 ```sql
-SELECT agentsql.create_agent('refund_agent', 'claude',
-  'You handle refund requests. Verify the order, check fraud risk, then approve, deny or escalate. Explain your decision in one sentence.',
-  ARRAY['get_order', 'fraud_check', 'issue_refund'],
-  '{"type":"object",
-    "properties":{"decision":{"type":"string","enum":["approve","deny","escalate"]},
-                  "reason":{"type":"string"}, "amount":{"type":"number"}},
-    "required":["decision","reason"]}',
-  '{"memory_scope":"refund_memory","max_steps":10,"budget_usd":0.5,"plan_first":true,"self_check":true}');
+CREATE AGENT refund_agent MODEL claude
+  TOOLS (get_order, fraud_check, issue_refund)
+  INSTRUCTIONS 'You handle refund requests. Verify the order, check fraud risk, then approve, deny or escalate. Explain your decision in one sentence.'
+  OUTPUT (decision text CHECK IN ('approve', 'deny', 'escalate'), reason text, amount numeric OPTIONAL)
+  WITH (memory_scope = 'refund_memory', max_steps = 10, budget_usd = 0.5, plan_first, self_check);
 ```
 
 (Define `fraud_agent` the same way, with a `fraud_signals` SQL tool and an output of `{risk, reason}`.)
@@ -214,22 +209,22 @@ SELECT agentsql.create_agent('refund_agent', 'claude',
 
 ```sql
 -- Refunds over $500 need a person to approve. :amount is typed from the tool's parameters.
-SELECT agentsql.create_policy('refund_cap', '{"kind":"tool","name":"issue_refund"}', 'before_tool',
-  ':amount <= 500 OR approval_granted()', 'require_approval',
-  '{"phase_tool":"issue_refund","approver_role":"finance","message":"Refunds over $500 need finance approval"}');
+CREATE POLICY refund_cap ON TOOL issue_refund BEFORE CALL
+  CHECK (:amount <= 500 OR approval_granted())
+  ELSE REQUIRE APPROVAL FROM finance
+  MESSAGE 'Refunds over $500 need finance approval';
 
 -- The fraud check must have run, and passed, before any refund.
-SELECT agentsql.create_policy('fraud_first', '{"kind":"tool","name":"issue_refund"}', 'before_tool',
-  $$ step_exists('fraud_check', $p$ (result->>'risk')::numeric < 0.3 $p$) $$, 'deny',
-  '{"phase_tool":"issue_refund","message":"Run fraud_check first; risk must be below 0.3"}');
+CREATE POLICY fraud_first ON TOOL issue_refund BEFORE CALL
+  CHECK (step_exists('fraud_check', $p$ (result->>'risk')::numeric < 0.3 $p$))
+  MESSAGE 'Run fraud_check first; risk must be below 0.3';
 
 -- No personal data in any agent's final output.
-SELECT agentsql.create_policy('no_pii_out', '{"kind":"all_agents"}', 'before_output',
-  'NOT contains_pii(:output::text)', 'deny');
+CREATE POLICY no_pii_out ON ALL AGENTS BEFORE OUTPUT CHECK (NOT contains_pii(:output::text));
 
 -- Lock in the intended behaviour; future edits to refund_cap must keep passing these.
-SELECT agentsql.create_policy_test('refund_cap', '{"args":{"amount":900}}', 'fail');
-SELECT agentsql.create_policy_test('refund_cap', '{"args":{"amount":900},"approval_granted":true}', 'pass');
+ADD TEST TO POLICY refund_cap CONTEXT '{"args":{"amount":900}}' EXPECT FAIL;
+ADD TEST TO POLICY refund_cap CONTEXT '{"args":{"amount":900},"approval_granted":true}' EXPECT PASS;
 ```
 
 ### 6. Run it
@@ -244,19 +239,19 @@ ANTHROPIC_API_KEY=... npx agentsql executor --db postgres://... --mcp mcp.json
 Then, from any SQL client:
 
 ```sql
-SELECT agentsql.run_agent('refund_agent', '"Order A-2001 is damaged, please refund"');
+RUN AGENT refund_agent WITH INPUT 'Order A-2001 is damaged, please refund';
 
 SELECT status FROM agentsql.runs ORDER BY created_at DESC LIMIT 1;          -- waiting
-SELECT approval_id, policy_name, request FROM agentsql.v_approvals_pending;  -- refund_cap, $900
+SHOW APPROVALS;                                                             -- refund_cap, $900
 
-SELECT agentsql.decide_approval('<approval_id>', 'approve', 'Photos verified', 'finance-lead');
+APPROVE APPROVAL '<approval_id>' BECAUSE 'Photos verified' BY 'finance-lead';
 -- the gate re-runs, the step becomes allowed, any executor resumes the run
 ```
 
 ### 7. Look at what happened
 
 ```sql
-SELECT agentsql.get_run('<run_id>');     -- run, every step, approvals, child runs
+SHOW RUN '<run_id>';     -- every step: plan, tool calls, checks, output, policy results
 
 SELECT seq, kind, tool_name, status, args, policy_result
 FROM agentsql.steps WHERE run_id = '<run_id>' ORDER BY seq, group_seq;
@@ -299,9 +294,9 @@ The URL policy blocks the local, private and cloud-metadata addresses it can see
 
 | Object | Created with | Notes |
 |---|---|---|
-| **Model** | `agentsql.create_model(name, provider, options, secret_ref)` | Providers: `anthropic` (Claude API), `bedrock` (Amazon Bedrock, any tool-use model) and `scripted` (deterministic, for tests and demos). See [Model providers](#model-providers) |
-| **Tool** | `agentsql.create_tool(name, kind, params, description, body, target, options)` | Kinds: `sql`, `code`, `function`, `http`, `mcp`, `agent`. Each new definition is a new version |
-| **Agent** | `agentsql.create_agent(name, model, instructions, tools, output_schema, options)` | Versioned; each run pins the version it started with |
+| **Model** | `CREATE MODEL name PROVIDER provider [WITH (…)] [SECRET 'env:VAR']` | Providers: `anthropic` (Claude API), `bedrock` (Amazon Bedrock, any tool-use model) and `scripted` (deterministic, for tests and demos). See [Model providers](#model-providers) |
+| **Tool** | `CREATE TOOL name KIND kind [PARAMS (…)] [DESCRIPTION '…'] [AS $$body$$] [TARGET …] [WITH (…)]` | Kinds: `sql`, `code`, `function`, `http`, `mcp`, `agent`. Each new definition is a new version |
+| **Agent** | `CREATE AGENT name MODEL model INSTRUCTIONS '…' [TOOLS (…)] [SKILLS (…)] [OUTPUT (…)] [WITH (…)]` | Versioned; each run pins the version it started with |
 
 **Tool kinds**
 
@@ -348,7 +343,7 @@ A policy is a boolean SQL expression checked at a **phase**:
 
 | Phase | Checked when | Typical use |
 |---|---|---|
-| `on_run_start` | `run_agent()` is called | Who may run what, input rules |
+| `on_run_start` | `RUN AGENT` is called | Who may run what, input rules |
 | `before_tool` | A tool call is proposed | Limits, prerequisites, approvals |
 | `before_output` | The final output is proposed | PII, format, business rules |
 
@@ -382,32 +377,32 @@ Each step records the policies that decided it, with versions and messages, in `
 
 - A failing `require_approval` policy creates a row in `agentsql.approvals` with the tool, arguments, message and input.
 - The executor parks the run as `waiting` and releases its lease, so a run can wait for days at no cost.
-- `agentsql.decide_approval(id, 'approve' | 'deny', reason, decided_by)` re-runs the gate for that step. Approved → `allowed`; denied → `blocked`, and the agent sees why.
+- `APPROVE APPROVAL '…'` or `DENY APPROVAL '…' BECAUSE '…'` re-runs the gate for that step. Approved → `allowed`; denied → `blocked`, and the agent sees why.
 - Unanswered approvals expire after `approval_ttl` (default 24 hours) through the reaper, and are treated as denied.
 - Cancelling a run expires its pending approvals.
 
 ### Budgets
 
-- **Per run:** `budget_usd` on the agent or in `run_agent` options. Spend is summed across the run and its subagents; when reached, further steps are blocked and the run ends `budget_exceeded`.
-- **Per period:** `agentsql.create_budget(name, 'agent' | 'tenant', scope, limit_usd, 'day' | 'week' | 'month', 'deny' | 'warn')`, checked when a run starts.
+- **Per run:** `budget_usd` on the agent or in `RUN AGENT … WITH (budget_usd = …)`. Spend is summed across the run and its subagents; when reached, further steps are blocked and the run ends `budget_exceeded`.
+- **Per period:** `CREATE BUDGET name FOR AGENT a | FOR TENANT LIMIT n PER DAY | WEEK | MONTH [ON EXCEED DENY | WARN]`, checked when a run starts.
 
 ### Access: grants and revokes
 
 Every object has an owner, and what an agent may use, and who may run it, is granted in SQL. That matters even for one person: an agent exposed through the gateway (a support bot, say) can be run by callers who may not use every tool behind it. The full design is in [docs/design/16-grants.md](docs/design/16-grants.md).
 
 ```sql
-SELECT agentsql.set_security_mode('enforced');          -- you become ADMIN; nothing is refused until you do this
-SELECT agentsql.create_principal('portal', 'service', pg_role => 'portal_svc');
-SELECT agentsql.create_principal('alice');                    -- a grantee must be a principal (AS101 otherwise)
-SELECT agentsql.grant_privilege(ARRAY['INVOKE'], 'agent', 'support_bot', 'portal', with_tools => true);
-SELECT agentsql.grant_privilege(ARRAY['APPROVE'], 'policy', 'refund_cap', 'alice');
-SELECT * FROM agentsql.show_grants_for('portal');
+SET SECURITY MODE enforced;                                   -- you become ADMIN; nothing is refused until you do this
+CREATE PRINCIPAL portal KIND service FOR ROLE portal_svc;
+CREATE PRINCIPAL alice;                                       -- a grantee must be a principal (AS101 otherwise)
+GRANT INVOKE ON AGENT support_bot TO SERVICE portal WITH TOOLS;
+GRANT APPROVE ON POLICY refund_cap TO alice;
+SHOW GRANTS FOR portal;
 ```
 
-Through agentsql-proxy the same is native SQL: `GRANT INVOKE ON AGENT support_bot TO SERVICE portal WITH TOOLS;`, `REVOKE …`, `SHOW GRANTS`, `ALTER AGENT … OWNER TO …` ([docs/native-sql.md](docs/native-sql.md#access)).
+`REVOKE …` and `ALTER AGENT … OWNER TO …` work the same way ([docs/native-sql.md](docs/native-sql.md#access)).
 
-- **Who is calling.** The connection's database role (mapped to a principal with `create_principal(…, pg_role => …)`), or the `agentsql.principal` setting. When enforced, only an ADMIN may set it to someone else.
-- **Runs use the caller's rights.** A tool call needs `EXECUTE` for both the agent and whoever started the run, so an agent can't be used to do what its caller couldn't. `GRANT … WITH TOOLS` grants an agent with its tools, skills and subagents in one go. `set_run_as(agent, 'owner')` is the explicit exception and needs an ADMIN.
+- **Who is calling.** The connection's database role (mapped to a principal with `CREATE PRINCIPAL … FOR ROLE …`), or the `agentsql.principal` setting. When enforced, only an ADMIN may set it to someone else.
+- **Runs use the caller's rights.** A tool call needs `EXECUTE` for both the agent and whoever started the run, so an agent can't be used to do what its caller couldn't. `GRANT … WITH TOOLS` grants an agent with its tools, skills and subagents in one go. `ALTER AGENT … RUN AS OWNER` is the explicit exception and needs an ADMIN.
 - **No building around what you can't grant.** Creating an agent with a tool needs `EXECUTE WITH GRANT OPTION` on that tool; a policy on an agent needs `MANAGE` on it.
 - **Approvals.** Deciding needs `APPROVE` on the policy, and `decided_by` is the caller.
 - **Revokes take effect at the next step.** Revoking a grant others were given through it fails (`AS451`) unless `cascade => true`. A failed check raises `AS450`; in the gate it blocks the step and the agent sees why.
@@ -417,7 +412,7 @@ Through agentsql-proxy the same is native SQL: `GRANT INVOKE ON AGENT support_bo
 
 ### Subagents
 
-A tool of kind `agent` starts a **child run** with its own steps, linked by `parent_run_id` and `parent_step_id`. The parent waits, holding no lease, until the child finishes. The child's output becomes the parent step's result. Children inherit the sandbox mode, mocks, invoker and inherited policies, and their spend counts toward the root's budget. `agentsql.cancel_run(id)` cancels the whole tree.
+A tool of kind `agent` starts a **child run** with its own steps, linked by `parent_run_id` and `parent_step_id`. The parent waits, holding no lease, until the child finishes. The child's output becomes the parent step's result. Children inherit the sandbox mode, mocks, invoker and inherited policies, and their spend counts toward the root's budget. `CANCEL RUN '…'` cancels the whole tree.
 
 **Parallelism.** All tool calls from one model turn run concurrently. If a turn calls several subagent tools, all child runs start together and the parent resumes once every child has finished.
 
@@ -433,8 +428,8 @@ Four agent options change the loop. Each is stored in the agent's `options` and 
 | `thread_window` (default 30 messages) | On a conversation, a run's model sees the earlier messages word for word, up to this many. Once more than that aren't covered by the conversation's summary, the executor folds all but the newest half into a rolling summary, written by the model and extending the previous one. Later runs see the summary followed by the messages after it, so nothing drops out unsummarized. Each message stays in `agentsql.messages`; the summary is kept there too, as a `system` message with `meta.kind = 'summary'` and `meta.upto_seq` (the last message it covers). Studio shows it collapsed. | (thread message) |
 
 ```sql
-SELECT agentsql.create_agent('researcher', 'claude', 'Investigate thoroughly.', ARRAY['search','fetch_page'], NULL,
-  '{"plan_first":true,"self_check":true,"max_checks":2,"compact_at_tokens":40000,"history_window":6}');
+CREATE AGENT researcher MODEL claude TOOLS (search, fetch_page) INSTRUCTIONS 'Investigate thoroughly.'
+  WITH (plan_first, self_check, max_checks = 2, compact_at_tokens = 40000, history_window = 6);
 
 -- the summary currently standing in for older turns
 SELECT summary, summary_upto_seq FROM agentsql.runs WHERE run_id = $1;
@@ -454,7 +449,7 @@ A request that needs no tools, such as a greeting, a general question or somethi
 
 ```sql
 SELECT approval_id, request->>'plan' FROM agentsql.approvals WHERE policy_name = 'plan_approval' AND status = 'pending';
-SELECT agentsql.decide_approval('<approval_id>', 'deny', 'Use the staging database, not production', 'lead@acme');
+DENY APPROVAL '<approval_id>' BECAUSE 'Use the staging database, not production' BY 'lead@acme';
 ```
 
 **Progress reviews** (`review_on_error`, `review_every`, `max_progress_reviews` default 5). After a tool fails or is blocked, or every N turns, a reviewer looks at the plan and the recent steps and answers `continue` or `adjust` with a reason and optionally a revised to-do list. `adjust` is shown to the agent on its next turn and the revised list replaces the old one. This catches an agent retrying a broken tool, drifting from the task, or following a plan its results have contradicted.
@@ -462,13 +457,12 @@ SELECT agentsql.decide_approval('<approval_id>', 'deny', 'Use the staging databa
 **Output checks** (`checks`, `max_revisions` default 2). Test-like checks run on every proposed final answer before any model review:
 
 ```sql
-SELECT agentsql.create_agent('report_agent', 'claude', 'Report the quarter total.', ARRAY['sales_total'], NULL, '{
-  "checks": [
+CREATE AGENT report_agent MODEL claude TOOLS (sales_total) INSTRUCTIONS 'Report the quarter total.'
+  WITH (max_revisions = 2, checks = JSON '[
     {"name": "matches_ledger", "sql": "(:output->>''total'')::numeric = (SELECT sum(amount) FROM ledger WHERE quarter = :input->>''quarter'')",
      "message": "total must equal the ledger sum"},
     {"name": "cites_source", "code": "output.answer.includes(''ledger'') || ''say where the number came from''"}
-  ],
-  "max_revisions": 2 }');
+  ]');
 ```
 
 SQL checks are boolean expressions over `:output` and `:input`, run **read-only** (an attempt to write fails the check). Code checks run in the QuickJS sandbox with `output`, `input` and `results` (the run's tool results); return `true` to pass, or `false` or a message to fail. Failures go back to the agent as a `check` step listing each failed check; if they still fail after `max_revisions` the run fails rather than returning a wrong answer.
@@ -491,16 +485,14 @@ A tool of kind `code` runs **JavaScript** in a QuickJS interpreter compiled to W
 
 ```sql
 -- fixed code
-SELECT agentsql.create_tool('sum_lines', 'code',
-  '[{"name":"items","type":"array"}]', 'Total the line items exactly',
-  'input.items.reduce((t, i) => t + i.qty * i.price, 0)', NULL,
-  '{"sandbox":{"language":"javascript","timeout_ms":500,"memory_mb":16}}');
+CREATE TOOL sum_lines KIND code PARAMS (items array) DESCRIPTION 'Total the line items exactly'
+  AS 'input.items.reduce((t, i) => t + i.qty * i.price, 0)'
+  WITH (sandbox = JSON '{"language": "javascript", "timeout_ms": 500, "memory_mb": 16}');
 
 -- model-written code: no body; the model passes `code` (and optional `input`)
-SELECT agentsql.create_tool('run_js', 'code',
-  '[{"name":"code","type":"string"},{"name":"input","type":"object","required":false}]',
-  'Run JavaScript. `input` holds the input; the last expression is the result', NULL, NULL,
-  '{"sandbox":{"timeout_ms":2000,"memory_mb":32}}');
+CREATE TOOL run_js KIND code PARAMS (code text, input jsonb OPTIONAL)
+  DESCRIPTION 'Run JavaScript. `input` holds the input; the last expression is the result'
+  WITH (sandbox = JSON '{"timeout_ms": 2000, "memory_mb": 32}');
 ```
 
 Results look like `{"value": 42, "logs": ["..."]}`. A loop that runs past `timeout_ms` fails the step with error class `timeout`; a thrown error fails it with `code_error`. Code tools have no side effects, so they also run in `stub` and `shadow` sandboxes. Code tools go through the gate like any other tool, so policies can inspect `:code`. Code that needs packages outside the [approved list](#python-packages), the network or secrets belongs in a `function` tool; see [Writing tools](#writing-tools).
@@ -552,20 +544,20 @@ Workspace files are served by Studio as downloads (media and PDF inline), never 
 
 Python code tools can use Pyodide's prebuilt packages (numpy, pandas, scipy and a few hundred more), and the libraries for working with files: openpyxl (Excel), xlsxwriter, python-docx (Word), python-pptx (PowerPoint) and pypdf (PDF). Pyodide doesn't build those, so Agentgres pins their PyPI wheels by version and SHA-256 and checks them exactly like Pyodide's. A package is used once two things are true:
 
-1. **The tenant allows them.** An ADMIN keeps the list: `SELECT agentsql.allow_python_package('pandas')`, `disallow_python_package`, `python_packages_allowed()`, or `agentsql python-packages allow pandas --db …`. The file libraries (and Pillow and lxml, which they use) are on it unless an ADMIN disallows one. The executor checks the list before every call, so taking a package off it stops the tools that use it.
+1. **The tenant allows them.** An ADMIN keeps the list: `ALLOW PYTHON PACKAGE pandas`, `DISALLOW PYTHON PACKAGE pandas`, `SHOW PYTHON PACKAGES`, or `agentsql python-packages allow pandas --db …`. The file libraries (and Pillow and lxml, which they use) are on it unless an ADMIN disallows one. The executor checks the list before every call, so taking a package off it stops the tools that use it.
 2. **The executor has them.** On each executor's machine, `agentsql python-packages fetch pandas` downloads the wheels, and everything they depend on, into `~/.agentsql/python-packages/<pyodide version>` (or `AGENTSQL_PYTHON_PACKAGES`). Every file is checked against the SHA-256 in the lockfile of the Pyodide release Agentgres ships with. `--from` takes another URL, a folder of wheels, or a Pyodide release archive, for machines without internet access.
 
-**A task's environment.** A code tool with `sandbox.requirements_param` (Pingu's `run_python` has `requirements`) takes the packages a task needs on its first call, like creating a virtual environment and installing into it: the executor resolves them, fetches them, and every later call of the run runs with them. Besides Pyodide's packages and the file libraries, any pure-Python package on PyPI works: the executor takes its `py3-none-any` wheel and its dependencies (by their markers, for the sandbox's Python), and pins each in the package folder (`resolved.json`) on first use, with PyPI's SHA-256. A package that needs compiled code and isn't one of Pyodide's can't run in the sandbox, and the result says so. Packages still have to be allowed: `allow_python_package('*')` allows any, and `disallow_python_package` then takes one off.
+**A task's environment.** A code tool with `sandbox.requirements_param` (Pingu's `run_python` has `requirements`) takes the packages a task needs on its first call, like creating a virtual environment and installing into it: the executor resolves them, fetches them, and every later call of the run runs with them. Besides Pyodide's packages and the file libraries, any pure-Python package on PyPI works: the executor takes its `py3-none-any` wheel and its dependencies (by their markers, for the sandbox's Python), and pins each in the package folder (`resolved.json`) on first use, with PyPI's SHA-256. A package that needs compiled code and isn't one of Pyodide's can't run in the sandbox, and the result says so. Packages still have to be allowed: `ALLOW PYTHON PACKAGE '*'` allows any, and `DISALLOW PYTHON PACKAGE` then takes one off.
 
 A package a tool lists in `optional_packages` that's allowed but not on the machine yet is fetched by the executor the first time code imports it, with the same checks (and once more if the code fails with `No module named …` for it, for imports the executor can't see in the code). Set `AGENTSQL_PYTHON_FETCH=0` on executors that must use only what an operator fetched, and `AGENTSQL_PYTHON_PACKAGES_FROM` for another source. The sandbox itself never downloads anything: it loads a tool's packages from that folder when its process starts, before it locks itself down, so the network stays off and the JavaScript bridge stays blocked. Each set of packages gets its own process.
 
 A tool names its packages in its sandbox settings, and an agent that builds tools names them in `build_tool` (`"packages": ["pandas"]`):
 
 ```sql
-SELECT agentsql.create_tool('describe_csv', 'code', '[{"name":"csv","type":"string"}]', 'Summarize a CSV',
-  'import io, pandas as pd
-pd.read_csv(io.StringIO(input["csv"])).describe().to_dict()', NULL,
-  '{"sandbox":{"language":"python","packages":["pandas"],"timeout_ms":20000}}');
+CREATE TOOL describe_csv KIND code PARAMS (csv text) DESCRIPTION 'Summarize a CSV'
+  AS $$import io, pandas as pd
+pd.read_csv(io.StringIO(input["csv"])).describe().to_dict()$$
+  WITH (sandbox = JSON '{"language": "python", "packages": ["pandas"], "timeout_ms": 20000}');
 ```
 
 **Packages that aren't on the list.** When an agent builds a tool that needs one, the tool isn't created. It's kept as a draft (`agentsql.tool_drafts`) and sent to an approval (`policy_name = 'tool_draft'`) that only an ADMIN can decide, showing the code and the packages. The run carries on without the tool. Once approved, a person deploys it:
@@ -594,16 +586,17 @@ This installs the packages as binary wheels only (no install scripts run), recor
 | `stub` | Mocks or recordings; read-only SQL tools run locally | Mocks or recordings only — never real | Not written |
 
 ```sql
-SELECT agentsql.run_agent('triage_agent', '"Ticket 42"', '{"sandbox":"shadow"}');
-SELECT agentsql.create_mock('issue_refund', '{}', '{"refund_id":"rf_mock"}');   -- JSON-containment match
-SELECT agentsql.run_agent('refund_agent', '"Order A-1042"', '{"sandbox":"stub","mocks":[{"tool":"issue_refund","args_match":{},"result":{"ok":true}}]}');
+RUN AGENT triage_agent WITH INPUT 'Ticket 42' WITH (sandbox = shadow);
+CREATE MOCK FOR TOOL issue_refund RETURNS JSON '{"refund_id": "rf_mock"}';        -- MATCHING (…) narrows it by JSON containment
+RUN AGENT refund_agent WITH INPUT 'Order A-1042'
+  WITH (sandbox = stub, mocks = JSON '[{"tool": "issue_refund", "args_match": {}, "result": {"ok": true}}]');
 ```
 
 **Replay** re-runs a recorded run in stub mode. Tool results come from the original recording, so there are no side effects; you can swap the model or agent version and compare:
 
 ```sql
-SELECT agentsql.replay_run('<run_id>', '{"model":"cheaper_model"}');
-SELECT agentsql.replay_diff('<replay_run_id>');   -- {same_trajectory, original_cost, replay_cost, steps[]}
+REPLAY RUN '<run_id>' WITH (model = cheaper_model);
+SHOW REPLAY '<replay_run_id>';   -- {same_trajectory, original_cost, replay_cost, steps[]}
 ```
 
 A stub-mode call with no matching mock or recording fails with `AS700`.
@@ -619,7 +612,7 @@ When a **live** run of an agent with a `memory_scope` finishes, memory learns fr
 
 If the scope names an **`extractor_model`**, a background job then has that cheap model write the Gherkin wording. The database accepts it only if every node has a scenario, each names its tool, and no personal data or run values (IDs, amounts) leaked into the text; otherwise the template stays.
 
-At the start of the next run, the executor calls `memory.match_plan(...)` (agent option `memory_match`, default `auto`):
+At the start of the next run, the executor looks for a matching plan, as `SHOW PLAN FOR '…' IN scope` does (agent option `memory_match`, default `auto`):
 
 | Match | Meaning | What the model gets |
 |---|---|---|
@@ -638,15 +631,15 @@ At the start of the next run, the executor calls `memory.match_plan(...)` (agent
    3. answer with decision = "escalate"
 ```
 
-Plans are scored from outcomes with time decay: score = (Σw·successes + 1) / (Σw + 2), w = exp(−age / `decay_days`). They become `active` after `promote_after` uses with score ≥ `min_success`, and `retired` below `retire_below` after 10 uses. `agentsql.record_outcome(...)` feeds feedback back into scores; `memory.promote_plan` / `memory.retire_plan` override; `memory.forget_run` removes everything learned from a run.
+Plans are scored from outcomes with time decay: score = (Σw·successes + 1) / (Σw + 2), w = exp(−age / `decay_days`). They become `active` after `promote_after` uses with score ≥ `min_success`, and `retired` below `retire_below` after 10 uses. `RATE RUN '…' SUCCESS | FAILURE` feeds feedback back into scores; `PROMOTE PLAN` / `RETIRE PLAN` override; `FORGET RUN` removes everything learned from a run.
 
 ```sql
-SELECT memory.create_scope('refund_memory', '{"extractor_model":"haiku","facts":true,"decay_days":90}');
-SELECT * FROM memory.match_plan('Order B-9 arrived broken', 'refund_memory', 'auto');
-SELECT * FROM memory.match_procedure('issue_refund', 'Order B-9 arrived broken', 'refund_memory');  -- where arguments came from
-SELECT * FROM memory.query_facts('refund_memory', 'order_id=A-1042');
-SELECT memory.stats('refund_memory');                -- reuse rate, cost per success by plan source, extraction jobs
-SELECT * FROM memory.stats_series('refund_memory', 10);   -- the same, per batch of runs
+CREATE MEMORY SCOPE refund_memory WITH (extractor_model = haiku, facts = true, decay_days = 90);
+SHOW PLAN FOR 'Order B-9 arrived broken' IN refund_memory;
+SHOW PROCEDURES FOR TOOL issue_refund LIKE 'Order B-9 arrived broken' IN refund_memory;   -- where arguments came from
+SHOW FACTS ABOUT 'order_id=A-1042' IN refund_memory;
+SHOW MEMORY STATS FOR refund_memory;              -- reuse rate, cost per success by plan source, extraction jobs
+SHOW MEMORY STATS FOR refund_memory BY BATCH 10;  -- the same, per batch of runs
 ```
 
 **Search by meaning.** Executors embed facts, learned plans and conversation messages with an embedding model (a small local model by default; Ollama, OpenAI-compatible or Bedrock as options), so "who handles invoices?" finds "billing service · owner · payments team". Plans are matched by meaning at run start, SQL tools can search by meaning (`:embed_<param>`), and pgvector does the comparing when the database has it. See [Search by meaning](docs/memory.md#search-by-meaning).
@@ -657,45 +650,45 @@ On a fixed workload of 48 refund requests, memory reuses a plan in 96% of runs (
 
 Everything agents learn and do is also a graph: runs, steps, files, facts, the things facts are about (entities), and decisions, linked with where each came from and when it held. Agents use it, and so can you:
 
-- **At the start of a task** (agent option `context_graph`), the agent gets what's known that bears on it: facts about the things the request names and what they connect to, best first (`memory.context`).
-- **Names are resolved**: "billing" and "Billing Service" are linked as the same thing, by meaning or after a model checks; you can link or separate names yourself (`memory.alias_entity`, `memory.unalias_entity`).
-- **Decisions are recorded**: each action, policy outcome, approval and answer, with what the agent had in view at the time. `memory.why(node)` answers "why did it do that?".
+- **At the start of a task** (agent option `context_graph`), the agent gets what's known that bears on it: facts about the things the request names and what they connect to, best first (`SHOW CONTEXT FOR '…'`).
+- **Names are resolved**: "billing" and "Billing Service" are linked as the same thing, by meaning or after a model checks; you can link or separate names yourself (`ALIAS ENTITY`, `UNALIAS ENTITY`).
+- **Decisions are recorded**: each action, policy outcome, approval and answer, with what the agent had in view at the time. `SHOW WHY STEP '…'` answers "why did it do that?".
 - **Extraction** (agent option `graph_extraction`): after a run, a cheap model records what it mentioned and the relations it stated, marked unconfirmed; a fact stated later replaces what was noticed.
 - **In Studio**, the Context graph page shows what's known and made around anything, with a Why panel; "Show activity" shows how a run worked.
 
 ```sql
-SELECT line FROM memory.context('who should I ask about a billing outage?');
-SELECT decision, decided_by, informed_by, detail FROM memory.why(memory.graph_node('step', '<step_id>'));
+SHOW CONTEXT FOR 'who should I ask about a billing outage?';
+SHOW WHY STEP '<step_id>';
 ```
 
 See [docs/memory.md](docs/memory.md#the-context-graph) and the design, [docs/design/19-context-graph.md](docs/design/19-context-graph.md).
 
 ### Personal, group and shared memory
 
-A fact or graph link belongs to a person, a group, or everyone who uses the agent. Each person sees what's shared, their own, and their groups' (groups come from `agentsql.principal_groups()`: your directory, with agentsql-managed). What someone tells an agent about themselves, and what's noticed in their conversations, is theirs; sharing widens step by step (`memory.share_fact(fact, run, to)`), and when a group's fact differs from everyone's, both are shown, labelled, the more specific first. See [docs/memory.md](docs/memory.md#personal-and-shared).
+A fact or graph link belongs to a person, a group, or everyone who uses the agent. Each person sees what's shared, their own, and their groups' (groups come from `agentsql.principal_groups()`: your directory, with agentsql-managed). What someone tells an agent about themselves, and what's noticed in their conversations, is theirs; sharing widens step by step (`SHARE FACT '…' WITH GROUP g | WITH EVERYONE`), and when a group's fact differs from everyone's, both are shown, labelled, the more specific first. See [docs/memory.md](docs/memory.md#personal-and-shared).
 
 ### Evals and policy tests
 
 **Policy tests** pin a policy's intended behaviour. A new version of a policy is refused (`AS212`) if any of its tests fail.
 
 ```sql
-SELECT agentsql.create_policy_test('refund_cap', '{"args":{"amount":900}}', 'fail');
-SELECT agentsql.test_policies();     -- {tests, failed, passed, failures}
+ADD TEST TO POLICY refund_cap CONTEXT '{"args":{"amount":900}}' EXPECT FAIL;
+TEST POLICIES;     -- {tests, failed, passed, failures}
 ```
 
 **Evals** run a dataset of cases through an agent in a sandbox and score them:
 
 ```sql
-SELECT agentsql.create_dataset('refund_golden');
-SELECT agentsql.add_case('refund_golden', '"Order A-1042 arrived broken"', '{"decision":"approve"}',
-  '{"mocks":[{"tool":"issue_refund","args_match":{},"result":{"ok":true}}],
-    "expected_trajectory":{"order":["get_order","fraud_check","issue_refund"]},
-    "expected_policy":{"fraud_first":"pass"}}');
+CREATE DATASET refund_golden;
+ADD CASE TO DATASET refund_golden INPUT 'Order A-1042 arrived broken' EXPECT (decision = 'approve')
+  WITH (mocks = JSON '[{"tool":"issue_refund","args_match":{},"result":{"ok":true}}]',
+        expected_trajectory = JSON '{"order":["get_order","fraud_check","issue_refund"]}',
+        expected_policy = JSON '{"fraud_first":"pass"}');
 
-SELECT agentsql.create_scorer('decision_exact', 'exact', '{"field":"decision"}');
-SELECT agentsql.create_scorer('path', 'trajectory', '{}');
-SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden',
-  '[{"scorer":"decision_exact","weight":0.7},{"scorer":"path","weight":0.3}]', 0.9);
+CREATE SCORER decision_exact KIND exact WITH (field = 'decision');
+CREATE SCORER path KIND trajectory;
+CREATE EVAL refund_accuracy FOR AGENT refund_agent ON DATASET refund_golden
+  SCORERS (decision_exact WEIGHT 0.7, path WEIGHT 0.3) THRESHOLD 0.9;
 ```
 
 | Scorer kind | Scores |
@@ -708,7 +701,7 @@ SELECT agentsql.create_eval('refund_accuracy', 'refund_agent', 'refund_golden',
 | `policy` | Expected policy outcomes occurred |
 | `cost` | Run tree cost ≤ `max_usd` |
 
-**Eval gates:** an agent created with `"require_eval": {"eval": "refund_accuracy", "threshold": 0.9}` gets new versions as **candidates**. `agentsql.activate_agent_version(name, version)` refuses (`AS210`) until a passing eval run exists for that version. Run evals with the SDK (`runEval`, `deployAgentVersion`) or the CLI (`agentsql eval refund_accuracy`, exit code 1 on failure, for CI).
+**Eval gates:** an agent created with `"require_eval": {"eval": "refund_accuracy", "threshold": 0.9}` gets new versions as **candidates**. `ACTIVATE AGENT name VERSION n` refuses (`AS210`) until a passing eval run exists for that version. Run evals with the SDK (`runEval`, `deployAgentVersion`) or the CLI (`agentsql eval refund_accuracy`, exit code 1 on failure, for CI).
 
 ### Skills
 
@@ -730,25 +723,27 @@ refund-procedure/
 
 ```sql
 -- Import a folder (SDK: importSkill(client, dir); CLI: agentsql skill import ./refund-procedure)
-SELECT agentsql.create_skill('refund-procedure', 'How to handle a refund request end to end',
-  '# Refund procedure ...', '{"tools":["issue_refund"],"files":{"references/refund-policy.md":"..."}}');
+CREATE SKILL "refund-procedure" DESCRIPTION 'How to handle a refund request end to end'
+  TOOLS (issue_refund)
+  FILE 'references/refund-policy.md' AS $$...$$
+  AS $$# Refund procedure ...$$;
 
-SELECT agentsql.create_agent('skilled_refund_agent', 'claude', 'Load a skill when a task matches it.',
-  ARRAY['get_order','fraud_check'], NULL, '{"skills":["refund-procedure"]}');   -- no issue_refund until the skill is loaded
+CREATE AGENT skilled_refund_agent MODEL claude TOOLS (get_order, fraud_check) SKILLS ("refund-procedure")
+  INSTRUCTIONS 'Load a skill when a task matches it.';   -- no issue_refund until the skill is loaded
 
-SELECT agentsql.create_policy('refund_skill_limit', '{"kind":"skill","name":"refund-procedure"}', 'before_tool',
-  ':amount <= 800', 'deny', '{"phase_tool":"issue_refund"}');
+CREATE POLICY refund_skill_limit ON SKILL "refund-procedure" BEFORE CALL OF issue_refund
+  CHECK (:amount <= 800);
 ```
 
 **Learned skills.** A plan that memory has learned can be turned into a draft skill for a person to review, then published and shared — including outside Agentgres, since export writes a standard `SKILL.md` folder:
 
 ```sql
-SELECT memory.draft_skill_from_plan('<plan_id>', 'learned-refund');   -- status 'draft', invisible to agents
-SELECT agentsql.get_skill('learned-refund', 1);                        -- review the generated instructions
-SELECT agentsql.publish_skill('learned-refund', 1);                    -- now active and attachable
+CREATE SKILL "learned-refund" FROM PLAN '<plan_id>';   -- status 'draft', invisible to agents
+SHOW SKILL "learned-refund" VERSION 1;                  -- review the generated instructions
+PUBLISH SKILL "learned-refund" VERSION 1;               -- now active and attachable
 ```
 
-Other functions: `agentsql.attach_skill`, `detach_skill`, `retire_skill`, `get_skill`, `skill_file`, `export_skill`. Bundled scripts are stored but not executed in this release (that will go through sandboxed code tools).
+Also: `ATTACH SKILL … TO AGENT …`, `DETACH SKILL … FROM AGENT …`, `RETIRE SKILL`, `SHOW SKILL … FILE '…'`, `EXPORT SKILL`. Bundled scripts are stored but not executed in this release (that will go through sandboxed code tools).
 
 ---
 
@@ -761,10 +756,10 @@ npx tsx src/cli.ts chat --demo        # a support agent on an in-memory database
 ```
 
 ```sql
-SELECT agentsql.start_thread('support_agent');                    -- → thread_id
-SELECT agentsql.send_message('<thread_id>', 'My parcel arrived broken');
+START THREAD WITH AGENT support_agent;                            -- → thread_id
+SEND MESSAGE 'My parcel arrived broken' TO THREAD '<thread_id>';
 -- delivered as: answer (to the agent's open question) | queued (to the run in progress) | next_run (plan_approval agents: waits for a run of its own) | new_run (with the thread as history)
-SELECT seq, role, content FROM agentsql.thread_messages('<thread_id>');
+SHOW MESSAGES IN THREAD '<thread_id>';
 LISTEN agentsql_thread_<thread id without dashes>;               -- live message, step, run and delta events
 ```
 
@@ -784,7 +779,7 @@ The full guide is in [docs/tools.md](docs/tools.md): the sandbox's isolation, th
 
 ## Native SQL (agentsql-proxy)
 
-Everything above uses SQL functions, which work on PGlite and any Postgres. With **agentsql-proxy** (Rust, in `proxy/`) you can also write Agentgres as statements, from psql or any Postgres client or driver:
+Everything above is written as Agentgres statements. **agentsql-proxy** (Rust, in `proxy/`) accepts them from psql or any Postgres client or driver:
 
 ```sql
 CREATE MODEL claude PROVIDER anthropic WITH (name = 'claude-sonnet-5-5') SECRET 'env:ANTHROPIC_API_KEY';
@@ -819,7 +814,7 @@ psql "postgres://user:pass@127.0.0.1:6432/mydb"
 
 The proxy speaks the Postgres wire protocol. It parses Agentgres statements with **Apache DataFusion's SQL parser** and rewrites each into a call to the matching `agentsql.*` function. Everything else, including ordinary queries, transactions, prepared statements, `COPY`, authentication and errors, goes to Postgres untouched. Agent statements still run inside Postgres, so the policy gate applies exactly as before. Each client keeps its own Postgres connection, so `BEGIN; CREATE AGENT …; CREATE POLICY …; COMMIT;` is atomic. A malformed statement returns a normal syntax error (`42601`) with its position. `agentsql-proxy translate "<sql>"` prints a translation without a database.
 
-The full grammar is in [docs/native-sql.md](docs/native-sql.md). The proxy supports TLS for clients and for its connection to Postgres (`--tls-cert`, `--require-tls`, `--upstream-tls verify-full`). The embedded PGlite mode can't use the proxy.
+The full grammar is in [docs/native-sql.md](docs/native-sql.md). The proxy supports TLS for clients and for its connection to Postgres (`--tls-cert`, `--require-tls`, `--upstream-tls verify-full`). The embedded PGlite mode can't use the proxy: there, each statement is the `agentsql.*` function call that `agentsql-proxy translate` prints ([every statement and what it becomes](docs/native-sql-catalog.md)), and the TypeScript SDK covers the same ground.
 
 ## TypeScript SDK
 
@@ -982,13 +977,13 @@ A server started as a process gets only `PATH`, `HOME` and similar basics plus i
 **Amazon Bedrock** goes through the Converse API, so one provider covers every Bedrock model that supports tool use: Anthropic Claude, Amazon Nova, Meta Llama, Mistral and others. The model must be enabled for your account in the region you use.
 
 ```sql
-SELECT agentsql.create_model('claude_bedrock', 'bedrock',
-  '{"model_id": "<Claude inference profile ID>", "region": "us-east-1", "price_in_per_mtok": 3, "price_out_per_mtok": 15}');
-SELECT agentsql.create_model('nova', 'bedrock', '{"model_id": "<Nova model ID>", "region": "us-east-1"}');
+CREATE MODEL claude_bedrock PROVIDER bedrock
+  WITH (model_id = '<Claude inference profile ID>', region = 'us-east-1', price_in_per_mtok = 3, price_out_per_mtok = 15);
+CREATE MODEL nova PROVIDER bedrock WITH (model_id = '<Nova model ID>', region = 'us-east-1');
 
 -- one agent on Claude via Bedrock, reviewed by a cheaper Bedrock model
-SELECT agentsql.create_agent('refund_agent', 'claude_bedrock', '…', ARRAY['get_order','issue_refund'], NULL,
-  '{"self_check": true, "reviewer_model": "nova"}');
+CREATE AGENT refund_agent MODEL claude_bedrock TOOLS (get_order, issue_refund) INSTRUCTIONS '…'
+  WITH (self_check, reviewer_model = nova);
 ```
 
 The executor needs IAM permission for `bedrock:InvokeModel` on those models; Converse is authorized through it. Some models can't be forced to call a tool; for those, set `"tool_choice": "auto"`. With `auto`, a plain-text reply is accepted as `{"answer": …}` when the agent has no output schema. Set `price_in_per_mtok` and `price_out_per_mtok` from your Bedrock pricing so budgets are accurate. The defaults are placeholders.

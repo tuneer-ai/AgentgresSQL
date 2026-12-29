@@ -12,7 +12,6 @@
  * console shows nothing the database doesn't hold and does nothing SQL can't. Auth is one bearer
  * token, like the gateway; the static files are public and hold no data.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -28,8 +27,10 @@ import { bundleToSql, usesNativeSql } from './sql-export.js';
 import { askApp, callAppTool, callSurfaceAction } from './apps.js';
 import { CONNECTORS } from './connectors.js';
 import { OAUTH_APPS, appCredentials } from './oauth-apps.js';
-import { ConnectionWorker, disconnect, finishConnect, startConnect, syncTools } from './connections.js';
+import { ConnectionWorker, disconnect, finishConnect, refreshConnection, startConnect } from './connections.js';
 import { secretKey, secretKeyFile } from './secrets.js';
+import { errorMessage } from './errors.js';
+import { HttpError, byteRange, readJsonBody, sameToken } from './http.js';
 
 export interface StudioOptions {
   client: AgentSQL;
@@ -45,15 +46,7 @@ export interface StudioOptions {
   heartbeatMs?: number;
 }
 
-class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
-
-async function readBody(req: http.IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of req) { n += c.length; if (n > 15_000_000) throw new HttpError(413, 'body too large'); chunks.push(c as Buffer); }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'body must be JSON'); }
-}
+const readBody = (req: http.IncomingMessage) => readJsonBody(req, 15_000_000);
 
 const T = 'tenant_id = agentsql.tenant()';
 const j = (v: unknown) => JSON.stringify(v ?? null);
@@ -169,7 +162,7 @@ export const QUERIES: Record<string, Handler> = {
     ORDER BY p.priority, p.name`, [req(a, 'name')]),
 
   policies: (_a, c) => rows(c, `SELECT p.name, p.version, p.target_kind, p.target_name, p.phase, p.phase_tool, p.check_sql, p.on_fail, p.approver_role,
-      p.approval_ttl::text AS approval_ttl, p.message, p.priority, p.inherit, p.enabled, p.created_at,
+      p.approval_ttl::text AS approval_ttl, p.message, p.priority, p.inherit, p.enabled, p.created_at, p.rule_scope,
       (SELECT count(*)::int FROM agentsql.policy_tests t WHERE t.tenant_id = p.tenant_id AND t.policy_name = p.name) AS tests,
       (SELECT count(*)::int FROM agentsql.steps s WHERE s.tenant_id = p.tenant_id AND s.policy_result @> jsonb_build_array(jsonb_build_object('policy', p.name))
          AND s.created_at > now() - interval '7 days') AS decisions_7d
@@ -320,7 +313,7 @@ export const QUERIES: Record<string, Handler> = {
         JOIN memory.nodes n ON n.node_id = l.node_id ORDER BY l.ordinality`, [id]);
     // why it was done: the decisions behind a step, file, fact, run or decision, and what informed each
     const why = ['step', 'file', 'fact', 'run', 'decision'].includes(node.kind)
-      ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail FROM memory.why($1, 20)`, [id]) : [];
+      ? await rows(c, `SELECT decision_id, decision, what, decided_by, made_at, informed_by, informed_kind, seq, detail, proof FROM memory.why($1, 20)`, [id]) : [];
     return { node: { ...node, label: (await rows(c, `SELECT memory.node_label(n) AS l FROM memory.nodes n WHERE n.node_id = $1`, [id]))[0]?.l ?? node.name },
              center: { ...center, name: center.label ?? center.name }, view, neighbors, lineage, why,
              viewer: (await rows(c, `SELECT agentsql.principal() AS p`))[0].p };
@@ -369,6 +362,24 @@ export const QUERIES: Record<string, Handler> = {
       JOIN agentsql.runs r USING (run_id) WHERE r.thread_id = $1 AND s.tool_name = 'ask_user' AND s.status = 'running' ORDER BY s.created_at DESC LIMIT 1`, [a.id]))[0] ?? null,
   }),
 
+  // the Rules page: what a memory scope reasons with, and what needs a look
+  reasoning: async (a, c) => {
+    const s = [req(a, 'scope')];
+    const problems = await rows(c, 'SELECT * FROM memory.show_problems($1)', s);   // first: it works out what follows, which the rest shows
+    const [predicates, rules, mappings, state] = await Promise.all([
+      rows(c, `SELECT s.*, p.object_type IS NOT NULL AS binary FROM memory.show_predicates($1) s JOIN memory.predicates p ON p.tenant_id = agentsql.tenant() AND p.scope = $1 AND p.name = s.name ORDER BY s.name`, s),
+      rows(c, 'SELECT * FROM memory.show_rules($1)', s), rows(c, 'SELECT * FROM memory.show_mappings($1)', s),
+      rows(c, `SELECT status, ms::float8 AS ms, rows, derived_at FROM memory.rules_state WHERE ${T} AND scope = $1`, s)]);
+    return { predicates, rules, mappings, problems, state: state[0] };
+  },
+  proof: async (a, c) => {
+    const proof = (await rows(c, 'SELECT s.*, p.tree FROM memory.show_proof($1) s JOIN memory.proofs p ON p.proof_id = $1', [req(a, 'id')]))[0];
+    if (!proof) throw new HttpError(404, 'no such proof');
+    return proof;
+  },
+  // the claims an accepted answer made, as they were checked before it went out
+  run_claims: async (a, c) => (await rows(c, `SELECT s.args->'claims' AS claims FROM agentsql.steps s JOIN agentsql.runs r USING (run_id)
+    WHERE r.${T} AND s.run_id = $1 AND s.kind = 'check' AND s.args ? 'claims' AND s.args->>'verdict' = 'approve' ORDER BY s.seq DESC LIMIT 1`, [req(a, 'run_id')]))[0]?.claims ?? [],
   memory_scopes: (_a, c) => rows(c, `SELECT x.name, x.options,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name) AS plans,
       (SELECT count(*)::int FROM memory.plans p WHERE p.tenant_id = x.tenant_id AND p.scope = x.name AND p.status = 'active') AS active,
@@ -399,6 +410,8 @@ export const QUERIES: Record<string, Handler> = {
   memory_graphs: (a, c) => rows(c, `SELECT goal_hash, paths, gherkin, graph, updated_at,
       (SELECT goal_text FROM memory.plans p WHERE p.tenant_id = g.tenant_id AND p.scope = g.scope AND p.goal_hash = g.goal_hash LIMIT 1) AS goal_text
     FROM memory.goal_graphs g WHERE g.${T} AND g.scope = $1 ORDER BY paths DESC, updated_at DESC LIMIT 100`, [req(a, 'scope')]),
+  // facts and files resting on something that changed since
+  memory_outdated: (a, c) => rows(c, `SELECT o.*, CASE o.kind WHEN 'file' THEN memory.graph_node('file', o.id) END AS node_id FROM memory.show_outdated($1) o`, [req(a, 'scope')]),
   // shared facts and the viewer's own (marked personal); nobody else's
   memory_facts: (a, c) => rows(c, `SELECT fact_id, subject, predicate, object, confidence, source, source_run_id, valid_from, valid_to, owner IS NOT NULL AS personal,
       memory.owner_label(owner, agentsql.principal()) AS seen_by
@@ -527,12 +540,12 @@ export const ACTIONS: Record<string, Handler> = {
       return await startConnect(c.client, { connector: a.connector || undefined, name: a.name || undefined, title: a.title || undefined, url: a.url || undefined,
         transport: a.transport || undefined, auth: a.auth || undefined, token: a.token || undefined, header: a.header || undefined,
         agents: Array.isArray(a.agents) && a.agents.length ? a.agents.map(String) : null }, `${origin}/oauth/callback`);
-    } catch (e: any) { throw new HttpError(400, String(e.message ?? e)); }
+    } catch (e: any) { throw new HttpError(400, errorMessage(e)); }
   },
   refresh_connection: async (a, c) => {
-    const row = (await rows(c, `SELECT * FROM agentsql.connections WHERE tenant_id = agentsql.tenant() AND name = $1`, [req(a, 'name')]))[0];
-    if (!row) throw new HttpError(404, 'no such connection');
-    try { return { tools: await syncTools(c.client, row) }; } catch (e: any) { throw new HttpError(400, String(e.message ?? e)); }
+    const tools = await refreshConnection(c.client, req(a, 'name')).catch((e) => { throw new HttpError(400, errorMessage(e)); });
+    if (tools === undefined) throw new HttpError(404, 'no such connection');
+    return { tools };
   },
   disconnect: async (a, c) => { await disconnect(c.client, req(a, 'name')); return { ok: true }; },
   // which agents may use a connection: a list, or null for every agent
@@ -565,6 +578,24 @@ export const ACTIONS: Record<string, Handler> = {
   add_policy_test: async (a, c) => { await c.client.createPolicyTest(req(a, 'policy'), a.context ?? {}, req(a, 'expected')); return { ok: true }; },
   delete_policy_test: async (a, c) => { await c.client.sql(`DELETE FROM agentsql.policy_tests WHERE ${T} AND test_id = $1`, [req(a, 'test_id')]); return { ok: true }; },
   test_policies: async (a, c) => c.client.testPolicies(a.policy || undefined),
+
+  confirm_memory: async (a, c) => { await c.client.sql(a.kind === 'file' ? 'SELECT memory.confirm_file($1)' : 'SELECT memory.confirm_fact($1)', [req(a, 'id')]); return { ok: true }; },
+
+  create_predicate: async (a, c) => { await c.client.createPredicate(req(a, 'scope'), req(a, 'name'), req(a, 'def')); return { ok: true }; },
+  drop_predicate: async (a, c) => { await c.client.sql('SELECT memory.drop_predicate($1, $2)', [req(a, 'scope'), req(a, 'name')]); return { ok: true }; },
+  create_rule: async (a, c) => ({ version: await c.client.createRule(req(a, 'scope'), req(a, 'name'), req(a, 'rule')) }),
+  drop_rule: async (a, c) => { await c.client.sql('SELECT memory.drop_rule($1, $2)', [req(a, 'scope'), req(a, 'name')]); return { ok: true }; },
+  add_rule_test: async (a, c) => { await c.client.addRuleTest(req(a, 'scope'), req(a, 'rule'), a.given ?? '', req(a, 'expect')); return { ok: true }; },
+  drop_rule_test: async (a, c) => { await c.client.sql('SELECT memory.drop_rule_test($1, $2, $3, $4)', [req(a, 'scope'), req(a, 'rule'), a.given ?? '', req(a, 'expected')]); return { ok: true }; },
+  test_rules: (a, c) => rows(c, 'SELECT * FROM memory.test_rules($1)', [req(a, 'scope')]),
+  decide_rule: async (a, c) => ({ status: (await rows(c, 'SELECT memory.decide_rule($1, $2, $3) AS s', [req(a, 'scope'), req(a, 'name'), a.approve === true]))[0].s }),
+  map_tool: async (a, c) => { await c.client.mapTool(req(a, 'scope'), req(a, 'tool'), req(a, 'subject'), req(a, 'fields')); return { ok: true }; },
+  unmap_tool: async (a, c) => { await c.client.sql('SELECT memory.unmap_tool($1, $2)', [req(a, 'scope'), req(a, 'tool')]); return { ok: true }; },
+  prove: async (a, c) => {
+    const found = await c.client.prove(req(a, 'scope'), req(a, 'predicate'), req(a, 'subject'), a.object || undefined);
+    const trees = await rows(c, `SELECT proof_id, tree FROM memory.proofs WHERE ${T} AND proof_id = ANY ($1::uuid[])`, [found.map((p) => p.proof_id).filter(Boolean)]);
+    return found.map((p) => ({ ...p, tree: trees.find((t: any) => t.proof_id === p.proof_id)?.tree }));
+  },
 
   import_skill: async (a, c) => {
     const { frontmatter, body } = parseSkillMd(req(a, 'skill_md'));
@@ -765,14 +796,8 @@ async function serveFile(c: Ctx, url: URL, rq: http.IncomingMessage, res: http.S
   const head = { 'content-type': inlineType ?? 'application/octet-stream', 'accept-ranges': 'bytes', 'cache-control': 'no-store',
     'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox; default-src \'none\'',
     'content-disposition': `${inlineType ? 'inline' : 'attachment'}; filename="${path.basename(fp).replace(/[^A-Za-z0-9_.-]/g, '_')}"` };
-  const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));
-  let range: { start: number; end: number } | undefined;
-  if (m && (m[1] || m[2])) {
-    const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
-    const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-    if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
-    range = { start, end };
-  }
+  const range = byteRange(rq.headers.range, size);
+  if (range === 'unsatisfiable') { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
   const status = range ? 206 : 200;
   const len = range ? range.end - range.start + 1 : size;
   const extra = range ? { 'content-range': `bytes ${range.start}-${range.end}/${size}` } : {};
@@ -817,7 +842,7 @@ export function createStudio(o: StudioOptions): http.Server {
           const r = await finishConnect(o.client.db, { code: url.searchParams.get('code'), state: url.searchParams.get('state'),
             error: url.searchParams.get('error'), error_description: url.searchParams.get('error_description') });
           msg = `${r.title} is connected: ${r.tools} tool${r.tools === 1 ? '' : 's'} added.`;
-        } catch (e: any) { ok = false; msg = String(e.message ?? e); }
+        } catch (e: any) { ok = false; msg = errorMessage(e); }
         const esc = (t: string) => t.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
         res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(`<!doctype html><meta charset="utf-8"><title>Agentgres</title><body style="font:15px system-ui;margin:15vh auto;max-width:440px;text-align:center;color:#333">`
@@ -876,13 +901,11 @@ export function createStudio(o: StudioOptions): http.Server {
         'cache-control': file.endsWith('index.html') || rel.startsWith('appkit') ? 'no-cache' : 'public, max-age=31536000, immutable' };   // the kit's names aren't hashed
       // byte ranges: Safari won't play a video without them
       const size = fs.statSync(file).size;
-      const m = /^bytes=(\d*)-(\d*)$/.exec(String(rq.headers.range ?? ''));
-      if (m && (m[1] || m[2])) {
-        const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
-        const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-        if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
-        res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
-        fs.createReadStream(file, { start, end }).pipe(res);
+      const range = byteRange(rq.headers.range, size);
+      if (range === 'unsatisfiable') { res.writeHead(416, { 'content-range': `bytes */${size}` }); res.end(); return; }
+      if (range) {
+        res.writeHead(206, { ...head, 'content-range': `bytes ${range.start}-${range.end}/${size}`, 'content-length': range.end - range.start + 1 });
+        fs.createReadStream(file, range).pipe(res);
         return;
       }
       res.writeHead(200, { ...head, 'content-length': size });
@@ -908,10 +931,4 @@ export function createStudio(o: StudioOptions): http.Server {
   });
   server.on('close', () => clearInterval(timer));
   return server;
-}
-
-/** Compares bearer tokens in constant time (so response timing doesn't reveal how much of a guess was right). */
-function sameToken(got: string | null | undefined, want: string): boolean {
-  const a = createHash('sha256').update(got ?? '').digest(), b = createHash('sha256').update(want).digest();
-  return timingSafeEqual(a, b);
 }

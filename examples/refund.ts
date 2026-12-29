@@ -2,12 +2,11 @@
  * Example: refund_agent with a fraud_agent subagent, an MCP payments tool, policies, memory and evals.
  * Everything below is plain SQL function calls made through the client.
  */
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { AgentSQL } from '../src/client.js';
 import type { Script, ScriptSet } from '../src/models.js';
 import { importSkill } from '../src/skills.js';
+import { skillsDir } from './skills-dir.js';
 
 /** Set up the refund example. Pass a provider to run the agents on a real model instead of the scripted one. */
 export async function setupRefund(client: AgentSQL, opts: { model?: string; provider?: string; modelName?: string } = {}) {
@@ -154,11 +153,6 @@ export async function setupRefundEval(client: AgentSQL) {
 }
 
 // ---------------------------------------------------------------- skills
-const here = path.dirname(fileURLToPath(import.meta.url));
-export function skillsDir(): string {
-  for (const c of [path.join(here, 'skills'), path.join(here, '..', '..', 'examples', 'skills')]) if (fs.existsSync(c)) return c;
-  throw new Error('examples/skills not found');
-}
 
 /**
  * skilled_refund_agent starts WITHOUT issue_refund. Loading the refund-procedure skill unlocks it,

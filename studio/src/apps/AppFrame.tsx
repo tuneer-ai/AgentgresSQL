@@ -9,6 +9,7 @@ import { KIT_PLACEHOLDER } from '@lib/app-kit-placeholder';
 import { api } from '../api';
 import { useQuery } from '../ui';
 import { useMode } from '../visual/Chart';
+import { useEscape } from '../keys';
 
 /** What the conversation around an app does with what the app sends it. */
 export const AppHostContext = createContext<{ sendMessage?: (text: string) => void; addContext?: (app: string, text: string) => void }>({});
@@ -17,8 +18,7 @@ type CallResult = { content: { type: 'text'; text: string }[]; structuredContent
 const text = (t: string, isError = false): CallResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
 const blocksText = (blocks: unknown): string => (Array.isArray(blocks) ? blocks : []).map((b: any) => (b?.type === 'text' ? b.text : '')).filter(Boolean).join('\n');
 
-/** A direct run's answer as the CallToolResult the app expects. */
-export function callResult(r: any): CallResult {
+function callResult(r: any): CallResult {
   if (r.state === 'waiting') return text('This needs an approval first: it is waiting in Inbox.', true);
   if (r.state !== 'done') return text('No executor ran this in time. Is Igloo running with --executor?', true);
   if (!r.ok) return text(r.message || r.error || 'The call failed', true);
@@ -128,12 +128,7 @@ export function AppFrame({ name, version, input, result, fill, preview, bare, on
     addEventListener('message', on);
     return () => removeEventListener('message', on);
   }, [onPick]);
-  useEffect(() => {
-    if (mode !== 'fullscreen') return;
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMode('inline'); };
-    addEventListener('keydown', esc);
-    return () => removeEventListener('keydown', esc);
-  }, [mode]);
+  useEscape(() => setMode('inline'), mode === 'fullscreen');
 
   const slots = useSlots(frame, app.data);
   if (app.error) return <div className="viz viz-error"><div className="small">This app can't be shown: {app.error}</div></div>;

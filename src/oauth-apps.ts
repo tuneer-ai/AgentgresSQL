@@ -106,7 +106,7 @@ export const OAUTH_APPS: Record<string, OAuthApp> = {
   },
 };
 
-export interface AppCredentials { client_id: string; client_secret: string }
+interface AppCredentials { client_id: string; client_secret: string }
 
 /** The client for an app, from the environment; undefined when it isn't set up here. */
 export function appCredentials(app: OAuthApp): AppCredentials | undefined {

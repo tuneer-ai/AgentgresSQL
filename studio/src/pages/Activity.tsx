@@ -5,13 +5,13 @@ import { AgentAvatar, Markdown, Value, dur, href, useQuery } from '../ui';
 import { describe, summarize, failureTones, type FailureTone } from '../activity-words';
 
 /** A step as it arrives live (thread events) or from the run query. */
-export type ActStep = {
+type ActStep = {
   step_id: string; run_id: string; seq: number; depth?: number; kind: string; tool?: string | null; tool_name?: string | null; status: string;
   args?: any; result?: any; error?: any; message?: string; thought?: string | null; policy_result?: any[]; latency_ms?: number | null;
   started_at?: string | null; ended_at?: string | null; parent_step_id?: string | null;
 };
 /** Subagents' steps seen live, by the step of the caller that started them. */
-export type Nested = Record<string, ActStep[]>;
+type Nested = Record<string, ActStep[]>;
 
 type Item =
   | { type: 'thought'; key: string; text: string; streaming?: boolean }
@@ -49,8 +49,7 @@ export function RunActivity({ runId, live, thinking, running, nested }: { runId:
   const [open, setOpen] = useState<boolean | null>(null);
   const steps: ActStep[] = useMemo(() => (full?.steps ?? live ?? []).filter((s: ActStep) => !s.depth), [full, live]);
   const list = useMemo(() => items(steps, running ? thinking : undefined), [steps, running, thinking]);
-  const kindOf = (s: ActStep) => s.kind === 'subagent' ? 'agent' : tools.find((t) => t.name === nameOf(s))?.kind ?? BUILTIN_KIND[nameOf(s)] ?? 'builtin';
-  const agentOf = (s: ActStep) => tools.find((t) => t.name === nameOf(s))?.target?.agent as string | undefined;
+  const { toolOf, kindOf, agentOf } = stepTools(tools);
   const calls = list.filter((i): i is Extract<Item, { type: 'tool' }> => i.type === 'tool');
   if (!running && !list.length) return null;
   if (full?.parent_run_id) return null;   // a subagent's run shows nested under its caller's step, not on its own
@@ -63,7 +62,7 @@ export function RunActivity({ runId, live, thinking, running, nested }: { runId:
   const bad = calls.filter((c) => ['failed', 'blocked'].includes(c.step.status));
   const alarming = bad.some((c) => tones[c.step.step_id] === 'bad');
   // plain words, not tool names: "Reading the PRD…" while it works, "Read files and ran Python" when it's done
-  const words = (x: ActStep) => describe(nameOf(x), x.args, kindOf(x), tools.find((t) => t.name === nameOf(x)), agentOf(x));
+  const words = (x: ActStep) => describe(nameOf(x), x.args, kindOf(x), toolOf(x), agentOf(x));
   const last = steps[steps.length - 1];
   const title = running
     ? (thinking?.trim() && (!last || ['committed', 'failed', 'blocked'].includes(last.status)) ? 'Thinking'
@@ -161,12 +160,20 @@ function ToolRow({ s, count, kind, agent, nested, childRun, tools, tone = 'bad' 
   </div>;
 }
 
+function stepTools(tools: any[]) {
+  const toolOf = (x: ActStep) => tools.find((t) => t.name === nameOf(x));
+  return {
+    toolOf,
+    kindOf: (x: ActStep): string => x.kind === 'subagent' ? 'agent' : toolOf(x)?.kind ?? BUILTIN_KIND[nameOf(x)] ?? 'builtin',
+    agentOf: (x: ActStep) => toolOf(x)?.target?.agent as string | undefined,
+  };
+}
+
 /** A subagent's own steps, compact: reasoning, calls (nested further for its own subagents) and failures. */
 function SubSteps({ live, tools, working, nested }: { live: ActStep[]; tools: any[]; working?: boolean; nested?: Nested }) {
   const list = items(live);
   const tones = failureTones(live, { running: working, status: working ? undefined : 'succeeded' });
-  const kindOf = (x: ActStep) => x.kind === 'subagent' ? 'agent' : tools.find((t) => t.name === nameOf(x))?.kind ?? BUILTIN_KIND[nameOf(x)] ?? 'builtin';
-  const agentOf = (x: ActStep) => tools.find((t) => t.name === nameOf(x))?.target?.agent as string | undefined;
+  const { kindOf, agentOf } = stepTools(tools);
   return <div className="sub-steps">
     {list.map((it) => it.type === 'tool'
       ? <ToolRow key={it.key} s={it.step} count={it.count} kind={kindOf(it.step)} agent={agentOf(it.step)} nested={nested} tools={tools} tone={tones[it.step.step_id]} />
@@ -182,8 +189,7 @@ function ChildRunSteps({ runId, tools }: { runId: string; tools: any[] }) {
   const childOf: Record<string, string> = Object.fromEntries((r.children ?? []).filter((c: any) => c.parent_step_id).map((c: any) => [c.parent_step_id, c.run_id]));
   const list = items((r.steps ?? []) as ActStep[]);
   const tones = failureTones((r.steps ?? []) as ActStep[], { status: r.status });
-  const kindOf = (x: ActStep) => x.kind === 'subagent' ? 'agent' : tools.find((t) => t.name === nameOf(x))?.kind ?? BUILTIN_KIND[nameOf(x)] ?? 'builtin';
-  const agentOf = (x: ActStep) => tools.find((t) => t.name === nameOf(x))?.target?.agent as string | undefined;
+  const { kindOf, agentOf } = stepTools(tools);
   return <div className="sub-steps">
     {list.map((it) => it.type === 'tool'
       ? <ToolRow key={it.key} s={it.step} count={it.count} kind={kindOf(it.step)} agent={agentOf(it.step)} childRun={childOf[it.step.step_id]} tools={tools} tone={tones[it.step.step_id]} />
